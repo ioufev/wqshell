@@ -1,5 +1,6 @@
 mod model;
 mod secrets;
+pub mod ssh_config;
 mod store;
 
 pub use model::{

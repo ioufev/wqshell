@@ -755,3 +755,149 @@ fn host_can_reference_a_shared_credential(cx: &mut TestAppContext) {
         }
     );
 }
+
+#[gpui_kit::test]
+fn ssh_config_imports_hosts_with_jumps_and_dedup(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let store = Store::open_in_memory().unwrap();
+    let secrets = Arc::new(MemorySecretStore::default());
+    let existing = Host::new("old-db", "db.internal", "");
+    store.save_host(&existing).unwrap();
+    let store_check = store.clone();
+
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("config");
+    std::fs::write(
+        &config,
+        "Host *\n  User ignored\n\
+         Host bastion\n  HostName bastion.example.com\n  User ops\n  Port 2222\n  IdentityFile ~/.ssh/bastion_key\n\
+         Host web-1\n  HostName 10.0.0.5\n  User deploy\n  ProxyJump ops@bastion:2222\n\
+         Host web-copy\n  HostName 10.0.0.5\n  User deploy\n\
+         Host db\n  HostName db.internal\n\
+         Host cache\n  HostName cache.internal\n\
+         Host loop-a\n  ProxyJump loop-b\n\
+         Host loop-b\n  ProxyJump loop-a\n",
+    )
+    .unwrap();
+
+    let mut workspace_entity = None;
+    let handle = cx.open_window(size(px(960.), px(800.)), |window, cx| {
+        let view = cx.new(|cx| Workspace::new(store.clone(), secrets.clone(), window, cx));
+        workspace_entity = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let workspace = workspace_entity.unwrap();
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let panel = workspace.read(cx).host_panel();
+        rssh::import_dialog::open_path(config.clone(), store.clone(), panel, window, cx);
+        window.render_frame(cx);
+        assert!(window.try_find("import-list").is_some(), "the dialog opens");
+
+        // Candidates: bastion, web-1, web-copy, db, cache, loop-a, loop-b.
+        // web-copy and db duplicate address+port+username and stay unchecked.
+        for index in [0, 1, 4, 5, 6] {
+            let snapshot = window
+                .try_find(format!("import-check-{index}"))
+                .unwrap_or_else(|| panic!("checkbox {index} exists"));
+            assert_eq!(snapshot.checked(), Some(true), "candidate {index}");
+        }
+        for index in [2, 3] {
+            let snapshot = window.try_find(format!("import-check-{index}")).unwrap();
+            assert_eq!(snapshot.checked(), Some(false), "duplicate {index}");
+        }
+        // Disabled duplicates ignore clicks.
+        window.click("import-check-2", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            window.try_find("import-check-2").unwrap().checked(),
+            Some(false),
+            "a duplicate cannot be checked"
+        );
+
+        // Uncheck cache so it is skipped, then import.
+        window.click("import-check-4", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            window.try_find("import-check-4").unwrap().checked(),
+            Some(false)
+        );
+        window.click("import", cx);
+        window.render_frame(cx);
+        assert!(
+            window.try_find("import-list").is_none(),
+            "the dialog closes after importing"
+        );
+    })
+    .unwrap();
+
+    let hosts = store_check.hosts().unwrap();
+    let names: Vec<_> = hosts.iter().map(|h| h.name.as_str()).collect();
+    assert_eq!(names, ["old-db", "bastion", "web-1", "loop-a", "loop-b"]);
+
+    let bastion = hosts.iter().find(|h| h.name == "bastion").unwrap();
+    assert_eq!(bastion.address, "bastion.example.com");
+    assert_eq!(bastion.port, 2222);
+    assert_eq!(bastion.username, "ops");
+    let home = std::env::var("HOME").unwrap();
+    assert_eq!(
+        bastion.auth,
+        AuthMethod::Key {
+            path: format!("{home}/.ssh/bastion_key")
+        },
+        "IdentityFile keeps the key path, with ~ expanded"
+    );
+
+    let web = hosts.iter().find(|h| h.name == "web-1").unwrap();
+    assert_eq!(
+        web.jump_host_id,
+        Some(bastion.id.clone()),
+        "ProxyJump resolves to the imported bastion"
+    );
+
+    let loop_a = hosts.iter().find(|h| h.name == "loop-a").unwrap();
+    let loop_b = hosts.iter().find(|h| h.name == "loop-b").unwrap();
+    assert_eq!(loop_a.jump_host_id, Some(loop_b.id.clone()));
+    assert_eq!(
+        loop_b.jump_host_id, None,
+        "the reverse jump would create a cycle and is dropped"
+    );
+
+    // The panel reloaded and shows the imported hosts.
+    let bastion_row = format!("host-{}", bastion.id);
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find(bastion_row.clone()).is_some());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn import_missing_config_shows_a_notification(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let store = Store::open_in_memory().unwrap();
+    let secrets = Arc::new(MemorySecretStore::default());
+    let dir = tempfile::tempdir().unwrap();
+    let missing = dir.path().join("missing-config");
+
+    let mut workspace_entity = None;
+    let handle = cx.open_window(size(px(960.), px(800.)), |window, cx| {
+        let view = cx.new(|cx| Workspace::new(store.clone(), secrets.clone(), window, cx));
+        workspace_entity = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let workspace = workspace_entity.unwrap();
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let panel = workspace.read(cx).host_panel();
+        rssh::import_dialog::open_path(missing.clone(), store.clone(), panel, window, cx);
+        window.render_frame(cx);
+        assert!(
+            window.try_find("import-list").is_none(),
+            "no dialog without a readable config"
+        );
+    })
+    .unwrap();
+}

@@ -6568,6 +6568,7 @@ dependencies = [
  "rssh-hosts",
  "rssh-sftp",
  "rssh-ssh",
+ "tempfile",
  "tokio",
  "uuid",
 ]
@@ -6577,6 +6578,7 @@ name = "rssh-hosts"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "glob",
  "keyring",
  "rusqlite",
  "serde",

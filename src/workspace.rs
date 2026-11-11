@@ -107,6 +107,10 @@ impl Workspace {
         }
     }
 
+    pub fn host_panel(&self) -> Entity<HostPanel> {
+        self.host_panel.clone()
+    }
+
     fn open_tab(&mut self, host: Host, kind: TabKind, cx: &mut Context<Self>) {
         if let Some(index) = self
             .tabs
