@@ -496,6 +496,7 @@ impl Render for HostPanel {
             )
             .child(
                 Input::new(&self.search)
+                    .id("host-search")
                     .small()
                     .cleanable(true)
                     .prefix(Icon::new(IconName::Search).small()),

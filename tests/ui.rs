@@ -901,3 +901,70 @@ fn import_missing_config_shows_a_notification(cx: &mut TestAppContext) {
     })
     .unwrap();
 }
+
+#[gpui_kit::test]
+fn search_filters_hosts_by_name_address_and_user(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let store = Store::open_in_memory().unwrap();
+    let secrets = Arc::new(MemorySecretStore::default());
+    let group = store.create_group("Production", None).unwrap();
+    let mut web = Host::new("web-1", "10.0.0.5", "deploy");
+    web.group_id = Some(group.id.clone());
+    store.save_host(&web).unwrap();
+    let db = Host::new("db-1", "db.internal", "admin");
+    store.save_host(&db).unwrap();
+    let cache = Host::new("cache-1", "cache.internal", "deploy");
+    store.save_host(&cache).unwrap();
+
+    let handle = cx.open_window(size(px(960.), px(800.)), |window, cx| {
+        let view = cx.new(|cx| Workspace::new(store.clone(), secrets.clone(), window, cx));
+        Root::new(view, window, cx)
+    });
+
+    let web_row = format!("host-{}", web.id);
+    let db_row = format!("host-{}", db.id);
+    let cache_row = format!("host-{}", cache.id);
+    let group_row = format!("group-{}", group.id);
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find(web_row.clone()).is_some());
+        assert!(window.try_find(db_row.clone()).is_some());
+        assert!(window.try_find(cache_row.clone()).is_some());
+        assert!(window.try_find(group_row.clone()).is_some());
+
+        // Username matches flatten the tree to the matching hosts.
+        window.click("host-search", cx);
+        window.input("deploy", cx);
+        window.render_frame(cx);
+        assert!(window.try_find(web_row.clone()).is_some());
+        assert!(window.try_find(cache_row.clone()).is_some());
+        assert!(window.try_find(db_row.clone()).is_none());
+        assert!(window.try_find(group_row.clone()).is_none());
+
+        // Address substring narrows to a single host.
+        window.press("cmd-a", cx);
+        window.input("10.0.0", cx);
+        window.render_frame(cx);
+        assert!(window.try_find(web_row.clone()).is_some());
+        assert!(window.try_find(cache_row.clone()).is_none());
+
+        // No match shows the empty state.
+        window.press("cmd-a", cx);
+        window.input("zzz", cx);
+        window.render_frame(cx);
+        assert!(window.try_find(web_row.clone()).is_none());
+        assert!(window.try_find(db_row.clone()).is_none());
+        assert!(window.try_find(cache_row.clone()).is_none());
+
+        // Clearing the query restores the grouped tree.
+        window.press("cmd-a", cx);
+        window.press("backspace", cx);
+        window.render_frame(cx);
+        assert!(window.try_find(web_row.clone()).is_some());
+        assert!(window.try_find(db_row.clone()).is_some());
+        assert!(window.try_find(cache_row.clone()).is_some());
+        assert!(window.try_find(group_row.clone()).is_some());
+    })
+    .unwrap();
+}
