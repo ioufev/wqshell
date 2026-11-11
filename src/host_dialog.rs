@@ -1,0 +1,361 @@
+use gpui_kit::component::{
+    IndexPath, WindowExt,
+    button::{Button, ButtonVariants as _},
+    dialog::{DialogAction, DialogButtonProps, DialogClose, DialogFooter},
+    form::{field, v_form},
+    input::{Input, InputContentType, InputState},
+    select::{Select, SelectState},
+};
+use gpui_kit::*;
+use rssh_hosts::{AuthMethod, Host, host_key_passphrase_key, host_password_key};
+
+use crate::host_panel::HostPanel;
+
+const AUTH_ITEMS: [&str; 3] = [
+    "Password",
+    "No password (agent / default keys)",
+    "Private key file",
+];
+const NO_GROUP: &str = "(no group)";
+const NO_JUMP: &str = "(direct connection)";
+
+pub fn open_new(window: &mut Window, cx: &mut App, panel: Entity<HostPanel>) {
+    open(None, window, cx, panel);
+}
+
+pub fn open_for_edit(host: &Host, window: &mut Window, cx: &mut App, panel: Entity<HostPanel>) {
+    open(Some(host.clone()), window, cx, panel);
+}
+
+fn auth_index(auth: &AuthMethod) -> usize {
+    match auth {
+        AuthMethod::Password => 0,
+        AuthMethod::None => 1,
+        AuthMethod::Key { .. } => 2,
+        AuthMethod::Credential { .. } => 0,
+    }
+}
+
+/// Whether offering `candidate` as a jump host would point back at the host
+/// being edited, directly or through its own jump chain. Public so it can be
+/// tested without a window.
+pub fn jump_chain_reaches(candidate: &Host, editing: Option<&str>, hosts: &[Host]) -> bool {
+    let Some(editing) = editing else {
+        return false;
+    };
+    let mut current = Some(candidate.id.as_str());
+    for _ in 0..=hosts.len() {
+        match current {
+            Some(id) if id == editing => return true,
+            Some(id) => {
+                current = hosts
+                    .iter()
+                    .find(|h| h.id == id)
+                    .and_then(|h| h.jump_host_id.as_deref());
+            }
+            None => return false,
+        }
+    }
+    false
+}
+
+fn open(existing: Option<Host>, window: &mut Window, cx: &mut App, panel: Entity<HostPanel>) {
+    let (store, secrets) = {
+        let panel = panel.read(cx);
+        (panel.store.clone(), panel.secrets.clone())
+    };
+    let groups = store.groups().unwrap_or_default();
+
+    let default = |field: fn(&Host) -> String| existing.as_ref().map(field).unwrap_or_default();
+    let name = cx.new(|cx| {
+        InputState::new(window, cx)
+            .placeholder("Display name")
+            .default_value(default(|h| h.name.clone()))
+    });
+    let address = cx.new(|cx| {
+        InputState::new(window, cx)
+            .placeholder("hostname or IP")
+            .default_value(default(|h| h.address.clone()))
+    });
+    let port = cx.new(|cx| {
+        InputState::new(window, cx).placeholder("22").default_value(
+            existing
+                .as_ref()
+                .map(|h| h.port.to_string())
+                .unwrap_or_else(|| "22".into()),
+        )
+    });
+    let username = cx.new(|cx| {
+        InputState::new(window, cx)
+            .placeholder("login user")
+            .default_value(default(|h| h.username.clone()))
+    });
+    let password =
+        cx.new(|cx| InputState::new(window, cx).placeholder("Stored in the system keychain"));
+    let key_path = cx.new(|cx| {
+        InputState::new(window, cx)
+            .placeholder("~/.ssh/id_ed25519")
+            .default_value(match existing.as_ref().map(|h| &h.auth) {
+                Some(AuthMethod::Key { path }) => path.clone(),
+                _ => String::new(),
+            })
+    });
+    let passphrase =
+        cx.new(|cx| InputState::new(window, cx).placeholder("Optional; stored in the keychain"));
+
+    let auth = cx.new(|cx| {
+        SelectState::new(
+            AUTH_ITEMS.to_vec(),
+            Some(IndexPath::new(
+                existing.as_ref().map(|h| auth_index(&h.auth)).unwrap_or(0),
+            )),
+            window,
+            cx,
+        )
+    });
+
+    let mut group_items = vec![NO_GROUP.to_string()];
+    group_items.extend(groups.iter().map(|g| g.name.clone()));
+    let group_index = existing
+        .as_ref()
+        .and_then(|h| h.group_id.as_ref())
+        .and_then(|id| groups.iter().position(|g| &g.id == id))
+        .map(|ix| ix + 1)
+        .unwrap_or(0);
+    let group =
+        cx.new(|cx| SelectState::new(group_items, Some(IndexPath::new(group_index)), window, cx));
+
+    let all_hosts = store.hosts().unwrap_or_default();
+    let jump_candidates: Vec<Host> = all_hosts
+        .iter()
+        .filter(|candidate| {
+            !jump_chain_reaches(
+                candidate,
+                existing.as_ref().map(|h| h.id.as_str()),
+                &all_hosts,
+            )
+        })
+        .cloned()
+        .collect();
+    let mut jump_items = vec![NO_JUMP.to_string()];
+    jump_items.extend(jump_candidates.iter().map(|h| h.name.clone()));
+    let jump_index = existing
+        .as_ref()
+        .and_then(|h| h.jump_host_id.as_ref())
+        .and_then(|id| jump_candidates.iter().position(|h| &h.id == id))
+        .map(|ix| ix + 1)
+        .unwrap_or(0);
+    let jump =
+        cx.new(|cx| SelectState::new(jump_items, Some(IndexPath::new(jump_index)), window, cx));
+
+    let title = if existing.is_some() {
+        "Edit host"
+    } else {
+        "New host"
+    };
+
+    window.open_dialog(cx, move |dialog, _, _| {
+        let name = name.clone();
+        let address = address.clone();
+        let port = port.clone();
+        let username = username.clone();
+        let password = password.clone();
+        let key_path = key_path.clone();
+        let passphrase = passphrase.clone();
+        let auth = auth.clone();
+        let group = group.clone();
+        let jump = jump.clone();
+        let store = store.clone();
+        let secrets = secrets.clone();
+        let panel = panel.clone();
+        let existing = existing.clone();
+        let groups = groups.clone();
+        let jump_candidates = jump_candidates.clone();
+
+        let content_name = name.clone();
+        let content_address = address.clone();
+        let content_port = port.clone();
+        let content_username = username.clone();
+        let content_password = password.clone();
+        let content_key_path = key_path.clone();
+        let content_passphrase = passphrase.clone();
+        let content_auth = auth.clone();
+        let content_group = group.clone();
+        let content_jump = jump.clone();
+
+        dialog
+            .title(title)
+            .width(px(480.))
+            .content(move |content, _, cx| {
+                let selected_auth = content_auth
+                    .read(cx)
+                    .selected_index(cx)
+                    .map(|p| p.row)
+                    .unwrap_or(0);
+                let mut form = v_form()
+                    .child(
+                        field()
+                            .label("Name")
+                            .child(Input::new(&content_name).id("host-name")),
+                    )
+                    .child(
+                        field()
+                            .label("Address")
+                            .child(Input::new(&content_address).id("host-address")),
+                    )
+                    .child(
+                        field()
+                            .label("Port")
+                            .child(Input::new(&content_port).id("host-port")),
+                    )
+                    .child(
+                        field()
+                            .label("Username")
+                            .child(Input::new(&content_username).id("host-username")),
+                    )
+                    .child(field().label("Group").child(Select::new(&content_group)))
+                    .child(field().label("Jump host").child(Select::new(&content_jump)))
+                    .child(field().label("Login").child(Select::new(&content_auth)));
+                if selected_auth == 0 {
+                    form = form.child(
+                        field().label("Password").child(
+                            Input::new(&content_password)
+                                .id("host-password")
+                                .content_type(InputContentType::Password)
+                                .mask_toggle(),
+                        ),
+                    );
+                } else if selected_auth == 2 {
+                    form = form
+                        .child(
+                            field()
+                                .label("Key file")
+                                .child(Input::new(&content_key_path).id("host-key-path")),
+                        )
+                        .child(
+                            field().label("Key passphrase").child(
+                                Input::new(&content_passphrase)
+                                    .id("host-passphrase")
+                                    .content_type(InputContentType::Password)
+                                    .mask_toggle(),
+                            ),
+                        );
+                }
+                content.child(
+                    div()
+                        .id("host-form")
+                        .flex_1()
+                        .overflow_y_scroll()
+                        .child(form),
+                )
+            })
+            .footer(
+                DialogFooter::new()
+                    .gap_2()
+                    .child(
+                        DialogClose::new().child(Button::new("cancel").label("Cancel").outline()),
+                    )
+                    .child(DialogAction::new().child(Button::new("ok").label("Save").primary())),
+            )
+            .button_props(DialogButtonProps::default().ok_text("Save").on_ok(
+                move |_, window, cx| {
+                    let name_value = name.read(cx).value().trim().to_string();
+                    let address_value = address.read(cx).value().trim().to_string();
+                    let username_value = username.read(cx).value().trim().to_string();
+                    if name_value.is_empty() || address_value.is_empty() {
+                        window.push_notification("Name and address are required.", cx);
+                        return false;
+                    }
+                    let port_value: u16 = match port.read(cx).value().trim().parse() {
+                        Ok(value) if value > 0 => value,
+                        _ => {
+                            window.push_notification(
+                                "Port must be a number between 1 and 65535.",
+                                cx,
+                            );
+                            return false;
+                        }
+                    };
+                    let selected_auth =
+                        auth.read(cx).selected_index(cx).map(|p| p.row).unwrap_or(0);
+                    let login = match selected_auth {
+                        0 => AuthMethod::Password,
+                        1 => AuthMethod::None,
+                        _ => {
+                            let path = key_path.read(cx).value().trim().to_string();
+                            if path.is_empty() {
+                                window.push_notification("Enter the private key file path.", cx);
+                                return false;
+                            }
+                            AuthMethod::Key { path }
+                        }
+                    };
+                    let group_ix = group
+                        .read(cx)
+                        .selected_index(cx)
+                        .map(|p| p.row)
+                        .unwrap_or(0);
+                    let group_id = if group_ix == 0 {
+                        None
+                    } else {
+                        Some(groups[group_ix - 1].id.clone())
+                    };
+                    let jump_ix = jump.read(cx).selected_index(cx).map(|p| p.row).unwrap_or(0);
+                    let jump_host_id = if jump_ix == 0 {
+                        None
+                    } else {
+                        Some(jump_candidates[jump_ix - 1].id.clone())
+                    };
+
+                    let mut host = existing.clone().unwrap_or_else(|| {
+                        Host::new(
+                            name_value.clone(),
+                            address_value.clone(),
+                            username_value.clone(),
+                        )
+                    });
+                    host.name = name_value;
+                    host.address = address_value;
+                    host.port = port_value;
+                    host.username = username_value;
+                    host.auth = login;
+                    host.group_id = group_id.clone();
+                    host.jump_host_id = jump_host_id;
+                    if existing.is_none() {
+                        host.sort_order =
+                            store.next_host_sort_order(group_id.as_deref()).unwrap_or(0);
+                    }
+
+                    if let Err(err) = store.save_host(&host) {
+                        window.push_notification(format!("{err:#}"), cx);
+                        return false;
+                    }
+
+                    let secret_result = (|| -> anyhow::Result<()> {
+                        if matches!(host.auth, AuthMethod::Password) {
+                            let value = password.read(cx).value();
+                            if !value.is_empty() {
+                                secrets.set(&host_password_key(&host.id), &value)?;
+                            }
+                        }
+                        if matches!(host.auth, AuthMethod::Key { .. }) {
+                            let value = passphrase.read(cx).value();
+                            if !value.is_empty() {
+                                secrets.set(&host_key_passphrase_key(&host.id), &value)?;
+                            }
+                        }
+                        Ok(())
+                    })();
+                    if let Err(err) = secret_result {
+                        window.push_notification(
+                            format!("Host saved, but the keychain failed: {err:#}"),
+                            cx,
+                        );
+                    }
+
+                    panel.update(cx, |panel, cx| panel.reload(cx));
+                    true
+                },
+            ))
+    });
+}

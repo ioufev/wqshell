@@ -1,0 +1,17 @@
+[package]
+name = "rssh-sftp"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "SFTP file operations for rssh, built on russh-sftp"
+license = "MIT"
+
+[dependencies]
+anyhow = "1"
+rssh-ssh = { path = "../rssh-ssh" }
+russh = { version = "0.63", default-features = false, features = ["flate2", "ring", "rsa"] }
+russh-sftp = "3"
+tokio = { version = "1", features = ["rt", "fs", "io-util", "sync", "time", "macros"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread"] }

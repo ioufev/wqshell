@@ -1,0 +1,710 @@
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+
+use anyhow::{Context, Result};
+use rusqlite::Connection;
+
+use crate::model::{
+    AuthMethod, Credential, CredentialKind, ForwardDirection, ForwardRule, Group, Host,
+};
+
+const SCHEMA_VERSION: i64 = 2;
+
+pub struct Store {
+    conn: Arc<Mutex<Connection>>,
+}
+
+impl Clone for Store {
+    fn clone(&self) -> Self {
+        Self {
+            conn: Arc::clone(&self.conn),
+        }
+    }
+}
+
+impl Store {
+    pub fn open(path: &Path) -> Result<Self> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)
+                .with_context(|| format!("creating data directory {}", parent.display()))?;
+        }
+        let conn = Connection::open(path)
+            .with_context(|| format!("opening database {}", path.display()))?;
+        Self::from_conn(conn)
+    }
+
+    pub fn open_in_memory() -> Result<Self> {
+        Self::from_conn(Connection::open_in_memory()?)
+    }
+
+    fn from_conn(conn: Connection) -> Result<Self> {
+        conn.pragma_update(None, "foreign_keys", "ON")?;
+        let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        if version == 0 {
+            conn.execute_batch(
+                "CREATE TABLE groups (
+                    id         TEXT PRIMARY KEY,
+                    name       TEXT NOT NULL,
+                    parent_id  TEXT REFERENCES groups(id) ON DELETE CASCADE,
+                    sort_order INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE TABLE hosts (
+                    id           TEXT PRIMARY KEY,
+                    name         TEXT NOT NULL,
+                    group_id     TEXT REFERENCES groups(id) ON DELETE SET NULL,
+                    address      TEXT NOT NULL,
+                    port         INTEGER NOT NULL DEFAULT 22,
+                    username     TEXT NOT NULL DEFAULT '',
+                    auth_kind    TEXT NOT NULL,
+                    auth_ref     TEXT NOT NULL DEFAULT '',
+                    sort_order   INTEGER NOT NULL DEFAULT 0,
+                    jump_host_id TEXT REFERENCES hosts(id) ON DELETE SET NULL
+                );
+                CREATE TABLE credentials (
+                    id       TEXT PRIMARY KEY,
+                    name     TEXT NOT NULL,
+                    kind     TEXT NOT NULL,
+                    key_path TEXT NOT NULL DEFAULT ''
+                );
+                CREATE TABLE forward_rules (
+                    id          TEXT PRIMARY KEY,
+                    host_id     TEXT NOT NULL REFERENCES hosts(id) ON DELETE CASCADE,
+                    direction   TEXT NOT NULL,
+                    listen_host TEXT NOT NULL DEFAULT '',
+                    listen_port INTEGER NOT NULL,
+                    target_host TEXT NOT NULL,
+                    target_port INTEGER NOT NULL
+                );",
+            )?;
+            conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+        } else if version == 1 {
+            conn.execute_batch(
+                "ALTER TABLE hosts ADD COLUMN jump_host_id TEXT REFERENCES hosts(id) ON DELETE SET NULL;
+                CREATE TABLE forward_rules (
+                    id          TEXT PRIMARY KEY,
+                    host_id     TEXT NOT NULL REFERENCES hosts(id) ON DELETE CASCADE,
+                    direction   TEXT NOT NULL,
+                    listen_host TEXT NOT NULL DEFAULT '',
+                    listen_port INTEGER NOT NULL,
+                    target_host TEXT NOT NULL,
+                    target_port INTEGER NOT NULL
+                );",
+            )?;
+            conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+        } else if version != SCHEMA_VERSION {
+            anyhow::bail!("unsupported database schema version {version}");
+        }
+        Ok(Self {
+            conn: Arc::new(Mutex::new(conn)),
+        })
+    }
+
+    fn conn(&self) -> std::sync::MutexGuard<'_, Connection> {
+        self.conn.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    // Groups
+
+    pub fn groups(&self) -> Result<Vec<Group>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT id, name, parent_id, sort_order FROM groups ORDER BY sort_order, name",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok(Group {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                parent_id: row.get(2)?,
+                sort_order: row.get(3)?,
+            })
+        })?;
+        Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+    }
+
+    pub fn create_group(&self, name: &str, parent_id: Option<&str>) -> Result<Group> {
+        let conn = self.conn();
+        let sort_order = next_sort_order(&conn, "groups", parent_id, "parent_id")?;
+        let group = Group {
+            id: crate::new_id(),
+            name: name.to_string(),
+            parent_id: parent_id.map(str::to_string),
+            sort_order,
+        };
+        conn.execute(
+            "INSERT INTO groups (id, name, parent_id, sort_order) VALUES (?1, ?2, ?3, ?4)",
+            rusqlite::params![group.id, group.name, group.parent_id, group.sort_order],
+        )?;
+        Ok(group)
+    }
+
+    pub fn update_group(&self, group: &Group) -> Result<()> {
+        let conn = self.conn();
+        if group.parent_id.as_deref() == Some(group.id.as_str()) {
+            anyhow::bail!("a group cannot be its own parent");
+        }
+        if let Some(parent) = &group.parent_id
+            && self.is_descendant(&conn, parent, &group.id)?
+        {
+            anyhow::bail!("cannot move a group into its own descendant");
+        }
+        let changed = conn.execute(
+            "UPDATE groups SET name = ?1, parent_id = ?2, sort_order = ?3 WHERE id = ?4",
+            rusqlite::params![group.name, group.parent_id, group.sort_order, group.id],
+        )?;
+        anyhow::ensure!(changed == 1, "group {} not found", group.id);
+        Ok(())
+    }
+
+    /// Whether `candidate` sits below `ancestor` in the group tree.
+    fn is_descendant(&self, conn: &Connection, candidate: &str, ancestor: &str) -> Result<bool> {
+        let mut current = Some(candidate.to_string());
+        while let Some(id) = current {
+            if id == ancestor {
+                return Ok(true);
+            }
+            current = conn
+                .query_row("SELECT parent_id FROM groups WHERE id = ?1", [&id], |row| {
+                    row.get(0)
+                })
+                .ok()
+                .flatten();
+        }
+        Ok(false)
+    }
+
+    pub fn delete_group(&self, id: &str) -> Result<()> {
+        let conn = self.conn();
+        conn.execute("DELETE FROM groups WHERE id = ?1", [id])?;
+        Ok(())
+    }
+
+    // Hosts
+
+    pub fn hosts(&self) -> Result<Vec<Host>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT id, name, group_id, address, port, username, auth_kind, auth_ref, sort_order, jump_host_id
+             FROM hosts ORDER BY sort_order, name",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            let auth_kind: String = row.get(6)?;
+            let auth_ref: String = row.get(7)?;
+            Ok(Host {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                group_id: row.get(2)?,
+                address: row.get(3)?,
+                port: row.get::<_, i64>(4)? as u16,
+                username: row.get(5)?,
+                auth: decode_auth(&auth_kind, &auth_ref),
+                sort_order: row.get(8)?,
+                jump_host_id: row.get(9)?,
+            })
+        })?;
+        Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+    }
+
+    pub fn host(&self, id: &str) -> Result<Option<Host>> {
+        Ok(self.hosts()?.into_iter().find(|h| h.id == id))
+    }
+
+    pub fn save_host(&self, host: &Host) -> Result<()> {
+        anyhow::ensure!(!host.name.trim().is_empty(), "host name must not be empty");
+        anyhow::ensure!(
+            !host.address.trim().is_empty(),
+            "host address must not be empty"
+        );
+        anyhow::ensure!(host.port > 0, "host port must be between 1 and 65535");
+        let (auth_kind, auth_ref) = encode_auth(&host.auth);
+        let conn = self.conn();
+        if let Some(group_id) = &host.group_id {
+            let exists: bool = conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM groups WHERE id = ?1)",
+                [group_id],
+                |row| row.get(0),
+            )?;
+            anyhow::ensure!(exists, "group {group_id} not found");
+        }
+        if let AuthMethod::Credential { id } = &host.auth {
+            let exists: bool = conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM credentials WHERE id = ?1)",
+                [id],
+                |row| row.get(0),
+            )?;
+            anyhow::ensure!(exists, "credential {id} not found");
+        }
+        if let Some(jump_id) = &host.jump_host_id {
+            anyhow::ensure!(jump_id != &host.id, "a host cannot be its own jump host");
+            let exists: bool = conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM hosts WHERE id = ?1)",
+                [jump_id],
+                |row| row.get(0),
+            )?;
+            anyhow::ensure!(exists, "jump host {jump_id} not found");
+        }
+        conn.execute(
+            "INSERT INTO hosts (id, name, group_id, address, port, username, auth_kind, auth_ref, sort_order, jump_host_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+             ON CONFLICT(id) DO UPDATE SET
+                name = excluded.name, group_id = excluded.group_id, address = excluded.address,
+                port = excluded.port, username = excluded.username,
+                auth_kind = excluded.auth_kind, auth_ref = excluded.auth_ref,
+                sort_order = excluded.sort_order, jump_host_id = excluded.jump_host_id",
+            rusqlite::params![
+                host.id, host.name, host.group_id, host.address, host.port as i64,
+                host.username, auth_kind, auth_ref, host.sort_order, host.jump_host_id
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_host(&self, id: &str) -> Result<()> {
+        let conn = self.conn();
+        conn.execute("DELETE FROM hosts WHERE id = ?1", [id])?;
+        Ok(())
+    }
+
+    pub fn next_host_sort_order(&self, group_id: Option<&str>) -> Result<i64> {
+        let conn = self.conn();
+        next_sort_order(&conn, "hosts", group_id, "group_id")
+    }
+
+    // Forward rules
+
+    pub fn forward_rules(&self, host_id: &str) -> Result<Vec<ForwardRule>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT id, host_id, direction, listen_host, listen_port, target_host, target_port
+             FROM forward_rules WHERE host_id = ?1 ORDER BY rowid",
+        )?;
+        let rows = stmt.query_map([host_id], |row| {
+            let direction: String = row.get(2)?;
+            Ok(ForwardRule {
+                id: row.get(0)?,
+                host_id: row.get(1)?,
+                direction: match direction.as_str() {
+                    "local" => ForwardDirection::Local,
+                    "remote" => ForwardDirection::Remote,
+                    other => panic!("unknown forward direction {other}"),
+                },
+                listen_host: row.get(3)?,
+                listen_port: row.get::<_, i64>(4)? as u16,
+                target_host: row.get(5)?,
+                target_port: row.get::<_, i64>(6)? as u16,
+            })
+        })?;
+        Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+    }
+
+    pub fn save_forward_rule(&self, rule: &ForwardRule) -> Result<()> {
+        anyhow::ensure!(
+            rule.listen_port > 0,
+            "listen port must be between 1 and 65535"
+        );
+        anyhow::ensure!(
+            rule.target_port > 0,
+            "target port must be between 1 and 65535"
+        );
+        anyhow::ensure!(
+            !rule.target_host.trim().is_empty(),
+            "target host must not be empty"
+        );
+        let conn = self.conn();
+        let exists: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM hosts WHERE id = ?1)",
+            [&rule.host_id],
+            |row| row.get(0),
+        )?;
+        anyhow::ensure!(exists, "host {} not found", rule.host_id);
+        let direction = match rule.direction {
+            ForwardDirection::Local => "local",
+            ForwardDirection::Remote => "remote",
+        };
+        conn.execute(
+            "INSERT INTO forward_rules (id, host_id, direction, listen_host, listen_port, target_host, target_port)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT(id) DO UPDATE SET
+                direction = excluded.direction, listen_host = excluded.listen_host,
+                listen_port = excluded.listen_port, target_host = excluded.target_host,
+                target_port = excluded.target_port",
+            rusqlite::params![
+                rule.id, rule.host_id, direction, rule.listen_host, rule.listen_port as i64,
+                rule.target_host, rule.target_port as i64
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_forward_rule(&self, id: &str) -> Result<()> {
+        let conn = self.conn();
+        conn.execute("DELETE FROM forward_rules WHERE id = ?1", [id])?;
+        Ok(())
+    }
+
+    // Credentials
+
+    pub fn credentials(&self) -> Result<Vec<Credential>> {
+        let conn = self.conn();
+        let mut stmt =
+            conn.prepare("SELECT id, name, kind, key_path FROM credentials ORDER BY name")?;
+        let rows = stmt.query_map([], |row| {
+            let kind: String = row.get(2)?;
+            let key_path: String = row.get(3)?;
+            Ok(Credential {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                kind: match kind.as_str() {
+                    "password" => CredentialKind::Password,
+                    "key" => CredentialKind::Key { path: key_path },
+                    "agent" => CredentialKind::Agent,
+                    other => panic!("unknown credential kind {other}"),
+                },
+            })
+        })?;
+        Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+    }
+
+    pub fn save_credential(&self, credential: &Credential) -> Result<()> {
+        anyhow::ensure!(
+            !credential.name.trim().is_empty(),
+            "credential name must not be empty"
+        );
+        let (kind, key_path) = match &credential.kind {
+            CredentialKind::Password => ("password", String::new()),
+            CredentialKind::Key { path } => ("key", path.clone()),
+            CredentialKind::Agent => ("agent", String::new()),
+        };
+        let conn = self.conn();
+        conn.execute(
+            "INSERT INTO credentials (id, name, kind, key_path) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(id) DO UPDATE SET name = excluded.name, kind = excluded.kind, key_path = excluded.key_path",
+            rusqlite::params![credential.id, credential.name, kind, key_path],
+        )?;
+        Ok(())
+    }
+
+    /// Deleting a credential leaves hosts that reference it; callers should
+    /// reassign or warn first.
+    pub fn delete_credential(&self, id: &str) -> Result<()> {
+        let conn = self.conn();
+        conn.execute("DELETE FROM credentials WHERE id = ?1", [id])?;
+        Ok(())
+    }
+
+    pub fn hosts_using_credential(&self, id: &str) -> Result<Vec<Host>> {
+        Ok(self
+            .hosts()?
+            .into_iter()
+            .filter(|h| matches!(&h.auth, AuthMethod::Credential { id: cid } if cid == id))
+            .collect())
+    }
+}
+
+fn encode_auth(auth: &AuthMethod) -> (&'static str, String) {
+    match auth {
+        AuthMethod::Password => ("password", String::new()),
+        AuthMethod::None => ("none", String::new()),
+        AuthMethod::Key { path } => ("key", path.clone()),
+        AuthMethod::Credential { id } => ("credential", id.clone()),
+    }
+}
+
+fn decode_auth(kind: &str, reference: &str) -> AuthMethod {
+    match kind {
+        "password" => AuthMethod::Password,
+        "none" => AuthMethod::None,
+        "key" => AuthMethod::Key {
+            path: reference.to_string(),
+        },
+        "credential" => AuthMethod::Credential {
+            id: reference.to_string(),
+        },
+        other => panic!("unknown auth kind {other}"),
+    }
+}
+
+fn next_sort_order(
+    conn: &Connection,
+    table: &str,
+    scope: Option<&str>,
+    scope_column: &str,
+) -> Result<i64> {
+    let sql = match scope {
+        Some(_) => format!(
+            "SELECT COALESCE(MAX(sort_order), -1) + 1 FROM {table} WHERE {scope_column} = ?1"
+        ),
+        None => format!(
+            "SELECT COALESCE(MAX(sort_order), -1) + 1 FROM {table} WHERE {scope_column} IS NULL"
+        ),
+    };
+    let mut stmt = conn.prepare(&sql)?;
+    let next = match scope {
+        Some(value) => stmt.query_row([value], |row| row.get(0))?,
+        None => stmt.query_row([], |row| row.get(0))?,
+    };
+    Ok(next)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn store() -> Store {
+        Store::open_in_memory().unwrap()
+    }
+
+    #[test]
+    fn group_crud_and_nesting() {
+        let store = store();
+        let root = store.create_group("Production", None).unwrap();
+        let child = store.create_group("Web", Some(&root.id)).unwrap();
+        assert_eq!(store.groups().unwrap().len(), 2);
+
+        let mut renamed = child.clone();
+        renamed.name = "Web servers".into();
+        store.update_group(&renamed).unwrap();
+        assert_eq!(
+            store
+                .groups()
+                .unwrap()
+                .iter()
+                .find(|g| g.id == child.id)
+                .unwrap()
+                .name,
+            "Web servers"
+        );
+
+        store.delete_group(&root.id).unwrap();
+        assert!(
+            store.groups().unwrap().is_empty(),
+            "deleting a group cascades to children"
+        );
+    }
+
+    #[test]
+    fn group_cycle_rejected() {
+        let store = store();
+        let a = store.create_group("A", None).unwrap();
+        let b = store.create_group("B", Some(&a.id)).unwrap();
+        let mut moved = a.clone();
+        moved.parent_id = Some(b.id.clone());
+        assert!(store.update_group(&moved).is_err());
+        moved.parent_id = Some(a.id.clone());
+        assert!(store.update_group(&moved).is_err());
+    }
+
+    #[test]
+    fn host_crud_roundtrip() {
+        let store = store();
+        let group = store.create_group("Lab", None).unwrap();
+        let mut host = Host::new("web-1", "10.0.0.5", "deploy");
+        host.group_id = Some(group.id.clone());
+        host.port = 2222;
+        host.auth = AuthMethod::Key {
+            path: "/Users/me/.ssh/id_ed25519".into(),
+        };
+        host.sort_order = store.next_host_sort_order(Some(&group.id)).unwrap();
+        store.save_host(&host).unwrap();
+
+        let loaded = store.host(&host.id).unwrap().unwrap();
+        assert_eq!(loaded, host);
+
+        host.name = "web-1-renamed".into();
+        host.auth = AuthMethod::None;
+        store.save_host(&host).unwrap();
+        let loaded = store.host(&host.id).unwrap().unwrap();
+        assert_eq!(loaded.name, "web-1-renamed");
+        assert_eq!(loaded.auth, AuthMethod::None);
+
+        store.delete_host(&host.id).unwrap();
+        assert!(store.host(&host.id).unwrap().is_none());
+    }
+
+    #[test]
+    fn deleting_group_moves_hosts_to_root() {
+        let store = store();
+        let group = store.create_group("Temp", None).unwrap();
+        let mut host = Host::new("h", "example.com", "root");
+        host.group_id = Some(group.id.clone());
+        store.save_host(&host).unwrap();
+        store.delete_group(&group.id).unwrap();
+        assert!(store.host(&host.id).unwrap().unwrap().group_id.is_none());
+    }
+
+    #[test]
+    fn host_validation() {
+        let store = store();
+        let mut host = Host::new("", "example.com", "root");
+        assert!(store.save_host(&host).is_err());
+        host.name = "ok".into();
+        host.address = " ".into();
+        assert!(store.save_host(&host).is_err());
+        host.address = "example.com".into();
+        host.port = 0;
+        assert!(store.save_host(&host).is_err());
+        host.port = 22;
+        host.group_id = Some("missing".into());
+        assert!(store.save_host(&host).is_err());
+    }
+
+    #[test]
+    fn credential_crud_and_references() {
+        let store = store();
+        let cred = Credential {
+            id: crate::new_id(),
+            name: "Deploy key".into(),
+            kind: CredentialKind::Key {
+                path: "~/.ssh/deploy".into(),
+            },
+        };
+        store.save_credential(&cred).unwrap();
+        assert_eq!(store.credentials().unwrap(), vec![cred.clone()]);
+
+        let mut host = Host::new("h", "example.com", "deploy");
+        host.auth = AuthMethod::Credential {
+            id: cred.id.clone(),
+        };
+        store.save_host(&host).unwrap();
+        assert_eq!(store.hosts_using_credential(&cred.id).unwrap().len(), 1);
+
+        host.auth = AuthMethod::Credential {
+            id: "missing".into(),
+        };
+        assert!(store.save_host(&host).is_err());
+
+        store.delete_credential(&cred.id).unwrap();
+        assert!(store.credentials().unwrap().is_empty());
+    }
+
+    #[test]
+    fn sort_orders_increment_per_scope() {
+        let store = store();
+        let a = store.create_group("A", None).unwrap();
+        let b = store.create_group("B", None).unwrap();
+        assert_eq!(a.sort_order, 0);
+        assert_eq!(b.sort_order, 1);
+        let child = store.create_group("A1", Some(&a.id)).unwrap();
+        assert_eq!(child.sort_order, 0);
+
+        let mut h1 = Host::new("h1", "a.example", "root");
+        h1.sort_order = store.next_host_sort_order(None).unwrap();
+        store.save_host(&h1).unwrap();
+        let mut h2 = Host::new("h2", "b.example", "root");
+        h2.sort_order = store.next_host_sort_order(None).unwrap();
+        store.save_host(&h2).unwrap();
+        assert_eq!((h1.sort_order, h2.sort_order), (0, 1));
+    }
+
+    #[test]
+    fn persists_across_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("nested").join("hosts.db");
+        let host = Host::new("h", "example.com", "root");
+        {
+            let store = Store::open(&path).unwrap();
+            store.save_host(&host).unwrap();
+        }
+        let store = Store::open(&path).unwrap();
+        assert_eq!(store.host(&host.id).unwrap().unwrap(), host);
+    }
+
+    #[test]
+    fn forward_rule_crud_and_cascade() {
+        let store = store();
+        let host = Host::new("web-1", "10.0.0.5", "deploy");
+        store.save_host(&host).unwrap();
+        let rule = ForwardRule {
+            id: crate::new_id(),
+            host_id: host.id.clone(),
+            direction: ForwardDirection::Local,
+            listen_host: String::new(),
+            listen_port: 8080,
+            target_host: "127.0.0.1".into(),
+            target_port: 80,
+        };
+        store.save_forward_rule(&rule).unwrap();
+        assert_eq!(store.forward_rules(&host.id).unwrap(), vec![rule.clone()]);
+
+        let mut changed = rule.clone();
+        changed.direction = ForwardDirection::Remote;
+        changed.listen_host = "0.0.0.0".into();
+        store.save_forward_rule(&changed).unwrap();
+        let loaded = store.forward_rules(&host.id).unwrap();
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].direction, ForwardDirection::Remote);
+
+        let mut invalid = rule.clone();
+        invalid.id = crate::new_id();
+        invalid.listen_port = 0;
+        assert!(store.save_forward_rule(&invalid).is_err());
+
+        store.delete_host(&host.id).unwrap();
+        assert!(
+            store.forward_rules(&host.id).unwrap().is_empty(),
+            "rules cascade when the host is deleted"
+        );
+    }
+
+    #[test]
+    fn jump_host_reference_validated() {
+        let store = store();
+        let jump = Host::new("bastion", "bastion.example", "ops");
+        store.save_host(&jump).unwrap();
+        let mut host = Host::new("internal", "10.1.0.5", "deploy");
+        host.jump_host_id = Some(jump.id.clone());
+        store.save_host(&host).unwrap();
+        assert_eq!(
+            store.host(&host.id).unwrap().unwrap().jump_host_id,
+            Some(jump.id.clone())
+        );
+
+        host.jump_host_id = Some(host.id.clone());
+        assert!(store.save_host(&host).is_err(), "self-jump is rejected");
+        host.jump_host_id = Some("missing".into());
+        assert!(store.save_host(&host).is_err());
+
+        host.jump_host_id = Some(jump.id.clone());
+        store.save_host(&host).unwrap();
+        store.delete_host(&jump.id).unwrap();
+        assert_eq!(
+            store.host(&host.id).unwrap().unwrap().jump_host_id,
+            None,
+            "deleting the jump host clears the reference"
+        );
+    }
+
+    #[test]
+    fn schema_v1_migrates_to_v2() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE groups (
+                id TEXT PRIMARY KEY, name TEXT NOT NULL,
+                parent_id TEXT REFERENCES groups(id) ON DELETE CASCADE,
+                sort_order INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE TABLE hosts (
+                id TEXT PRIMARY KEY, name TEXT NOT NULL,
+                group_id TEXT REFERENCES groups(id) ON DELETE SET NULL,
+                address TEXT NOT NULL, port INTEGER NOT NULL DEFAULT 22,
+                username TEXT NOT NULL DEFAULT '', auth_kind TEXT NOT NULL,
+                auth_ref TEXT NOT NULL DEFAULT '', sort_order INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE TABLE credentials (
+                id TEXT PRIMARY KEY, name TEXT NOT NULL, kind TEXT NOT NULL,
+                key_path TEXT NOT NULL DEFAULT ''
+            );
+            PRAGMA user_version = 1;",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO hosts (id, name, address, auth_kind) VALUES ('h1', 'old', 'example.com', 'none')",
+            [],
+        )
+        .unwrap();
+        let store = Store::from_conn(conn).unwrap();
+        let host = store.host("h1").unwrap().unwrap();
+        assert_eq!(host.name, "old");
+        assert!(host.jump_host_id.is_none());
+        assert!(store.forward_rules("h1").unwrap().is_empty());
+    }
+}

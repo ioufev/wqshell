@@ -1,0 +1,746 @@
+//! Async SSH sessions built on russh: connect, authenticate, open a PTY shell,
+//! then exchange bytes and resize events through channels.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use anyhow::{Context as _, anyhow, bail};
+use russh::client::{self, AuthResult, Handle, KeyboardInteractiveAuthResponse};
+use russh::keys::agent::client::AgentClient;
+use russh::keys::known_hosts::{check_known_hosts, learn_known_hosts};
+use russh::keys::{PrivateKeyWithHashAlg, load_secret_key};
+use russh::{ChannelMsg, Disconnect, Preferred};
+use tokio::io::copy_bidirectional;
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::{mpsc, oneshot};
+use tokio::task::JoinHandle;
+
+/// How to authenticate against the server.
+#[derive(Clone, Debug)]
+pub enum Auth {
+    Password(String),
+    Key {
+        path: PathBuf,
+        passphrase: Option<String>,
+    },
+    /// Try the SSH agent, then default key files in ~/.ssh.
+    Agent,
+}
+
+/// One hop of a ProxyJump chain, ordered from the client outward: the first
+/// hop is connected directly, each later hop through the previous one.
+#[derive(Clone)]
+pub struct JumpHop {
+    pub host: String,
+    pub port: u16,
+    pub username: String,
+    pub auth: Auth,
+}
+
+/// A port forwarding request attached to a live session.
+#[derive(Clone, Debug)]
+pub enum Forward {
+    /// Listen on 127.0.0.1:`listen_port` locally and tunnel to the target
+    /// through the server (ssh -L). Port 0 picks a free port.
+    Local {
+        listen_port: u16,
+        target_host: String,
+        target_port: u16,
+    },
+    /// Ask the server to listen on `listen_host`:`listen_port` and tunnel
+    /// incoming connections back to the target (ssh -R).
+    Remote {
+        listen_host: String,
+        listen_port: u16,
+        target_host: String,
+        target_port: u16,
+    },
+}
+
+/// Remote-forward listen endpoints mapped to their local targets, shared
+/// between the session pump and the client handler.
+pub(crate) type ForwardTargets = Arc<Mutex<HashMap<(String, u32), (String, u16)>>>;
+
+#[derive(Debug)]
+pub enum SessionEvent {
+    Output(Vec<u8>),
+    /// The session ended. `reason` is set for errors and signals,
+    /// `None` for a clean exit or local close.
+    Disconnected {
+        reason: Option<String>,
+    },
+}
+
+enum Command {
+    Write(Vec<u8>),
+    Resize {
+        cols: u32,
+        rows: u32,
+    },
+    StartForward {
+        forward: Forward,
+        reply: oneshot::Sender<anyhow::Result<u16>>,
+    },
+    Close,
+}
+
+/// A live shell session. Use [`Session::split`] to drive it from a UI thread,
+/// or keep it whole and poll [`Session::events`] directly.
+#[derive(Debug)]
+pub struct Session {
+    cmd_tx: mpsc::UnboundedSender<Command>,
+    pub events: mpsc::UnboundedReceiver<SessionEvent>,
+}
+
+/// Cloneable write side of a split [`Session`]. Dropping every writer
+/// disconnects the session.
+#[derive(Clone, Debug)]
+pub struct SessionWriter {
+    cmd_tx: mpsc::UnboundedSender<Command>,
+}
+
+impl Session {
+    pub fn split(self) -> (SessionWriter, mpsc::UnboundedReceiver<SessionEvent>) {
+        (
+            SessionWriter {
+                cmd_tx: self.cmd_tx,
+            },
+            self.events,
+        )
+    }
+
+    pub fn write(&self, bytes: Vec<u8>) -> anyhow::Result<()> {
+        self.cmd_tx
+            .send(Command::Write(bytes))
+            .map_err(|_| anyhow!("the session is closed"))
+    }
+
+    pub fn resize(&self, cols: u32, rows: u32) -> anyhow::Result<()> {
+        self.cmd_tx
+            .send(Command::Resize { cols, rows })
+            .map_err(|_| anyhow!("the session is closed"))
+    }
+
+    pub fn close(&self) {
+        let _ = self.cmd_tx.send(Command::Close);
+    }
+
+    /// Start a port forward on this session; returns the bound listen port
+    /// (useful when port 0 was requested). The forward lives until the
+    /// session closes.
+    pub async fn start_forward(&self, forward: Forward) -> anyhow::Result<u16> {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        self.cmd_tx
+            .send(Command::StartForward {
+                forward,
+                reply: reply_tx,
+            })
+            .map_err(|_| anyhow!("the session is closed"))?;
+        reply_rx
+            .await
+            .map_err(|_| anyhow!("the session is closed"))?
+    }
+}
+
+impl SessionWriter {
+    pub fn write(&self, bytes: Vec<u8>) -> anyhow::Result<()> {
+        self.cmd_tx
+            .send(Command::Write(bytes))
+            .map_err(|_| anyhow!("the session is closed"))
+    }
+
+    pub fn resize(&self, cols: u32, rows: u32) -> anyhow::Result<()> {
+        self.cmd_tx
+            .send(Command::Resize { cols, rows })
+            .map_err(|_| anyhow!("the session is closed"))
+    }
+
+    pub fn close(&self) {
+        let _ = self.cmd_tx.send(Command::Close);
+    }
+}
+
+/// Connect, authenticate and open an interactive shell.
+/// Must run inside a tokio runtime; the returned session keeps a pump task
+/// alive until it is closed or dropped.
+pub async fn connect(
+    host: &str,
+    port: u16,
+    username: &str,
+    auth: Auth,
+    cols: u32,
+    rows: u32,
+) -> anyhow::Result<Session> {
+    connect_inner(host, port, username, auth, cols, rows).await
+}
+
+/// Connect and authenticate, returning the live client handle.
+/// Must run inside a tokio runtime; keep the handle alive for as long as
+/// channels opened from it are in use.
+pub async fn open_handle(
+    host: &str,
+    port: u16,
+    username: &str,
+    auth: Auth,
+) -> anyhow::Result<Handle<ClientHandler>> {
+    tokio::time::timeout(
+        Duration::from_secs(30),
+        open_handle_shared(
+            host,
+            port,
+            username,
+            auth,
+            Arc::new(Mutex::new(HashMap::new())),
+        ),
+    )
+    .await
+    .map_err(|_| anyhow!("connection to {host}:{port} timed out"))?
+}
+
+pub(crate) async fn open_handle_shared(
+    host: &str,
+    port: u16,
+    username: &str,
+    auth: Auth,
+    forwards: ForwardTargets,
+) -> anyhow::Result<Handle<ClientHandler>> {
+    let handler = ClientHandler {
+        host: host.to_string(),
+        port,
+        forwards,
+    };
+    let mut handle = client::connect(client_config(), (host, port), handler)
+        .await
+        .with_context(|| format!("cannot connect to {host}:{port}"))?;
+
+    if !authenticate(&mut handle, username, &auth).await? {
+        let _ = handle
+            .disconnect(Disconnect::ByApplication, "authentication failed", "en")
+            .await;
+        bail!("authentication failed for {username}@{host}");
+    }
+    Ok(handle)
+}
+
+fn client_config() -> Arc<client::Config> {
+    Arc::new(client::Config {
+        keepalive_interval: Some(Duration::from_secs(30)),
+        keepalive_max: 3,
+        nodelay: true,
+        preferred: Preferred::default(),
+        ..Default::default()
+    })
+}
+
+async fn connect_inner(
+    host: &str,
+    port: u16,
+    username: &str,
+    auth: Auth,
+    cols: u32,
+    rows: u32,
+) -> anyhow::Result<Session> {
+    let forwards: ForwardTargets = Arc::new(Mutex::new(HashMap::new()));
+    let handle = open_handle_shared(host, port, username, auth, forwards.clone()).await?;
+    open_shell_session(handle, cols, rows, forwards, Vec::new()).await
+}
+
+/// Connect to `host` through a chain of jump hosts (ProxyJump). Each hop
+/// rides a direct-tcpip channel on the previous one; the whole chain is kept
+/// alive until the session closes. An empty chain connects directly.
+pub async fn connect_jumps(
+    jumps: &[JumpHop],
+    host: &str,
+    port: u16,
+    username: &str,
+    auth: Auth,
+    cols: u32,
+    rows: u32,
+) -> anyhow::Result<Session> {
+    tokio::time::timeout(
+        Duration::from_secs(30) * (jumps.len() as u32 + 1),
+        connect_jumps_inner(jumps, host, port, username, auth, cols, rows),
+    )
+    .await
+    .map_err(|_| anyhow!("connection to {host}:{port} timed out"))?
+}
+
+async fn connect_jumps_inner(
+    jumps: &[JumpHop],
+    host: &str,
+    port: u16,
+    username: &str,
+    auth: Auth,
+    cols: u32,
+    rows: u32,
+) -> anyhow::Result<Session> {
+    let mut handles: Vec<Handle<ClientHandler>> = Vec::new();
+    for hop in jumps {
+        let handle = match handles.last() {
+            None => open_handle(&hop.host, hop.port, &hop.username, hop.auth.clone()).await?,
+            Some(prev) => {
+                open_handle_through(prev, &hop.host, hop.port, &hop.username, hop.auth.clone())
+                    .await?
+            }
+        };
+        handles.push(handle);
+    }
+    let forwards: ForwardTargets = Arc::new(Mutex::new(HashMap::new()));
+    let handle = match handles.last() {
+        None => open_handle_shared(host, port, username, auth, forwards.clone()).await?,
+        Some(prev) => {
+            open_handle_through_shared(prev, host, port, username, auth, forwards.clone()).await?
+        }
+    };
+    open_shell_session(handle, cols, rows, forwards, handles).await
+}
+
+/// Connect and authenticate through an already-authenticated jump handle,
+/// returning the live client handle for the target. The caller must keep the
+/// jump handle alive for as long as the returned handle is in use.
+pub async fn open_handle_through(
+    jump: &Handle<ClientHandler>,
+    host: &str,
+    port: u16,
+    username: &str,
+    auth: Auth,
+) -> anyhow::Result<Handle<ClientHandler>> {
+    tokio::time::timeout(
+        Duration::from_secs(30),
+        open_handle_through_shared(
+            jump,
+            host,
+            port,
+            username,
+            auth,
+            Arc::new(Mutex::new(HashMap::new())),
+        ),
+    )
+    .await
+    .map_err(|_| anyhow!("connection to {host}:{port} via the jump host timed out"))?
+}
+
+async fn open_handle_through_shared(
+    jump: &Handle<ClientHandler>,
+    host: &str,
+    port: u16,
+    username: &str,
+    auth: Auth,
+    forwards: ForwardTargets,
+) -> anyhow::Result<Handle<ClientHandler>> {
+    let channel = jump
+        .channel_open_direct_tcpip(host, u32::from(port), "127.0.0.1", 0)
+        .await
+        .with_context(|| format!("the jump host cannot reach {host}:{port}"))?;
+    let handler = ClientHandler {
+        host: host.to_string(),
+        port,
+        forwards,
+    };
+    let mut handle = client::connect_stream(client_config(), channel.into_stream(), handler)
+        .await
+        .with_context(|| format!("cannot connect to {host}:{port} through the jump host"))?;
+    if !authenticate(&mut handle, username, &auth).await? {
+        let _ = handle
+            .disconnect(Disconnect::ByApplication, "authentication failed", "en")
+            .await;
+        bail!("authentication failed for {username}@{host}");
+    }
+    Ok(handle)
+}
+
+async fn open_shell_session<H: client::Handler<Error = anyhow::Error> + 'static>(
+    handle: Handle<H>,
+    cols: u32,
+    rows: u32,
+    forwards: ForwardTargets,
+    keep_alive: Vec<Handle<ClientHandler>>,
+) -> anyhow::Result<Session> {
+    let channel = handle
+        .channel_open_session()
+        .await
+        .context("cannot open a session channel")?;
+    channel
+        .request_pty(true, "xterm-256color", cols, rows, 0, 0, &[])
+        .await
+        .context("PTY request rejected")?;
+    channel
+        .request_shell(true)
+        .await
+        .context("shell request rejected")?;
+
+    let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
+    let (event_tx, event_rx) = mpsc::unbounded_channel();
+    tokio::spawn(pump(
+        handle, channel, cmd_rx, event_tx, forwards, keep_alive,
+    ));
+    Ok(Session {
+        cmd_tx,
+        events: event_rx,
+    })
+}
+
+/// Client handler enforcing trust-on-first-use host key verification.
+pub struct ClientHandler {
+    host: String,
+    port: u16,
+    forwards: ForwardTargets,
+}
+
+impl client::Handler for ClientHandler {
+    type Error = anyhow::Error;
+
+    async fn check_server_key(
+        &mut self,
+        server_public_key: &russh::keys::PublicKeyOrCertificate,
+    ) -> Result<bool, Self::Error> {
+        // Trust on first use against ~/.ssh/known_hosts; a changed key is
+        // always rejected to prevent man-in-the-middle attacks.
+        let pubkey = server_public_key.public_key();
+        match check_known_hosts(&self.host, self.port, &pubkey) {
+            Ok(true) => Ok(true),
+            Ok(false) => {
+                learn_known_hosts(&self.host, self.port, &pubkey)
+                    .context("cannot record the host key in known_hosts")?;
+                Ok(true)
+            }
+            Err(err) => Err(anyhow!(
+                "host key verification failed for {}:{}: {err}",
+                self.host,
+                self.port
+            )),
+        }
+    }
+
+    async fn server_channel_open_forwarded_tcpip(
+        &mut self,
+        channel: russh::Channel<client::Msg>,
+        connected_address: &str,
+        connected_port: u32,
+        _originator_address: &str,
+        _originator_port: u32,
+        reply: client::ChannelOpenHandle,
+        _session: &mut client::Session,
+    ) -> Result<(), Self::Error> {
+        let target = {
+            let forwards = self.forwards.lock().unwrap_or_else(|e| e.into_inner());
+            forwards
+                .get(&(connected_address.to_string(), connected_port))
+                .cloned()
+                .or_else(|| {
+                    // The server may report the listen address differently
+                    // than requested (e.g. "0.0.0.0" for "localhost"); accept
+                    // a unique match on the port alone.
+                    let mut matches = forwards
+                        .iter()
+                        .filter(|((_, port), _)| *port == connected_port);
+                    match (matches.next(), matches.next()) {
+                        (Some((_, target)), None) => Some(target.clone()),
+                        _ => None,
+                    }
+                })
+        };
+        let Some((target_host, target_port)) = target else {
+            // Dropping `reply` rejects the channel.
+            return Ok(());
+        };
+        reply.accept().await;
+        tokio::spawn(async move {
+            let mut stream = channel.into_stream();
+            if let Ok(mut tcp) = TcpStream::connect((target_host.as_str(), target_port)).await {
+                let _ = copy_bidirectional(&mut stream, &mut tcp).await;
+            }
+            // Dropping `stream` closes the SSH channel on failure or EOF.
+        });
+        Ok(())
+    }
+}
+
+async fn authenticate<H: client::Handler<Error = anyhow::Error>>(
+    handle: &mut Handle<H>,
+    username: &str,
+    auth: &Auth,
+) -> anyhow::Result<bool> {
+    if handle.authenticate_none(username).await?.success() {
+        return Ok(true);
+    }
+    match auth {
+        Auth::Password(password) => password_auth(handle, username, password).await,
+        Auth::Key { path, passphrase } => {
+            let key = load_secret_key(path, passphrase.as_deref()).map_err(|err| {
+                if matches!(err, russh::keys::Error::KeyIsEncrypted) {
+                    anyhow!("the private key is encrypted; a passphrase is required")
+                } else {
+                    anyhow!("cannot load the private key {}: {err}", path.display())
+                }
+            })?;
+            publickey_auth(handle, username, key).await
+        }
+        Auth::Agent => agent_auth(handle, username).await,
+    }
+}
+
+async fn password_auth<H: client::Handler<Error = anyhow::Error>>(
+    handle: &mut Handle<H>,
+    username: &str,
+    password: &str,
+) -> anyhow::Result<bool> {
+    let result = handle
+        .authenticate_password(username, password)
+        .await
+        .context("password authentication failed")?;
+    match result {
+        AuthResult::Success => return Ok(true),
+        AuthResult::Failure {
+            remaining_methods, ..
+        } if remaining_methods.contains(&russh::MethodKind::KeyboardInteractive) => {}
+        AuthResult::Failure { .. } => return Ok(false),
+    }
+    // Some servers (e.g. OpenSSH with PAM) only accept the password through
+    // keyboard-interactive.
+    let mut response = handle
+        .authenticate_keyboard_interactive_start(username, None)
+        .await
+        .context("keyboard-interactive authentication failed")?;
+    for _ in 0..8 {
+        match response {
+            KeyboardInteractiveAuthResponse::Success => return Ok(true),
+            KeyboardInteractiveAuthResponse::Failure { .. } => return Ok(false),
+            KeyboardInteractiveAuthResponse::InfoRequest { prompts, .. } => {
+                let answers = vec![password.to_string(); prompts.len()];
+                response = handle
+                    .authenticate_keyboard_interactive_respond(answers)
+                    .await
+                    .context("keyboard-interactive authentication failed")?;
+            }
+        }
+    }
+    Ok(false)
+}
+
+async fn publickey_auth<H: client::Handler<Error = anyhow::Error>>(
+    handle: &mut Handle<H>,
+    username: &str,
+    key: russh::keys::PrivateKey,
+) -> anyhow::Result<bool> {
+    let hash = handle.best_supported_rsa_hash().await?.flatten();
+    let result = handle
+        .authenticate_publickey(username, PrivateKeyWithHashAlg::new(Arc::new(key), hash))
+        .await
+        .context("public key authentication failed")?;
+    Ok(result.success())
+}
+
+async fn agent_auth<H: client::Handler<Error = anyhow::Error>>(
+    handle: &mut Handle<H>,
+    username: &str,
+) -> anyhow::Result<bool> {
+    if let Ok(path) = std::env::var("SSH_AUTH_SOCK")
+        && let Ok(agent) = AgentClient::connect_uds(&path).await
+    {
+        let mut agent = agent.dynamic();
+        if let Ok(identities) = agent.request_identities().await {
+            let hash = handle.best_supported_rsa_hash().await?.flatten();
+            for identity in identities {
+                let result = handle
+                    .authenticate_publickey_with(
+                        username,
+                        identity.public_key().into_owned(),
+                        hash,
+                        &mut agent,
+                    )
+                    .await;
+                if matches!(result, Ok(r) if r.success()) {
+                    return Ok(true);
+                }
+            }
+        }
+    }
+    // Fall back to the usual default key files.
+    if let Some(home) = std::env::var_os("HOME") {
+        let ssh_dir = PathBuf::from(home).join(".ssh");
+        for name in ["id_ed25519", "id_ecdsa", "id_rsa"] {
+            let path = ssh_dir.join(name);
+            if !path.exists() {
+                continue;
+            }
+            let Ok(key) = load_secret_key(&path, None) else {
+                continue;
+            };
+            if publickey_auth(handle, username, key).await? {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+async fn pump<H: client::Handler<Error = anyhow::Error> + 'static>(
+    handle: Handle<H>,
+    mut channel: russh::Channel<client::Msg>,
+    mut cmd_rx: mpsc::UnboundedReceiver<Command>,
+    event_tx: mpsc::UnboundedSender<SessionEvent>,
+    forwards: ForwardTargets,
+    keep_alive: Vec<Handle<ClientHandler>>,
+) {
+    let handle = Arc::new(handle);
+    let mut forward_tasks: Vec<JoinHandle<()>> = Vec::new();
+    let mut exit_status: Option<u32> = None;
+    let mut reason: Option<String> = None;
+    loop {
+        tokio::select! {
+            cmd = cmd_rx.recv() => match cmd {
+                Some(Command::Write(bytes)) => {
+                    if channel.data_bytes(bytes).await.is_err() {
+                        reason = Some("the connection was lost".into());
+                        break;
+                    }
+                }
+                Some(Command::Resize { cols, rows }) => {
+                    let _ = channel.window_change(cols, rows, 0, 0).await;
+                }
+                Some(Command::StartForward { forward, reply }) => {
+                    let result = start_forward(&handle, &forwards, forward, &mut forward_tasks).await;
+                    let _ = reply.send(result);
+                }
+                Some(Command::Close) | None => break,
+            },
+            msg = channel.wait() => match msg {
+                Some(ChannelMsg::Data { data }) | Some(ChannelMsg::ExtendedData { data, .. }) => {
+                    if event_tx.send(SessionEvent::Output(data.to_vec())).is_err() {
+                        break;
+                    }
+                }
+                Some(ChannelMsg::ExitStatus { exit_status: status }) => {
+                    exit_status = Some(status);
+                }
+                Some(ChannelMsg::ExitSignal { signal_name, .. }) => {
+                    reason = Some(format!("terminated by signal {signal_name:?}"));
+                }
+                Some(ChannelMsg::Eof | ChannelMsg::Close) | None => break,
+                Some(_) => {}
+            },
+        }
+    }
+    for task in forward_tasks {
+        task.abort();
+    }
+    forwards.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    if reason.is_none() {
+        if let Some(status) = exit_status.filter(|s| *s != 0) {
+            reason = Some(format!("the remote process exited with status {status}"));
+        } else if handle.is_closed() && exit_status.is_none() {
+            reason = Some("the connection was lost".into());
+        }
+    }
+    let _ = channel.eof().await;
+    let _ = channel.close().await;
+    let _ = handle
+        .disconnect(Disconnect::ByApplication, "session closed", "en")
+        .await;
+    for jump in keep_alive {
+        let _ = jump
+            .disconnect(Disconnect::ByApplication, "session closed", "en")
+            .await;
+    }
+    let _ = event_tx.send(SessionEvent::Disconnected { reason });
+}
+
+/// Set up one forward on a live handle. Returns the bound listen port.
+async fn start_forward<H: client::Handler<Error = anyhow::Error> + 'static>(
+    handle: &Arc<Handle<H>>,
+    forwards: &ForwardTargets,
+    forward: Forward,
+    tasks: &mut Vec<JoinHandle<()>>,
+) -> anyhow::Result<u16> {
+    match forward {
+        Forward::Local {
+            listen_port,
+            target_host,
+            target_port,
+        } => {
+            let listener = TcpListener::bind(("127.0.0.1", listen_port))
+                .await
+                .with_context(|| format!("cannot listen on 127.0.0.1:{listen_port}"))?;
+            let bound = listener.local_addr()?.port();
+            let handle = Arc::clone(handle);
+            tasks.push(tokio::spawn(async move {
+                loop {
+                    let Ok((mut tcp, peer)) = listener.accept().await else {
+                        break;
+                    };
+                    let handle = Arc::clone(&handle);
+                    let target_host = target_host.clone();
+                    tokio::spawn(async move {
+                        let channel = match handle
+                            .channel_open_direct_tcpip(
+                                target_host,
+                                u32::from(target_port),
+                                "127.0.0.1",
+                                u32::from(peer.port()),
+                            )
+                            .await
+                        {
+                            Ok(channel) => channel,
+                            Err(_) => return,
+                        };
+                        let mut stream = channel.into_stream();
+                        let _ = copy_bidirectional(&mut tcp, &mut stream).await;
+                    });
+                }
+            }));
+            Ok(bound)
+        }
+        Forward::Remote {
+            listen_host,
+            listen_port,
+            target_host,
+            target_port,
+        } => {
+            let bound = handle
+                .tcpip_forward(listen_host.clone(), u32::from(listen_port))
+                .await
+                .with_context(|| {
+                    format!("the server refused to listen on {listen_host}:{listen_port}")
+                })?;
+            forwards
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert((listen_host, bound), (target_host, target_port));
+            u16::try_from(bound).context("the server bound an out-of-range port")
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn connection_to_a_closed_port_fails() {
+        // Port 1 on loopback has no SSH listener in test environments.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let err = connect("127.0.0.1", port, "nobody", Auth::Agent, 80, 24)
+            .await
+            .expect_err("a closed port must fail");
+        assert!(
+            err.to_string().contains("cannot connect"),
+            "unexpected error: {err:#}"
+        );
+    }
+
+    #[tokio::test]
+    async fn session_commands_fail_after_close() {
+        let (cmd_tx, cmd_rx) = mpsc::unbounded_channel::<Command>();
+        let (event_tx, events) = mpsc::unbounded_channel();
+        drop(cmd_rx);
+        drop(event_tx);
+        let session = Session { cmd_tx, events };
+        assert!(session.write(b"x".to_vec()).is_err());
+        assert!(session.resize(80, 24).is_err());
+    }
+}

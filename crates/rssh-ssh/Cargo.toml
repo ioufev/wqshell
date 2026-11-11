@@ -1,0 +1,15 @@
+[package]
+name = "rssh-ssh"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Async SSH sessions for rssh, built on russh"
+license = "MIT"
+
+[dependencies]
+anyhow = "1"
+russh = { version = "0.63", default-features = false, features = ["flate2", "ring", "rsa"] }
+tokio = { version = "1", features = ["rt", "net", "sync", "time", "macros"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread"] }

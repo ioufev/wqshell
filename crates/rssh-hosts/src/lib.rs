@@ -1,0 +1,16 @@
+mod model;
+mod secrets;
+mod store;
+
+pub use model::{
+    AuthMethod, Credential, CredentialKind, ForwardDirection, ForwardRule, Group, Host,
+};
+pub use secrets::{
+    KeyringStore, MemorySecretStore, SecretStore, credential_passphrase_key,
+    credential_password_key, host_key_passphrase_key, host_password_key,
+};
+pub use store::Store;
+
+pub fn new_id() -> String {
+    uuid::Uuid::new_v4().to_string()
+}

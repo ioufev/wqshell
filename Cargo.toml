@@ -1,0 +1,55 @@
+[package]
+name = "rssh"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Native SSH client: host manager, terminal, SFTP and port forwarding"
+license = "GPL-3.0-only"
+
+[lib]
+name = "rssh"
+path = "src/lib.rs"
+
+[[bin]]
+name = "rssh"
+path = "src/main.rs"
+
+[workspace]
+members = ["crates/rssh-hosts", "crates/rssh-ssh", "crates/rssh-sftp"]
+resolver = "3"
+
+[dependencies]
+rssh-hosts = { path = "crates/rssh-hosts" }
+rssh-ssh = { path = "crates/rssh-ssh" }
+rssh-sftp = { path = "crates/rssh-sftp" }
+gpui-kit = { version = "0.6.1" }
+alacritty_terminal = "0.26"
+anyhow = "1"
+dirs = "6"
+tokio = { version = "1", features = ["rt-multi-thread", "sync"] }
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+gpui-kit = { version = "0.6.1", features = ["test-support"] }
+
+[profile.dev.package]
+gpui-pre = { opt-level = 3 }
+gpui-pre-platform = { opt-level = 3 }
+gpui-pre-macos = { opt-level = 3 }
+gpui-base = { opt-level = 3 }
+gpui-component = { opt-level = 3 }
+gpui-kit = { opt-level = 3 }
+gpui-kit-assets = { opt-level = 3 }
+cosmic-text = { opt-level = 3 }
+rustybuzz = { opt-level = 3 }
+swash = { opt-level = 3 }
+taffy = { opt-level = 3 }
+ttf-parser = { opt-level = 3 }
+resvg = { opt-level = 3 }
+usvg = { opt-level = 3 }
+zed-font-kit = { opt-level = 3 }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

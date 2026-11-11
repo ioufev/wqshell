@@ -1,0 +1,279 @@
+use gpui_kit::assets::IconName;
+use gpui_kit::component::{
+    ActiveTheme, IndexPath, Sizable, WindowExt,
+    button::{Button, ButtonVariants as _},
+    dialog::{DialogClose, DialogFooter},
+    form::{field, v_form},
+    h_flex,
+    input::{Input, InputState},
+    select::{Select, SelectState},
+    v_flex,
+};
+use gpui_kit::*;
+use rssh_hosts::{ForwardDirection, ForwardRule, Host, Store};
+
+const DIRECTIONS: [&str; 2] = ["Local (-L)", "Remote (-R)"];
+
+struct RulesModel {
+    rules: Vec<ForwardRule>,
+}
+
+/// Manage the port forwarding rules applied when this host's terminal connects.
+pub fn open(host: &Host, store: Store, window: &mut Window, cx: &mut App) {
+    let rules = store.forward_rules(&host.id).unwrap_or_default();
+    let model = cx.new(|_| RulesModel { rules });
+    let host_id = host.id.clone();
+    let title = format!("Port forwarding — {}", host.name);
+
+    let direction = cx.new(|cx| {
+        SelectState::new(
+            DIRECTIONS.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
+            Some(IndexPath::new(0)),
+            window,
+            cx,
+        )
+    });
+    let listen_host = cx.new(|cx| {
+        InputState::new(window, cx)
+            .placeholder("127.0.0.1")
+            .default_value("127.0.0.1")
+    });
+    let listen_port = cx.new(|cx| InputState::new(window, cx).placeholder("8080"));
+    let target_host = cx.new(|cx| {
+        InputState::new(window, cx)
+            .placeholder("host reachable from the server")
+            .default_value("127.0.0.1")
+    });
+    let target_port = cx.new(|cx| InputState::new(window, cx).placeholder("80"));
+
+    window.open_dialog(cx, move |dialog, _, _| {
+        let model = model.clone();
+        let store = store.clone();
+        let host_id = host_id.clone();
+        let direction = direction.clone();
+        let listen_host = listen_host.clone();
+        let listen_port = listen_port.clone();
+        let target_host = target_host.clone();
+        let target_port = target_port.clone();
+
+        let content_model = model.clone();
+        let content_store = store.clone();
+        let content_direction = direction.clone();
+        let content_listen_host = listen_host.clone();
+        let content_listen_port = listen_port.clone();
+        let content_target_host = target_host.clone();
+        let content_target_port = target_port.clone();
+
+        let add_model = model.clone();
+        let add_store = store.clone();
+        let add_direction = direction.clone();
+        let add_listen_host = listen_host.clone();
+        let add_listen_port = listen_port.clone();
+        let add_target_host = target_host.clone();
+        let add_target_port = target_port.clone();
+
+        dialog
+            .title(title.clone())
+            .width(px(560.))
+            .content(move |content, _, cx| {
+                let rules = content_model.read(cx).rules.clone();
+                let selected_direction = content_direction
+                    .read(cx)
+                    .selected_index(cx)
+                    .map(|p| p.row)
+                    .unwrap_or(0);
+
+                let mut list = v_flex().id("forward-rules").test_support().gap_1();
+                if rules.is_empty() {
+                    list = list.child(
+                        div()
+                            .text_sm()
+                            .text_color(cx.theme().muted_foreground)
+                            .child("No forwarding rules yet."),
+                    );
+                }
+                for (index, rule) in rules.iter().enumerate() {
+                    let label = rule_label(rule);
+                    let model = content_model.clone();
+                    let store = content_store.clone();
+                    let rule_id = rule.id.clone();
+                    list = list.child(
+                        h_flex()
+                            .items_center()
+                            .gap_2()
+                            .child(div().text_sm().flex_1().child(label))
+                            .child(
+                                Button::new(ElementId::Name(format!("delete-rule-{index}").into()))
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(IconName::Trash)
+                                    .on_click(move |_, window, cx| {
+                                        if let Err(err) = store.delete_forward_rule(&rule_id) {
+                                            window.push_notification(format!("{err:#}"), cx);
+                                            return;
+                                        }
+                                        let rule_id = rule_id.clone();
+                                        model.update(cx, |model, cx| {
+                                            model.rules.retain(|r| r.id != rule_id);
+                                            cx.notify();
+                                        });
+                                    }),
+                            ),
+                    );
+                }
+
+                let mut form = v_form().child(
+                    field()
+                        .label("Direction")
+                        .child(Select::new(&content_direction)),
+                );
+                if selected_direction == 1 {
+                    form = form.child(
+                        field()
+                            .label("Listen host (on the server)")
+                            .child(Input::new(&content_listen_host).id("rule-listen-host")),
+                    );
+                }
+                form = form
+                    .child(
+                        field()
+                            .label("Listen port")
+                            .child(Input::new(&content_listen_port).id("rule-listen-port")),
+                    )
+                    .child(
+                        field()
+                            .label("Target host")
+                            .child(Input::new(&content_target_host).id("rule-target-host")),
+                    )
+                    .child(
+                        field()
+                            .label("Target port")
+                            .child(Input::new(&content_target_port).id("rule-target-port")),
+                    );
+
+                let add_model = add_model.clone();
+                let add_store = add_store.clone();
+                let host_id = host_id.clone();
+                let add_direction = add_direction.clone();
+                let add_listen_host = add_listen_host.clone();
+                let add_listen_port = add_listen_port.clone();
+                let add_target_host = add_target_host.clone();
+                let add_target_port = add_target_port.clone();
+                content.child(
+                    div()
+                        .id("forward-form")
+                        .flex_1()
+                        .overflow_y_scroll()
+                        .child(list)
+                        .child(form)
+                        .child(
+                            Button::new("add-rule")
+                                .outline()
+                                .icon(IconName::Plus)
+                                .label("Add rule")
+                                .on_click(move |_, window, cx| {
+                                    let rule = build_rule(
+                                        &host_id,
+                                        add_direction
+                                            .read(cx)
+                                            .selected_index(cx)
+                                            .map(|p| p.row)
+                                            .unwrap_or(0),
+                                        &add_listen_host.read(cx).value(),
+                                        &add_listen_port.read(cx).value(),
+                                        &add_target_host.read(cx).value(),
+                                        &add_target_port.read(cx).value(),
+                                    );
+                                    let rule = match rule {
+                                        Ok(rule) => rule,
+                                        Err(message) => {
+                                            window.push_notification(message, cx);
+                                            return;
+                                        }
+                                    };
+                                    if let Err(err) = add_store.save_forward_rule(&rule) {
+                                        window.push_notification(format!("{err:#}"), cx);
+                                        return;
+                                    }
+                                    add_model.update(cx, |model, cx| {
+                                        model.rules.push(rule);
+                                        cx.notify();
+                                    });
+                                }),
+                        )
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_color(cx.theme().muted_foreground)
+                                .child("Rules apply the next time this host's terminal connects."),
+                        ),
+                )
+            })
+            .footer(
+                DialogFooter::new()
+                    .child(DialogClose::new().child(Button::new("done").label("Done").primary())),
+            )
+    });
+}
+
+/// Validate the dialog's raw form values into a rule. Public so it can be
+/// tested without a window.
+pub fn build_rule(
+    host_id: &str,
+    direction_row: usize,
+    listen_host: &str,
+    listen_port: &str,
+    target_host: &str,
+    target_port: &str,
+) -> Result<ForwardRule, String> {
+    let parse_port = |value: &str, label: &str| -> Result<u16, String> {
+        match value.trim().parse::<u16>() {
+            Ok(port) if port > 0 => Ok(port),
+            _ => Err(format!("{label} must be a number between 1 and 65535.")),
+        }
+    };
+    let listen_port = parse_port(listen_port, "Listen port")?;
+    let target_port = parse_port(target_port, "Target port")?;
+    let target_host = target_host.trim();
+    if target_host.is_empty() {
+        return Err("Enter the target host.".into());
+    }
+    let (direction, listen_host) = if direction_row == 1 {
+        let host = listen_host.trim();
+        (
+            ForwardDirection::Remote,
+            if host.is_empty() {
+                "127.0.0.1".to_string()
+            } else {
+                host.to_string()
+            },
+        )
+    } else {
+        (ForwardDirection::Local, String::new())
+    };
+    Ok(ForwardRule {
+        id: rssh_hosts::new_id(),
+        host_id: host_id.to_string(),
+        direction,
+        listen_host,
+        listen_port,
+        target_host: target_host.to_string(),
+        target_port,
+    })
+}
+
+fn rule_label(rule: &ForwardRule) -> String {
+    let flag = match rule.direction {
+        ForwardDirection::Local => "-L",
+        ForwardDirection::Remote => "-R",
+    };
+    let listen_host = if rule.listen_host.is_empty() {
+        "127.0.0.1"
+    } else {
+        &rule.listen_host
+    };
+    format!(
+        "{flag}  {listen_host}:{} → {}:{}",
+        rule.listen_port, rule.target_host, rule.target_port
+    )
+}
