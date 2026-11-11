@@ -16,7 +16,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use rssh_hosts::{Group, Host, SecretStore, Store, host_key_passphrase_key, host_password_key};
 
-use crate::{group_dialog, host_dialog};
+use crate::{credential_dialog, group_dialog, host_dialog};
 
 pub enum HostPanelEvent {
     Activate(Host),
@@ -437,6 +437,21 @@ impl Render for HostPanel {
                     .child(
                         h_flex()
                             .gap_1()
+                            .child(
+                                Button::new("credentials")
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(IconName::KeyRound)
+                                    .tooltip("Shared credentials")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        credential_dialog::open(
+                                            this.store.clone(),
+                                            Arc::clone(&this.secrets),
+                                            window,
+                                            cx,
+                                        );
+                                    })),
+                            )
                             .child(
                                 Button::new("new-group")
                                     .ghost()

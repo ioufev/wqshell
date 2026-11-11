@@ -11,13 +11,15 @@ use rssh_hosts::{AuthMethod, Host, host_key_passphrase_key, host_password_key};
 
 use crate::host_panel::HostPanel;
 
-const AUTH_ITEMS: [&str; 3] = [
+const AUTH_ITEMS: [&str; 4] = [
     "Password",
     "No password (agent / default keys)",
     "Private key file",
+    "Shared credential",
 ];
 const NO_GROUP: &str = "(no group)";
 const NO_JUMP: &str = "(direct connection)";
+const NO_CREDENTIAL: &str = "(select a credential)";
 
 pub fn open_new(window: &mut Window, cx: &mut App, panel: Entity<HostPanel>) {
     open(None, window, cx, panel);
@@ -32,7 +34,7 @@ fn auth_index(auth: &AuthMethod) -> usize {
         AuthMethod::Password => 0,
         AuthMethod::None => 1,
         AuthMethod::Key { .. } => 2,
-        AuthMethod::Credential { .. } => 0,
+        AuthMethod::Credential { .. } => 3,
     }
 }
 
@@ -148,6 +150,26 @@ fn open(existing: Option<Host>, window: &mut Window, cx: &mut App, panel: Entity
     let jump =
         cx.new(|cx| SelectState::new(jump_items, Some(IndexPath::new(jump_index)), window, cx));
 
+    let credentials = store.credentials().unwrap_or_default();
+    let mut credential_items = vec![NO_CREDENTIAL.to_string()];
+    credential_items.extend(credentials.iter().map(|c| c.name.clone()));
+    let credential_index = existing
+        .as_ref()
+        .and_then(|h| match &h.auth {
+            AuthMethod::Credential { id } => credentials.iter().position(|c| &c.id == id),
+            _ => None,
+        })
+        .map(|ix| ix + 1)
+        .unwrap_or(0);
+    let credential = cx.new(|cx| {
+        SelectState::new(
+            credential_items,
+            Some(IndexPath::new(credential_index)),
+            window,
+            cx,
+        )
+    });
+
     let title = if existing.is_some() {
         "Edit host"
     } else {
@@ -165,12 +187,14 @@ fn open(existing: Option<Host>, window: &mut Window, cx: &mut App, panel: Entity
         let auth = auth.clone();
         let group = group.clone();
         let jump = jump.clone();
+        let credential = credential.clone();
         let store = store.clone();
         let secrets = secrets.clone();
         let panel = panel.clone();
         let existing = existing.clone();
         let groups = groups.clone();
         let jump_candidates = jump_candidates.clone();
+        let credentials = credentials.clone();
 
         let content_name = name.clone();
         let content_address = address.clone();
@@ -182,6 +206,7 @@ fn open(existing: Option<Host>, window: &mut Window, cx: &mut App, panel: Entity
         let content_auth = auth.clone();
         let content_group = group.clone();
         let content_jump = jump.clone();
+        let content_credential = credential.clone();
 
         dialog
             .title(title)
@@ -215,7 +240,11 @@ fn open(existing: Option<Host>, window: &mut Window, cx: &mut App, panel: Entity
                     )
                     .child(field().label("Group").child(Select::new(&content_group)))
                     .child(field().label("Jump host").child(Select::new(&content_jump)))
-                    .child(field().label("Login").child(Select::new(&content_auth)));
+                    .child(
+                        field()
+                            .label("Login")
+                            .child(Select::new(&content_auth).id("host-auth")),
+                    );
                 if selected_auth == 0 {
                     form = form.child(
                         field().label("Password").child(
@@ -240,6 +269,12 @@ fn open(existing: Option<Host>, window: &mut Window, cx: &mut App, panel: Entity
                                     .mask_toggle(),
                             ),
                         );
+                } else if selected_auth == 3 {
+                    form = form.child(
+                        field().label("Credential").child(
+                            Select::new(&content_credential).id("host-credential"),
+                        ),
+                    );
                 }
                 content.child(
                     div()
@@ -281,13 +316,30 @@ fn open(existing: Option<Host>, window: &mut Window, cx: &mut App, panel: Entity
                     let login = match selected_auth {
                         0 => AuthMethod::Password,
                         1 => AuthMethod::None,
-                        _ => {
+                        2 => {
                             let path = key_path.read(cx).value().trim().to_string();
                             if path.is_empty() {
                                 window.push_notification("Enter the private key file path.", cx);
                                 return false;
                             }
                             AuthMethod::Key { path }
+                        }
+                        _ => {
+                            let ix = credential
+                                .read(cx)
+                                .selected_index(cx)
+                                .map(|p| p.row)
+                                .unwrap_or(0);
+                            if ix == 0 {
+                                window.push_notification(
+                                    "Select a shared credential, or create one via the Credentials button in the Hosts panel.",
+                                    cx,
+                                );
+                                return false;
+                            }
+                            AuthMethod::Credential {
+                                id: credentials[ix - 1].id.clone(),
+                            }
                         }
                     };
                     let group_ix = group

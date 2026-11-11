@@ -37,7 +37,10 @@ async fn main() -> anyhow::Result<()> {
         24,
     )
     .await?;
-    eprintln!("connected to {}:{port} through {}:{}", args[3], args[1], jump_port);
+    eprintln!(
+        "connected to {}:{port} through {}:{}",
+        args[3], args[1], jump_port
+    );
 
     let (writer, mut events) = session.split();
     writer.write(b"echo rssh-jump-$((6*7))\rexit\r".to_vec())?;

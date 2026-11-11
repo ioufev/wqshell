@@ -1,0 +1,463 @@
+use std::sync::Arc;
+
+use gpui_kit::assets::IconName;
+use gpui_kit::component::{
+    ActiveTheme, IndexPath, Sizable, WindowExt,
+    button::{Button, ButtonVariant, ButtonVariants as _},
+    dialog::{DialogButtonProps, DialogClose, DialogFooter},
+    form::{field, v_form},
+    h_flex,
+    input::{Input, InputContentType, InputState},
+    select::{Select, SelectState},
+    v_flex,
+};
+use gpui_kit::*;
+use rssh_hosts::{
+    Credential, CredentialKind, SecretStore, Store, credential_passphrase_key,
+    credential_password_key,
+};
+
+const KIND_ITEMS: [&str; 3] = ["Password", "Private key file", "SSH agent"];
+
+struct CredentialsModel {
+    credentials: Vec<Credential>,
+    editing: Option<String>,
+}
+
+/// Manage shared credentials that hosts can reference as their login.
+pub fn open(store: Store, secrets: Arc<dyn SecretStore>, window: &mut Window, cx: &mut App) {
+    let credentials = store.credentials().unwrap_or_default();
+    let model = cx.new(|_| CredentialsModel {
+        credentials,
+        editing: None,
+    });
+
+    let name = cx.new(|cx| InputState::new(window, cx).placeholder("Credential name"));
+    let key_path = cx.new(|cx| InputState::new(window, cx).placeholder("~/.ssh/id_ed25519"));
+    let secret =
+        cx.new(|cx| InputState::new(window, cx).placeholder("Stored in the system keychain"));
+    let kind = cx.new(|cx| {
+        SelectState::new(
+            KIND_ITEMS.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
+            Some(IndexPath::new(0)),
+            window,
+            cx,
+        )
+    });
+
+    window.open_dialog(cx, move |dialog, _, _| {
+        let model = model.clone();
+        let store = store.clone();
+        let secrets = secrets.clone();
+        let name = name.clone();
+        let key_path = key_path.clone();
+        let secret = secret.clone();
+        let kind = kind.clone();
+
+        let content_model = model.clone();
+        let content_store = store.clone();
+        let content_secrets = secrets.clone();
+        let content_name = name.clone();
+        let content_key_path = key_path.clone();
+        let content_secret = secret.clone();
+        let content_kind = kind.clone();
+
+        let save_model = model.clone();
+        let save_store = store.clone();
+        let save_secrets = secrets.clone();
+        let save_name = name.clone();
+        let save_key_path = key_path.clone();
+        let save_secret = secret.clone();
+        let save_kind = kind.clone();
+
+        let cancel_model = model.clone();
+        let cancel_name = name.clone();
+        let cancel_key_path = key_path.clone();
+        let cancel_secret = secret.clone();
+        let cancel_kind = kind.clone();
+
+        dialog
+            .title("Shared credentials")
+            .width(px(560.))
+            .content(move |content, _, cx| {
+                let credentials = content_model.read(cx).credentials.clone();
+                let editing = content_model.read(cx).editing.is_some();
+                let kind_row = content_kind
+                    .read(cx)
+                    .selected_index(cx)
+                    .map(|p| p.row)
+                    .unwrap_or(0);
+
+                let mut list = v_flex().id("credential-list").test_support().gap_1();
+                if credentials.is_empty() {
+                    list = list.child(
+                        div()
+                            .text_sm()
+                            .text_color(cx.theme().muted_foreground)
+                            .child("No shared credentials yet."),
+                    );
+                }
+                for (index, credential) in credentials.iter().enumerate() {
+                    let edit_model = content_model.clone();
+                    let edit_name = content_name.clone();
+                    let edit_key_path = content_key_path.clone();
+                    let edit_secret = content_secret.clone();
+                    let edit_kind = content_kind.clone();
+                    let edit_credential = credential.clone();
+
+                    let delete_model = content_model.clone();
+                    let delete_store = content_store.clone();
+                    let delete_secrets = content_secrets.clone();
+                    let delete_credential = credential.clone();
+
+                    list = list.child(
+                        h_flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .flex_1()
+                                    .overflow_hidden()
+                                    .child(credential.name.clone()),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(kind_label(&credential.kind)),
+                            )
+                            .child(
+                                Button::new(ElementId::Name(format!("edit-cred-{index}").into()))
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(IconName::Pencil)
+                                    .tooltip("Edit")
+                                    .on_click(move |_, window, cx| {
+                                        let cred = edit_credential.clone();
+                                        let (path, kind_index) = match &cred.kind {
+                                            CredentialKind::Password => (String::new(), 0),
+                                            CredentialKind::Key { path } => (path.clone(), 1),
+                                            CredentialKind::Agent => (String::new(), 2),
+                                        };
+                                        edit_name.update(cx, |s, cx| {
+                                            s.set_value(cred.name.clone(), window, cx)
+                                        });
+                                        edit_key_path
+                                            .update(cx, |s, cx| s.set_value(path, window, cx));
+                                        edit_secret
+                                            .update(cx, |s, cx| s.set_value("", window, cx));
+                                        edit_kind.update(cx, |s, cx| {
+                                            s.set_selected_index(
+                                                Some(IndexPath::new(kind_index)),
+                                                window,
+                                                cx,
+                                            )
+                                        });
+                                        edit_model.update(cx, |m, cx| {
+                                            m.editing = Some(cred.id.clone());
+                                            cx.notify();
+                                        });
+                                    }),
+                            )
+                            .child(
+                                Button::new(ElementId::Name(format!("delete-cred-{index}").into()))
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(IconName::Trash)
+                                    .tooltip("Delete")
+                                    .on_click(move |_, window, cx| {
+                                        let cred = delete_credential.clone();
+                                        let used_by = delete_store
+                                            .hosts_using_credential(&cred.id)
+                                            .unwrap_or_default();
+                                        let description = if used_by.is_empty() {
+                                            "The stored password or passphrase is removed from the keychain."
+                                                .to_string()
+                                        } else {
+                                            let names: Vec<_> =
+                                                used_by.iter().map(|h| h.name.clone()).collect();
+                                            format!(
+                                                "Used by {} host(s): {}. They will fail to connect until you assign another login.",
+                                                used_by.len(),
+                                                names.join(", ")
+                                            )
+                                        };
+                                        let store = delete_store.clone();
+                                        let secrets = Arc::clone(&delete_secrets);
+                                        let model = delete_model.clone();
+                                        window.open_alert_dialog(cx, move |alert, _, _| {
+                                            let store = store.clone();
+                                            let secrets = Arc::clone(&secrets);
+                                            let model = model.clone();
+                                            let id = cred.id.clone();
+                                            alert
+                                                .title(format!("Delete credential {}?", cred.name))
+                                                .description(description.clone())
+                                                .button_props(
+                                                    DialogButtonProps::default()
+                                                        .ok_text("Delete")
+                                                        .ok_variant(ButtonVariant::Danger)
+                                                        .on_ok(move |_, _, cx| {
+                                                            if let Err(err) =
+                                                                store.delete_credential(&id)
+                                                            {
+                                                                log_error(err);
+                                                                return false;
+                                                            }
+                                                            let _ = secrets.delete(
+                                                                &credential_password_key(&id),
+                                                            );
+                                                            let _ = secrets.delete(
+                                                                &credential_passphrase_key(&id),
+                                                            );
+                                                            let id = id.clone();
+                                                            model.update(cx, |m, cx| {
+                                                                m.credentials
+                                                                    .retain(|c| c.id != id);
+                                                                if m.editing.as_deref()
+                                                                    == Some(id.as_str())
+                                                                {
+                                                                    m.editing = None;
+                                                                }
+                                                                cx.notify();
+                                                            });
+                                                            true
+                                                        }),
+                                                )
+                                        });
+                                    }),
+                            ),
+                    );
+                }
+
+                let mut form = v_form()
+                    .child(
+                        field()
+                            .label("Name")
+                            .child(Input::new(&content_name).id("cred-name")),
+                    )
+                    .child(field().label("Kind").child(Select::new(&content_kind).id("cred-kind")));
+                if kind_row == 1 {
+                    form = form.child(
+                        field()
+                            .label("Key file")
+                            .child(Input::new(&content_key_path).id("cred-key-path")),
+                    );
+                }
+                if kind_row != 2 {
+                    let label = if kind_row == 1 {
+                        "Key passphrase"
+                    } else {
+                        "Password"
+                    };
+                    form = form.child(field().label(label).child(
+                        Input::new(&content_secret)
+                            .id("cred-secret")
+                            .content_type(InputContentType::Password)
+                            .mask_toggle(),
+                    ));
+                }
+
+                let save_model = save_model.clone();
+                let save_store = save_store.clone();
+                let save_secrets = save_secrets.clone();
+                let save_name = save_name.clone();
+                let save_key_path = save_key_path.clone();
+                let save_secret = save_secret.clone();
+                let save_kind = save_kind.clone();
+
+                let cancel_model = cancel_model.clone();
+                let cancel_name = cancel_name.clone();
+                let cancel_key_path = cancel_key_path.clone();
+                let cancel_secret = cancel_secret.clone();
+                let cancel_kind = cancel_kind.clone();
+
+                let mut buttons = h_flex().gap_2().child(
+                    Button::new("save-credential")
+                        .primary()
+                        .icon(IconName::Plus)
+                        .label(if editing {
+                            "Save changes"
+                        } else {
+                            "Add credential"
+                        })
+                        .on_click(move |_, window, cx| {
+                            let name_value = save_name.read(cx).value().trim().to_string();
+                            if name_value.is_empty() {
+                                window.push_notification("Enter a credential name.", cx);
+                                return;
+                            }
+                            let kind_row = save_kind
+                                .read(cx)
+                                .selected_index(cx)
+                                .map(|p| p.row)
+                                .unwrap_or(0);
+                            let kind = match kind_row {
+                                0 => CredentialKind::Password,
+                                1 => {
+                                    let path =
+                                        save_key_path.read(cx).value().trim().to_string();
+                                    if path.is_empty() {
+                                        window.push_notification(
+                                            "Enter the private key file path.",
+                                            cx,
+                                        );
+                                        return;
+                                    }
+                                    CredentialKind::Key { path }
+                                }
+                                _ => CredentialKind::Agent,
+                            };
+                            let editing = save_model.read(cx).editing.clone();
+                            let credential = Credential {
+                                id: editing.unwrap_or_else(rssh_hosts::new_id),
+                                name: name_value,
+                                kind,
+                            };
+                            if let Err(err) = save_store.save_credential(&credential) {
+                                window.push_notification(format!("{err:#}"), cx);
+                                return;
+                            }
+
+                            let secret_value = save_secret.read(cx).value();
+                            let secret_result = (|| -> anyhow::Result<()> {
+                                match &credential.kind {
+                                    CredentialKind::Password => {
+                                        if !secret_value.is_empty() {
+                                            save_secrets.set(
+                                                &credential_password_key(&credential.id),
+                                                &secret_value,
+                                            )?;
+                                        }
+                                        save_secrets.delete(&credential_passphrase_key(
+                                            &credential.id,
+                                        ))?;
+                                    }
+                                    CredentialKind::Key { .. } => {
+                                        if !secret_value.is_empty() {
+                                            save_secrets.set(
+                                                &credential_passphrase_key(&credential.id),
+                                                &secret_value,
+                                            )?;
+                                        }
+                                        save_secrets.delete(&credential_password_key(
+                                            &credential.id,
+                                        ))?;
+                                    }
+                                    CredentialKind::Agent => {
+                                        save_secrets.delete(&credential_password_key(
+                                            &credential.id,
+                                        ))?;
+                                        save_secrets.delete(&credential_passphrase_key(
+                                            &credential.id,
+                                        ))?;
+                                    }
+                                }
+                                Ok(())
+                            })();
+                            if let Err(err) = secret_result {
+                                window.push_notification(
+                                    format!("Credential saved, but the keychain failed: {err:#}"),
+                                    cx,
+                                );
+                            }
+
+                            reset_form(
+                                &save_name,
+                                &save_key_path,
+                                &save_secret,
+                                &save_kind,
+                                &save_model,
+                                window,
+                                cx,
+                            );
+                            save_model.update(cx, |m, cx| {
+                                if let Some(ix) = m
+                                    .credentials
+                                    .iter()
+                                    .position(|c| c.id == credential.id)
+                                {
+                                    m.credentials[ix] = credential.clone();
+                                } else {
+                                    m.credentials.push(credential.clone());
+                                }
+                                m.credentials.sort_by(|a, b| a.name.cmp(&b.name));
+                                cx.notify();
+                            });
+                        }),
+                );
+                if editing {
+                    buttons = buttons.child(
+                        Button::new("cancel-edit")
+                            .outline()
+                            .label("Cancel edit")
+                            .on_click(move |_, window, cx| {
+                                reset_form(
+                                    &cancel_name,
+                                    &cancel_key_path,
+                                    &cancel_secret,
+                                    &cancel_kind,
+                                    &cancel_model,
+                                    window,
+                                    cx,
+                                );
+                            }),
+                    );
+                }
+
+                content.child(
+                    div()
+                        .id("credential-form")
+                        .flex_1()
+                        .overflow_y_scroll()
+                        .child(list)
+                        .child(form)
+                        .child(buttons)
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_color(cx.theme().muted_foreground)
+                                .child("Leave the secret blank to keep the stored value."),
+                        ),
+                )
+            })
+            .footer(
+                DialogFooter::new()
+                    .child(DialogClose::new().child(Button::new("done").label("Done").primary())),
+            )
+    });
+}
+
+fn reset_form(
+    name: &Entity<InputState>,
+    key_path: &Entity<InputState>,
+    secret: &Entity<InputState>,
+    kind: &Entity<SelectState<Vec<String>>>,
+    model: &Entity<CredentialsModel>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    name.update(cx, |s, cx| s.set_value("", window, cx));
+    key_path.update(cx, |s, cx| s.set_value("", window, cx));
+    secret.update(cx, |s, cx| s.set_value("", window, cx));
+    kind.update(cx, |s, cx| {
+        s.set_selected_index(Some(IndexPath::new(0)), window, cx)
+    });
+    model.update(cx, |m, cx| {
+        m.editing = None;
+        cx.notify();
+    });
+}
+
+fn kind_label(kind: &CredentialKind) -> String {
+    match kind {
+        CredentialKind::Password => "Password".to_string(),
+        CredentialKind::Key { path } => format!("Key: {path}"),
+        CredentialKind::Agent => "SSH agent".to_string(),
+    }
+}
+
+fn log_error(err: anyhow::Error) {
+    eprintln!("rssh: {err:#}");
+}

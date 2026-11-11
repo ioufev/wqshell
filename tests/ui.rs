@@ -4,7 +4,8 @@ use gpui_kit::test::TestWindowExt;
 use gpui_kit::{AppContext as _, TestAppContext, component::Root, px, size};
 use rssh::workspace::Workspace;
 use rssh_hosts::{
-    ForwardDirection, Host, MemorySecretStore, SecretStore as _, Store, host_password_key,
+    AuthMethod, Credential, CredentialKind, ForwardDirection, Host, MemorySecretStore,
+    SecretStore as _, Store, credential_passphrase_key, credential_password_key, host_password_key,
 };
 
 #[gpui_kit::test]
@@ -445,4 +446,312 @@ fn sftp_with_a_password_starts_a_connecting_tab(cx: &mut TestAppContext) {
         assert!(window.try_find("tab-bar").is_none(), "the tab closes");
     })
     .unwrap();
+}
+
+#[gpui_kit::test]
+fn credentials_are_managed_through_the_dialog(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let store = Store::open_in_memory().unwrap();
+    let secrets = Arc::new(MemorySecretStore::default());
+    let store_check = store.clone();
+    let secrets_check = Arc::clone(&secrets);
+
+    let handle = cx.open_window(size(px(960.), px(800.)), |window, cx| {
+        let view = cx.new(|cx| Workspace::new(store.clone(), secrets.clone(), window, cx));
+        Root::new(view, window, cx)
+    });
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("credentials", cx);
+        window.render_frame(cx);
+        assert!(
+            window.try_find("credential-list").is_some(),
+            "the credentials dialog opens"
+        );
+
+        // Negative case: an empty name is rejected without saving.
+        window.click("save-credential", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("edit-cred-0").is_none());
+
+        window.click("cred-name", cx);
+        window.input("alpha", cx);
+        window.click("cred-secret", cx);
+        window.input("s3cret", cx);
+        window.click("save-credential", cx);
+        window.render_frame(cx);
+        assert!(
+            window.try_find("edit-cred-0").is_some(),
+            "the new credential is listed"
+        );
+    })
+    .unwrap();
+
+    let creds = store_check.credentials().unwrap();
+    assert_eq!(creds.len(), 1);
+    assert_eq!(creds[0].name, "alpha");
+    assert_eq!(creds[0].kind, CredentialKind::Password);
+    let cred_id = creds[0].id.clone();
+    assert_eq!(
+        secrets_check
+            .get(&credential_password_key(&cred_id))
+            .unwrap()
+            .as_deref(),
+        Some("s3cret"),
+        "the password goes to the secret store, not the database"
+    );
+
+    // Editing fills the form; a blank secret keeps the stored password.
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("edit-cred-0", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("cred-name").value(),
+            Some("alpha"),
+            "the form is filled for editing"
+        );
+        window.click("cred-name", cx);
+        window.press("cmd-a", cx);
+        window.input("alpha-2", cx);
+        window.click("save-credential", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    let creds = store_check.credentials().unwrap();
+    assert_eq!(creds.len(), 1);
+    assert_eq!(creds[0].name, "alpha-2");
+    assert_eq!(
+        secrets_check
+            .get(&credential_password_key(&cred_id))
+            .unwrap()
+            .as_deref(),
+        Some("s3cret"),
+        "a blank secret on edit keeps the stored value"
+    );
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("delete-cred-0", cx);
+        window.render_frame(cx);
+        window.click("ok", cx);
+        window.render_frame(cx);
+        assert!(
+            window.try_find("edit-cred-0").is_none(),
+            "the credential is removed from the list"
+        );
+        window.click("done", cx);
+        window.render_frame(cx);
+        assert!(
+            window.try_find("credential-list").is_none(),
+            "the dialog closes"
+        );
+    })
+    .unwrap();
+    assert!(store_check.credentials().unwrap().is_empty());
+    assert_eq!(
+        secrets_check
+            .get(&credential_password_key(&cred_id))
+            .unwrap(),
+        None,
+        "deleting removes the keychain entry"
+    );
+}
+
+#[gpui_kit::test]
+fn key_credentials_store_passphrases_and_warn_about_usage(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let store = Store::open_in_memory().unwrap();
+    let secrets = Arc::new(MemorySecretStore::default());
+    let store_check = store.clone();
+    let secrets_check = Arc::clone(&secrets);
+
+    let handle = cx.open_window(size(px(960.), px(800.)), |window, cx| {
+        let view = cx.new(|cx| Workspace::new(store.clone(), secrets.clone(), window, cx));
+        Root::new(view, window, cx)
+    });
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("credentials", cx);
+        window.render_frame(cx);
+
+        // Switch the kind to "Private key file" via the dropdown.
+        window.click("cred-kind", cx);
+        window.render_frame(cx);
+        window.press("down", cx);
+        window.press("enter", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+
+    // The dropdown commits its selection when the window update ends; clicking
+    // another control before that would cancel the pending selection.
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find("cred-key-path").is_some(),
+            "the key kind shows the path field"
+        );
+
+        window.click("cred-name", cx);
+        window.input("beta", cx);
+        window.click("cred-key-path", cx);
+        window.input("/tmp/beta_key", cx);
+        window.click("cred-secret", cx);
+        window.input("pp", cx);
+        window.click("save-credential", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("edit-cred-0").is_some());
+    })
+    .unwrap();
+
+    let creds = store_check.credentials().unwrap();
+    assert_eq!(creds.len(), 1);
+    assert_eq!(
+        creds[0].kind,
+        CredentialKind::Key {
+            path: "/tmp/beta_key".into()
+        }
+    );
+    let cred_id = creds[0].id.clone();
+    assert_eq!(
+        secrets_check
+            .get(&credential_passphrase_key(&cred_id))
+            .unwrap()
+            .as_deref(),
+        Some("pp")
+    );
+    assert_eq!(
+        secrets_check
+            .get(&credential_password_key(&cred_id))
+            .unwrap(),
+        None
+    );
+
+    // A host references the credential; deleting it must still work (with a
+    // warning) and leave the host in place.
+    let mut host = Host::new("web-1", "10.0.0.5", "deploy");
+    host.auth = AuthMethod::Credential {
+        id: cred_id.clone(),
+    };
+    store_check.save_host(&host).unwrap();
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("delete-cred-0", cx);
+        window.render_frame(cx);
+        window.click("ok", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("edit-cred-0").is_none());
+        window.click("done", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    assert!(store_check.credentials().unwrap().is_empty());
+    assert_eq!(
+        secrets_check
+            .get(&credential_passphrase_key(&cred_id))
+            .unwrap(),
+        None
+    );
+    let hosts = store_check.hosts().unwrap();
+    assert_eq!(hosts.len(), 1);
+    assert_eq!(
+        hosts[0].auth,
+        AuthMethod::Credential {
+            id: cred_id.clone()
+        },
+        "the host keeps its reference and must be reassigned"
+    );
+}
+
+#[gpui_kit::test]
+fn host_can_reference_a_shared_credential(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let store = Store::open_in_memory().unwrap();
+    let secrets = Arc::new(MemorySecretStore::default());
+    let credential = Credential {
+        id: rssh_hosts::new_id(),
+        name: "team".into(),
+        kind: CredentialKind::Password,
+    };
+    store.save_credential(&credential).unwrap();
+    secrets
+        .set(&credential_password_key(&credential.id), "team-secret")
+        .unwrap();
+    let store_check = store.clone();
+
+    let handle = cx.open_window(size(px(960.), px(800.)), |window, cx| {
+        let view = cx.new(|cx| Workspace::new(store.clone(), secrets.clone(), window, cx));
+        Root::new(view, window, cx)
+    });
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("new-host", cx);
+        window.render_frame(cx);
+
+        // Pick "Shared credential" in the Login dropdown.
+        window.click("host-auth", cx);
+        window.render_frame(cx);
+        window.press("down", cx);
+        window.press("down", cx);
+        window.press("down", cx);
+        window.press("enter", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+
+    // The dropdown commits its selection when the window update ends.
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find("host-credential").is_some(),
+            "the credential picker appears"
+        );
+        assert!(
+            window.try_find("host-password").is_none(),
+            "the host password field is hidden"
+        );
+
+        // Negative case: saving without picking a credential is rejected.
+        window.click("host-name", cx);
+        window.input("web-1", cx);
+        window.click("host-address", cx);
+        window.input("10.0.0.5", cx);
+        window.click("host-username", cx);
+        window.input("deploy", cx);
+        window.click("ok", cx);
+        window.render_frame(cx);
+        assert!(
+            window.try_find("host-name").is_some(),
+            "the sentinel selection is rejected"
+        );
+
+        window.click("host-credential", cx);
+        window.render_frame(cx);
+        window.press("down", cx);
+        window.press("enter", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("ok", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("host-name").is_none(), "the host is saved");
+    })
+    .unwrap();
+
+    let hosts = store_check.hosts().unwrap();
+    assert_eq!(hosts.len(), 1);
+    assert_eq!(
+        hosts[0].auth,
+        AuthMethod::Credential {
+            id: credential.id.clone()
+        }
+    );
 }
