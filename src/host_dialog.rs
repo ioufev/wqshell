@@ -7,10 +7,15 @@ use gpui_kit::component::{
     select::{Select, SelectState},
 };
 use gpui_kit::*;
-use rssh_hosts::{AuthMethod, Host, host_key_passphrase_key, host_password_key};
+use rssh_hosts::{
+    AuthMethod, Host, host_key_passphrase_key, host_password_key, key_passphrase_key,
+};
 
-use crate::host_panel::HostPanel;
 use crate::i18n::t;
+use crate::{
+    host_panel::HostPanel,
+    key_fields::{key_path_input, watch_saved_passphrase},
+};
 
 pub fn open_new(window: &mut Window, cx: &mut App, panel: Entity<HostPanel>) {
     open(None, window, cx, panel);
@@ -58,7 +63,16 @@ fn open(existing: Option<Host>, window: &mut Window, cx: &mut App, panel: Entity
         (panel.store.clone(), panel.secrets.clone())
     };
     let groups = store.groups().unwrap_or_default();
-
+    let stored_password = existing
+        .as_ref()
+        .map(|host| {
+            secrets
+                .get(&host_password_key(&host.id))
+                .ok()
+                .flatten()
+                .is_some()
+        })
+        .unwrap_or(false);
     let default = |field: fn(&Host) -> String| existing.as_ref().map(field).unwrap_or_default();
     let name = cx.new(|cx| {
         InputState::new(window, cx)
@@ -93,6 +107,20 @@ fn open(existing: Option<Host>, window: &mut Window, cx: &mut App, panel: Entity
                 _ => String::new(),
             })
     });
+    let legacy_passphrase = existing
+        .as_ref()
+        .map(|host| host_key_passphrase_key(&host.id));
+    let legacy_key_path = existing.as_ref().and_then(|host| match &host.auth {
+        AuthMethod::Key { path } => Some(path.clone()),
+        _ => None,
+    });
+    let (stored_passphrase, passphrase_subscription) = watch_saved_passphrase(
+        &key_path,
+        secrets.clone(),
+        legacy_passphrase,
+        legacy_key_path,
+        cx,
+    );
     let passphrase = cx
         .new(|cx| InputState::new(window, cx).placeholder(t!("Optional; stored in the keychain")));
 
@@ -203,25 +231,32 @@ fn open(existing: Option<Host>, window: &mut Window, cx: &mut App, panel: Entity
         let content_group = group.clone();
         let content_jump = jump.clone();
         let content_credential = credential.clone();
+        let content_stored_password = stored_password;
+        let content_stored_passphrase = stored_passphrase.clone();
+        let _passphrase_subscription = passphrase_subscription.clone();
 
         dialog
             .title(title.clone())
-            .width(px(480.))
+            .width(px(560.))
             .content(move |content, _, cx| {
                 let selected_auth = content_auth
                     .read(cx)
                     .selected_index(cx)
                     .map(|p| p.row)
                     .unwrap_or(0);
+                let content_stored_passphrase = *content_stored_passphrase.read(cx);
                 let mut form = v_form()
+                    .columns(2)
                     .child(
                         field()
                             .label(t!("Name").into_owned())
+                            .col_span(2)
                             .child(Input::new(&content_name).id("host-name")),
                     )
                     .child(
                         field()
                             .label(t!("Address").into_owned())
+                            .col_span(2)
                             .child(Input::new(&content_address).id("host-address")),
                     )
                     .child(
@@ -236,6 +271,12 @@ fn open(existing: Option<Host>, window: &mut Window, cx: &mut App, panel: Entity
                     )
                     .child(
                         field()
+                            .label(t!("Login").into_owned())
+                            .col_span(2)
+                            .child(Select::new(&content_auth).id("host-auth")),
+                    )
+                    .child(
+                        field()
                             .label(t!("Group").into_owned())
                             .child(Select::new(&content_group)),
                     )
@@ -243,15 +284,21 @@ fn open(existing: Option<Host>, window: &mut Window, cx: &mut App, panel: Entity
                         field()
                             .label(t!("Jump host").into_owned())
                             .child(Select::new(&content_jump)),
-                    )
-                    .child(
-                        field()
-                            .label(t!("Login").into_owned())
-                            .child(Select::new(&content_auth).id("host-auth")),
                     );
                 if selected_auth == 0 {
                     form = form.child(
-                        field().label(t!("Password").into_owned()).child(
+                        field()
+                            .label(t!("Password").into_owned())
+                            .col_span(2)
+                            .description(
+                                if content_stored_password {
+                                    t!("A password is saved in the system keychain. Leave blank to keep it.")
+                                } else {
+                                    t!("The password is saved in the system keychain.")
+                                }
+                                .into_owned(),
+                            )
+                            .child(
                             Input::new(&content_password)
                                 .id("host-password")
                                 .content_type(InputContentType::Password)
@@ -263,10 +310,26 @@ fn open(existing: Option<Host>, window: &mut Window, cx: &mut App, panel: Entity
                         .child(
                             field()
                                 .label(t!("Key file").into_owned())
-                                .child(Input::new(&content_key_path).id("host-key-path")),
+                                .col_span(2)
+                                .child(key_path_input(
+                                    &content_key_path,
+                                    "host-key-path",
+                                    "host-choose-key",
+                                )),
                         )
                         .child(
-                            field().label(t!("Key passphrase").into_owned()).child(
+                            field()
+                                .label(t!("Key passphrase").into_owned())
+                                .col_span(2)
+                                .description(
+                                    if content_stored_passphrase {
+                                        t!("A passphrase is saved in the system keychain. Leave blank to keep it.")
+                                    } else {
+                                        t!("The passphrase is saved in the system keychain.")
+                                    }
+                                    .into_owned(),
+                                )
+                                .child(
                                 Input::new(&content_passphrase)
                                     .id("host-passphrase")
                                     .content_type(InputContentType::Password)
@@ -275,9 +338,10 @@ fn open(existing: Option<Host>, window: &mut Window, cx: &mut App, panel: Entity
                         );
                 } else if selected_auth == 3 {
                     form = form.child(
-                        field().label(t!("Credential").into_owned()).child(
-                            Select::new(&content_credential).id("host-credential"),
-                        ),
+                        field()
+                            .label(t!("Credential").into_owned())
+                            .col_span(2)
+                            .child(Select::new(&content_credential).id("host-credential")),
                     );
                 }
                 content.child(
@@ -398,10 +462,17 @@ fn open(existing: Option<Host>, window: &mut Window, cx: &mut App, panel: Entity
                                 secrets.set(&host_password_key(&host.id), &value)?;
                             }
                         }
-                        if matches!(host.auth, AuthMethod::Key { .. }) {
+                        if let AuthMethod::Key { path } = &host.auth {
                             let value = passphrase.read(cx).value();
                             if !value.is_empty() {
-                                secrets.set(&host_key_passphrase_key(&host.id), &value)?;
+                                secrets.set(&key_passphrase_key(path), &value)?;
+                            }
+                            let previous_key_path = existing.as_ref().and_then(|host| match &host.auth {
+                                AuthMethod::Key { path } => Some(path.as_str()),
+                                _ => None,
+                            });
+                            if previous_key_path != Some(path.as_str()) {
+                                secrets.delete(&host_key_passphrase_key(&host.id))?;
                             }
                         }
                         Ok(())

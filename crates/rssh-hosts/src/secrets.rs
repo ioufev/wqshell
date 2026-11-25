@@ -27,6 +27,27 @@ pub fn credential_passphrase_key(credential_id: &str) -> String {
     format!("credential/{credential_id}/key-passphrase")
 }
 
+pub fn key_passphrase_key(key_path: &str) -> String {
+    format!("passphrase:{}", key_path.trim())
+}
+
+pub fn saved_key_passphrase(
+    secrets: &dyn SecretStore,
+    key_path: &str,
+    legacy_key: Option<&str>,
+) -> Result<Option<String>> {
+    if key_path.trim().is_empty() {
+        return Ok(None);
+    }
+    if let Some(passphrase) = secrets.get(&key_passphrase_key(key_path))? {
+        return Ok(Some(passphrase));
+    }
+    match legacy_key {
+        Some(key) => secrets.get(key),
+        None => Ok(None),
+    }
+}
+
 /// The system keychain: macOS Keychain, Windows Credential Manager, Linux
 /// Secret Service.
 pub struct KeyringStore {
@@ -118,6 +139,33 @@ mod tests {
         assert_ne!(host_password_key("x"), host_key_passphrase_key("x"));
         assert_ne!(host_password_key("x"), credential_password_key("x"));
         assert_ne!(credential_password_key("x"), credential_passphrase_key("x"));
+        assert_ne!(
+            key_passphrase_key("/key"),
+            credential_passphrase_key("/key")
+        );
+    }
+
+    #[test]
+    fn key_file_passphrases_are_shared_and_legacy_entries_still_work() {
+        let store = MemorySecretStore::default();
+        let path = "/tmp/id_ed25519";
+        let legacy = credential_passphrase_key("credential-1");
+        store.set(&key_passphrase_key(path), "shared").unwrap();
+        assert_eq!(
+            saved_key_passphrase(&store, path, Some(&legacy))
+                .unwrap()
+                .as_deref(),
+            Some("shared")
+        );
+
+        store.delete(&key_passphrase_key(path)).unwrap();
+        store.set(&legacy, "legacy").unwrap();
+        assert_eq!(
+            saved_key_passphrase(&store, path, Some(&legacy))
+                .unwrap()
+                .as_deref(),
+            Some("legacy")
+        );
     }
 
     /// Touches the real macOS Keychain; run manually with --ignored.

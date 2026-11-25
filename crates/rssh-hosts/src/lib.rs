@@ -8,7 +8,8 @@ pub use model::{
 };
 pub use secrets::{
     KeyringStore, MemorySecretStore, SecretStore, credential_passphrase_key,
-    credential_password_key, host_key_passphrase_key, host_password_key,
+    credential_password_key, host_key_passphrase_key, host_password_key, key_passphrase_key,
+    saved_key_passphrase,
 };
 pub use store::Store;
 

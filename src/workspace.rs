@@ -13,6 +13,7 @@ use gpui_kit::*;
 use rssh_hosts::{
     AuthMethod, CredentialKind, ForwardDirection, Host, SecretStore, Store,
     credential_passphrase_key, credential_password_key, host_key_passphrase_key, host_password_key,
+    saved_key_passphrase,
 };
 use rssh_ssh::Auth;
 
@@ -148,7 +149,11 @@ impl Workspace {
             }
             AuthMethod::None => Ok(Auth::Agent),
             AuthMethod::Key { path } => {
-                let passphrase = self.secrets.get(&host_key_passphrase_key(&host.id))?;
+                let passphrase = saved_key_passphrase(
+                    &*self.secrets,
+                    path,
+                    Some(&host_key_passphrase_key(&host.id)),
+                )?;
                 Ok(Auth::Key {
                     path: path.into(),
                     passphrase,
@@ -172,9 +177,11 @@ impl Workspace {
                         Ok(Auth::Password(password))
                     }
                     CredentialKind::Key { path } => {
-                        let passphrase = self
-                            .secrets
-                            .get(&credential_passphrase_key(&credential.id))?;
+                        let passphrase = saved_key_passphrase(
+                            &*self.secrets,
+                            &path,
+                            Some(&credential_passphrase_key(&credential.id)),
+                        )?;
                         Ok(Auth::Key {
                             path: path.into(),
                             passphrase,
@@ -496,6 +503,8 @@ impl Workspace {
             .unwrap_or(0);
         let connect_host = host.clone();
         let files_host = host.clone();
+        let edit_host = host.clone();
+        let edit_panel = self.host_panel.clone();
         let forwards_host = host.clone();
         let forwards_store = self.store.clone();
 
@@ -559,6 +568,20 @@ impl Workspace {
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.open_tab(files_host.clone(), TabKind::Sftp, cx);
                             })),
+                    )
+                    .child(
+                        Button::new("edit-host")
+                            .outline()
+                            .icon(IconName::Pencil)
+                            .label(t!("Edit"))
+                            .on_click(move |_, window, cx| {
+                                crate::host_dialog::open_for_edit(
+                                    &edit_host,
+                                    window,
+                                    cx,
+                                    edit_panel.clone(),
+                                );
+                            }),
                     )
                     .child(
                         Button::new("open-forwards")

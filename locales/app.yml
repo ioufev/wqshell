@@ -23,6 +23,12 @@ _version: 2
 "Edit…":
   en: Edit…
   zh-CN: 编辑…
+"Choose…":
+  en: Choose…
+  zh-CN: 选择…
+"Select a private key file":
+  en: Select a private key file
+  zh-CN: 选择私钥文件
 "Rename…":
   en: Rename…
   zh-CN: 重命名…
@@ -140,6 +146,24 @@ _version: 2
 "Optional; stored in the keychain":
   en: Optional; stored in the keychain
   zh-CN: 可选；保存到系统钥匙串
+"A password is saved in the system keychain. Leave blank to keep it.":
+  en: A password is saved in the system keychain. Leave blank to keep it.
+  zh-CN: 系统钥匙串中已保存密码；留空则保留已保存的密码。
+"The password is saved in the system keychain.":
+  en: The password is saved in the system keychain.
+  zh-CN: 保存主机时，密码会存入系统钥匙串。
+"A passphrase is saved in the system keychain. Leave blank to keep it.":
+  en: A passphrase is saved in the system keychain. Leave blank to keep it.
+  zh-CN: 系统钥匙串中已保存私钥口令；留空则保留已保存的口令。
+"The passphrase is saved in the system keychain.":
+  en: The passphrase is saved in the system keychain and shared by key file.
+  zh-CN: 私钥口令会存入系统钥匙串，并按私钥文件路径共享。
+"A secret is saved in the system keychain. Leave blank to keep it.":
+  en: A secret is saved in the system keychain. Leave blank to keep it.
+  zh-CN: 系统钥匙串中已保存密码或私钥口令；留空则保留已保存的值。
+"The secret is saved in the system keychain.":
+  en: The secret is saved in the system keychain.
+  zh-CN: 保存凭据时，密码或私钥口令会存入系统钥匙串。
 "(no group)":
   en: "(no group)"
   zh-CN: （无分组）
@@ -203,9 +227,9 @@ _version: 2
 "No shared credentials yet.":
   en: No shared credentials yet.
   zh-CN: 尚无共享凭据。
-"The stored password or passphrase is removed from the keychain.":
-  en: The stored password or passphrase is removed from the keychain.
-  zh-CN: 已保存的密码或口令将从系统钥匙串中移除。
+"Credential-specific secrets are removed from the keychain. A passphrase shared by key file is kept.":
+  en: Credential-specific secrets are removed from the keychain. A passphrase shared by key file is kept.
+  zh-CN: 凭据专属的密码或口令将从系统钥匙串中移除；按私钥文件共享的口令会保留。
 "Used by {count} host(s): {names}. They will fail to connect until you assign another login.":
   en: "Used by %{count} host(s): %{names}. They will fail to connect until you assign another login."
   zh-CN: "被 %{count} 台主机使用：%{names}。重新分配登录方式前，这些主机将无法连接。"

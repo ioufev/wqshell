@@ -10,7 +10,8 @@ use rssh::terminal::{Terminal, TerminalView};
 use rssh::workspace::Workspace;
 use rssh_hosts::{
     AuthMethod, Credential, CredentialKind, ForwardDirection, Host, MemorySecretStore,
-    SecretStore as _, Store, credential_passphrase_key, credential_password_key, host_password_key,
+    SecretStore as _, Store, credential_passphrase_key, credential_password_key,
+    host_key_passphrase_key, host_password_key, key_passphrase_key,
 };
 
 struct TerminalLayoutHarness {
@@ -109,6 +110,102 @@ fn creates_a_host_through_the_dialog(cx: &mut TestAppContext) {
         );
     })
     .unwrap();
+}
+
+#[gpui_kit::test]
+fn host_dialog_saves_a_private_key_passphrase(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let store = Store::open_in_memory().unwrap();
+    let secrets = Arc::new(MemorySecretStore::default());
+    let store_check = store.clone();
+    let secrets_check = Arc::clone(&secrets);
+
+    let handle = cx.open_window(size(px(960.), px(800.)), |window, cx| {
+        let view = cx.new(|cx| Workspace::new(store.clone(), secrets.clone(), window, cx));
+        Root::new(view, window, cx)
+    });
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("new-host", cx);
+        window.render_frame(cx);
+        window.click("host-auth", cx);
+        window.render_frame(cx);
+        window.press("down", cx);
+        window.press("down", cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("host-name", cx);
+        window.input("key-host", cx);
+        window.click("host-address", cx);
+        window.input("10.0.0.8", cx);
+        window.click("host-username", cx);
+        window.input("deploy", cx);
+        window.click("host-key-path", cx);
+        window.input("/tmp/id_ed25519", cx);
+        window.click("host-passphrase", cx);
+        window.input("key-secret", cx);
+        window.click("ok", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+
+    let hosts = store_check.hosts().unwrap();
+    assert_eq!(hosts.len(), 1);
+    assert_eq!(
+        hosts[0].auth,
+        AuthMethod::Key {
+            path: "/tmp/id_ed25519".into()
+        }
+    );
+    let host_id = hosts[0].id.clone();
+    assert_eq!(
+        secrets_check
+            .get(&key_passphrase_key("/tmp/id_ed25519"))
+            .unwrap()
+            .as_deref(),
+        Some("key-secret")
+    );
+    assert_eq!(
+        secrets_check
+            .get(&host_key_passphrase_key(&host_id))
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        secrets_check.get(&host_password_key(&host_id)).unwrap(),
+        None
+    );
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.double_click(format!("host-{host_id}"), cx);
+    })
+    .unwrap();
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("edit-host", cx);
+        window.render_frame(cx);
+        window.click("host-name", cx);
+        window.press("cmd-a", cx);
+        window.input("key-host-2", cx);
+        window.click("ok", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+
+    assert_eq!(
+        secrets_check
+            .get(&key_passphrase_key("/tmp/id_ed25519"))
+            .unwrap()
+            .as_deref(),
+        Some("key-secret"),
+        "editing without a new passphrase keeps the saved value"
+    );
 }
 
 #[gpui_kit::test]
@@ -688,14 +785,54 @@ fn key_credentials_store_passphrases_and_warn_about_usage(cx: &mut TestAppContex
     let cred_id = creds[0].id.clone();
     assert_eq!(
         secrets_check
-            .get(&credential_passphrase_key(&cred_id))
+            .get(&key_passphrase_key("/tmp/beta_key"))
             .unwrap()
             .as_deref(),
         Some("pp")
     );
     assert_eq!(
         secrets_check
+            .get(&credential_passphrase_key(&cred_id))
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        secrets_check
             .get(&credential_password_key(&cred_id))
+            .unwrap(),
+        None
+    );
+
+    secrets_check
+        .set(&credential_passphrase_key(&cred_id), "legacy")
+        .unwrap();
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("edit-cred-0", cx);
+        window.render_frame(cx);
+        window.click("cred-key-path", cx);
+        window.press("cmd-a", cx);
+        window.input("/tmp/beta_key_2", cx);
+        window.click("save-credential", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    assert_eq!(
+        store_check.credentials().unwrap()[0].kind,
+        CredentialKind::Key {
+            path: "/tmp/beta_key_2".into()
+        }
+    );
+    assert_eq!(
+        secrets_check
+            .get(&credential_passphrase_key(&cred_id))
+            .unwrap(),
+        None,
+        "a legacy passphrase must not follow the credential to another key"
+    );
+    assert_eq!(
+        secrets_check
+            .get(&key_passphrase_key("/tmp/beta_key_2"))
             .unwrap(),
         None
     );
@@ -725,6 +862,14 @@ fn key_credentials_store_passphrases_and_warn_about_usage(cx: &mut TestAppContex
             .get(&credential_passphrase_key(&cred_id))
             .unwrap(),
         None
+    );
+    assert_eq!(
+        secrets_check
+            .get(&key_passphrase_key("/tmp/beta_key"))
+            .unwrap()
+            .as_deref(),
+        Some("pp"),
+        "the key-file passphrase remains available to other credentials"
     );
     let hosts = store_check.hosts().unwrap();
     assert_eq!(hosts.len(), 1);

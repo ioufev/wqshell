@@ -2,7 +2,7 @@
 //! then exchange bytes and resize events through channels.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -469,7 +469,8 @@ async fn authenticate<H: client::Handler<Error = anyhow::Error>>(
     match auth {
         Auth::Password(password) => password_auth(handle, username, password).await,
         Auth::Key { path, passphrase } => {
-            let key = load_secret_key(path, passphrase.as_deref()).map_err(|err| {
+            let path = expand_key_path(path);
+            let key = load_secret_key(&path, passphrase.as_deref()).map_err(|err| {
                 if matches!(err, russh::keys::Error::KeyIsEncrypted) {
                     anyhow!("the private key is encrypted; a passphrase is required")
                 } else {
@@ -714,9 +715,38 @@ async fn start_forward<H: client::Handler<Error = anyhow::Error> + 'static>(
     }
 }
 
+fn expand_key_path(path: &Path) -> PathBuf {
+    if path == Path::new("~") {
+        return std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| path.to_path_buf());
+    }
+    if let Ok(relative) = path.strip_prefix("~/")
+        && let Some(home) = std::env::var_os("HOME")
+    {
+        return PathBuf::from(home).join(relative);
+    }
+    path.to_path_buf()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn private_key_paths_expand_the_home_directory() {
+        let Some(home) = std::env::var_os("HOME") else {
+            return;
+        };
+        assert_eq!(
+            expand_key_path(Path::new("~/.ssh/id_ed25519")),
+            PathBuf::from(home).join(".ssh/id_ed25519")
+        );
+        assert_eq!(
+            expand_key_path(Path::new("/tmp/key")),
+            PathBuf::from("/tmp/key")
+        );
+    }
 
     #[tokio::test]
     async fn connection_to_a_closed_port_fails() {

@@ -14,10 +14,13 @@ use gpui_kit::component::{
 use gpui_kit::*;
 use rssh_hosts::{
     Credential, CredentialKind, SecretStore, Store, credential_passphrase_key,
-    credential_password_key,
+    credential_password_key, key_passphrase_key, saved_key_passphrase,
 };
 
-use crate::i18n::t;
+use crate::{
+    i18n::t,
+    key_fields::{key_path_input, watch_saved_passphrase},
+};
 
 fn kind_items() -> Vec<String> {
     vec![
@@ -30,6 +33,7 @@ fn kind_items() -> Vec<String> {
 struct CredentialsModel {
     credentials: Vec<Credential>,
     editing: Option<String>,
+    stored_password: bool,
 }
 
 /// Manage shared credentials that hosts can reference as their login.
@@ -38,10 +42,13 @@ pub fn open(store: Store, secrets: Arc<dyn SecretStore>, window: &mut Window, cx
     let model = cx.new(|_| CredentialsModel {
         credentials,
         editing: None,
+        stored_password: false,
     });
 
     let name = cx.new(|cx| InputState::new(window, cx).placeholder(t!("Credential name")));
     let key_path = cx.new(|cx| InputState::new(window, cx).placeholder("~/.ssh/id_ed25519"));
+    let (stored_key_passphrase, passphrase_subscription) =
+        watch_saved_passphrase(&key_path, secrets.clone(), None, None, cx);
     let secret =
         cx.new(|cx| InputState::new(window, cx).placeholder(t!("Stored in the system keychain")));
     let kind = cx.new(|cx| SelectState::new(kind_items(), Some(IndexPath::new(0)), window, cx));
@@ -62,6 +69,8 @@ pub fn open(store: Store, secrets: Arc<dyn SecretStore>, window: &mut Window, cx
         let content_key_path = key_path.clone();
         let content_secret = secret.clone();
         let content_kind = kind.clone();
+        let content_stored_key_passphrase = stored_key_passphrase.clone();
+        let _passphrase_subscription = passphrase_subscription.clone();
 
         let save_model = model.clone();
         let save_store = store.clone();
@@ -88,6 +97,11 @@ pub fn open(store: Store, secrets: Arc<dyn SecretStore>, window: &mut Window, cx
                     .selected_index(cx)
                     .map(|p| p.row)
                     .unwrap_or(0);
+                let stored_secret = if kind_row == 1 {
+                    *content_stored_key_passphrase.read(cx)
+                } else {
+                    content_model.read(cx).stored_password
+                };
 
                 let mut list = v_flex().id("credential-list").test_support().gap_1();
                 if credentials.is_empty() {
@@ -103,6 +117,8 @@ pub fn open(store: Store, secrets: Arc<dyn SecretStore>, window: &mut Window, cx
                     let edit_name = content_name.clone();
                     let edit_key_path = content_key_path.clone();
                     let edit_secret = content_secret.clone();
+                    let edit_stored_key_passphrase = content_stored_key_passphrase.clone();
+                    let edit_secrets = content_secrets.clone();
                     let edit_kind = content_kind.clone();
                     let edit_credential = credential.clone();
 
@@ -155,8 +171,32 @@ pub fn open(store: Store, secrets: Arc<dyn SecretStore>, window: &mut Window, cx
                                                 cx,
                                             )
                                         });
+                                        let stored_password = match &cred.kind {
+                                            CredentialKind::Password => edit_secrets
+                                                .get(&credential_password_key(&cred.id))
+                                                .ok()
+                                                .flatten()
+                                                .is_some(),
+                                            _ => false,
+                                        };
+                                        let stored_passphrase = match &cred.kind {
+                                            CredentialKind::Key { path } => saved_key_passphrase(
+                                                &*edit_secrets,
+                                                path,
+                                                Some(&credential_passphrase_key(&cred.id)),
+                                            )
+                                            .ok()
+                                            .flatten()
+                                            .is_some(),
+                                            _ => false,
+                                        };
+                                        edit_stored_key_passphrase.update(cx, |stored, cx| {
+                                            *stored = stored_passphrase;
+                                            cx.notify();
+                                        });
                                         edit_model.update(cx, |m, cx| {
                                             m.editing = Some(cred.id.clone());
+                                            m.stored_password = stored_password;
                                             cx.notify();
                                         });
                                     }),
@@ -173,7 +213,7 @@ pub fn open(store: Store, secrets: Arc<dyn SecretStore>, window: &mut Window, cx
                                             .hosts_using_credential(&cred.id)
                                             .unwrap_or_default();
                                         let description = if used_by.is_empty() {
-                                            t!("The stored password or passphrase is removed from the keychain.")
+                                            t!("Credential-specific secrets are removed from the keychain. A passphrase shared by key file is kept.")
                                                 .into_owned()
                                         } else {
                                             let names: Vec<_> =
@@ -248,7 +288,11 @@ pub fn open(store: Store, secrets: Arc<dyn SecretStore>, window: &mut Window, cx
                     form = form.child(
                         field()
                             .label(t!("Key file").into_owned())
-                            .child(Input::new(&content_key_path).id("cred-key-path")),
+                            .child(key_path_input(
+                                &content_key_path,
+                                "cred-key-path",
+                                "cred-choose-key",
+                            )),
                     );
                 }
                 if kind_row != 2 {
@@ -257,12 +301,24 @@ pub fn open(store: Store, secrets: Arc<dyn SecretStore>, window: &mut Window, cx
                     } else {
                         t!("Password").into_owned()
                     };
-                    form = form.child(field().label(label).child(
-                        Input::new(&content_secret)
-                            .id("cred-secret")
-                            .content_type(InputContentType::Password)
-                            .mask_toggle(),
-                    ));
+                    form = form.child(
+                        field()
+                            .label(label)
+                            .description(
+                                if stored_secret {
+                                    t!("A secret is saved in the system keychain. Leave blank to keep it.")
+                                } else {
+                                    t!("The secret is saved in the system keychain.")
+                                }
+                                .into_owned(),
+                            )
+                            .child(
+                                Input::new(&content_secret)
+                                    .id("cred-secret")
+                                    .content_type(InputContentType::Password)
+                                    .mask_toggle(),
+                            ),
+                    );
                 }
 
                 let save_model = save_model.clone();
@@ -316,6 +372,16 @@ pub fn open(store: Store, secrets: Arc<dyn SecretStore>, window: &mut Window, cx
                                 _ => CredentialKind::Agent,
                             };
                             let editing = save_model.read(cx).editing.clone();
+                            let previous_key_path = editing.as_ref().and_then(|id| {
+                                save_model.read(cx).credentials.iter().find_map(|credential| {
+                                    match &credential.kind {
+                                        CredentialKind::Key { path } if credential.id == *id => {
+                                            Some(path.clone())
+                                        }
+                                        _ => None,
+                                    }
+                                })
+                            });
                             let credential = Credential {
                                 id: editing.unwrap_or_else(rssh_hosts::new_id),
                                 name: name_value,
@@ -340,12 +406,17 @@ pub fn open(store: Store, secrets: Arc<dyn SecretStore>, window: &mut Window, cx
                                             &credential.id,
                                         ))?;
                                     }
-                                    CredentialKind::Key { .. } => {
+                                    CredentialKind::Key { path } => {
                                         if !secret_value.is_empty() {
                                             save_secrets.set(
-                                                &credential_passphrase_key(&credential.id),
+                                                &key_passphrase_key(path),
                                                 &secret_value,
                                             )?;
+                                        }
+                                        if previous_key_path.as_deref() != Some(path.as_str()) {
+                                            save_secrets.delete(&credential_passphrase_key(
+                                                &credential.id,
+                                            ))?;
                                         }
                                         save_secrets.delete(&credential_password_key(
                                             &credential.id,
@@ -452,6 +523,7 @@ fn reset_form(
     });
     model.update(cx, |m, cx| {
         m.editing = None;
+        m.stored_password = false;
         cx.notify();
     });
 }
