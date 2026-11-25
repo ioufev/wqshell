@@ -10,16 +10,7 @@ use gpui_kit::*;
 use rssh_hosts::{AuthMethod, Host, host_key_passphrase_key, host_password_key};
 
 use crate::host_panel::HostPanel;
-
-const AUTH_ITEMS: [&str; 4] = [
-    "Password",
-    "No password (agent / default keys)",
-    "Private key file",
-    "Shared credential",
-];
-const NO_GROUP: &str = "(no group)";
-const NO_JUMP: &str = "(direct connection)";
-const NO_CREDENTIAL: &str = "(select a credential)";
+use crate::i18n::t;
 
 pub fn open_new(window: &mut Window, cx: &mut App, panel: Entity<HostPanel>) {
     open(None, window, cx, panel);
@@ -71,12 +62,12 @@ fn open(existing: Option<Host>, window: &mut Window, cx: &mut App, panel: Entity
     let default = |field: fn(&Host) -> String| existing.as_ref().map(field).unwrap_or_default();
     let name = cx.new(|cx| {
         InputState::new(window, cx)
-            .placeholder("Display name")
+            .placeholder(t!("Display name"))
             .default_value(default(|h| h.name.clone()))
     });
     let address = cx.new(|cx| {
         InputState::new(window, cx)
-            .placeholder("hostname or IP")
+            .placeholder(t!("hostname or IP"))
             .default_value(default(|h| h.address.clone()))
     });
     let port = cx.new(|cx| {
@@ -89,11 +80,11 @@ fn open(existing: Option<Host>, window: &mut Window, cx: &mut App, panel: Entity
     });
     let username = cx.new(|cx| {
         InputState::new(window, cx)
-            .placeholder("login user")
+            .placeholder(t!("login user"))
             .default_value(default(|h| h.username.clone()))
     });
     let password =
-        cx.new(|cx| InputState::new(window, cx).placeholder("Stored in the system keychain"));
+        cx.new(|cx| InputState::new(window, cx).placeholder(t!("Stored in the system keychain")));
     let key_path = cx.new(|cx| {
         InputState::new(window, cx)
             .placeholder("~/.ssh/id_ed25519")
@@ -102,12 +93,17 @@ fn open(existing: Option<Host>, window: &mut Window, cx: &mut App, panel: Entity
                 _ => String::new(),
             })
     });
-    let passphrase =
-        cx.new(|cx| InputState::new(window, cx).placeholder("Optional; stored in the keychain"));
+    let passphrase = cx
+        .new(|cx| InputState::new(window, cx).placeholder(t!("Optional; stored in the keychain")));
 
     let auth = cx.new(|cx| {
         SelectState::new(
-            AUTH_ITEMS.to_vec(),
+            vec![
+                t!("Password").into_owned(),
+                t!("No password (agent / default keys)").into_owned(),
+                t!("Private key file").into_owned(),
+                t!("Shared credential").into_owned(),
+            ],
             Some(IndexPath::new(
                 existing.as_ref().map(|h| auth_index(&h.auth)).unwrap_or(0),
             )),
@@ -116,7 +112,7 @@ fn open(existing: Option<Host>, window: &mut Window, cx: &mut App, panel: Entity
         )
     });
 
-    let mut group_items = vec![NO_GROUP.to_string()];
+    let mut group_items = vec![t!("(no group)").into_owned()];
     group_items.extend(groups.iter().map(|g| g.name.clone()));
     let group_index = existing
         .as_ref()
@@ -139,7 +135,7 @@ fn open(existing: Option<Host>, window: &mut Window, cx: &mut App, panel: Entity
         })
         .cloned()
         .collect();
-    let mut jump_items = vec![NO_JUMP.to_string()];
+    let mut jump_items = vec![t!("(direct connection)").into_owned()];
     jump_items.extend(jump_candidates.iter().map(|h| h.name.clone()));
     let jump_index = existing
         .as_ref()
@@ -151,7 +147,7 @@ fn open(existing: Option<Host>, window: &mut Window, cx: &mut App, panel: Entity
         cx.new(|cx| SelectState::new(jump_items, Some(IndexPath::new(jump_index)), window, cx));
 
     let credentials = store.credentials().unwrap_or_default();
-    let mut credential_items = vec![NO_CREDENTIAL.to_string()];
+    let mut credential_items = vec![t!("(select a credential)").into_owned()];
     credential_items.extend(credentials.iter().map(|c| c.name.clone()));
     let credential_index = existing
         .as_ref()
@@ -171,9 +167,9 @@ fn open(existing: Option<Host>, window: &mut Window, cx: &mut App, panel: Entity
     });
 
     let title = if existing.is_some() {
-        "Edit host"
+        t!("Edit host").into_owned()
     } else {
-        "New host"
+        t!("New host").into_owned()
     };
 
     window.open_dialog(cx, move |dialog, _, _| {
@@ -209,7 +205,7 @@ fn open(existing: Option<Host>, window: &mut Window, cx: &mut App, panel: Entity
         let content_credential = credential.clone();
 
         dialog
-            .title(title)
+            .title(title.clone())
             .width(px(480.))
             .content(move |content, _, cx| {
                 let selected_auth = content_auth
@@ -220,34 +216,42 @@ fn open(existing: Option<Host>, window: &mut Window, cx: &mut App, panel: Entity
                 let mut form = v_form()
                     .child(
                         field()
-                            .label("Name")
+                            .label(t!("Name").into_owned())
                             .child(Input::new(&content_name).id("host-name")),
                     )
                     .child(
                         field()
-                            .label("Address")
+                            .label(t!("Address").into_owned())
                             .child(Input::new(&content_address).id("host-address")),
                     )
                     .child(
                         field()
-                            .label("Port")
+                            .label(t!("Port").into_owned())
                             .child(Input::new(&content_port).id("host-port")),
                     )
                     .child(
                         field()
-                            .label("Username")
+                            .label(t!("Username").into_owned())
                             .child(Input::new(&content_username).id("host-username")),
                     )
-                    .child(field().label("Group").child(Select::new(&content_group)))
-                    .child(field().label("Jump host").child(Select::new(&content_jump)))
                     .child(
                         field()
-                            .label("Login")
+                            .label(t!("Group").into_owned())
+                            .child(Select::new(&content_group)),
+                    )
+                    .child(
+                        field()
+                            .label(t!("Jump host").into_owned())
+                            .child(Select::new(&content_jump)),
+                    )
+                    .child(
+                        field()
+                            .label(t!("Login").into_owned())
                             .child(Select::new(&content_auth).id("host-auth")),
                     );
                 if selected_auth == 0 {
                     form = form.child(
-                        field().label("Password").child(
+                        field().label(t!("Password").into_owned()).child(
                             Input::new(&content_password)
                                 .id("host-password")
                                 .content_type(InputContentType::Password)
@@ -258,11 +262,11 @@ fn open(existing: Option<Host>, window: &mut Window, cx: &mut App, panel: Entity
                     form = form
                         .child(
                             field()
-                                .label("Key file")
+                                .label(t!("Key file").into_owned())
                                 .child(Input::new(&content_key_path).id("host-key-path")),
                         )
                         .child(
-                            field().label("Key passphrase").child(
+                            field().label(t!("Key passphrase").into_owned()).child(
                                 Input::new(&content_passphrase)
                                     .id("host-passphrase")
                                     .content_type(InputContentType::Password)
@@ -271,7 +275,7 @@ fn open(existing: Option<Host>, window: &mut Window, cx: &mut App, panel: Entity
                         );
                 } else if selected_auth == 3 {
                     form = form.child(
-                        field().label("Credential").child(
+                        field().label(t!("Credential").into_owned()).child(
                             Select::new(&content_credential).id("host-credential"),
                         ),
                     );
@@ -288,24 +292,28 @@ fn open(existing: Option<Host>, window: &mut Window, cx: &mut App, panel: Entity
                 DialogFooter::new()
                     .gap_2()
                     .child(
-                        DialogClose::new().child(Button::new("cancel").label("Cancel").outline()),
+                        DialogClose::new()
+                            .child(Button::new("cancel").label(t!("Cancel")).outline()),
                     )
-                    .child(DialogAction::new().child(Button::new("ok").label("Save").primary())),
+                    .child(
+                        DialogAction::new()
+                            .child(Button::new("ok").label(t!("Save")).primary()),
+                    ),
             )
-            .button_props(DialogButtonProps::default().ok_text("Save").on_ok(
+            .button_props(DialogButtonProps::default().ok_text(t!("Save")).on_ok(
                 move |_, window, cx| {
                     let name_value = name.read(cx).value().trim().to_string();
                     let address_value = address.read(cx).value().trim().to_string();
                     let username_value = username.read(cx).value().trim().to_string();
                     if name_value.is_empty() || address_value.is_empty() {
-                        window.push_notification("Name and address are required.", cx);
+                        window.push_notification(t!("Name and address are required."), cx);
                         return false;
                     }
                     let port_value: u16 = match port.read(cx).value().trim().parse() {
                         Ok(value) if value > 0 => value,
                         _ => {
                             window.push_notification(
-                                "Port must be a number between 1 and 65535.",
+                                t!("Port must be a number between 1 and 65535."),
                                 cx,
                             );
                             return false;
@@ -319,7 +327,7 @@ fn open(existing: Option<Host>, window: &mut Window, cx: &mut App, panel: Entity
                         2 => {
                             let path = key_path.read(cx).value().trim().to_string();
                             if path.is_empty() {
-                                window.push_notification("Enter the private key file path.", cx);
+                                window.push_notification(t!("Enter the private key file path."), cx);
                                 return false;
                             }
                             AuthMethod::Key { path }
@@ -332,7 +340,7 @@ fn open(existing: Option<Host>, window: &mut Window, cx: &mut App, panel: Entity
                                 .unwrap_or(0);
                             if ix == 0 {
                                 window.push_notification(
-                                    "Select a shared credential, or create one via the Credentials button in the Hosts panel.",
+                                    t!("Select a shared credential, or create one via the Credentials button in the Hosts panel."),
                                     cx,
                                 );
                                 return false;
@@ -400,7 +408,7 @@ fn open(existing: Option<Host>, window: &mut Window, cx: &mut App, panel: Entity
                     })();
                     if let Err(err) = secret_result {
                         window.push_notification(
-                            format!("Host saved, but the keychain failed: {err:#}"),
+                            t!("Host saved, but the keychain failed: {err:#}", err = err),
                             cx,
                         );
                     }

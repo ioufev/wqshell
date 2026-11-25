@@ -9,6 +9,7 @@ use gpui_kit::*;
 use rssh_hosts::Group;
 
 use crate::host_panel::HostPanel;
+use crate::i18n::t;
 
 pub fn open_new(
     parent_id: Option<&str>,
@@ -33,7 +34,7 @@ fn open(
     let store = panel.read(cx).store.clone();
     let name = cx.new(|cx| {
         InputState::new(window, cx)
-            .placeholder("Group name")
+            .placeholder(t!("Group name"))
             .default_value(
                 existing
                     .as_ref()
@@ -42,9 +43,9 @@ fn open(
             )
     });
     let title = if existing.is_some() {
-        "Rename group"
+        t!("Rename group").into_owned()
     } else {
-        "New group"
+        t!("New group").into_owned()
     };
 
     window.open_dialog(cx, move |dialog, _, _| {
@@ -56,13 +57,13 @@ fn open(
         let name_for_content = name.clone();
 
         dialog
-            .title(title)
+            .title(title.clone())
             .width(px(400.))
             .content(move |content, _, _| {
                 content.child(
                     v_form().child(
                         field()
-                            .label("Name")
+                            .label(t!("Name").into_owned())
                             .child(Input::new(&name_for_content).id("group-name")),
                     ),
                 )
@@ -71,15 +72,18 @@ fn open(
                 DialogFooter::new()
                     .gap_2()
                     .child(
-                        DialogClose::new().child(Button::new("cancel").label("Cancel").outline()),
+                        DialogClose::new()
+                            .child(Button::new("cancel").label(t!("Cancel")).outline()),
                     )
-                    .child(DialogAction::new().child(Button::new("ok").label("Save").primary())),
+                    .child(
+                        DialogAction::new().child(Button::new("ok").label(t!("Save")).primary()),
+                    ),
             )
-            .button_props(DialogButtonProps::default().ok_text("Save").on_ok(
+            .button_props(DialogButtonProps::default().ok_text(t!("Save")).on_ok(
                 move |_, window, cx| {
                     let value = name.read(cx).value().trim().to_string();
                     if value.is_empty() {
-                        window.push_notification("Enter a group name.", cx);
+                        window.push_notification(t!("Enter a group name."), cx);
                         return false;
                     }
                     let result = match &existing {

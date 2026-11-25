@@ -21,6 +21,7 @@ use rssh_hosts::Host;
 
 use super::input::{encode_key, encode_paste};
 use super::{Terminal, TerminalStatus, theme};
+use crate::i18n::t;
 
 const FONT_SIZE: f32 = 13.;
 const LINE_HEIGHT: f32 = 1.4;
@@ -130,10 +131,8 @@ impl Render for TerminalView {
                     let message = match &status {
                         TerminalStatus::Disconnected {
                             reason: Some(reason),
-                        } => {
-                            format!("Disconnected: {reason}")
-                        }
-                        _ => "Disconnected".to_string(),
+                        } => t!("Disconnected: {reason}", reason = reason).into_owned(),
+                        _ => t!("Disconnected").into_owned(),
                     };
                     this.child(
                         h_flex()

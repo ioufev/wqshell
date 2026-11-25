@@ -6568,6 +6568,8 @@ dependencies = [
  "rssh-hosts",
  "rssh-sftp",
  "rssh-ssh",
+ "rust-i18n",
+ "sys-locale",
  "tempfile",
  "tokio",
  "uuid",

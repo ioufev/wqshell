@@ -17,7 +17,15 @@ use rssh_hosts::{
     credential_password_key,
 };
 
-const KIND_ITEMS: [&str; 3] = ["Password", "Private key file", "SSH agent"];
+use crate::i18n::t;
+
+fn kind_items() -> Vec<String> {
+    vec![
+        t!("Password").into_owned(),
+        t!("Private key file").into_owned(),
+        t!("SSH agent").into_owned(),
+    ]
+}
 
 struct CredentialsModel {
     credentials: Vec<Credential>,
@@ -32,18 +40,11 @@ pub fn open(store: Store, secrets: Arc<dyn SecretStore>, window: &mut Window, cx
         editing: None,
     });
 
-    let name = cx.new(|cx| InputState::new(window, cx).placeholder("Credential name"));
+    let name = cx.new(|cx| InputState::new(window, cx).placeholder(t!("Credential name")));
     let key_path = cx.new(|cx| InputState::new(window, cx).placeholder("~/.ssh/id_ed25519"));
     let secret =
-        cx.new(|cx| InputState::new(window, cx).placeholder("Stored in the system keychain"));
-    let kind = cx.new(|cx| {
-        SelectState::new(
-            KIND_ITEMS.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
-            Some(IndexPath::new(0)),
-            window,
-            cx,
-        )
-    });
+        cx.new(|cx| InputState::new(window, cx).placeholder(t!("Stored in the system keychain")));
+    let kind = cx.new(|cx| SelectState::new(kind_items(), Some(IndexPath::new(0)), window, cx));
 
     window.open_dialog(cx, move |dialog, _, _| {
         let model = model.clone();
@@ -77,7 +78,7 @@ pub fn open(store: Store, secrets: Arc<dyn SecretStore>, window: &mut Window, cx
         let cancel_kind = kind.clone();
 
         dialog
-            .title("Shared credentials")
+            .title(t!("Shared credentials"))
             .width(px(560.))
             .content(move |content, _, cx| {
                 let credentials = content_model.read(cx).credentials.clone();
@@ -94,7 +95,7 @@ pub fn open(store: Store, secrets: Arc<dyn SecretStore>, window: &mut Window, cx
                         div()
                             .text_sm()
                             .text_color(cx.theme().muted_foreground)
-                            .child("No shared credentials yet."),
+                            .child(t!("No shared credentials yet.")),
                     );
                 }
                 for (index, credential) in credentials.iter().enumerate() {
@@ -132,7 +133,7 @@ pub fn open(store: Store, secrets: Arc<dyn SecretStore>, window: &mut Window, cx
                                     .ghost()
                                     .xsmall()
                                     .icon(IconName::Pencil)
-                                    .tooltip("Edit")
+                                    .tooltip(t!("Edit"))
                                     .on_click(move |_, window, cx| {
                                         let cred = edit_credential.clone();
                                         let (path, kind_index) = match &cred.kind {
@@ -165,23 +166,24 @@ pub fn open(store: Store, secrets: Arc<dyn SecretStore>, window: &mut Window, cx
                                     .ghost()
                                     .xsmall()
                                     .icon(IconName::Trash)
-                                    .tooltip("Delete")
+                                    .tooltip(t!("Delete"))
                                     .on_click(move |_, window, cx| {
                                         let cred = delete_credential.clone();
                                         let used_by = delete_store
                                             .hosts_using_credential(&cred.id)
                                             .unwrap_or_default();
                                         let description = if used_by.is_empty() {
-                                            "The stored password or passphrase is removed from the keychain."
-                                                .to_string()
+                                            t!("The stored password or passphrase is removed from the keychain.")
+                                                .into_owned()
                                         } else {
                                             let names: Vec<_> =
                                                 used_by.iter().map(|h| h.name.clone()).collect();
-                                            format!(
-                                                "Used by {} host(s): {}. They will fail to connect until you assign another login.",
-                                                used_by.len(),
-                                                names.join(", ")
+                                            t!(
+                                                "Used by {count} host(s): {names}. They will fail to connect until you assign another login.",
+                                                count = used_by.len(),
+                                                names = names.join(", ")
                                             )
+                                            .into_owned()
                                         };
                                         let store = delete_store.clone();
                                         let secrets = Arc::clone(&delete_secrets);
@@ -192,11 +194,11 @@ pub fn open(store: Store, secrets: Arc<dyn SecretStore>, window: &mut Window, cx
                                             let model = model.clone();
                                             let id = cred.id.clone();
                                             alert
-                                                .title(format!("Delete credential {}?", cred.name))
+                                                .title(t!("Delete credential {name}?", name = &cred.name))
                                                 .description(description.clone())
                                                 .button_props(
                                                     DialogButtonProps::default()
-                                                        .ok_text("Delete")
+                                                        .ok_text(t!("Delete"))
                                                         .ok_variant(ButtonVariant::Danger)
                                                         .on_ok(move |_, _, cx| {
                                                             if let Err(err) =
@@ -234,22 +236,26 @@ pub fn open(store: Store, secrets: Arc<dyn SecretStore>, window: &mut Window, cx
                 let mut form = v_form()
                     .child(
                         field()
-                            .label("Name")
+                            .label(t!("Name").into_owned())
                             .child(Input::new(&content_name).id("cred-name")),
                     )
-                    .child(field().label("Kind").child(Select::new(&content_kind).id("cred-kind")));
+                    .child(
+                        field()
+                            .label(t!("Kind").into_owned())
+                            .child(Select::new(&content_kind).id("cred-kind")),
+                    );
                 if kind_row == 1 {
                     form = form.child(
                         field()
-                            .label("Key file")
+                            .label(t!("Key file").into_owned())
                             .child(Input::new(&content_key_path).id("cred-key-path")),
                     );
                 }
                 if kind_row != 2 {
                     let label = if kind_row == 1 {
-                        "Key passphrase"
+                        t!("Key passphrase").into_owned()
                     } else {
-                        "Password"
+                        t!("Password").into_owned()
                     };
                     form = form.child(field().label(label).child(
                         Input::new(&content_secret)
@@ -278,14 +284,14 @@ pub fn open(store: Store, secrets: Arc<dyn SecretStore>, window: &mut Window, cx
                         .primary()
                         .icon(IconName::Plus)
                         .label(if editing {
-                            "Save changes"
+                            t!("Save changes")
                         } else {
-                            "Add credential"
+                            t!("Add credential")
                         })
                         .on_click(move |_, window, cx| {
                             let name_value = save_name.read(cx).value().trim().to_string();
                             if name_value.is_empty() {
-                                window.push_notification("Enter a credential name.", cx);
+                                window.push_notification(t!("Enter a credential name."), cx);
                                 return;
                             }
                             let kind_row = save_kind
@@ -300,7 +306,7 @@ pub fn open(store: Store, secrets: Arc<dyn SecretStore>, window: &mut Window, cx
                                         save_key_path.read(cx).value().trim().to_string();
                                     if path.is_empty() {
                                         window.push_notification(
-                                            "Enter the private key file path.",
+                                            t!("Enter the private key file path."),
                                             cx,
                                         );
                                         return;
@@ -358,7 +364,7 @@ pub fn open(store: Store, secrets: Arc<dyn SecretStore>, window: &mut Window, cx
                             })();
                             if let Err(err) = secret_result {
                                 window.push_notification(
-                                    format!("Credential saved, but the keychain failed: {err:#}"),
+                                    t!("Credential saved, but the keychain failed: {err:#}", err = err),
                                     cx,
                                 );
                             }
@@ -391,7 +397,7 @@ pub fn open(store: Store, secrets: Arc<dyn SecretStore>, window: &mut Window, cx
                     buttons = buttons.child(
                         Button::new("cancel-edit")
                             .outline()
-                            .label("Cancel edit")
+                            .label(t!("Cancel edit"))
                             .on_click(move |_, window, cx| {
                                 reset_form(
                                     &cancel_name,
@@ -418,13 +424,13 @@ pub fn open(store: Store, secrets: Arc<dyn SecretStore>, window: &mut Window, cx
                             div()
                                 .text_sm()
                                 .text_color(cx.theme().muted_foreground)
-                                .child("Leave the secret blank to keep the stored value."),
+                                .child(t!("Leave the secret blank to keep the stored value.")),
                         ),
                 )
             })
             .footer(
                 DialogFooter::new()
-                    .child(DialogClose::new().child(Button::new("done").label("Done").primary())),
+                    .child(DialogClose::new().child(Button::new("done").label(t!("Done")).primary())),
             )
     });
 }
@@ -452,9 +458,9 @@ fn reset_form(
 
 fn kind_label(kind: &CredentialKind) -> String {
     match kind {
-        CredentialKind::Password => "Password".to_string(),
-        CredentialKind::Key { path } => format!("Key: {path}"),
-        CredentialKind::Agent => "SSH agent".to_string(),
+        CredentialKind::Password => t!("Password").into_owned(),
+        CredentialKind::Key { path } => t!("Key: {path}", path = path).into_owned(),
+        CredentialKind::Agent => t!("SSH agent").into_owned(),
     }
 }
 

@@ -6,6 +6,7 @@ use rssh::workspace::Workspace;
 use rssh_hosts::{KeyringStore, Store};
 
 fn main() {
+    rssh::i18n::init();
     let data_dir = dirs::data_dir()
         .expect("cannot resolve the user data directory")
         .join("rssh");

@@ -23,6 +23,8 @@ rssh-hosts = { path = "crates/rssh-hosts" }
 rssh-ssh = { path = "crates/rssh-ssh" }
 rssh-sftp = { path = "crates/rssh-sftp" }
 gpui-kit = { version = "0.6.1" }
+rust-i18n = "4.2"
+sys-locale = "0.3"
 alacritty_terminal = "0.26"
 anyhow = "1"
 dirs = "6"

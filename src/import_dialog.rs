@@ -13,6 +13,7 @@ use rssh_hosts::{Store, ssh_config};
 
 use crate::host_dialog::jump_chain_reaches;
 use crate::host_panel::HostPanel;
+use crate::i18n::t;
 
 struct ImportModel {
     candidates: Vec<ssh_config::ImportCandidate>,
@@ -23,7 +24,7 @@ struct ImportModel {
 pub fn open(store: Store, panel: Entity<HostPanel>, window: &mut Window, cx: &mut App) {
     match dirs::home_dir() {
         Some(home) => open_path(home.join(".ssh").join("config"), store, panel, window, cx),
-        None => window.push_notification("Cannot locate the home directory.", cx),
+        None => window.push_notification(t!("Cannot locate the home directory."), cx),
     }
 }
 
@@ -38,7 +39,14 @@ pub fn open_path(
     let entries = match ssh_config::load(&path) {
         Ok(entries) => entries,
         Err(err) => {
-            window.push_notification(format!("Cannot read {}: {err:#}", path.display()), cx);
+            window.push_notification(
+                t!(
+                    "Cannot read {path}: {err:#}",
+                    path = path.display(),
+                    err = err
+                ),
+                cx,
+            );
             return;
         }
     };
@@ -62,7 +70,7 @@ pub fn open_path(
         let ok_panel = panel.clone();
 
         dialog
-            .title("Import SSH config")
+            .title(t!("Import SSH config"))
             .width(px(560.))
             .content(move |content, _, cx| {
                 let state = content_model.read(cx);
@@ -72,7 +80,7 @@ pub fn open_path(
                         div()
                             .text_sm()
                             .text_color(cx.theme().muted_foreground)
-                            .child("No importable hosts found in this config."),
+                            .child(t!("No importable hosts found in this config.")),
                     );
                 }
                 for (index, candidate) in state.candidates.iter().enumerate() {
@@ -86,10 +94,10 @@ pub fn open_path(
                         )
                     };
                     if let Some(jump) = &candidate.proxy_jump {
-                        detail.push_str(&format!(" · via {jump}"));
+                        detail.push_str(&format!(" · {}", t!("via {jump}", jump = jump)));
                     }
                     if candidate.duplicate {
-                        detail.push_str(" · already exists");
+                        detail.push_str(&format!(" · {}", t!("already exists")));
                     }
                     list = list.child(
                         h_flex()
@@ -139,10 +147,9 @@ pub fn open_path(
                             div()
                                 .text_sm()
                                 .text_color(cx.theme().muted_foreground)
-                                .child(
-                                    "Passwords are not part of SSH config; set them after importing. \
-                                     ProxyJump is mapped to a saved host when one matches.",
-                                ),
+                                .child(t!(
+                                    "Passwords are not part of SSH config; set them after importing. ProxyJump is mapped to a saved host when one matches."
+                                )),
                         ),
                 )
             })
@@ -150,18 +157,18 @@ pub fn open_path(
                 DialogFooter::new()
                     .gap_2()
                     .child(
-                        DialogClose::new().child(Button::new("cancel").label("Cancel").outline()),
+                        DialogClose::new().child(Button::new("cancel").label(t!("Cancel")).outline()),
                     )
                     .child(
                         DialogAction::new().child(
                             Button::new("import")
-                                .label("Import")
+                                .label(t!("Import"))
                                 .primary()
                                 .icon(IconName::FileInput),
                         ),
                     ),
             )
-            .button_props(DialogButtonProps::default().ok_text("Import").on_ok(
+            .button_props(DialogButtonProps::default().ok_text(t!("Import")).on_ok(
                 move |_, window, cx| {
                     let (mut selected, jumps): (Vec<_>, Vec<_>) = {
                         let state = ok_model.read(cx);
@@ -174,7 +181,7 @@ pub fn open_path(
                             .unzip()
                     };
                     if selected.is_empty() {
-                        window.push_notification("Select at least one host to import.", cx);
+                        window.push_notification(t!("Select at least one host to import."), cx);
                         return false;
                     }
                     let result = (|| -> anyhow::Result<()> {
@@ -213,7 +220,7 @@ pub fn open_path(
                         Ok(()) => {
                             let count = selected.len();
                             ok_panel.update(cx, |panel, cx| panel.reload(cx));
-                            window.push_notification(format!("Imported {count} host(s)."), cx);
+                            window.push_notification(t!("Imported {count} host(s).", count = count), cx);
                             true
                         }
                         Err(err) => {

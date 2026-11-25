@@ -17,6 +17,7 @@ use rssh_hosts::{
 use rssh_ssh::Auth;
 
 use crate::host_panel::{HostPanel, HostPanelEvent};
+use crate::i18n::t;
 use crate::sftp::SftpView;
 use crate::terminal::{Terminal, TerminalView};
 
@@ -136,7 +137,7 @@ impl Workspace {
     }
 
     fn resolve_auth(&self, host: &Host) -> anyhow::Result<Auth> {
-        let missing = || anyhow::anyhow!("no secret stored for this host; edit it first");
+        let missing = || anyhow::anyhow!(t!("no secret stored for this host; edit it first"));
         match &host.auth {
             AuthMethod::Password => {
                 let password = self
@@ -159,7 +160,9 @@ impl Workspace {
                     .credentials()?
                     .into_iter()
                     .find(|c| &c.id == id)
-                    .ok_or_else(|| anyhow::anyhow!("the referenced credential no longer exists"))?;
+                    .ok_or_else(|| {
+                        anyhow::anyhow!(t!("the referenced credential no longer exists"))
+                    })?;
                 match credential.kind {
                     CredentialKind::Password => {
                         let password = self
@@ -209,7 +212,7 @@ impl Workspace {
         cx.spawn(async move |this, cx| {
             let result = rx
                 .await
-                .map_err(|_| anyhow::anyhow!("the connection attempt was cancelled"))
+                .map_err(|_| anyhow::anyhow!(t!("the connection attempt was cancelled")))
                 .and_then(|r| r);
             let _ = this.update(cx, |this, cx| this.finish_connect(tab_id, result, cx));
         })
@@ -227,12 +230,11 @@ impl Workspace {
         let mut current = host.clone();
         while let Some(jump_id) = current.jump_host_id.clone() {
             if !visited.insert(jump_id.clone()) {
-                anyhow::bail!("the jump host chain contains a cycle");
+                anyhow::bail!(t!("the jump host chain contains a cycle"));
             }
-            let jump = self
-                .store
-                .host(&jump_id)?
-                .ok_or_else(|| anyhow::anyhow!("the jump host no longer exists; edit this host"))?;
+            let jump = self.store.host(&jump_id)?.ok_or_else(|| {
+                anyhow::anyhow!(t!("the jump host no longer exists; edit this host"))
+            })?;
             chain.push(jump.clone());
             current = jump;
         }
@@ -245,9 +247,13 @@ impl Workspace {
                     host: jump.address.clone(),
                     port: jump.port,
                     username: jump.username.clone(),
-                    auth: self
-                        .resolve_auth(jump)
-                        .map_err(|err| anyhow::anyhow!("jump host {}: {err:#}", jump.name))?,
+                    auth: self.resolve_auth(jump).map_err(|err| {
+                        anyhow::anyhow!(t!(
+                            "jump host {name}: {err:#}",
+                            name = jump.name,
+                            err = err
+                        ))
+                    })?,
                 })
             })
             .collect::<anyhow::Result<Vec<_>>>()?;
@@ -278,7 +284,7 @@ impl Workspace {
                 for warning in warnings {
                     let _ = cx.update_window(self.window_handle, |_, window, cx| {
                         window.push_notification(
-                            Notification::warning(warning).title("Port forwarding"),
+                            Notification::warning(warning).title(t!("Port forwarding")),
                             cx,
                         );
                     });
@@ -347,7 +353,7 @@ impl Workspace {
                         .title
                         .clone()
                         .unwrap_or_else(|| tab.host.name.clone()),
-                    TabState::Sftp(_) => format!("{} · files", tab.host.name),
+                    TabState::Sftp(_) => t!("{name} · files", name = &tab.host.name).into_owned(),
                     _ => tab.host.name.clone(),
                 };
                 let status_color = match &tab.state {
@@ -410,47 +416,46 @@ impl Workspace {
                 .gap_2()
                 .text_color(cx.theme().muted_foreground)
                 .child(Icon::new(IconName::LoaderCircle).large())
-                .child(format!(
-                    "Connecting to {}@{}…",
-                    tab.host.username, tab.host.address
+                .child(t!(
+                    "Connecting to {username}@{address}…",
+                    username = &tab.host.username,
+                    address = &tab.host.address
                 ))
                 .into_any_element(),
-            TabState::Failed(message) => {
-                v_flex()
-                    .id("connection-error")
-                    .test_support()
-                    .flex_1()
-                    .items_center()
-                    .justify_center()
-                    .gap_3()
-                    .px_8()
-                    .child(
-                        Icon::new(IconName::CircleAlert)
-                            .large()
-                            .text_color(cx.theme().danger),
-                    )
-                    .child(div().text_sm().child(message.clone()))
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .child(Button::new("retry").primary().label("Retry").on_click(
-                                cx.listener(move |this, _, _, cx| {
-                                    if let Some(tab) = this.tabs.get(index) {
-                                        this.start_connect(tab.id, cx);
-                                    }
-                                }),
-                            ))
-                            .child(
-                                Button::new("close-failed")
-                                    .outline()
-                                    .label("Close")
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.close_tab(index, cx);
-                                    })),
-                            ),
-                    )
-                    .into_any_element()
-            }
+            TabState::Failed(message) => v_flex()
+                .id("connection-error")
+                .test_support()
+                .flex_1()
+                .items_center()
+                .justify_center()
+                .gap_3()
+                .px_8()
+                .child(
+                    Icon::new(IconName::CircleAlert)
+                        .large()
+                        .text_color(cx.theme().danger),
+                )
+                .child(div().text_sm().child(message.clone()))
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .child(Button::new("retry").primary().label(t!("Retry")).on_click(
+                            cx.listener(move |this, _, _, cx| {
+                                if let Some(tab) = this.tabs.get(index) {
+                                    this.start_connect(tab.id, cx);
+                                }
+                            }),
+                        ))
+                        .child(
+                            Button::new("close-failed")
+                                .outline()
+                                .label(t!("Close"))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.close_tab(index, cx);
+                                })),
+                        ),
+                )
+                .into_any_element(),
             TabState::Open(view) => {
                 if self.pending_focus == Some(tab.id) {
                     let focus_handle = view.read(cx).focus_handle().clone();
@@ -468,17 +473,17 @@ impl Workspace {
 
     fn render_host_detail(&self, host: &Host, cx: &mut Context<Self>) -> AnyElement {
         let auth = match &host.auth {
-            AuthMethod::Password => "Password (system keychain)".to_string(),
-            AuthMethod::None => "No password: agent / default keys".to_string(),
-            AuthMethod::Key { path } => format!("Private key: {path}"),
-            AuthMethod::Credential { id } => format!("Credential: {id}"),
+            AuthMethod::Password => t!("Password (system keychain)").into_owned(),
+            AuthMethod::None => t!("No password: agent / default keys").into_owned(),
+            AuthMethod::Key { path } => t!("Private key: {path}", path = path).into_owned(),
+            AuthMethod::Credential { id } => t!("Credential: {id}", id = id).into_owned(),
         };
         let group = host
             .group_id
             .as_ref()
             .and_then(|id| self.store.groups().ok()?.into_iter().find(|g| &g.id == id))
             .map(|g| g.name)
-            .unwrap_or_else(|| "(no group)".into());
+            .unwrap_or_else(|| t!("(no group)").into_owned());
         let jump = host
             .jump_host_id
             .as_ref()
@@ -521,14 +526,17 @@ impl Workspace {
                     .gap_1()
                     .text_sm()
                     .text_color(cx.theme().muted_foreground)
-                    .child(format!("Group: {group}"))
-                    .child(format!("Login: {auth}"))
-                    .when_some(jump, |this, jump| this.child(format!("Jump host: {jump}")))
+                    .child(t!("Group: {group}", group = group))
+                    .child(t!("Login: {auth}", auth = auth))
+                    .when_some(jump, |this, jump| {
+                        this.child(t!("Jump host: {jump}", jump = jump))
+                    })
                     .when(rule_count > 0, |this| {
-                        this.child(format!(
-                            "Forwarding: {rule_count} rule{}",
-                            if rule_count == 1 { "" } else { "s" }
-                        ))
+                        this.child(if rule_count == 1 {
+                            t!("Forwarding: {count} rule", count = rule_count)
+                        } else {
+                            t!("Forwarding: {count} rules", count = rule_count)
+                        })
                     }),
             )
             .child(
@@ -538,7 +546,7 @@ impl Workspace {
                         Button::new("connect")
                             .primary()
                             .icon(IconName::Play)
-                            .label("Connect")
+                            .label(t!("Connect"))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.open_tab(connect_host.clone(), TabKind::Terminal, cx);
                             })),
@@ -547,7 +555,7 @@ impl Workspace {
                         Button::new("open-sftp")
                             .outline()
                             .icon(IconName::Folder)
-                            .label("Browse files")
+                            .label(t!("Browse files"))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.open_tab(files_host.clone(), TabKind::Sftp, cx);
                             })),
@@ -556,7 +564,7 @@ impl Workspace {
                         Button::new("open-forwards")
                             .outline()
                             .icon(IconName::ArrowLeftRight)
-                            .label("Port forwarding")
+                            .label(t!("Port forwarding"))
                             .on_click(cx.listener(move |_, _, window, cx| {
                                 crate::forward_dialog::open(
                                     &forwards_host,
@@ -626,7 +634,8 @@ async fn connect_host(
                     ),
                 };
                 if let Err(err) = session.start_forward(forward).await {
-                    warnings.push(format!("{label} failed: {err:#}"));
+                    warnings
+                        .push(t!("{label} failed: {err:#}", label = label, err = err).into_owned());
                 }
             }
             Ok(ConnectOutcome::Shell(session, warnings))
@@ -651,7 +660,9 @@ impl Render for Workspace {
                     .gap_2()
                     .text_color(cx.theme().muted_foreground)
                     .child(div().text_lg().child("rssh"))
-                    .child("Double-click a host to open it, or create one with “New host”.")
+                    .child(t!(
+                        "Double-click a host to open it, or create one with “New host”."
+                    ))
                     .into_any_element(),
             }
         } else {

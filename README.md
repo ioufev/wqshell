@@ -14,6 +14,7 @@ rssh 是一个使用 Rust、GPUI 和 gpui-kit 构建的桌面 SSH 客户端。�
 - 密码、私钥文件、SSH agent 和共享凭据
 - 从 `~/.ssh/config` 导入主机，支持 `HostName`、`User`、`Port`、`IdentityFile`、`ProxyJump` 和 `Include`
 - macOS `.app` 打包与应用图标
+- 简体中文界面，支持跟随系统语言及英文覆盖
 
 ## 环境要求 / Requirements
 
@@ -38,6 +39,17 @@ cargo build --release --locked --bin rssh
 ```
 
 可执行文件位于 `target/release/rssh`。
+
+## 界面语言 / Language
+
+应用启动时自动跟随系统语言：简体中文系统显示中文，英文系统显示英文；无法识别的系统语言默认使用简体中文。也可以使用环境变量强制指定：
+
+```bash
+RSSH_LANGUAGE=zh-CN cargo run --locked
+RSSH_LANGUAGE=en cargo run --locked
+```
+
+语言选择在本次启动期间生效，当前不提供应用内切换或持久化设置。
 
 ## 打包 macOS 应用 / Package for macOS
 
@@ -68,7 +80,7 @@ RSSH_BUNDLE_ID=com.example.rssh ./scripts/package-macos.sh
 
 ### 主机
 
-点击 **New host** 创建主机。名称和地址必填，端口范围为 1–65535。
+点击 **新建主机（New host）** 创建主机。名称和地址必填，端口范围为 1–65535。
 
 登录方式支持：
 
@@ -178,7 +190,7 @@ cargo test -p rssh-hosts keychain_roundtrip -- --ignored
 
 ## 当前状态 / Status
 
-阶段 1–5 的功能与阶段 6 的打包、图标和文档已完成。当前适合自用和继续迭代；自动重连、known_hosts 管理界面、设置持久化和正式公证分发尚未实现。
+阶段 1–6 的功能与阶段 7 的简体中文支持已完成。当前适合自用和继续迭代；自动重连、known_hosts 管理界面、应用内语言切换与设置持久化和正式公证分发尚未实现。
 
 ## 许可 / License
 

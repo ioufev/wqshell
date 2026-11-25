@@ -16,7 +16,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use rssh_hosts::{Group, Host, SecretStore, Store, host_key_passphrase_key, host_password_key};
 
-use crate::{credential_dialog, group_dialog, host_dialog, import_dialog};
+use crate::{credential_dialog, group_dialog, host_dialog, i18n::t, import_dialog};
 
 pub enum HostPanelEvent {
     Activate(Host),
@@ -45,7 +45,7 @@ impl HostPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search hosts…"));
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder(t!("Search hosts…")));
         let mut subscriptions = Vec::new();
         subscriptions.push(cx.subscribe_in(&search, window, |_, _, event, _, cx| {
             if matches!(event, InputEvent::Change) {
@@ -120,11 +120,13 @@ impl HostPanel {
             let panel = panel.clone();
             let id = id.clone();
             alert
-                .title(format!("Delete host {name}?"))
-                .description("The saved password or key passphrase is removed from the keychain.")
+                .title(t!("Delete host {name}?", name = name))
+                .description(t!(
+                    "The saved password or key passphrase is removed from the keychain."
+                ))
                 .button_props(
                     DialogButtonProps::default()
-                        .ok_text("Delete")
+                        .ok_text(t!("Delete"))
                         .ok_variant(gpui_kit::component::button::ButtonVariant::Danger)
                         .on_ok(move |_, _, cx| {
                             if let Err(err) = store.delete_host(&id) {
@@ -150,11 +152,13 @@ impl HostPanel {
             let panel = panel.clone();
             let id = id.clone();
             alert
-                .title(format!("Delete group {name}?"))
-                .description("Subgroups are deleted too; hosts inside move to the top level.")
+                .title(t!("Delete group {name}?", name = name))
+                .description(t!(
+                    "Subgroups are deleted too; hosts inside move to the top level."
+                ))
                 .button_props(
                     DialogButtonProps::default()
-                        .ok_text("Delete")
+                        .ok_text(t!("Delete"))
                         .ok_variant(gpui_kit::component::button::ButtonVariant::Danger)
                         .on_ok(move |_, _, cx| {
                             if let Err(err) = store.delete_group(&id) {
@@ -227,7 +231,7 @@ impl HostPanel {
                 let panel_edit = panel_edit.clone();
                 let panel_delete = panel_delete.clone();
                 menu.item(
-                    PopupMenuItem::new("Connect")
+                    PopupMenuItem::new(t!("Connect"))
                         .icon(Icon::new(IconName::Play))
                         .on_click(move |_, _, cx| {
                             panel_activate.update(cx, |_, cx| {
@@ -236,7 +240,7 @@ impl HostPanel {
                         }),
                 )
                 .item(
-                    PopupMenuItem::new("Browse files")
+                    PopupMenuItem::new(t!("Browse files"))
                         .icon(Icon::new(IconName::Folder))
                         .on_click(move |_, _, cx| {
                             panel_files
@@ -244,7 +248,7 @@ impl HostPanel {
                         }),
                 )
                 .item(
-                    PopupMenuItem::new("Edit…")
+                    PopupMenuItem::new(t!("Edit…"))
                         .icon(Icon::new(IconName::Pencil))
                         .on_click(move |_, window, cx| {
                             host_dialog::open_for_edit(&edit, window, cx, panel_edit.clone());
@@ -252,7 +256,7 @@ impl HostPanel {
                 )
                 .separator()
                 .item(
-                    PopupMenuItem::new("Delete…")
+                    PopupMenuItem::new(t!("Delete…"))
                         .icon(Icon::new(IconName::Trash))
                         .on_click(move |_, window, cx| {
                             panel_delete
@@ -332,7 +336,7 @@ impl HostPanel {
                         let panel_rename = panel_rename.clone();
                         let panel_delete = panel_delete.clone();
                         menu.item(
-                            PopupMenuItem::new("New subgroup…")
+                            PopupMenuItem::new(t!("New subgroup…"))
                                 .icon(Icon::new(IconName::FolderPlus))
                                 .on_click(move |_, window, cx| {
                                     group_dialog::open_new(
@@ -344,7 +348,7 @@ impl HostPanel {
                                 }),
                         )
                         .item(
-                            PopupMenuItem::new("Rename…")
+                            PopupMenuItem::new(t!("Rename…"))
                                 .icon(Icon::new(IconName::Pencil))
                                 .on_click(move |_, window, cx| {
                                     group_dialog::open_rename(
@@ -357,7 +361,7 @@ impl HostPanel {
                         )
                         .separator()
                         .item(
-                            PopupMenuItem::new("Delete…")
+                            PopupMenuItem::new(t!("Delete…"))
                                 .icon(Icon::new(IconName::Trash))
                                 .on_click(move |_, window, cx| {
                                     panel_delete.update(cx, |panel, cx| {
@@ -388,7 +392,7 @@ impl HostPanel {
                     .p_4()
                     .text_sm()
                     .text_color(cx.theme().muted_foreground)
-                    .child("No matching hosts.")
+                    .child(t!("No matching hosts."))
                     .into_any_element();
             }
             return v_flex()
@@ -409,7 +413,7 @@ impl HostPanel {
                 .p_4()
                 .text_sm()
                 .text_color(cx.theme().muted_foreground)
-                .child("No hosts yet. Click “New host” to add one.")
+                .child(t!("No hosts yet. Click “New host” to add one."))
                 .into_any_element();
         }
         v_flex().w_full().children(rows).into_any_element()
@@ -433,7 +437,7 @@ impl Render for HostPanel {
                 h_flex()
                     .items_center()
                     .justify_between()
-                    .child(div().text_sm().child("Hosts"))
+                    .child(div().text_sm().child(t!("Hosts")))
                     .child(
                         h_flex()
                             .gap_1()
@@ -442,7 +446,7 @@ impl Render for HostPanel {
                                     .ghost()
                                     .xsmall()
                                     .icon(IconName::FileInput)
-                                    .tooltip("Import ~/.ssh/config")
+                                    .tooltip(t!("Import ~/.ssh/config"))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         import_dialog::open(
                                             this.store.clone(),
@@ -457,7 +461,7 @@ impl Render for HostPanel {
                                     .ghost()
                                     .xsmall()
                                     .icon(IconName::KeyRound)
-                                    .tooltip("Shared credentials")
+                                    .tooltip(t!("Shared credentials"))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         credential_dialog::open(
                                             this.store.clone(),
@@ -472,7 +476,7 @@ impl Render for HostPanel {
                                     .ghost()
                                     .xsmall()
                                     .icon(IconName::FolderPlus)
-                                    .tooltip("New group")
+                                    .tooltip(t!("New group"))
                                     .on_click(move |_, window, cx| {
                                         group_dialog::open_new(
                                             None,
@@ -487,7 +491,7 @@ impl Render for HostPanel {
                                     .primary()
                                     .xsmall()
                                     .icon(IconName::Plus)
-                                    .label("New host")
+                                    .label(t!("New host"))
                                     .on_click(move |_, window, cx| {
                                         host_dialog::open_new(window, cx, panel_new_host.clone());
                                     }),

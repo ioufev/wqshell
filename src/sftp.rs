@@ -2,6 +2,7 @@ use std::future::Future;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use crate::i18n::t;
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
@@ -116,7 +117,7 @@ impl SftpView {
         cx.spawn(async move |this, cx| {
             let result = rx
                 .await
-                .map_err(|_| anyhow::anyhow!("the operation was cancelled"))
+                .map_err(|_| anyhow::anyhow!(t!("the operation was cancelled")))
                 .and_then(|r| r);
             let _ = this.update(cx, |this, cx| apply(this, result, cx));
         })
@@ -258,7 +259,8 @@ impl SftpView {
             return;
         };
         if entry.is_dir {
-            self.status = Some("Only files can be transferred; open the folder first.".into());
+            self.status =
+                Some(t!("Only files can be transferred; open the folder first.").into_owned());
             cx.notify();
             return;
         }
@@ -278,7 +280,8 @@ impl SftpView {
             return;
         };
         if entry.is_dir {
-            self.status = Some("Only files can be transferred; open the folder first.".into());
+            self.status =
+                Some(t!("Only files can be transferred; open the folder first.").into_owned());
             cx.notify();
             return;
         }
@@ -342,7 +345,7 @@ impl SftpView {
         cx.spawn(async move |this, cx| {
             let result = rx
                 .await
-                .map_err(|_| anyhow::anyhow!("the transfer was cancelled"))
+                .map_err(|_| anyhow::anyhow!(t!("the transfer was cancelled")))
                 .and_then(|r| r);
             let _ = this.update(cx, |this, cx| {
                 this.finish_transfer(result, upload, refresh_path, cx)
@@ -363,8 +366,21 @@ impl SftpView {
         match result {
             Ok(bytes) => {
                 if let Some(name) = name {
-                    let verb = if upload { "Uploaded" } else { "Downloaded" };
-                    self.status = Some(format!("{verb} {name} ({}).", format_size(bytes)));
+                    self.status = Some(if upload {
+                        t!(
+                            "Uploaded {name} ({size}).",
+                            name = name,
+                            size = format_size(bytes)
+                        )
+                        .into_owned()
+                    } else {
+                        t!(
+                            "Downloaded {name} ({size}).",
+                            name = name,
+                            size = format_size(bytes)
+                        )
+                        .into_owned()
+                    });
                 }
                 if upload {
                     self.remote.loading = true;
@@ -382,7 +398,7 @@ impl SftpView {
     }
 
     fn new_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Folder name"));
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(t!("Folder name")));
         let view = cx.entity().clone();
         let base = self.remote.path.clone();
         window.open_dialog(cx, move |dialog, _, _| {
@@ -391,7 +407,7 @@ impl SftpView {
             let base = base.clone();
             let input_for_content = input.clone();
             dialog
-                .title("New folder")
+                .title(t!("New folder"))
                 .width(px(360.))
                 .content(move |content, _, _| {
                     content.child(Input::new(&input_for_content).id("folder-name"))
@@ -401,17 +417,18 @@ impl SftpView {
                         .gap_2()
                         .child(
                             DialogClose::new()
-                                .child(Button::new("cancel").label("Cancel").outline()),
+                                .child(Button::new("cancel").label(t!("Cancel")).outline()),
                         )
                         .child(
-                            DialogAction::new().child(Button::new("ok").label("Create").primary()),
+                            DialogAction::new()
+                                .child(Button::new("ok").label(t!("Create")).primary()),
                         ),
                 )
-                .button_props(DialogButtonProps::default().ok_text("Create").on_ok(
+                .button_props(DialogButtonProps::default().ok_text(t!("Create")).on_ok(
                     move |_, window, cx| {
                         let value = input.read(cx).value().trim().to_string();
                         if value.is_empty() || value.contains('/') {
-                            window.push_notification("Enter a folder name without “/”.", cx);
+                            window.push_notification(t!("Enter a folder name without “/”."), cx);
                             return false;
                         }
                         let path = join_posix(&base, &value);
@@ -429,7 +446,7 @@ impl SftpView {
             async move { sftp.create_dir(&path).await },
             move |this, result, cx| match result {
                 Ok(()) => {
-                    this.status = Some("Folder created.".into());
+                    this.status = Some(t!("Folder created.").into_owned());
                     this.remote.loading = true;
                     this.load_remote(refresh, cx);
                 }
@@ -457,15 +474,15 @@ impl SftpView {
             let name = entry.name.clone();
             let is_dir = entry.is_dir;
             alert
-                .title(format!("Delete {name}?"))
+                .title(t!("Delete {name}?", name = name))
                 .description(if is_dir {
-                    "Only empty folders can be deleted."
+                    t!("Only empty folders can be deleted.")
                 } else {
-                    "This cannot be undone."
+                    t!("This cannot be undone.")
                 })
                 .button_props(
                     DialogButtonProps::default()
-                        .ok_text("Delete")
+                        .ok_text(t!("Delete"))
                         .ok_variant(ButtonVariant::Danger)
                         .on_ok(move |_, _, cx| {
                             let path = path.clone();
@@ -489,7 +506,7 @@ impl SftpView {
             },
             move |this, result, cx| match result {
                 Ok(()) => {
-                    this.status = Some("Deleted.".into());
+                    this.status = Some(t!("Deleted.").into_owned());
                     this.remote.loading = true;
                     this.load_remote(refresh, cx);
                 }
@@ -530,14 +547,18 @@ impl SftpView {
                     .small()
                     .text_color(cx.theme().muted_foreground),
             )
-            .child(div().text_sm().child(format!("Files · {}", self.host.name)))
+            .child(
+                div()
+                    .text_sm()
+                    .child(t!("Files · {name}", name = &self.host.name)),
+            )
             .child(div().flex_1())
             .child(
                 Button::new("sftp-refresh")
                     .ghost()
                     .small()
                     .icon(IconName::RefreshCw)
-                    .tooltip("Refresh")
+                    .tooltip(t!("Refresh"))
                     .disabled(transferring)
                     .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
             )
@@ -546,7 +567,7 @@ impl SftpView {
                     .outline()
                     .small()
                     .icon(IconName::FolderPlus)
-                    .label("New folder")
+                    .label(t!("New folder"))
                     .disabled(transferring || self.remote.loading)
                     .on_click(cx.listener(|this, _, window, cx| this.new_folder(window, cx))),
             )
@@ -555,7 +576,7 @@ impl SftpView {
                     .outline()
                     .small()
                     .icon(IconName::Trash)
-                    .label("Delete")
+                    .label(t!("Delete"))
                     .disabled(!can_delete)
                     .on_click(cx.listener(|this, _, window, cx| this.confirm_delete(window, cx))),
             )
@@ -564,7 +585,7 @@ impl SftpView {
                     .outline()
                     .small()
                     .icon(IconName::Download)
-                    .label("Download")
+                    .label(t!("Download"))
                     .disabled(!can_download)
                     .on_click(cx.listener(|this, _, _, cx| this.start_download(cx))),
             )
@@ -573,7 +594,7 @@ impl SftpView {
                     .primary()
                     .small()
                     .icon(IconName::Upload)
-                    .label("Upload")
+                    .label(t!("Upload"))
                     .disabled(!can_upload)
                     .on_click(cx.listener(|this, _, _, cx| this.start_upload(cx))),
             )
@@ -609,7 +630,7 @@ impl SftpView {
                     .p_3()
                     .text_sm()
                     .text_color(cx.theme().muted_foreground)
-                    .child("(empty)")
+                    .child(t!("(empty)"))
                     .into_any_element(),
             ]
         } else {
@@ -685,14 +706,14 @@ impl SftpView {
                         div()
                             .text_xs()
                             .text_color(cx.theme().muted_foreground)
-                            .child(if remote { "Remote" } else { "Local" }),
+                            .child(if remote { t!("Remote") } else { t!("Local") }),
                     )
                     .child(
                         Button::new(ElementId::Name(format!("sftp-up-{side}").into()))
                             .ghost()
                             .xsmall()
                             .icon(IconName::ArrowUp)
-                            .tooltip("Parent directory")
+                            .tooltip(t!("Parent directory"))
                             .disabled(pane.loading)
                             .on_click(cx.listener(move |this, _, _, cx| this.go_up(remote, cx))),
                     )
@@ -718,17 +739,27 @@ impl SftpView {
 
     fn render_status(&self, cx: &mut Context<Self>) -> AnyElement {
         let text = match &self.transfer {
-            Some(transfer) => format!(
-                "{} {} — {} / {}",
+            Some(transfer) => {
+                let transferred = format_size(transfer.transferred);
+                let total = format_size(transfer.total);
                 if transfer.upload {
-                    "Uploading"
+                    t!(
+                        "Uploading {name} — {transferred} / {total}",
+                        name = &transfer.name,
+                        transferred = transferred,
+                        total = total,
+                    )
+                    .into_owned()
                 } else {
-                    "Downloading"
-                },
-                transfer.name,
-                format_size(transfer.transferred),
-                format_size(transfer.total),
-            ),
+                    t!(
+                        "Downloading {name} — {transferred} / {total}",
+                        name = &transfer.name,
+                        transferred = transferred,
+                        total = total,
+                    )
+                    .into_owned()
+                }
+            }
             None => self.status.clone().unwrap_or_default(),
         };
         h_flex()

@@ -1,0 +1,421 @@
+_version: 2
+"Cancel":
+  en: Cancel
+  zh-CN: 取消
+"Save":
+  en: Save
+  zh-CN: 保存
+"Delete":
+  en: Delete
+  zh-CN: 删除
+"Done":
+  en: Done
+  zh-CN: 完成
+"Close":
+  en: Close
+  zh-CN: 关闭
+"Retry":
+  en: Retry
+  zh-CN: 重试
+"Edit":
+  en: Edit
+  zh-CN: 编辑
+"Edit…":
+  en: Edit…
+  zh-CN: 编辑…
+"Rename…":
+  en: Rename…
+  zh-CN: 重命名…
+"Delete…":
+  en: Delete…
+  zh-CN: 删除…
+"Create":
+  en: Create
+  zh-CN: 创建
+"Import":
+  en: Import
+  zh-CN: 导入
+"Name":
+  en: Name
+  zh-CN: 名称
+"Password":
+  en: Password
+  zh-CN: 密码
+"No password (agent / default keys)":
+  en: No password (agent / default keys)
+  zh-CN: 无密码（SSH agent / 默认私钥）
+"Private key file":
+  en: Private key file
+  zh-CN: 私钥文件
+"Shared credential":
+  en: Shared credential
+  zh-CN: 共享凭据
+"SSH agent":
+  en: SSH agent
+  zh-CN: SSH agent
+"Password (system keychain)":
+  en: Password (system keychain)
+  zh-CN: 密码（系统钥匙串）
+"No password: agent / default keys":
+  en: "No password: agent / default keys"
+  zh-CN: 无密码：SSH agent / 默认私钥
+"Private key: {path}":
+  en: "Private key: %{path}"
+  zh-CN: "私钥：%{path}"
+"Credential: {id}":
+  en: "Credential: %{id}"
+  zh-CN: "凭据：%{id}"
+"Key: {path}":
+  en: "Key: %{path}"
+  zh-CN: "私钥：%{path}"
+"Search hosts…":
+  en: Search hosts…
+  zh-CN: 搜索主机…
+"Hosts":
+  en: Hosts
+  zh-CN: 主机
+"New host":
+  en: New host
+  zh-CN: 新建主机
+"Edit host":
+  en: Edit host
+  zh-CN: 编辑主机
+"New group":
+  en: New group
+  zh-CN: 新建分组
+"Rename group":
+  en: Rename group
+  zh-CN: 重命名分组
+"New subgroup…":
+  en: New subgroup…
+  zh-CN: 新建子分组…
+"Connect":
+  en: Connect
+  zh-CN: 连接
+"Browse files":
+  en: Browse files
+  zh-CN: 浏览文件
+"Port forwarding":
+  en: Port forwarding
+  zh-CN: 端口转发
+"Import ~/.ssh/config":
+  en: Import ~/.ssh/config
+  zh-CN: 导入 ~/.ssh/config
+"Shared credentials":
+  en: Shared credentials
+  zh-CN: 共享凭据
+"Delete host {name}?":
+  en: "Delete host %{name}?"
+  zh-CN: "删除主机“%{name}”？"
+"The saved password or key passphrase is removed from the keychain.":
+  en: The saved password or key passphrase is removed from the keychain.
+  zh-CN: 已保存的密码或私钥口令将从系统钥匙串中移除。
+"Delete group {name}?":
+  en: "Delete group %{name}?"
+  zh-CN: "删除分组“%{name}”？"
+"Subgroups are deleted too; hosts inside move to the top level.":
+  en: Subgroups are deleted too; hosts inside move to the top level.
+  zh-CN: 子分组也会被删除，其中的主机会移到顶层。
+"No matching hosts.":
+  en: No matching hosts.
+  zh-CN: 没有匹配的主机。
+"No hosts yet. Click “New host” to add one.":
+  en: "No hosts yet. Click “New host” to add one."
+  zh-CN: 尚无主机。点击“新建主机”添加。
+"Double-click a host to open it, or create one with “New host”.":
+  en: "Double-click a host to open it, or create one with “New host”."
+  zh-CN: 双击主机打开，或点击“新建主机”添加。
+"Display name":
+  en: Display name
+  zh-CN: 显示名称
+"hostname or IP":
+  en: hostname or IP
+  zh-CN: 主机名或 IP 地址
+"login user":
+  en: login user
+  zh-CN: 登录用户名
+"Stored in the system keychain":
+  en: Stored in the system keychain
+  zh-CN: 保存到系统钥匙串
+"Optional; stored in the keychain":
+  en: Optional; stored in the keychain
+  zh-CN: 可选；保存到系统钥匙串
+"(no group)":
+  en: "(no group)"
+  zh-CN: （无分组）
+"(direct connection)":
+  en: "(direct connection)"
+  zh-CN: （直接连接）
+"(select a credential)":
+  en: "(select a credential)"
+  zh-CN: （选择凭据）
+"Address":
+  en: Address
+  zh-CN: 地址
+"Port":
+  en: Port
+  zh-CN: 端口
+"Username":
+  en: Username
+  zh-CN: 用户名
+"Group":
+  en: Group
+  zh-CN: 分组
+"Jump host":
+  en: Jump host
+  zh-CN: 跳板机
+"Login":
+  en: Login
+  zh-CN: 登录方式
+"Key file":
+  en: Key file
+  zh-CN: 私钥文件
+"Key passphrase":
+  en: Key passphrase
+  zh-CN: 私钥口令
+"Credential":
+  en: Credential
+  zh-CN: 凭据
+"Group name":
+  en: Group name
+  zh-CN: 分组名称
+"Name and address are required.":
+  en: Name and address are required.
+  zh-CN: 名称和地址为必填项。
+"Port must be a number between 1 and 65535.":
+  en: Port must be a number between 1 and 65535.
+  zh-CN: 端口必须是 1 到 65535 之间的数字。
+"Enter the private key file path.":
+  en: Enter the private key file path.
+  zh-CN: 请输入私钥文件路径。
+"Select a shared credential, or create one via the Credentials button in the Hosts panel.":
+  en: Select a shared credential, or create one via the Credentials button in the Hosts panel.
+  zh-CN: 请选择共享凭据，或在主机面板中点击“共享凭据”按钮创建。
+"Host saved, but the keychain failed: {err:#}":
+  en: "Host saved, but the keychain failed: %{err:#}"
+  zh-CN: "主机已保存，但写入钥匙串失败：%{err:#}"
+"Enter a group name.":
+  en: Enter a group name.
+  zh-CN: 请输入分组名称。
+"Credential name":
+  en: Credential name
+  zh-CN: 凭据名称
+"No shared credentials yet.":
+  en: No shared credentials yet.
+  zh-CN: 尚无共享凭据。
+"The stored password or passphrase is removed from the keychain.":
+  en: The stored password or passphrase is removed from the keychain.
+  zh-CN: 已保存的密码或口令将从系统钥匙串中移除。
+"Used by {count} host(s): {names}. They will fail to connect until you assign another login.":
+  en: "Used by %{count} host(s): %{names}. They will fail to connect until you assign another login."
+  zh-CN: "被 %{count} 台主机使用：%{names}。重新分配登录方式前，这些主机将无法连接。"
+"Delete credential {name}?":
+  en: "Delete credential %{name}?"
+  zh-CN: "删除凭据“%{name}”？"
+"Kind":
+  en: Kind
+  zh-CN: 类型
+"Save changes":
+  en: Save changes
+  zh-CN: 保存更改
+"Add credential":
+  en: Add credential
+  zh-CN: 添加凭据
+"Enter a credential name.":
+  en: Enter a credential name.
+  zh-CN: 请输入凭据名称。
+"Credential saved, but the keychain failed: {err:#}":
+  en: "Credential saved, but the keychain failed: %{err:#}"
+  zh-CN: "凭据已保存，但写入钥匙串失败：%{err:#}"
+"Cancel edit":
+  en: Cancel edit
+  zh-CN: 取消编辑
+"Leave the secret blank to keep the stored value.":
+  en: Leave the secret blank to keep the stored value.
+  zh-CN: 密钥留空时保留已保存的值。
+"Local (-L)":
+  en: Local (-L)
+  zh-CN: 本地（-L）
+"Remote (-R)":
+  en: Remote (-R)
+  zh-CN: 远程（-R）
+"Port forwarding — {name}":
+  en: "Port forwarding — %{name}"
+  zh-CN: "端口转发 — %{name}"
+"host reachable from the server":
+  en: host reachable from the server
+  zh-CN: 服务器可访问的目标主机
+"No forwarding rules yet.":
+  en: No forwarding rules yet.
+  zh-CN: 尚无端口转发规则。
+"Direction":
+  en: Direction
+  zh-CN: 方向
+"Listen host (on the server)":
+  en: Listen host (on the server)
+  zh-CN: 监听主机（服务器端）
+"Listen port":
+  en: Listen port
+  zh-CN: 监听端口
+"Target host":
+  en: Target host
+  zh-CN: 目标主机
+"Target port":
+  en: Target port
+  zh-CN: 目标端口
+"Add rule":
+  en: Add rule
+  zh-CN: 添加规则
+"Rules apply the next time this host's terminal connects.":
+  en: Rules apply the next time this host's terminal connects.
+  zh-CN: 规则将在该主机的终端下一次连接时生效。
+"{label} must be a number between 1 and 65535.":
+  en: "%{label} must be a number between 1 and 65535."
+  zh-CN: "%{label}必须是 1 到 65535 之间的数字。"
+"Enter the target host.":
+  en: Enter the target host.
+  zh-CN: 请输入目标主机。
+"Cannot locate the home directory.":
+  en: Cannot locate the home directory.
+  zh-CN: 无法定位用户主目录。
+"Cannot read {path}: {err:#}":
+  en: "Cannot read %{path}: %{err:#}"
+  zh-CN: "无法读取 %{path}：%{err:#}"
+"Import SSH config":
+  en: Import SSH config
+  zh-CN: 导入 SSH 配置
+"No importable hosts found in this config.":
+  en: No importable hosts found in this config.
+  zh-CN: 此配置中没有可导入的主机。
+"via {jump}":
+  en: "via %{jump}"
+  zh-CN: "经由 %{jump}"
+"already exists":
+  en: already exists
+  zh-CN: 已存在
+"Passwords are not part of SSH config; set them after importing. ProxyJump is mapped to a saved host when one matches.":
+  en: Passwords are not part of SSH config; set them after importing. ProxyJump is mapped to a saved host when one matches.
+  zh-CN: SSH 配置不包含密码，请在导入后设置。ProxyJump 会映射到名称匹配的已保存主机。
+"Select at least one host to import.":
+  en: Select at least one host to import.
+  zh-CN: 请至少选择一台主机导入。
+"Imported {count} host(s).":
+  en: "Imported %{count} host(s)."
+  zh-CN: "已导入 %{count} 台主机。"
+"the operation was cancelled":
+  en: the operation was cancelled
+  zh-CN: 操作已取消
+"the transfer was cancelled":
+  en: the transfer was cancelled
+  zh-CN: 传输已取消
+"Only files can be transferred; open the folder first.":
+  en: Only files can be transferred; open the folder first.
+  zh-CN: 只能传输文件，请先打开文件夹。
+"Uploaded {name} ({size}).":
+  en: "Uploaded %{name} (%{size})."
+  zh-CN: "已上传 %{name}（%{size}）。"
+"Downloaded {name} ({size}).":
+  en: "Downloaded %{name} (%{size})."
+  zh-CN: "已下载 %{name}（%{size}）。"
+"Folder name":
+  en: Folder name
+  zh-CN: 文件夹名称
+"New folder":
+  en: New folder
+  zh-CN: 新建文件夹
+"Enter a folder name without “/”.":
+  en: "Enter a folder name without “/”."
+  zh-CN: 请输入不含“/”的文件夹名称。
+"Folder created.":
+  en: Folder created.
+  zh-CN: 文件夹已创建。
+"Delete {name}?":
+  en: "Delete %{name}?"
+  zh-CN: "删除“%{name}”？"
+"Only empty folders can be deleted.":
+  en: Only empty folders can be deleted.
+  zh-CN: 只能删除空文件夹。
+"This cannot be undone.":
+  en: This cannot be undone.
+  zh-CN: 此操作无法撤销。
+"Deleted.":
+  en: Deleted.
+  zh-CN: 已删除。
+"Files · {name}":
+  en: "Files · %{name}"
+  zh-CN: "文件 · %{name}"
+"Refresh":
+  en: Refresh
+  zh-CN: 刷新
+"Download":
+  en: Download
+  zh-CN: 下载
+"Upload":
+  en: Upload
+  zh-CN: 上传
+"(empty)":
+  en: "(empty)"
+  zh-CN: （空）
+"Remote":
+  en: Remote
+  zh-CN: 远程
+"Local":
+  en: Local
+  zh-CN: 本地
+"Parent directory":
+  en: Parent directory
+  zh-CN: 上一级目录
+"Uploading {name} — {transferred} / {total}":
+  en: "Uploading %{name} — %{transferred} / %{total}"
+  zh-CN: "正在上传 %{name} — %{transferred} / %{total}"
+"Downloading {name} — {transferred} / {total}":
+  en: "Downloading %{name} — %{transferred} / %{total}"
+  zh-CN: "正在下载 %{name} — %{transferred} / %{total}"
+"{name} · files":
+  en: "%{name} · files"
+  zh-CN: "%{name} · 文件"
+"Connecting to {username}@{address}…":
+  en: "Connecting to %{username}@%{address}…"
+  zh-CN: "正在连接 %{username}@%{address}…"
+"no secret stored for this host; edit it first":
+  en: no secret stored for this host; edit it first
+  zh-CN: 此主机尚未保存登录凭据，请先编辑主机
+"the referenced credential no longer exists":
+  en: the referenced credential no longer exists
+  zh-CN: 引用的凭据已不存在
+"the connection attempt was cancelled":
+  en: the connection attempt was cancelled
+  zh-CN: 连接尝试已取消
+"the jump host chain contains a cycle":
+  en: the jump host chain contains a cycle
+  zh-CN: 跳板机链中存在循环引用
+"the jump host no longer exists; edit this host":
+  en: the jump host no longer exists; edit this host
+  zh-CN: 跳板机已不存在，请编辑此主机
+"jump host {name}: {err:#}":
+  en: "jump host %{name}: %{err:#}"
+  zh-CN: "跳板机 %{name}：%{err:#}"
+"Group: {group}":
+  en: "Group: %{group}"
+  zh-CN: "分组：%{group}"
+"Login: {auth}":
+  en: "Login: %{auth}"
+  zh-CN: "登录方式：%{auth}"
+"Jump host: {jump}":
+  en: "Jump host: %{jump}"
+  zh-CN: "跳板机：%{jump}"
+"Forwarding: {count} rule":
+  en: "Forwarding: %{count} rule"
+  zh-CN: "端口转发：%{count} 条规则"
+"Forwarding: {count} rules":
+  en: "Forwarding: %{count} rules"
+  zh-CN: "端口转发：%{count} 条规则"
+"{label} failed: {err:#}":
+  en: "%{label} failed: %{err:#}"
+  zh-CN: "%{label}失败：%{err:#}"
+"Disconnected: {reason}":
+  en: "Disconnected: %{reason}"
+  zh-CN: "连接已断开：%{reason}"
+"Disconnected":
+  en: Disconnected
+  zh-CN: 连接已断开

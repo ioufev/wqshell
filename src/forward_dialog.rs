@@ -12,7 +12,14 @@ use gpui_kit::component::{
 use gpui_kit::*;
 use rssh_hosts::{ForwardDirection, ForwardRule, Host, Store};
 
-const DIRECTIONS: [&str; 2] = ["Local (-L)", "Remote (-R)"];
+use crate::i18n::t;
+
+fn directions() -> Vec<String> {
+    vec![
+        t!("Local (-L)").into_owned(),
+        t!("Remote (-R)").into_owned(),
+    ]
+}
 
 struct RulesModel {
     rules: Vec<ForwardRule>,
@@ -23,16 +30,10 @@ pub fn open(host: &Host, store: Store, window: &mut Window, cx: &mut App) {
     let rules = store.forward_rules(&host.id).unwrap_or_default();
     let model = cx.new(|_| RulesModel { rules });
     let host_id = host.id.clone();
-    let title = format!("Port forwarding — {}", host.name);
+    let title = t!("Port forwarding — {name}", name = &host.name).into_owned();
 
-    let direction = cx.new(|cx| {
-        SelectState::new(
-            DIRECTIONS.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
-            Some(IndexPath::new(0)),
-            window,
-            cx,
-        )
-    });
+    let direction =
+        cx.new(|cx| SelectState::new(directions(), Some(IndexPath::new(0)), window, cx));
     let listen_host = cx.new(|cx| {
         InputState::new(window, cx)
             .placeholder("127.0.0.1")
@@ -41,7 +42,7 @@ pub fn open(host: &Host, store: Store, window: &mut Window, cx: &mut App) {
     let listen_port = cx.new(|cx| InputState::new(window, cx).placeholder("8080"));
     let target_host = cx.new(|cx| {
         InputState::new(window, cx)
-            .placeholder("host reachable from the server")
+            .placeholder(t!("host reachable from the server"))
             .default_value("127.0.0.1")
     });
     let target_port = cx.new(|cx| InputState::new(window, cx).placeholder("80"));
@@ -89,7 +90,7 @@ pub fn open(host: &Host, store: Store, window: &mut Window, cx: &mut App) {
                         div()
                             .text_sm()
                             .text_color(cx.theme().muted_foreground)
-                            .child("No forwarding rules yet."),
+                            .child(t!("No forwarding rules yet.")),
                     );
                 }
                 for (index, rule) in rules.iter().enumerate() {
@@ -124,30 +125,30 @@ pub fn open(host: &Host, store: Store, window: &mut Window, cx: &mut App) {
 
                 let mut form = v_form().child(
                     field()
-                        .label("Direction")
+                        .label(t!("Direction").into_owned())
                         .child(Select::new(&content_direction)),
                 );
                 if selected_direction == 1 {
                     form = form.child(
                         field()
-                            .label("Listen host (on the server)")
+                            .label(t!("Listen host (on the server)").into_owned())
                             .child(Input::new(&content_listen_host).id("rule-listen-host")),
                     );
                 }
                 form = form
                     .child(
                         field()
-                            .label("Listen port")
+                            .label(t!("Listen port").into_owned())
                             .child(Input::new(&content_listen_port).id("rule-listen-port")),
                     )
                     .child(
                         field()
-                            .label("Target host")
+                            .label(t!("Target host").into_owned())
                             .child(Input::new(&content_target_host).id("rule-target-host")),
                     )
                     .child(
                         field()
-                            .label("Target port")
+                            .label(t!("Target port").into_owned())
                             .child(Input::new(&content_target_port).id("rule-target-port")),
                     );
 
@@ -170,7 +171,7 @@ pub fn open(host: &Host, store: Store, window: &mut Window, cx: &mut App) {
                             Button::new("add-rule")
                                 .outline()
                                 .icon(IconName::Plus)
-                                .label("Add rule")
+                                .label(t!("Add rule"))
                                 .on_click(move |_, window, cx| {
                                     let rule = build_rule(
                                         &host_id,
@@ -205,13 +206,16 @@ pub fn open(host: &Host, store: Store, window: &mut Window, cx: &mut App) {
                             div()
                                 .text_sm()
                                 .text_color(cx.theme().muted_foreground)
-                                .child("Rules apply the next time this host's terminal connects."),
+                                .child(t!(
+                                    "Rules apply the next time this host's terminal connects."
+                                )),
                         ),
                 )
             })
             .footer(
-                DialogFooter::new()
-                    .child(DialogClose::new().child(Button::new("done").label("Done").primary())),
+                DialogFooter::new().child(
+                    DialogClose::new().child(Button::new("done").label(t!("Done")).primary()),
+                ),
             )
     });
 }
@@ -229,14 +233,18 @@ pub fn build_rule(
     let parse_port = |value: &str, label: &str| -> Result<u16, String> {
         match value.trim().parse::<u16>() {
             Ok(port) if port > 0 => Ok(port),
-            _ => Err(format!("{label} must be a number between 1 and 65535.")),
+            _ => Err(t!(
+                "{label} must be a number between 1 and 65535.",
+                label = label
+            )
+            .into_owned()),
         }
     };
-    let listen_port = parse_port(listen_port, "Listen port")?;
-    let target_port = parse_port(target_port, "Target port")?;
+    let listen_port = parse_port(listen_port, &t!("Listen port"))?;
+    let target_port = parse_port(target_port, &t!("Target port"))?;
     let target_host = target_host.trim();
     if target_host.is_empty() {
-        return Err("Enter the target host.".into());
+        return Err(t!("Enter the target host.").into_owned());
     }
     let (direction, listen_host) = if direction_row == 1 {
         let host = listen_host.trim();
