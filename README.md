@@ -1,0 +1,188 @@
+# rssh
+
+**原生 SSH 客户端 / Native SSH Client**
+
+rssh 是一个使用 Rust、GPUI 和 gpui-kit 构建的桌面 SSH 客户端。当前版本已实现主机管理、终端、SFTP、端口转发、跳板机、共享凭据和 OpenSSH 配置导入，可作为日常自用版本运行。
+
+## 功能 / Features
+
+- 主机与分组管理，支持新建、编辑、删除、折叠和搜索
+- 多标签终端，支持 PTY、窗口缩放、复制粘贴和终端标题
+- 双栏 SFTP 文件管理，支持上传、下载、新建目录、重命名和删除
+- 本地 `-L` 与远程 `-R` 端口转发
+- 单跳板机链连接，并在连接前检测循环引用
+- 密码、私钥文件、SSH agent 和共享凭据
+- 从 `~/.ssh/config` 导入主机，支持 `HostName`、`User`、`Port`、`IdentityFile`、`ProxyJump` 和 `Include`
+- macOS `.app` 打包与应用图标
+
+## 环境要求 / Requirements
+
+- macOS 11.0 或更高版本
+- 当前稳定版 Rust，验证环境为 Rust 1.99.1
+- macOS 构建工具链（Xcode Command Line Tools）
+
+当前已在 Apple Silicon macOS 上验证。Windows 和 Linux 尚未验证。
+
+## 构建与运行 / Build & Run
+
+在仓库根目录执行：
+
+```bash
+cargo run --locked
+```
+
+发布构建：
+
+```bash
+cargo build --release --locked --bin rssh
+```
+
+可执行文件位于 `target/release/rssh`。
+
+## 打包 macOS 应用 / Package for macOS
+
+```bash
+./scripts/package-macos.sh
+open dist/rssh.app
+```
+
+脚本会：
+
+1. 使用 `--release --locked` 构建；
+2. 组装 `Contents/MacOS`、`Contents/Resources` 和 `Info.plist`；
+3. 从 `assets/icon.icns` 安装应用图标；
+4. 从根 `Cargo.toml` 读取版本号；
+5. 进行本地 ad-hoc 签名并验证 bundle。
+
+默认 Bundle ID 为 `local.rssh.desktop`，可通过环境变量覆盖：
+
+```bash
+RSSH_BUNDLE_ID=com.example.rssh ./scripts/package-macos.sh
+```
+
+`dist/` 已加入 `.gitignore`，不会提交生成的应用程序。
+
+> 脚本只做 ad-hoc 签名，不包含 Apple Developer ID 签名或公证。若要公开分发，需要配置自己的开发者证书、entitlements 和 notarization 流程。
+
+## 使用说明 / Usage
+
+### 主机
+
+点击 **New host** 创建主机。名称和地址必填，端口范围为 1–65535。
+
+登录方式支持：
+
+- **Password**：密码保存到系统钥匙串
+- **No password (agent / default keys)**：先尝试 SSH agent，再尝试 `~/.ssh` 下的默认私钥
+- **Private key file**：使用指定私钥，可选 passphrase
+- **Shared credential**：引用凭据管理中的共享凭据
+
+双击主机打开终端，右键菜单可连接、浏览文件、编辑或删除。
+
+### 分组与搜索
+
+- **New group** 创建顶层分组
+- 分组右键菜单可创建子分组、重命名或删除
+- 搜索框按名称、地址或用户名过滤，忽略大小写
+- 清空搜索后恢复分组树
+
+### 共享凭据
+
+点击主机面板中的钥匙串按钮打开 **Shared credentials**。支持密码、私钥文件和 SSH agent 三种类型。
+
+- 编辑时密钥留空表示保留原值
+- 切换凭据类型会清理另一种类型的钥匙串条目
+- 删除前会列出引用该凭据的主机；删除后主机引用保留，需重新分配登录方式
+
+### 导入 SSH 配置
+
+点击主机面板中的导入按钮，从 `~/.ssh/config` 生成可勾选的预览列表。
+
+- 默认选中可导入项
+- 按 `address + port + username` 去重，重复项不可勾选
+- `IdentityFile` 映射为私钥登录，并展开 `~`
+- `ProxyJump` 映射到名称或地址匹配的已保存主机
+- 自引用和循环跳板关系会被跳过
+
+当前解析器是可导入子集：跳过通配符和 `Match` 块，不应用全局默认值；多个 `IdentityFile` 只取第一个，多跳 `ProxyJump` 只映射第一跳，不支持 `%d`、`%h`、`%r` 等 token。
+
+### SFTP
+
+右键主机并选择 **Browse files** 打开 SFTP 标签页。左右分别显示本地和远端目录，可上传、下载、新建目录、重命名和删除。
+
+### 端口转发与跳板机
+
+在主机详情页点击 **Port forwarding** 添加规则：
+
+- **Local (-L)**：本机监听并转发到服务器可访问的目标
+- **Remote (-R)**：服务器监听并转发回本机可访问的目标
+
+规则在终端下一次连接时生效。跳板机在主机编辑对话框的 **Jump host** 中选择；直接连接使用默认项。
+
+## 数据与安全 / Data & Security
+
+macOS 数据目录：
+
+```text
+~/Library/Application Support/rssh/hosts.db
+```
+
+其他平台使用 `dirs::data_dir()` 对应的 `rssh` 目录。
+
+- 主机、分组、凭据和转发规则保存在 SQLite
+- 密码与私钥 passphrase 只保存到系统钥匙串，服务名为 `rssh`
+- 数据库不保存密码或 passphrase
+- SSH 主机密钥使用 TOFU：首次连接自动记录到 `~/.ssh/known_hosts`
+- 已信任主机的密钥发生变化时始终拒绝连接
+- `~/.ssh/config` 不包含密码，导入后仍需配置共享凭据或主机密码
+
+## 项目结构 / Project Layout
+
+```text
+src/
+  workspace.rs          连接编排、标签页与主机详情
+  host_panel.rs         主机树、分组与搜索
+  host_dialog.rs        主机新建/编辑
+  credential_dialog.rs  共享凭据管理
+  import_dialog.rs      SSH 配置导入
+  forward_dialog.rs     端口转发规则
+  sftp.rs               SFTP 双栏界面
+  terminal/             终端仿真、绘制与输入
+
+crates/
+  rssh-hosts/           模型、SQLite、钥匙串、SSH 配置解析
+  rssh-ssh/             russh 连接、认证、PTY、跳板与转发
+  rssh-sftp/            russh-sftp 会话与文件操作
+
+assets/                 应用图标源文件与 icon.icns
+packaging/macos/         Info.plist
+scripts/                 macOS 打包脚本
+tests/                  GPUI 与纯逻辑集成测试
+```
+
+## 测试 / Tests
+
+```bash
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+```
+
+自动测试覆盖存储、SSH 配置解析、跳板循环、转发规则、终端逻辑和主要 GPUI 交互。真实钥匙串测试默认忽略，运行以下命令会写入并删除 `rssh-test` 服务中的测试条目：
+
+```bash
+cargo test -p rssh-hosts keychain_roundtrip -- --ignored
+```
+
+`crates/rssh-ssh/examples/` 和 `crates/rssh-sftp/examples/` 包含需要本地测试 SSH 服务器的手工冒烟用例，不会由 `cargo test` 自动执行。
+
+## 当前状态 / Status
+
+阶段 1–5 的功能与阶段 6 的打包、图标和文档已完成。当前适合自用和继续迭代；自动重连、known_hosts 管理界面、设置持久化和正式公证分发尚未实现。
+
+## 许可 / License
+
+- 根应用 `rssh`：GPL-3.0-only
+- `rssh-hosts`、`rssh-ssh`、`rssh-sftp`：MIT
+
+依赖项遵循各自许可证。
