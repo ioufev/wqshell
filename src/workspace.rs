@@ -675,6 +675,7 @@ impl Render for Workspace {
 
         h_flex()
             .size_full()
+            .items_stretch()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
             .child(

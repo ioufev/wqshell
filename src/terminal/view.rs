@@ -14,8 +14,8 @@ use gpui_kit::{
     EntityInputHandler, FocusHandle, Font, FontStyle, FontWeight, GlobalElementId, Hsla,
     InputHandler, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Pixels,
     Point, Render, ScrollDelta, ScrollWheelEvent, ShapedLine, StrikethroughStyle, Style,
-    Styled as _, Subscription, TextAlign, TextInputConfiguration, TextRun, UTF16Selection,
-    UnderlineStyle, Window, fill, font, point, px, relative, rgb, size,
+    Styled as _, Subscription, TestSupportExt as _, TextAlign, TextInputConfiguration, TextRun,
+    UTF16Selection, UnderlineStyle, Window, fill, font, point, px, relative, rgb, size,
 };
 use rssh_hosts::Host;
 
@@ -111,7 +111,9 @@ impl Render for TerminalView {
         let mono_font = cx.theme().mono_font_family.clone();
         let status = self.terminal.read(cx).status.clone();
         v_flex()
-            .size_full()
+            .id("terminal-view")
+            .flex_1()
+            .test_support()
             .key_context("Terminal")
             .track_focus(&self.focus_handle)
             .font(font(mono_font))

@@ -1,12 +1,36 @@
 use std::sync::Arc;
 
 use gpui_kit::test::TestWindowExt;
-use gpui_kit::{AppContext as _, TestAppContext, component::Root, px, size};
+use gpui_kit::{
+    AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
+    Render, Styled as _, TestAppContext, TestSupportExt as _, Window, component::Root,
+    component::h_flex, component::v_flex, div, px, size,
+};
+use rssh::terminal::{Terminal, TerminalView};
 use rssh::workspace::Workspace;
 use rssh_hosts::{
     AuthMethod, Credential, CredentialKind, ForwardDirection, Host, MemorySecretStore,
     SecretStore as _, Store, credential_passphrase_key, credential_password_key, host_password_key,
 };
+
+struct TerminalLayoutHarness {
+    view: Entity<TerminalView>,
+}
+
+impl Render for TerminalLayoutHarness {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        h_flex()
+            .size_full()
+            .items_stretch()
+            .child(div().id("sidebar").w(px(280.)).h_full().test_support())
+            .child(
+                v_flex()
+                    .flex_1()
+                    .child(div().id("tab-bar").h(px(32.)).test_support())
+                    .child(self.view.clone()),
+            )
+    }
+}
 
 #[gpui_kit::test]
 fn creates_a_host_through_the_dialog(cx: &mut TestAppContext) {
@@ -123,6 +147,52 @@ fn creates_a_group_through_the_dialog(cx: &mut TestAppContext) {
     let groups = store_check.groups().unwrap();
     assert_eq!(groups.len(), 1);
     assert_eq!(groups[0].name, "Production");
+}
+
+#[gpui_kit::test]
+fn terminal_view_fills_the_remaining_tab_space(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let host = Host::new("web-1", "127.0.0.1", "deploy");
+
+    let terminal = cx.new(|_| Terminal::new(80, 24));
+    terminal.update(cx, |terminal, _| {
+        terminal.feed(b"rssh terminal ready\r\n");
+    });
+    let terminal_check = terminal.clone();
+    let handle = cx.open_window(size(px(960.), px(640.)), |window, cx| {
+        let view = cx.new(|cx| TerminalView::new(host, terminal.clone(), cx));
+        let harness = cx.new(|_| TerminalLayoutHarness { view });
+        Root::new(harness, window, cx)
+    });
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+        let sidebar = window.find("sidebar");
+        let tab_bar = window.find("tab-bar");
+        let terminal = window.find("terminal-view");
+        assert!(terminal.visible());
+        assert_eq!(terminal.bounds().origin.x, sidebar.bounds().right());
+        assert_eq!(terminal.bounds().origin.y, tab_bar.bounds().bottom());
+        assert_eq!(terminal.bounds().right(), px(960.));
+        assert_eq!(terminal.bounds().bottom(), px(640.));
+    })
+    .unwrap();
+
+    terminal_check.update(cx, |terminal, _| {
+        let size = terminal.size();
+        assert!(size.columns > 80, "the grid expands to fill the view");
+        assert!(size.rows > 24, "the grid expands below the tab bar");
+        let term = terminal.term().lock();
+        let first_line: String = term
+            .renderable_content()
+            .display_iter
+            .take_while(|indexed| indexed.point.line.0 == 0)
+            .map(|indexed| indexed.cell.c)
+            .collect();
+        assert!(first_line.starts_with("rssh terminal ready"));
+    });
 }
 
 #[gpui_kit::test]
