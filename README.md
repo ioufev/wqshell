@@ -84,7 +84,7 @@ RSSH_BUNDLE_ID=com.example.rssh ./scripts/package-macos.sh
 
 登录方式支持：
 
-- **Password**：密码保存到系统钥匙串
+- **Password**：密码加密保存到应用自己的密码库
 - **No password (agent / default keys)**：先尝试 SSH agent，再尝试 `~/.ssh` 下的默认私钥
 - **Private key file**：使用指定私钥，可选 passphrase
 - **Shared credential**：引用凭据管理中的共享凭据
@@ -100,10 +100,10 @@ RSSH_BUNDLE_ID=com.example.rssh ./scripts/package-macos.sh
 
 ### 共享凭据
 
-点击主机面板中的钥匙串按钮打开 **Shared credentials**。支持密码、私钥文件和 SSH agent 三种类型。
+点击主机面板中的凭据按钮打开 **Shared credentials**。支持密码、私钥文件和 SSH agent 三种类型。
 
 - 编辑时密钥留空表示保留原值
-- 切换凭据类型会清理另一种类型的钥匙串条目
+- 切换凭据类型会清理另一种类型的加密密码库条目
 - 删除前会列出引用该凭据的主机；删除后主机引用保留，需重新分配登录方式
 
 ### 导入 SSH 配置
@@ -137,12 +137,19 @@ macOS 数据目录：
 
 ```text
 ~/Library/Application Support/rssh/hosts.db
+~/Library/Application Support/rssh/secrets.vault
+~/Library/Application Support/rssh/vault.key
 ```
 
 其他平台使用 `dirs::data_dir()` 对应的 `rssh` 目录。
 
 - 主机、分组、凭据和转发规则保存在 SQLite
-- 密码与私钥 passphrase 只保存到系统钥匙串，服务名为 `rssh`
+- 密码与私钥 passphrase 使用 AES-256-GCM 加密后保存到独立的 `secrets.vault`
+- `vault.key` 保存随机生成的 256 位密钥，通过 Argon2id 派生实际加密密钥；Unix 下文件权限为 `0600`
+- 不读取 macOS 钥匙串、Windows 凭据管理器或 Linux Secret Service，也不会请求系统授权
+- 备份时必须同时保留 `secrets.vault` 和 `vault.key`，并将两者分开存放；密钥丢失后密码无法恢复
+- 旧版本已保存在系统钥匙串中的密码不会自动导入，也不会被删除；切换后需重新保存一次
+- 独立密钥文件方案不能防御已经控制当前用户账户的恶意软件；这类程序可以读取密钥文件
 - 数据库不保存密码或 passphrase
 - SSH 主机密钥使用 TOFU：首次连接自动记录到 `~/.ssh/known_hosts`
 - 已信任主机的密钥发生变化时始终拒绝连接
@@ -162,7 +169,7 @@ src/
   terminal/             终端仿真、绘制与输入
 
 crates/
-  rssh-hosts/           模型、SQLite、钥匙串、SSH 配置解析
+  rssh-hosts/           模型、SQLite、独立加密密码库、SSH 配置解析
   rssh-ssh/             russh 连接、认证、PTY、跳板与转发
   rssh-sftp/            russh-sftp 会话与文件操作
 
@@ -180,10 +187,10 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
-自动测试覆盖存储、SSH 配置解析、跳板循环、转发规则、终端逻辑和主要 GPUI 交互。真实钥匙串测试默认忽略，运行以下命令会写入并删除 `rssh-test` 服务中的测试条目：
+自动测试覆盖加密存储、密文篡改检测、密钥文件丢失、SSH 配置解析、跳板循环、转发规则、终端逻辑和主要 GPUI 交互。可单独运行密码库测试：
 
 ```bash
-cargo test -p rssh-hosts keychain_roundtrip -- --ignored
+cargo test -p rssh-hosts secrets::tests
 ```
 
 `crates/rssh-ssh/examples/` 和 `crates/rssh-sftp/examples/` 包含需要本地测试 SSH 服务器的手工冒烟用例，不会由 `cargo test` 自动执行。

@@ -98,7 +98,7 @@ fn open(existing: Option<Host>, window: &mut Window, cx: &mut App, panel: Entity
             .default_value(default(|h| h.username.clone()))
     });
     let password =
-        cx.new(|cx| InputState::new(window, cx).placeholder(t!("Stored in the system keychain")));
+        cx.new(|cx| InputState::new(window, cx).placeholder(t!("Stored in the encrypted vault")));
     let key_path = cx.new(|cx| {
         InputState::new(window, cx)
             .placeholder("~/.ssh/id_ed25519")
@@ -121,8 +121,8 @@ fn open(existing: Option<Host>, window: &mut Window, cx: &mut App, panel: Entity
         legacy_key_path,
         cx,
     );
-    let passphrase = cx
-        .new(|cx| InputState::new(window, cx).placeholder(t!("Optional; stored in the keychain")));
+    let passphrase =
+        cx.new(|cx| InputState::new(window, cx).placeholder(t!("Optional; encrypted locally")));
 
     let auth = cx.new(|cx| {
         SelectState::new(
@@ -292,9 +292,9 @@ fn open(existing: Option<Host>, window: &mut Window, cx: &mut App, panel: Entity
                             .col_span(2)
                             .description(
                                 if content_stored_password {
-                                    t!("A password is saved in the system keychain. Leave blank to keep it.")
+                                    t!("A password is saved in the encrypted vault. Leave blank to keep it.")
                                 } else {
-                                    t!("The password is saved in the system keychain.")
+                                    t!("The password is saved in the encrypted vault.")
                                 }
                                 .into_owned(),
                             )
@@ -323,9 +323,9 @@ fn open(existing: Option<Host>, window: &mut Window, cx: &mut App, panel: Entity
                                 .col_span(2)
                                 .description(
                                     if content_stored_passphrase {
-                                        t!("A passphrase is saved in the system keychain. Leave blank to keep it.")
+                                        t!("A passphrase is saved in the encrypted vault. Leave blank to keep it.")
                                     } else {
-                                        t!("The passphrase is saved in the system keychain.")
+                                        t!("The passphrase is saved in the encrypted vault.")
                                     }
                                     .into_owned(),
                                 )
@@ -479,7 +479,7 @@ fn open(existing: Option<Host>, window: &mut Window, cx: &mut App, panel: Entity
                     })();
                     if let Err(err) = secret_result {
                         window.push_notification(
-                            t!("Host saved, but the keychain failed: {err:#}", err = err),
+                            t!("Host saved, but the vault encryption failed: {err:#}", err = err),
                             cx,
                         );
                     }

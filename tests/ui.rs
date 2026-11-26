@@ -786,7 +786,7 @@ fn credentials_are_managed_through_the_dialog(cx: &mut TestAppContext) {
             .get(&credential_password_key(&cred_id))
             .unwrap(),
         None,
-        "deleting removes the keychain entry"
+        "deleting removes the encrypted secret entry"
     );
 }
 

@@ -10,11 +10,11 @@ pub struct Group {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AuthMethod {
-    /// Password kept in the system keychain, keyed by the host id.
+    /// Password encrypted in the app-owned secret vault, keyed by the host id.
     Password,
     /// The server's `none` auth, then the SSH agent, then default keys in ~/.ssh.
     None,
-    /// A private key file; its passphrase, if any, lives in the keychain.
+    /// A private key file; its passphrase, if any, lives in the encrypted vault.
     Key { path: String },
     /// A shared credential.
     Credential { id: String },

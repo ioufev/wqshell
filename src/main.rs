@@ -3,9 +3,9 @@ use std::sync::Arc;
 use gpui_kit::component::Root;
 use gpui_kit::*;
 use rssh::workspace::Workspace;
-use rssh_hosts::{KeyringStore, Store};
+use rssh_hosts::{EncryptedSecretStore, Store};
 
-fn open_main_window(store: Store, secrets: Arc<KeyringStore>, cx: &mut App) {
+fn open_main_window(store: Store, secrets: Arc<EncryptedSecretStore>, cx: &mut App) {
     cx.spawn(async move |cx| {
         cx.open_window(
             WindowOptions {
@@ -32,7 +32,10 @@ fn main() {
         .expect("cannot resolve the user data directory")
         .join("rssh");
     let store = Store::open(&data_dir.join("hosts.db")).expect("cannot open the hosts database");
-    let secrets = Arc::new(KeyringStore::new("rssh"));
+    let secrets = Arc::new(
+        EncryptedSecretStore::open(&data_dir.join("vault.key"), &data_dir.join("secrets.vault"))
+            .expect("cannot open the encrypted secret vault"),
+    );
 
     let application = gpui_kit::application().with_assets(gpui_kit::assets::Assets);
     let reopen_store = store.clone();

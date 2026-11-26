@@ -742,7 +742,7 @@ impl Workspace {
 
     fn render_host_detail(&self, host: &Host, cx: &mut Context<Self>) -> AnyElement {
         let auth = match &host.auth {
-            AuthMethod::Password => t!("Password (system keychain)").into_owned(),
+            AuthMethod::Password => t!("Password (encrypted vault)").into_owned(),
             AuthMethod::None => t!("No password: agent / default keys").into_owned(),
             AuthMethod::Key { path } => t!("Private key: {path}", path = path).into_owned(),
             AuthMethod::Credential { id } => t!("Credential: {id}", id = id).into_owned(),

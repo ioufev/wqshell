@@ -122,7 +122,7 @@ impl HostPanel {
             alert
                 .title(t!("Delete host {name}?", name = name))
                 .description(t!(
-                    "The saved password or key passphrase is removed from the keychain."
+                    "The saved password or key passphrase is removed from encrypted vault."
                 ))
                 .button_props(
                     DialogButtonProps::default()

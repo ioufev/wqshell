@@ -50,7 +50,7 @@ pub fn open(store: Store, secrets: Arc<dyn SecretStore>, window: &mut Window, cx
     let (stored_key_passphrase, passphrase_subscription) =
         watch_saved_passphrase(&key_path, secrets.clone(), None, None, cx);
     let secret =
-        cx.new(|cx| InputState::new(window, cx).placeholder(t!("Stored in the system keychain")));
+        cx.new(|cx| InputState::new(window, cx).placeholder(t!("Stored in the encrypted vault")));
     let kind = cx.new(|cx| SelectState::new(kind_items(), Some(IndexPath::new(0)), window, cx));
 
     window.open_dialog(cx, move |dialog, _, _| {
@@ -213,7 +213,7 @@ pub fn open(store: Store, secrets: Arc<dyn SecretStore>, window: &mut Window, cx
                                             .hosts_using_credential(&cred.id)
                                             .unwrap_or_default();
                                         let description = if used_by.is_empty() {
-                                            t!("Credential-specific secrets are removed from the keychain. A passphrase shared by key file is kept.")
+                                            t!("Credential-specific secrets are removed from the encrypted vault. A passphrase shared by key file is kept.")
                                                 .into_owned()
                                         } else {
                                             let names: Vec<_> =
@@ -306,9 +306,9 @@ pub fn open(store: Store, secrets: Arc<dyn SecretStore>, window: &mut Window, cx
                             .label(label)
                             .description(
                                 if stored_secret {
-                                    t!("A secret is saved in the system keychain. Leave blank to keep it.")
+                                    t!("A secret is saved in the encrypted vault. Leave blank to keep it.")
                                 } else {
-                                    t!("The secret is saved in the system keychain.")
+                                    t!("The secret is saved in the encrypted vault.")
                                 }
                                 .into_owned(),
                             )
@@ -435,7 +435,7 @@ pub fn open(store: Store, secrets: Arc<dyn SecretStore>, window: &mut Window, cx
                             })();
                             if let Err(err) = secret_result {
                                 window.push_notification(
-                                    t!("Credential saved, but the keychain failed: {err:#}", err = err),
+                                    t!("Credential saved, but the vault encryption failed: {err:#}", err = err),
                                     cx,
                                 );
                             }

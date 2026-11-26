@@ -7,7 +7,7 @@ pub use model::{
     AuthMethod, Credential, CredentialKind, ForwardDirection, ForwardRule, Group, Host,
 };
 pub use secrets::{
-    KeyringStore, MemorySecretStore, SecretStore, credential_passphrase_key,
+    EncryptedSecretStore, MemorySecretStore, SecretStore, credential_passphrase_key,
     credential_password_key, host_key_passphrase_key, host_password_key, key_passphrase_key,
     saved_key_passphrase,
 };

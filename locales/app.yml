@@ -59,9 +59,9 @@ _version: 2
 "SSH agent":
   en: SSH agent
   zh-CN: SSH agent
-"Password (system keychain)":
-  en: Password (system keychain)
-  zh-CN: 密码（系统钥匙串）
+"Password (encrypted vault)":
+  en: Password (encrypted vault)
+  zh-CN: 密码（加密密码库）
 "No password: agent / default keys":
   en: "No password: agent / default keys"
   zh-CN: 无密码：SSH agent / 默认私钥
@@ -113,9 +113,9 @@ _version: 2
 "Delete host {name}?":
   en: "Delete host %{name}?"
   zh-CN: "删除主机“%{name}”？"
-"The saved password or key passphrase is removed from the keychain.":
-  en: The saved password or key passphrase is removed from the keychain.
-  zh-CN: 已保存的密码或私钥口令将从系统钥匙串中移除。
+"The saved password or key passphrase is removed from encrypted vault.":
+  en: The saved password or key passphrase is removed from encrypted vault.
+  zh-CN: 已保存的密码或私钥口令将从加密密码库中移除。
 "Delete group {name}?":
   en: "Delete group %{name}?"
   zh-CN: "删除分组“%{name}”？"
@@ -140,30 +140,30 @@ _version: 2
 "login user":
   en: login user
   zh-CN: 登录用户名
-"Stored in the system keychain":
-  en: Stored in the system keychain
-  zh-CN: 保存到系统钥匙串
-"Optional; stored in the keychain":
-  en: Optional; stored in the keychain
-  zh-CN: 可选；保存到系统钥匙串
-"A password is saved in the system keychain. Leave blank to keep it.":
-  en: A password is saved in the system keychain. Leave blank to keep it.
-  zh-CN: 系统钥匙串中已保存密码；留空则保留已保存的密码。
-"The password is saved in the system keychain.":
-  en: The password is saved in the system keychain.
-  zh-CN: 保存主机时，密码会存入系统钥匙串。
-"A passphrase is saved in the system keychain. Leave blank to keep it.":
-  en: A passphrase is saved in the system keychain. Leave blank to keep it.
-  zh-CN: 系统钥匙串中已保存私钥口令；留空则保留已保存的口令。
-"The passphrase is saved in the system keychain.":
-  en: The passphrase is saved in the system keychain and shared by key file.
-  zh-CN: 私钥口令会存入系统钥匙串，并按私钥文件路径共享。
-"A secret is saved in the system keychain. Leave blank to keep it.":
-  en: A secret is saved in the system keychain. Leave blank to keep it.
-  zh-CN: 系统钥匙串中已保存密码或私钥口令；留空则保留已保存的值。
-"The secret is saved in the system keychain.":
-  en: The secret is saved in the system keychain.
-  zh-CN: 保存凭据时，密码或私钥口令会存入系统钥匙串。
+"Stored in the encrypted vault":
+  en: Stored in the encrypted vault
+  zh-CN: 保存到加密密码库
+"Optional; encrypted locally":
+  en: Optional; encrypted locally
+  zh-CN: 可选；保存到加密密码库
+"A password is saved in the encrypted vault. Leave blank to keep it.":
+  en: A password is saved in the encrypted vault. Leave blank to keep it.
+  zh-CN: 加密密码库中已保存密码；留空则保留已保存的密码。
+"The password is saved in the encrypted vault.":
+  en: The password is saved in the encrypted vault.
+  zh-CN: 保存主机时，密码会存入加密密码库。
+"A passphrase is saved in the encrypted vault. Leave blank to keep it.":
+  en: A passphrase is saved in the encrypted vault. Leave blank to keep it.
+  zh-CN: 加密密码库中已保存私钥口令；留空则保留已保存的口令。
+"The passphrase is saved in the encrypted vault.":
+  en: The passphrase is saved in the encrypted vault and shared by key file.
+  zh-CN: 私钥口令会存入加密密码库，并按私钥文件路径共享。
+"A secret is saved in the encrypted vault. Leave blank to keep it.":
+  en: A secret is saved in the encrypted vault. Leave blank to keep it.
+  zh-CN: 加密密码库中已保存密码或私钥口令；留空则保留已保存的值。
+"The secret is saved in the encrypted vault.":
+  en: The secret is saved in the encrypted vault.
+  zh-CN: 保存凭据时，密码或私钥口令会存入加密密码库。
 "(no group)":
   en: "(no group)"
   zh-CN: （无分组）
@@ -215,9 +215,9 @@ _version: 2
 "Select a shared credential, or create one via the Credentials button in the Hosts panel.":
   en: Select a shared credential, or create one via the Credentials button in the Hosts panel.
   zh-CN: 请选择共享凭据，或在主机面板中点击“共享凭据”按钮创建。
-"Host saved, but the keychain failed: {err:#}":
-  en: "Host saved, but the keychain failed: %{err:#}"
-  zh-CN: "主机已保存，但写入钥匙串失败：%{err:#}"
+"Host saved, but vault encryption failed: {err:#}":
+  en: "Host saved, but vault encryption failed: %{err:#}"
+  zh-CN: "主机已保存，但写入加密密码库失败：%{err:#}"
 "Enter a group name.":
   en: Enter a group name.
   zh-CN: 请输入分组名称。
@@ -227,9 +227,9 @@ _version: 2
 "No shared credentials yet.":
   en: No shared credentials yet.
   zh-CN: 尚无共享凭据。
-"Credential-specific secrets are removed from the keychain. A passphrase shared by key file is kept.":
-  en: Credential-specific secrets are removed from the keychain. A passphrase shared by key file is kept.
-  zh-CN: 凭据专属的密码或口令将从系统钥匙串中移除；按私钥文件共享的口令会保留。
+"Credential-specific secrets are removed from the encrypted vault. A passphrase shared by key file is kept.":
+  en: Credential-specific secrets are removed from the encrypted vault. A passphrase shared by key file is kept.
+  zh-CN: 凭据专属的密码或口令将从加密密码库中移除；按私钥文件共享的口令会保留。
 "Used by {count} host(s): {names}. They will fail to connect until you assign another login.":
   en: "Used by %{count} host(s): %{names}. They will fail to connect until you assign another login."
   zh-CN: "被 %{count} 台主机使用：%{names}。重新分配登录方式前，这些主机将无法连接。"
@@ -248,9 +248,9 @@ _version: 2
 "Enter a credential name.":
   en: Enter a credential name.
   zh-CN: 请输入凭据名称。
-"Credential saved, but the keychain failed: {err:#}":
-  en: "Credential saved, but the keychain failed: %{err:#}"
-  zh-CN: "凭据已保存，但写入钥匙串失败：%{err:#}"
+"Credential saved, but vault encryption failed: {err:#}":
+  en: "Credential saved, but vault encryption failed: %{err:#}"
+  zh-CN: "凭据已保存，但写入加密密码库失败：%{err:#}"
 "Cancel edit":
   en: Cancel edit
   zh-CN: 取消编辑
