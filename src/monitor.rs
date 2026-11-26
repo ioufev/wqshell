@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use anyhow::{Context as _, anyhow, bail};
+use anyhow::{Context as _, bail};
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
@@ -13,7 +13,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, Context, ElementId, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, Styled as _, Window, div, px,
+    ParentElement as _, Render, Styled as _, Task, Window, div, px,
 };
 use rssh_hosts::Host;
 
@@ -26,14 +26,14 @@ printf 'os=%s %s\n' "$(uname -s)" "$(uname -r)"
 if [ -r /proc/uptime ]; then
   awk '{printf "uptime=%.0f\n", $1}' /proc/uptime
 elif command -v sysctl >/dev/null 2>&1; then
-  boot=$(sysctl -n kern.boottime 2>/dev/null | awk '{print $4}')
+  boot=$(sysctl -n kern.boottime 2>/dev/null | awk '{gsub(/,/, "", $4); print $4}')
   now=$(date +%s)
   if [ -n "$boot" ]; then printf 'uptime=%s\n' "$((now - boot))"; fi
 fi
 if [ -r /proc/loadavg ]; then
   awk '{printf "load=%s %s %s\n", $1, $2, $3}' /proc/loadavg
 elif command -v sysctl >/dev/null 2>&1; then
-  sysctl -n vm.loadavg 2>/dev/null | awk '{printf "load=%s %s %s\n", $1, $2, $3}'
+  sysctl -n vm.loadavg 2>/dev/null | awk '{gsub(/[{}]/, ""); printf "load=%s %s %s\n", $1, $2, $3}'
 fi
 if [ -r /proc/stat ]; then
   first=$(awk '/^cpu / {print $5, $2+$3+$4+$5+$6+$7+$8}' /proc/stat)
@@ -45,7 +45,7 @@ if [ -r /proc/stat ]; then
     if (total > 0) printf "cpu=%.1f\n", 100 * (total-idle) / total;
   }'
 elif command -v top >/dev/null 2>&1; then
-  top -l 2 -n 0 -s 0.25 2>/dev/null | awk '/^CPU usage:/ { if (++sample == 2) { gsub(/%/, "", $7); printf "cpu=%.1f\n", 100-$7 } }'
+  top -l 2 -n 0 -s 1 2>/dev/null | awk '/^CPU usage:/ { if (++sample == 2) { gsub(/%/, "", $7); printf "cpu=%.1f\n", 100-$7 } }'
 fi
 if [ -r /proc/meminfo ]; then
   awk '/MemTotal:/ {total=$2} /MemAvailable:/ {available=$2} /MemFree:/ {free=$2} /Buffers:/ {buffers=$2} /Cached:/ {cached=$2} END {
@@ -76,6 +76,21 @@ if [ -r /proc/net/dev ]; then
   awk 'NR>2 {rx+=$2; tx+=$10} END {printf "network=%.0f %.0f\n", rx, tx}' /proc/net/dev
 fi
 "#;
+
+async fn await_monitor_output(
+    receiver: tokio::sync::oneshot::Receiver<anyhow::Result<String>>,
+    timer: Task<()>,
+) -> anyhow::Result<SystemMetrics> {
+    let output = tokio::select! {
+        result = receiver => match result {
+            Ok(Ok(output)) => output,
+            Ok(Err(err)) => return Err(err),
+            Err(_) => bail!("the monitoring channel was closed"),
+        },
+        _ = timer => bail!("system monitoring timed out"),
+    };
+    parse_metrics(&output)
+}
 
 #[derive(Clone, Debug, PartialEq)]
 struct SystemMetrics {
@@ -158,13 +173,9 @@ impl MonitorPanel {
             cx.notify();
             return;
         };
+        let timer = cx.background_executor().timer(Duration::from_secs(12));
         cx.spawn(async move |this, cx| {
-            let result = match tokio::time::timeout(Duration::from_secs(12), receiver).await {
-                Ok(Ok(Ok(output))) => parse_metrics(&output),
-                Ok(Ok(Err(err))) => Err(err),
-                Ok(Err(_)) => Err(anyhow!("the monitoring channel was closed")),
-                Err(_) => Err(anyhow!("system monitoring timed out")),
-            };
+            let result = await_monitor_output(receiver, timer).await;
             let _ = this.update(cx, |this, cx| {
                 if this.request != request {
                     return;
@@ -508,11 +519,38 @@ mod tests {
         assert_eq!(format_uptime(3600), "1h 0m");
     }
 
+    #[gpui_kit::test]
+    fn monitor_timeout_does_not_require_a_tokio_runtime(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (_reply, receiver) = tokio::sync::oneshot::channel();
+        let timer = cx.background_executor.timer(Duration::from_millis(1));
+        let error = cx
+            .foreground_executor()
+            .block_on(await_monitor_output(receiver, timer))
+            .unwrap_err();
+        assert_eq!(error.to_string(), "system monitoring timed out");
+    }
+
     #[test]
     fn rejects_incomplete_monitor_output() {
         assert!(parse_metrics("hostname=web-1\n").is_err());
         assert!(
             parse_metrics("hostname=web-1\nos=Linux\nuptime=1\nload=0 0 0\nmemory=1\n").is_err()
         );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_monitor_command_produces_metrics() {
+        let output = std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg(MONITOR_COMMAND)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let metrics = parse_metrics(std::str::from_utf8(&output.stdout).unwrap()).unwrap();
+        assert!(metrics.cpu.is_some());
+        assert!(metrics.memory.is_some());
+        assert!(metrics.load.iter().all(|value| value.is_finite()));
     }
 }
