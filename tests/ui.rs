@@ -357,6 +357,68 @@ fn connected_workspace_has_monitoring_connections_and_split_tools(cx: &mut TestA
 }
 
 #[gpui_kit::test]
+fn shell_tabs_switch_host_scoped_tool_tabs(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let alpha = Host::new("alpha", "127.0.0.1", "deploy");
+    let beta = Host::new("beta", "127.0.0.2", "deploy");
+    let alpha_terminal = cx.new(|_| Terminal::new(80, 24));
+    let beta_terminal = cx.new(|_| Terminal::new(80, 24));
+    let alpha_view = cx.new(|cx| TerminalView::new(alpha.clone(), alpha_terminal, cx));
+    let beta_view = cx.new(|cx| TerminalView::new(beta.clone(), beta_terminal, cx));
+
+    let handle = cx.open_window(size(px(1100.), px(800.)), |window, cx| {
+        let workspace = cx.new(|cx| {
+            let mut workspace = Workspace::new(
+                Store::open_in_memory().unwrap(),
+                Arc::new(MemorySecretStore::default()),
+                window,
+                cx,
+            );
+            workspace.insert_terminal_for_layout_test(alpha.clone(), alpha_view, cx);
+            workspace.insert_tool_tab_for_layout_test(alpha.clone(), cx);
+            workspace.insert_terminal_for_layout_test(beta.clone(), beta_view, cx);
+            workspace.insert_tool_tab_for_layout_test(beta.clone(), cx);
+            workspace
+        });
+        Root::new(workspace, window, cx)
+    });
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("tab-0").is_some());
+        assert!(window.try_find("tab-2").is_some());
+        assert!(window.try_find("tab-1").is_none());
+        assert!(window.try_find("tab-3").is_none());
+        assert!(window.try_find("tool-tab-3").is_some());
+        assert!(window.try_find("tool-tab-1").is_none());
+
+        window.click("tab-0", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("tool-tab-1").is_some());
+        assert!(window.try_find("tool-tab-3").is_none());
+
+        window.click("tab-2", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("tool-tab-3").is_some());
+        assert!(window.try_find("tool-tab-1").is_none());
+
+        window.click("close-tab-2", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("tab-2").is_none());
+        assert!(window.try_find("tool-tab-3").is_none());
+        assert!(window.try_find("tab-0").is_some());
+        assert!(window.try_find("tool-tab-1").is_some());
+
+        window.click("close-tool-1", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("tab-0").is_some());
+        assert!(window.try_find("tool-tab-1").is_none());
+        assert!(window.try_find("tool-files").is_some());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 fn connect_without_a_secret_shows_an_error_tab(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let store = Store::open_in_memory().unwrap();

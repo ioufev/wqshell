@@ -3,6 +3,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::i18n::t;
+use chrono::{DateTime, Local, Utc};
+use gpui_kit::PathPromptOptions;
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
@@ -20,8 +22,10 @@ use rssh_hosts::Host;
 #[derive(Clone)]
 struct FileEntry {
     name: String,
+    path: String,
     is_dir: bool,
     size: u64,
+    modified: Option<u64>,
 }
 
 struct Pane {
@@ -44,6 +48,38 @@ impl Pane {
     }
 }
 
+#[derive(Clone)]
+struct TreeNode {
+    name: String,
+    path: String,
+    expanded: bool,
+    loaded: bool,
+    loading: bool,
+    children: Vec<TreeNode>,
+}
+
+impl TreeNode {
+    fn new(name: String, path: String) -> Self {
+        Self {
+            name,
+            path,
+            expanded: false,
+            loaded: false,
+            loading: false,
+            children: Vec::new(),
+        }
+    }
+}
+
+struct TreeRow {
+    name: String,
+    path: String,
+    depth: usize,
+    expanded: bool,
+    loading: bool,
+    has_children: bool,
+}
+
 struct Transfer {
     name: String,
     upload: bool,
@@ -55,8 +91,9 @@ pub struct SftpView {
     host: Host,
     sftp: Arc<rssh_sftp::Sftp>,
     runtime: Arc<tokio::runtime::Runtime>,
-    local: Pane,
     remote: Pane,
+    tree: Option<TreeNode>,
+    home_path: Option<String>,
     transfer: Option<Transfer>,
     status: Option<String>,
 }
@@ -69,27 +106,26 @@ impl SftpView {
         cx: &mut Context<Self>,
     ) -> Self {
         let sftp = Arc::new(sftp);
-        let home = dirs::home_dir()
-            .map(|p| p.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "/".into());
         let view = Self {
             host,
-            sftp,
+            sftp: sftp.clone(),
             runtime,
-            local: Pane::new(home.clone()),
             remote: Pane::new(String::new()),
+            tree: None,
+            home_path: None,
             transfer: None,
             status: None,
         };
-        view.load_local(home, cx);
-        let sftp = view.sftp.clone();
         view.spawn(
             async move {
                 let home = sftp.canonicalize(".").await?;
                 let entries = list_remote(&sftp, &home).await?;
-                Ok((home, entries))
+                let tree = build_remote_tree(&sftp, &home, &entries)
+                    .await
+                    .unwrap_or_else(|_| fallback_tree(&home, &entries));
+                Ok((home, entries, tree))
             },
-            Self::set_remote_listing,
+            Self::set_initial_listing,
             cx,
         );
         view
@@ -124,38 +160,24 @@ impl SftpView {
         .detach();
     }
 
-    fn load_local(&self, path: String, cx: &mut Context<Self>) {
+    fn set_initial_listing(
+        &mut self,
+        result: anyhow::Result<(String, Vec<FileEntry>, TreeNode)>,
+        cx: &mut Context<Self>,
+    ) {
+        self.remote.loading = false;
+        match result {
+            Ok((path, entries, tree)) => {
+                self.remote.path = path.clone();
+                self.remote.entries = entries;
+                self.remote.selected = None;
+                self.remote.error = None;
+                self.tree = Some(tree);
+                self.home_path = Some(path);
+            }
+            Err(err) => self.remote.error = Some(format!("{err:#}")),
+        }
         cx.notify();
-        self.spawn(
-            async move {
-                let mut entries = Vec::new();
-                let mut dir = tokio::fs::read_dir(&path).await?;
-                while let Some(entry) = dir.next_entry().await? {
-                    let metadata = entry.metadata().await?;
-                    entries.push(FileEntry {
-                        name: entry.file_name().to_string_lossy().into_owned(),
-                        is_dir: metadata.is_dir(),
-                        size: metadata.len(),
-                    });
-                }
-                sort_entries(&mut entries);
-                Ok((path, entries))
-            },
-            |this, result, cx| {
-                this.local.loading = false;
-                match result {
-                    Ok((path, entries)) => {
-                        this.local.path = path;
-                        this.local.entries = entries;
-                        this.local.selected = None;
-                        this.local.error = None;
-                    }
-                    Err(err) => this.local.error = Some(format!("{err:#}")),
-                }
-                cx.notify();
-            },
-            cx,
-        );
     }
 
     fn load_remote(&self, path: String, cx: &mut Context<Self>) {
@@ -166,6 +188,21 @@ impl SftpView {
                 Ok((path, entries))
             },
             Self::set_remote_listing,
+            cx,
+        );
+    }
+
+    fn open_remote(&self, path: String, cx: &mut Context<Self>) {
+        let sftp = self.sftp.clone();
+        self.spawn(
+            async move {
+                let entries = list_remote(&sftp, &path).await?;
+                let tree = build_remote_tree(&sftp, &path, &entries)
+                    .await
+                    .unwrap_or_else(|_| fallback_tree(&path, &entries));
+                Ok((path, entries, tree))
+            },
+            Self::set_remote_listing_and_tree,
             cx,
         );
     }
@@ -188,106 +225,224 @@ impl SftpView {
         cx.notify();
     }
 
+    fn set_remote_listing_and_tree(
+        &mut self,
+        result: anyhow::Result<(String, Vec<FileEntry>, TreeNode)>,
+        cx: &mut Context<Self>,
+    ) {
+        self.remote.loading = false;
+        match result {
+            Ok((path, entries, tree)) => {
+                self.remote.path = path;
+                self.remote.entries = entries;
+                self.remote.selected = None;
+                self.remote.error = None;
+                self.tree = Some(tree);
+            }
+            Err(err) => self.remote.error = Some(format!("{err:#}")),
+        }
+        cx.notify();
+    }
+
     fn refresh(&mut self, cx: &mut Context<Self>) {
-        self.local.loading = true;
+        if self.remote.path.is_empty() {
+            return;
+        }
         self.remote.loading = true;
-        self.load_local(self.local.path.clone(), cx);
         self.load_remote(self.remote.path.clone(), cx);
     }
 
-    fn enter_row(&mut self, remote: bool, index: usize, cx: &mut Context<Self>) {
-        let pane = if remote { &self.remote } else { &self.local };
-        let Some(entry) = pane.entries.get(index).cloned() else {
-            return;
-        };
-        if entry.is_dir {
-            let path = if remote {
-                join_posix(&pane.path, &entry.name)
-            } else {
-                PathBuf::from(&pane.path)
-                    .join(&entry.name)
-                    .to_string_lossy()
-                    .into_owned()
-            };
-            if remote {
-                self.remote.loading = true;
-                self.load_remote(path, cx);
-            } else {
-                self.local.loading = true;
-                self.load_local(path, cx);
-            }
-        } else if remote {
-            self.start_download(cx);
-        } else {
-            self.start_upload(cx);
-        }
-    }
-
-    fn go_up(&mut self, remote: bool, cx: &mut Context<Self>) {
-        if remote {
-            let path = self.remote.path.trim_end_matches('/');
-            let Some((parent, _)) = path.rsplit_once('/') else {
-                return;
-            };
-            let parent = if parent.is_empty() { "/" } else { parent };
-            if parent == self.remote.path {
-                return;
-            }
-            self.remote.loading = true;
-            self.load_remote(parent.to_string(), cx);
-        } else {
-            let Some(parent) = std::path::Path::new(&self.local.path).parent() else {
-                return;
-            };
-            let parent = parent.to_string_lossy().into_owned();
-            if parent == self.local.path {
-                return;
-            }
-            self.local.loading = true;
-            self.load_local(parent, cx);
-        }
-    }
-
-    fn start_upload(&mut self, cx: &mut Context<Self>) {
-        if self.transfer.is_some() {
-            return;
-        }
-        let Some(index) = self.local.selected else {
-            return;
-        };
-        let Some(entry) = self.local.entries.get(index).cloned() else {
-            return;
-        };
-        if entry.is_dir {
-            self.status =
-                Some(t!("Only files can be transferred; open the folder first.").into_owned());
-            cx.notify();
-            return;
-        }
-        let local = PathBuf::from(&self.local.path).join(&entry.name);
-        let remote = join_posix(&self.remote.path, &entry.name);
-        self.begin_transfer(entry.name, true, entry.size, local, remote, cx);
-    }
-
-    fn start_download(&mut self, cx: &mut Context<Self>) {
-        if self.transfer.is_some() {
-            return;
-        }
-        let Some(index) = self.remote.selected else {
-            return;
-        };
+    fn enter_row(&mut self, index: usize, cx: &mut Context<Self>) {
         let Some(entry) = self.remote.entries.get(index).cloned() else {
             return;
         };
         if entry.is_dir {
+            self.remote.loading = true;
+            self.open_remote(join_posix(&self.remote.path, &entry.name), cx);
+        } else {
+            self.choose_download(cx);
+        }
+    }
+
+    fn go_up(&mut self, cx: &mut Context<Self>) {
+        let Some(parent) = parent_path(&self.remote.path) else {
+            return;
+        };
+        if parent == self.remote.path {
+            return;
+        }
+        self.remote.loading = true;
+        self.open_remote(parent, cx);
+    }
+
+    fn go_home(&mut self, cx: &mut Context<Self>) {
+        let Some(home) = self.home_path.clone() else {
+            return;
+        };
+        if home == self.remote.path {
+            self.refresh(cx);
+            return;
+        }
+        self.remote.loading = true;
+        self.open_remote(home, cx);
+    }
+
+    fn toggle_tree(&mut self, path: String, cx: &mut Context<Self>) {
+        let Some(node) = self
+            .tree
+            .as_mut()
+            .and_then(|root| tree_node_mut(root, &path))
+        else {
+            return;
+        };
+        if node.loading {
+            return;
+        }
+        if node.loaded {
+            node.expanded = !node.expanded;
+            cx.notify();
+            return;
+        }
+        node.loading = true;
+        node.expanded = true;
+        cx.notify();
+        let sftp = self.sftp.clone();
+        let load_path = path.clone();
+        self.spawn(
+            async move {
+                let entries = list_remote(&sftp, &load_path).await?;
+                Ok(entries)
+            },
+            move |this, result, cx| match result {
+                Ok(entries) => {
+                    if let Some(node) = this
+                        .tree
+                        .as_mut()
+                        .and_then(|root| tree_node_mut(root, &path))
+                    {
+                        node.children = directory_nodes(&entries);
+                        node.loaded = true;
+                        node.loading = false;
+                        node.expanded = true;
+                    }
+                    cx.notify();
+                }
+                Err(err) => {
+                    if let Some(node) = this
+                        .tree
+                        .as_mut()
+                        .and_then(|root| tree_node_mut(root, &path))
+                    {
+                        node.loading = false;
+                    }
+                    this.status = Some(format!("{err:#}"));
+                    cx.notify();
+                }
+            },
+            cx,
+        );
+    }
+
+    fn select_upload(&mut self, cx: &mut Context<Self>) {
+        if self.transfer.is_some() || self.remote.loading || self.remote.path.is_empty() {
+            return;
+        }
+        let receiver = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some(t!("Select a local file to upload").into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let result = receiver
+                .await
+                .map_err(|_| anyhow::anyhow!(t!("the operation was cancelled")))
+                .and_then(|r| r);
+            let _ = this.update(cx, |this, cx| match result {
+                Ok(Some(paths)) => {
+                    if let Some(local) = paths.into_iter().next() {
+                        this.upload_local_file(local, cx);
+                    }
+                }
+                Ok(None) => {}
+                Err(err) => {
+                    this.status = Some(format!("{err:#}"));
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn upload_local_file(&self, local: PathBuf, cx: &mut Context<Self>) {
+        let remote_dir = self.remote.path.clone();
+        self.spawn(
+            async move {
+                let metadata = tokio::fs::metadata(&local).await?;
+                anyhow::ensure!(metadata.is_file(), "only files can be uploaded");
+                Ok((local, metadata.len()))
+            },
+            move |this, result, cx| match result {
+                Ok((local, size)) => {
+                    let Some(name) = local
+                        .file_name()
+                        .map(|name| name.to_string_lossy().into_owned())
+                    else {
+                        return;
+                    };
+                    let remote = join_posix(&remote_dir, &name);
+                    this.begin_transfer(name, true, size, local, remote, cx);
+                }
+                Err(err) => {
+                    this.status = Some(format!("{err:#}"));
+                    cx.notify();
+                }
+            },
+            cx,
+        );
+    }
+
+    fn choose_download(&mut self, cx: &mut Context<Self>) {
+        if self.transfer.is_some() {
+            return;
+        }
+        let Some(entry) = self
+            .remote
+            .selected
+            .and_then(|index| self.remote.entries.get(index))
+            .cloned()
+        else {
+            return;
+        };
+        if entry.is_dir {
             self.status =
                 Some(t!("Only files can be transferred; open the folder first.").into_owned());
             cx.notify();
             return;
         }
         let remote = join_posix(&self.remote.path, &entry.name);
-        let local = PathBuf::from(&self.local.path).join(&entry.name);
-        self.begin_transfer(entry.name, false, entry.size, local, remote, cx);
+        let directory = dirs::download_dir()
+            .or_else(dirs::home_dir)
+            .unwrap_or_default();
+        let name = entry.name.clone();
+        let receiver = cx.prompt_for_new_path(&directory, Some(&name));
+        cx.spawn(async move |this, cx| {
+            let result = receiver
+                .await
+                .map_err(|_| anyhow::anyhow!(t!("the operation was cancelled")))
+                .and_then(|r| r);
+            let _ = this.update(cx, |this, cx| match result {
+                Ok(Some(local)) => {
+                    this.begin_transfer(name, false, entry.size, local, remote, cx);
+                }
+                Ok(None) => {}
+                Err(err) => {
+                    this.status = Some(format!("{err:#}"));
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     fn begin_transfer(
@@ -337,11 +492,7 @@ impl SftpView {
             }
         })
         .detach();
-        let refresh_path = if upload {
-            self.remote.path.clone()
-        } else {
-            self.local.path.clone()
-        };
+        let refresh_path = self.remote.path.clone();
         cx.spawn(async move |this, cx| {
             let result = rx
                 .await
@@ -362,7 +513,7 @@ impl SftpView {
         refresh_path: String,
         cx: &mut Context<Self>,
     ) {
-        let name = self.transfer.take().map(|t| t.name);
+        let name = self.transfer.take().map(|transfer| transfer.name);
         match result {
             Ok(bytes) => {
                 if let Some(name) = name {
@@ -386,8 +537,7 @@ impl SftpView {
                     self.remote.loading = true;
                     self.load_remote(refresh_path, cx);
                 } else {
-                    self.local.loading = true;
-                    self.load_local(refresh_path, cx);
+                    cx.notify();
                 }
             }
             Err(err) => {
@@ -448,7 +598,16 @@ impl SftpView {
                 Ok(()) => {
                     this.status = Some(t!("Folder created.").into_owned());
                     this.remote.loading = true;
-                    this.load_remote(refresh, cx);
+                    this.load_remote(refresh.clone(), cx);
+                    if let Some(node) = this
+                        .tree
+                        .as_mut()
+                        .and_then(|root| tree_node_mut(root, &refresh))
+                    {
+                        node.loaded = false;
+                        node.children.clear();
+                        node.expanded = true;
+                    }
                 }
                 Err(err) => {
                     this.status = Some(format!("{err:#}"));
@@ -508,7 +667,16 @@ impl SftpView {
                 Ok(()) => {
                     this.status = Some(t!("Deleted.").into_owned());
                     this.remote.loading = true;
-                    this.load_remote(refresh, cx);
+                    this.load_remote(refresh.clone(), cx);
+                    if let Some(node) = this
+                        .tree
+                        .as_mut()
+                        .and_then(|root| tree_node_mut(root, &refresh))
+                    {
+                        node.loaded = false;
+                        node.children.clear();
+                        node.expanded = true;
+                    }
                 }
                 Err(err) => {
                     this.status = Some(format!("{err:#}"));
@@ -521,29 +689,25 @@ impl SftpView {
 
     fn render_toolbar(&self, cx: &mut Context<Self>) -> AnyElement {
         let transferring = self.transfer.is_some();
-        let can_upload = !transferring
-            && self
-                .local
-                .selected
-                .and_then(|i| self.local.entries.get(i))
-                .is_some_and(|e| !e.is_dir);
+        let can_upload = !transferring && !self.remote.loading && !self.remote.path.is_empty();
         let can_download = !transferring
             && self
                 .remote
                 .selected
-                .and_then(|i| self.remote.entries.get(i))
-                .is_some_and(|e| !e.is_dir);
+                .and_then(|index| self.remote.entries.get(index))
+                .is_some_and(|entry| !entry.is_dir);
         let can_delete = !transferring && self.remote.selected.is_some();
 
         h_flex()
             .items_center()
             .gap_2()
+            .h(px(40.))
+            .flex_none()
             .px_3()
-            .py_2()
             .border_b_1()
             .border_color(cx.theme().border)
             .child(
-                Icon::new(IconName::HardDrive)
+                Icon::new(IconName::Folder)
                     .small()
                     .text_color(cx.theme().muted_foreground),
             )
@@ -553,15 +717,6 @@ impl SftpView {
                     .child(t!("Files · {name}", name = &self.host.name)),
             )
             .child(div().flex_1())
-            .child(
-                Button::new("sftp-refresh")
-                    .ghost()
-                    .small()
-                    .icon(IconName::RefreshCw)
-                    .tooltip(t!("Refresh"))
-                    .disabled(transferring)
-                    .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
-            )
             .child(
                 Button::new("sftp-new-folder")
                     .outline()
@@ -587,25 +742,284 @@ impl SftpView {
                     .icon(IconName::Download)
                     .label(t!("Download"))
                     .disabled(!can_download)
-                    .on_click(cx.listener(|this, _, _, cx| this.start_download(cx))),
+                    .on_click(cx.listener(|this, _, _, cx| this.choose_download(cx))),
             )
             .child(
                 Button::new("sftp-upload")
                     .primary()
                     .small()
-                    .icon(IconName::Upload)
+                    .icon(IconName::FolderInput)
                     .label(t!("Upload"))
                     .disabled(!can_upload)
-                    .on_click(cx.listener(|this, _, _, cx| this.start_upload(cx))),
+                    .on_click(cx.listener(|this, _, _, cx| this.select_upload(cx))),
             )
             .into_any_element()
     }
 
-    fn render_pane(&self, remote: bool, cx: &mut Context<Self>) -> AnyElement {
-        let pane = if remote { &self.remote } else { &self.local };
-        let side = if remote { "remote" } else { "local" };
+    fn render_path_bar(&self, cx: &mut Context<Self>) -> AnyElement {
+        h_flex()
+            .items_center()
+            .gap_1()
+            .h(px(32.))
+            .flex_none()
+            .px_2()
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .child(
+                Button::new("sftp-up")
+                    .ghost()
+                    .xsmall()
+                    .icon(IconName::ArrowUp)
+                    .tooltip(t!("Parent directory"))
+                    .disabled(self.remote.loading || self.remote.path == "/")
+                    .on_click(cx.listener(|this, _, _, cx| this.go_up(cx))),
+            )
+            .child(
+                Button::new("sftp-home")
+                    .ghost()
+                    .xsmall()
+                    .icon(IconName::House)
+                    .tooltip(t!("Home directory"))
+                    .disabled(self.remote.loading)
+                    .on_click(cx.listener(|this, _, _, cx| this.go_home(cx))),
+            )
+            .child(
+                Button::new("sftp-refresh")
+                    .ghost()
+                    .xsmall()
+                    .icon(IconName::RefreshCw)
+                    .tooltip(t!("Refresh"))
+                    .disabled(self.remote.loading)
+                    .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .overflow_hidden()
+                    .px_2()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(if self.remote.path.is_empty() {
+                        t!("Remote").into_owned()
+                    } else {
+                        self.remote.path.clone()
+                    }),
+            )
+            .into_any_element()
+    }
 
-        let rows: Vec<AnyElement> = if pane.loading {
+    fn render_tree_row(&self, index: usize, row: TreeRow, cx: &mut Context<Self>) -> AnyElement {
+        let selected = row.path == self.remote.path;
+        let toggle_path = row.path.clone();
+        let open_path = row.path.clone();
+        h_flex()
+            .id(ElementId::Name(format!("remote-tree-row-{index}").into()))
+            .test_support()
+            .items_center()
+            .h(px(28.))
+            .px_1()
+            .cursor_pointer()
+            .when(selected, |this| this.bg(cx.theme().secondary))
+            .hover(|this| this.bg(cx.theme().secondary))
+            .child(if row.has_children {
+                Button::new(ElementId::Name(
+                    format!("remote-tree-toggle-{index}").into(),
+                ))
+                .ghost()
+                .xsmall()
+                .disabled(row.loading)
+                .icon(if row.expanded {
+                    IconName::ChevronDown
+                } else {
+                    IconName::ChevronRight
+                })
+                .on_click(
+                    cx.listener(move |this, _, _, cx| this.toggle_tree(toggle_path.clone(), cx)),
+                )
+                .into_any_element()
+            } else {
+                div().w(px(16.)).into_any_element()
+            })
+            .child(
+                h_flex()
+                    .id(ElementId::Name(format!("remote-tree-open-{index}").into()))
+                    .test_support()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .items_center()
+                    .gap_1()
+                    .ml(px(12. * row.depth as f32))
+                    .child(
+                        Icon::new(if row.expanded {
+                            IconName::FolderOpen
+                        } else {
+                            IconName::Folder
+                        })
+                        .xsmall()
+                        .text_color(cx.theme().muted_foreground),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .overflow_hidden()
+                            .text_xs()
+                            .child(row.name.clone()),
+                    )
+                    .on_click(
+                        cx.listener(move |this, _, _, cx| {
+                            this.open_tree_row(open_path.clone(), cx)
+                        }),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    fn open_tree_row(&mut self, path: String, cx: &mut Context<Self>) {
+        self.remote.loading = true;
+        self.open_remote(path, cx);
+    }
+
+    fn render_tree(&self, cx: &mut Context<Self>) -> AnyElement {
+        let mut rows = Vec::new();
+        if let Some(root) = &self.tree {
+            flatten_tree(root, 0, &mut rows);
+        }
+        let content: Vec<AnyElement> = if rows.is_empty() {
+            vec![
+                div()
+                    .p_3()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(t!("(empty)"))
+                    .into_any_element(),
+            ]
+        } else {
+            rows.into_iter()
+                .enumerate()
+                .map(|(index, row)| self.render_tree_row(index, row, cx))
+                .collect()
+        };
+
+        v_flex()
+            .w(px(220.))
+            .flex_none()
+            .overflow_hidden()
+            .child(
+                h_flex()
+                    .h(px(28.))
+                    .flex_none()
+                    .items_center()
+                    .px_3()
+                    .border_b_1()
+                    .border_color(cx.theme().border)
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(t!("Directories")),
+                    ),
+            )
+            .child(
+                div()
+                    .id("remote-tree")
+                    .test_support()
+                    .flex_1()
+                    .overflow_y_scroll()
+                    .child(v_flex().children(content)),
+            )
+            .into_any_element()
+    }
+
+    fn render_remote_row(
+        &self,
+        index: usize,
+        entry: &FileEntry,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let selected = self.remote.selected == Some(index);
+        h_flex()
+            .id(ElementId::Name(format!("remote-row-{index}").into()))
+            .test_support()
+            .items_center()
+            .h(px(28.))
+            .gap_2()
+            .px_2()
+            .cursor_pointer()
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .when(selected, |this| this.bg(cx.theme().secondary))
+            .hover(|this| this.bg(cx.theme().secondary))
+            .child(
+                Icon::new(if entry.is_dir {
+                    IconName::Folder
+                } else {
+                    IconName::File
+                })
+                .small()
+                .text_color(cx.theme().muted_foreground),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .overflow_hidden()
+                    .text_sm()
+                    .child(entry.name.clone()),
+            )
+            .child(
+                div()
+                    .w(px(72.))
+                    .flex_none()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(if entry.is_dir {
+                        String::new()
+                    } else {
+                        format_size(entry.size)
+                    }),
+            )
+            .child(
+                div()
+                    .w(px(56.))
+                    .flex_none()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(if entry.is_dir {
+                        t!("Folder")
+                    } else {
+                        t!("File")
+                    }),
+            )
+            .child(
+                div()
+                    .w(px(132.))
+                    .flex_none()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(
+                        entry
+                            .modified
+                            .map(format_modified)
+                            .unwrap_or_else(|| "—".into()),
+                    ),
+            )
+            .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                this.activate_remote_row(index, event, cx)
+            }))
+            .into_any_element()
+    }
+
+    fn activate_remote_row(&mut self, index: usize, event: &ClickEvent, cx: &mut Context<Self>) {
+        self.remote.selected = Some(index);
+        if event.click_count() >= 2 {
+            self.enter_row(index, cx);
+        }
+        cx.notify();
+    }
+
+    fn render_remote_list(&self, cx: &mut Context<Self>) -> AnyElement {
+        let rows: Vec<AnyElement> = if self.remote.loading {
             vec![
                 h_flex()
                     .justify_center()
@@ -615,7 +1029,7 @@ impl SftpView {
                     )
                     .into_any_element(),
             ]
-        } else if let Some(error) = &pane.error {
+        } else if let Some(error) = &self.remote.error {
             vec![
                 div()
                     .p_3()
@@ -624,7 +1038,7 @@ impl SftpView {
                     .child(error.clone())
                     .into_any_element(),
             ]
-        } else if pane.entries.is_empty() {
+        } else if self.remote.entries.is_empty() {
             vec![
                 div()
                     .p_3()
@@ -634,101 +1048,38 @@ impl SftpView {
                     .into_any_element(),
             ]
         } else {
-            pane.entries
+            self.remote
+                .entries
                 .iter()
                 .enumerate()
-                .map(|(index, entry)| {
-                    let selected = pane.selected == Some(index);
-                    h_flex()
-                        .id(ElementId::Name(format!("{side}-row-{index}").into()))
-                        .test_support()
-                        .gap_2()
-                        .px_2()
-                        .py_1()
-                        .cursor_pointer()
-                        .when(selected, |this| this.bg(cx.theme().secondary))
-                        .hover(|this| this.bg(cx.theme().secondary))
-                        .child(
-                            Icon::new(if entry.is_dir {
-                                IconName::Folder
-                            } else {
-                                IconName::File
-                            })
-                            .small()
-                            .text_color(cx.theme().muted_foreground),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .overflow_hidden()
-                                .text_sm()
-                                .child(entry.name.clone()),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(if entry.is_dir {
-                                    String::new()
-                                } else {
-                                    format_size(entry.size)
-                                }),
-                        )
-                        .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
-                            let pane = if remote {
-                                &mut this.remote
-                            } else {
-                                &mut this.local
-                            };
-                            pane.selected = Some(index);
-                            if event.click_count() >= 2 {
-                                this.enter_row(remote, index, cx);
-                            }
-                            cx.notify();
-                        }))
-                        .into_any_element()
-                })
+                .map(|(index, entry)| self.render_remote_row(index, entry, cx))
                 .collect()
         };
 
         v_flex()
             .flex_1()
+            .min_w(px(0.))
             .overflow_hidden()
             .child(
                 h_flex()
+                    .h(px(28.))
+                    .flex_none()
                     .items_center()
-                    .gap_1()
+                    .gap_2()
                     .px_2()
-                    .py_1()
                     .border_b_1()
                     .border_color(cx.theme().border)
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(if remote { t!("Remote") } else { t!("Local") }),
-                    )
-                    .child(
-                        Button::new(ElementId::Name(format!("sftp-up-{side}").into()))
-                            .ghost()
-                            .xsmall()
-                            .icon(IconName::ArrowUp)
-                            .tooltip(t!("Parent directory"))
-                            .disabled(pane.loading)
-                            .on_click(cx.listener(move |this, _, _, cx| this.go_up(remote, cx))),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .overflow_hidden()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(pane.path.clone()),
-                    ),
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(Icon::new(IconName::File).xsmall())
+                    .child(div().flex_1().child(t!("Name")))
+                    .child(div().w(px(72.)).flex_none().child(t!("Size")))
+                    .child(div().w(px(56.)).flex_none().child(t!("Type")))
+                    .child(div().w(px(132.)).flex_none().child(t!("Modified"))),
             )
             .child(
                 div()
-                    .id(ElementId::Name(format!("{side}-files").into()))
+                    .id("remote-files")
                     .test_support()
                     .flex_1()
                     .overflow_y_scroll()
@@ -765,12 +1116,16 @@ impl SftpView {
         h_flex()
             .id("sftp-status")
             .test_support()
+            .h(px(24.))
+            .flex_none()
+            .items_center()
             .px_3()
-            .py_1()
             .border_t_1()
             .border_color(cx.theme().border)
             .child(
                 div()
+                    .flex_1()
+                    .overflow_hidden()
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
                     .child(text),
@@ -784,13 +1139,15 @@ impl Render for SftpView {
         v_flex()
             .size_full()
             .child(self.render_toolbar(cx))
+            .child(self.render_path_bar(cx))
             .child(
                 h_flex()
                     .flex_1()
+                    .min_h(px(0.))
                     .overflow_hidden()
-                    .child(self.render_pane(false, cx))
+                    .child(self.render_tree(cx))
                     .child(div().w(px(1.)).h_full().bg(cx.theme().border))
-                    .child(self.render_pane(true, cx)),
+                    .child(self.render_remote_list(cx)),
             )
             .child(self.render_status(cx))
     }
@@ -802,26 +1159,146 @@ async fn list_remote(sftp: &rssh_sftp::Sftp, path: &str) -> anyhow::Result<Vec<F
         .into_iter()
         .map(|entry| FileEntry {
             name: entry.name,
+            path: entry.path,
             is_dir: entry.is_dir,
             size: entry.size,
+            modified: entry.modified,
         })
         .collect())
 }
 
+async fn build_remote_tree(
+    sftp: &rssh_sftp::Sftp,
+    path: &str,
+    entries: &[FileEntry],
+) -> anyhow::Result<TreeNode> {
+    let mut root = TreeNode::new("/".into(), "/".into());
+    root.expanded = true;
+    root.loaded = true;
+    for ancestor in ancestor_paths(path) {
+        let listing = if ancestor == path {
+            entries.to_vec()
+        } else {
+            list_remote(sftp, &ancestor).await?
+        };
+        if let Some(node) = tree_node_mut(&mut root, &ancestor) {
+            node.children = directory_nodes(&listing);
+            node.loaded = true;
+            node.loading = false;
+            node.expanded = true;
+        }
+    }
+    Ok(root)
+}
+
+fn fallback_tree(path: &str, entries: &[FileEntry]) -> TreeNode {
+    let mut root = TreeNode::new("/".into(), "/".into());
+    root.expanded = true;
+    root.loaded = true;
+    if path == "/" {
+        root.children = directory_nodes(entries);
+        return root;
+    }
+    let mut parent = "/".to_string();
+    for component in path
+        .trim_start_matches('/')
+        .split('/')
+        .filter(|part| !part.is_empty())
+    {
+        let current = join_posix(&parent, component);
+        let mut node = TreeNode::new(component.to_string(), current.clone());
+        node.expanded = true;
+        if current == path {
+            node.children = directory_nodes(entries);
+            node.loaded = true;
+            node.expanded = true;
+        }
+        if let Some(parent_node) = tree_node_mut(&mut root, &parent) {
+            parent_node.children.push(node);
+        }
+        parent = current;
+    }
+    root
+}
+
+fn directory_nodes(entries: &[FileEntry]) -> Vec<TreeNode> {
+    entries
+        .iter()
+        .filter(|entry| entry.is_dir)
+        .map(|entry| TreeNode::new(entry.name.clone(), entry.path.clone()))
+        .collect()
+}
+
+fn tree_node_mut<'a>(node: &'a mut TreeNode, path: &str) -> Option<&'a mut TreeNode> {
+    if node.path == path {
+        return Some(node);
+    }
+    node.children
+        .iter_mut()
+        .find_map(|child| tree_node_mut(child, path))
+}
+
+fn flatten_tree(node: &TreeNode, depth: usize, rows: &mut Vec<TreeRow>) {
+    rows.push(TreeRow {
+        name: node.name.clone(),
+        path: node.path.clone(),
+        depth,
+        expanded: node.expanded,
+        loading: node.loading,
+        has_children: !node.loaded || !node.children.is_empty(),
+    });
+    if node.expanded {
+        for child in &node.children {
+            flatten_tree(child, depth + 1, rows);
+        }
+    }
+}
+
+fn ancestor_paths(path: &str) -> Vec<String> {
+    let mut paths = vec!["/".to_string()];
+    let mut current = String::new();
+    for component in path
+        .trim_start_matches('/')
+        .split('/')
+        .filter(|part| !part.is_empty())
+    {
+        current.push('/');
+        current.push_str(component);
+        paths.push(current.clone());
+    }
+    paths
+}
+
+fn parent_path(path: &str) -> Option<String> {
+    let trimmed = path.trim_end_matches('/');
+    if trimmed.is_empty() {
+        return None;
+    }
+    let separator = trimmed.rfind('/')?;
+    Some(match separator {
+        0 => "/".into(),
+        _ => trimmed[..separator].to_string(),
+    })
+}
+
 fn join_posix(base: &str, name: &str) -> String {
-    if base.ends_with('/') {
+    if base.is_empty() {
+        format!("/{name}")
+    } else if base.ends_with('/') {
         format!("{base}{name}")
     } else {
         format!("{base}/{name}")
     }
 }
 
-fn sort_entries(entries: &mut [FileEntry]) {
-    entries.sort_by(|a, b| {
-        b.is_dir
-            .cmp(&a.is_dir)
-            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-    });
+fn format_modified(seconds: u64) -> String {
+    DateTime::<Utc>::from_timestamp(seconds as i64, 0)
+        .map(|time| {
+            time.with_timezone(&Local)
+                .format("%Y-%m-%d %H:%M")
+                .to_string()
+        })
+        .unwrap_or_else(|| "—".into())
 }
 
 fn format_size(bytes: u64) -> String {
@@ -838,3 +1315,7 @@ fn format_size(bytes: u64) -> String {
         format!("{value:.1} {}", UNITS[unit])
     }
 }
+
+#[cfg(test)]
+#[path = "sftp_tests.rs"]
+mod tests;

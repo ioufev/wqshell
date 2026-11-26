@@ -33,6 +33,7 @@ pub struct Workspace {
     selected_host: Option<Host>,
     tabs: Vec<Tab>,
     active_tab: Option<usize>,
+    active_tool: Option<usize>,
     next_tab_id: usize,
     pending_focus: Option<usize>,
     _subscriptions: Vec<Subscription>,
@@ -107,6 +108,7 @@ impl Workspace {
             selected_host: None,
             tabs: Vec::new(),
             active_tab: None,
+            active_tool: None,
             next_tab_id: 0,
             pending_focus: None,
             _subscriptions: subscriptions,
@@ -139,14 +141,55 @@ impl Workspace {
         cx.notify();
     }
 
+    #[cfg(debug_assertions)]
+    #[doc(hidden)]
+    pub fn insert_tool_tab_for_layout_test(&mut self, host: Host, cx: &mut Context<Self>) {
+        let id = self.next_tab_id;
+        self.next_tab_id += 1;
+        self.tabs.push(Tab {
+            id,
+            host,
+            kind: TabKind::Sftp,
+            state: TabState::Connecting,
+        });
+        self.active_tool = Some(id);
+        cx.notify();
+    }
+
     fn activate_tab(&mut self, index: usize, cx: &mut Context<Self>) {
         let Some(tab) = self.tabs.get(index) else {
             return;
         };
+        if tab.kind != TabKind::Terminal {
+            return;
+        }
         self.active_tab = Some(index);
-        self.pending_focus = (tab.kind == TabKind::Terminal).then_some(tab.id);
+        self.pending_focus = Some(tab.id);
+        let host_id = tab.host.id.clone();
+        if !self.active_tool.is_some_and(|id| {
+            self.tabs
+                .iter()
+                .any(|tab| tab.id == id && tab.host.id == host_id && tab.kind != TabKind::Terminal)
+        }) {
+            self.active_tool = self
+                .tabs
+                .iter()
+                .find(|tab| tab.host.id == host_id && tab.kind != TabKind::Terminal)
+                .map(|tab| tab.id);
+        }
         self.sync_monitor(cx);
         cx.notify();
+    }
+
+    fn activate_tool(&mut self, id: usize, cx: &mut Context<Self>) {
+        if self
+            .tabs
+            .iter()
+            .any(|tab| tab.id == id && tab.kind != TabKind::Terminal)
+        {
+            self.active_tool = Some(id);
+            cx.notify();
+        }
     }
 
     fn sync_monitor(&mut self, cx: &mut Context<Self>) {
@@ -171,12 +214,27 @@ impl Workspace {
     }
 
     fn open_tab(&mut self, host: Host, kind: TabKind, cx: &mut Context<Self>) {
+        if kind == TabKind::Sftp {
+            if let Some(index) = self
+                .tabs
+                .iter()
+                .position(|tab| tab.host.id == host.id && tab.kind == TabKind::Terminal)
+            {
+                self.activate_tab(index, cx);
+            } else {
+                return self.open_tab(host, TabKind::Terminal, cx);
+            }
+        }
         if let Some(index) = self
             .tabs
             .iter()
             .position(|tab| tab.host.id == host.id && tab.kind == kind)
         {
-            self.activate_tab(index, cx);
+            if kind == TabKind::Terminal {
+                self.activate_tab(index, cx);
+            } else {
+                self.activate_tool(self.tabs[index].id, cx);
+            }
             return;
         }
         let id = self.next_tab_id;
@@ -187,7 +245,12 @@ impl Workspace {
             kind,
             state: TabState::Connecting,
         });
-        self.active_tab = Some(self.tabs.len() - 1);
+        if kind == TabKind::Terminal {
+            self.active_tab = Some(self.tabs.len() - 1);
+            self.active_tool = None;
+        } else {
+            self.active_tool = Some(id);
+        }
         self.start_connect(id, cx);
         self.sync_monitor(cx);
         cx.notify();
@@ -341,9 +404,27 @@ impl Workspace {
                 let terminal = cx.new(|_| Terminal::new(80, 24));
                 Terminal::attach(&terminal, session, cx);
                 let host = tab.host.clone();
-                let view = cx.new(|cx| TerminalView::new(host, terminal, cx));
+                let terminal_tab_id = tab.id;
+                let view = cx.new(|cx| TerminalView::new(host.clone(), terminal, cx));
                 tab.state = TabState::Open(view);
-                self.pending_focus = Some(tab_id);
+                self.pending_focus = Some(terminal_tab_id);
+                if !self
+                    .tabs
+                    .iter()
+                    .any(|tab| tab.host.id == host.id && tab.kind == TabKind::Sftp)
+                {
+                    let id = self.next_tab_id;
+                    self.next_tab_id += 1;
+                    self.tabs.push(Tab {
+                        id,
+                        host,
+                        kind: TabKind::Sftp,
+                        state: TabState::Connecting,
+                    });
+                    self.active_tool = Some(id);
+                    self.start_connect(id, cx);
+                }
+                self.active_tab = self.tabs.iter().position(|tab| tab.id == terminal_tab_id);
                 for warning in warnings {
                     let _ = cx.update_window(self.window_handle, |_, window, cx| {
                         window.push_notification(
@@ -371,29 +452,72 @@ impl Workspace {
         let Some(tab) = self.tabs.get(index) else {
             return;
         };
-        match &tab.state {
-            TabState::Open(view) => {
-                let terminal = view.read(cx).terminal.clone();
-                terminal.update(cx, |terminal, _| terminal.close());
+        let host_id = tab.host.id.clone();
+        let close_tools = tab.kind == TabKind::Terminal;
+        let active_id = self
+            .active_tab
+            .and_then(|index| self.tabs.get(index))
+            .map(|tab| tab.id);
+        let active_tool_id = self.active_tool;
+        let removed_ids: Vec<usize> = self
+            .tabs
+            .iter()
+            .filter(|candidate| {
+                candidate.id == tab.id || (close_tools && candidate.host.id == host_id)
+            })
+            .map(|candidate| candidate.id)
+            .collect();
+        for tab in &self.tabs {
+            if !removed_ids.contains(&tab.id) {
+                continue;
             }
-            TabState::Sftp(view) => {
-                let view = view.clone();
-                view.update(cx, |view, cx| view.close(cx));
-            }
-            _ => {}
-        }
-        self.tabs.remove(index);
-        self.active_tab = match self.active_tab {
-            Some(active) if active == index => {
-                if self.tabs.is_empty() {
-                    None
-                } else {
-                    Some(active.min(self.tabs.len() - 1))
+            match &tab.state {
+                TabState::Open(view) => {
+                    let terminal = view.read(cx).terminal.clone();
+                    terminal.update(cx, |terminal, _| terminal.close());
                 }
+                TabState::Sftp(view) => {
+                    let view = view.clone();
+                    view.update(cx, |view, cx| view.close(cx));
+                }
+                _ => {}
             }
-            Some(active) if active > index => Some(active - 1),
-            other => other,
+        }
+        self.tabs.retain(|tab| !removed_ids.contains(&tab.id));
+        self.active_tab = match active_id {
+            Some(id) if !removed_ids.contains(&id) => self
+                .tabs
+                .iter()
+                .position(|tab| tab.id == id && tab.kind == TabKind::Terminal),
+            _ => (index..self.tabs.len())
+                .find(|index| self.tabs[*index].kind == TabKind::Terminal)
+                .or_else(|| {
+                    (0..index.min(self.tabs.len()))
+                        .rev()
+                        .find(|index| self.tabs[*index].kind == TabKind::Terminal)
+                }),
         };
+        self.active_tool = active_tool_id.and_then(|id| {
+            self.tabs
+                .iter()
+                .position(|tab| tab.id == id && tab.kind != TabKind::Terminal)
+                .map(|_| id)
+        });
+        if self.active_tool.is_none()
+            && let Some(host) = self
+                .active_tab
+                .and_then(|index| self.tabs.get(index))
+                .map(|tab| tab.host.id.clone())
+        {
+            self.active_tool = self
+                .tabs
+                .iter()
+                .find(|tab| tab.host.id == host && tab.kind != TabKind::Terminal)
+                .map(|tab| tab.id);
+        }
+        if self.active_tab.is_none() {
+            self.pending_focus = None;
+        }
         self.sync_monitor(cx);
         cx.notify();
     }
@@ -408,57 +532,69 @@ impl Workspace {
             .py_1()
             .border_b_1()
             .border_color(cx.theme().border)
-            .children(self.tabs.iter().enumerate().map(|(index, tab)| {
-                let active = self.active_tab == Some(index);
-                let label = match &tab.state {
-                    TabState::Open(view) => view
-                        .read(cx)
-                        .terminal
-                        .read(cx)
-                        .title
-                        .clone()
-                        .unwrap_or_else(|| tab.host.name.clone()),
-                    TabState::Sftp(_) => t!("{name} · files", name = &tab.host.name).into_owned(),
-                    _ => tab.host.name.clone(),
-                };
-                let status_color = match &tab.state {
-                    TabState::Connecting => cx.theme().warning,
-                    TabState::Failed(_) => cx.theme().danger,
-                    TabState::Open(view) => {
-                        if view.read(cx).terminal.read(cx).is_connected() {
-                            cx.theme().success
-                        } else {
-                            cx.theme().muted_foreground
-                        }
-                    }
-                    TabState::Sftp(_) => cx.theme().success,
-                };
-                h_flex()
-                    .id(ElementId::Name(format!("tab-{}", tab.id).into()))
-                    .test_support()
-                    .items_center()
-                    .gap_1p5()
-                    .px_2()
-                    .py_1()
-                    .rounded_md()
-                    .cursor_pointer()
-                    .when(active, |this| this.bg(cx.theme().secondary))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.activate_tab(index, cx);
-                    }))
-                    .child(div().size(px(6.)).rounded_full().bg(status_color))
-                    .child(div().text_sm().child(label))
-                    .child(
-                        Button::new(ElementId::Name(format!("close-tab-{}", tab.id).into()))
-                            .ghost()
-                            .xsmall()
-                            .icon(IconName::X)
+            .children(
+                self.tabs
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, tab)| tab.kind == TabKind::Terminal)
+                    .map(|(index, tab)| {
+                        let active = self.active_tab == Some(index);
+                        let label = match &tab.state {
+                            TabState::Open(view) => view
+                                .read(cx)
+                                .terminal
+                                .read(cx)
+                                .title
+                                .clone()
+                                .unwrap_or_else(|| tab.host.name.clone()),
+                            TabState::Sftp(_) => {
+                                t!("{name} · files", name = &tab.host.name).into_owned()
+                            }
+                            _ => tab.host.name.clone(),
+                        };
+                        let status_color = match &tab.state {
+                            TabState::Connecting => cx.theme().warning,
+                            TabState::Failed(_) => cx.theme().danger,
+                            TabState::Open(view) => {
+                                if view.read(cx).terminal.read(cx).is_connected() {
+                                    cx.theme().success
+                                } else {
+                                    cx.theme().muted_foreground
+                                }
+                            }
+                            TabState::Sftp(_) => cx.theme().success,
+                        };
+                        h_flex()
+                            .id(ElementId::Name(format!("tab-{}", tab.id).into()))
+                            .test_support()
+                            .items_center()
+                            .gap_1p5()
+                            .px_2()
+                            .py_1()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .when(active, |this| this.bg(cx.theme().secondary))
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.close_tab(index, cx);
-                                cx.stop_propagation();
-                            })),
-                    )
-            }))
+                                this.activate_tab(index, cx);
+                            }))
+                            .child(div().size(px(6.)).rounded_full().bg(status_color))
+                            .child(div().text_sm().child(label))
+                            .child(
+                                Button::new(ElementId::Name(
+                                    format!("close-tab-{}", tab.id).into(),
+                                ))
+                                .ghost()
+                                .xsmall()
+                                .icon(IconName::X)
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        this.close_tab(index, cx);
+                                        cx.stop_propagation();
+                                    },
+                                )),
+                            )
+                    }),
+            )
             .into_any_element()
     }
 
@@ -474,10 +610,11 @@ impl Workspace {
             .tabs
             .iter()
             .position(|tab| tab.host.id == host.id && tab.kind == TabKind::Terminal);
-        let files_index = self
-            .tabs
-            .iter()
-            .position(|tab| tab.host.id == host.id && tab.kind == TabKind::Sftp);
+        let files_index = self.active_tool.and_then(|id| {
+            self.tabs
+                .iter()
+                .position(|tab| tab.id == id && tab.host.id == host.id && tab.kind == TabKind::Sftp)
+        });
         let terminal = self.render_terminal_panel(terminal_index, &host, window, cx);
         let files = self.render_files_panel(files_index, &host, cx);
 
@@ -496,8 +633,8 @@ impl Workspace {
                     )
                     .child(
                         resizable_panel()
-                            .size(px(220.))
-                            .size_range(px(160.)..px(600.))
+                            .size(px(300.))
+                            .size_range(px(200.)..px(600.))
                             .child(files),
                     ),
             )
@@ -619,6 +756,91 @@ impl Workspace {
         }
     }
 
+    fn render_tool_tabs(&self, host: &Host, cx: &mut Context<Self>) -> AnyElement {
+        let tools: Vec<_> = self
+            .tabs
+            .iter()
+            .enumerate()
+            .filter(|(_, tab)| tab.host.id == host.id && tab.kind != TabKind::Terminal)
+            .map(|(index, tab)| {
+                let tab_id = tab.id;
+                let active = self.active_tool == Some(tab_id);
+                let label = match tab.kind {
+                    TabKind::Sftp => t!("Files"),
+                    TabKind::Terminal => unreachable!(),
+                };
+                h_flex()
+                    .id(ElementId::Name(format!("tool-tab-{}", tab.id).into()))
+                    .test_support()
+                    .items_center()
+                    .gap_1p5()
+                    .h_full()
+                    .px_3()
+                    .cursor_pointer()
+                    .border_r_1()
+                    .border_color(cx.theme().border)
+                    .when(active, |this| {
+                        this.bg(cx.theme().secondary)
+                            .border_b_2()
+                            .border_color(cx.theme().primary)
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.activate_tool(tab_id, cx);
+                    }))
+                    .child(div().size(px(6.)).rounded_full().bg(if active {
+                        cx.theme().primary
+                    } else {
+                        cx.theme().muted_foreground
+                    }))
+                    .child(div().text_sm().child(label))
+                    .child(
+                        Button::new(ElementId::Name(format!("close-tool-{}", tab.id).into()))
+                            .ghost()
+                            .xsmall()
+                            .icon(IconName::X)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.close_tab(index, cx);
+                                cx.stop_propagation();
+                            })),
+                    )
+                    .into_any_element()
+            })
+            .collect();
+        let tabs = if tools.is_empty() {
+            let files_host = host.clone();
+            vec![
+                h_flex()
+                    .id("tool-files")
+                    .test_support()
+                    .items_center()
+                    .gap_1p5()
+                    .h_full()
+                    .px_3()
+                    .cursor_pointer()
+                    .border_b_2()
+                    .border_color(cx.theme().primary)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.open_tab(files_host.clone(), TabKind::Sftp, cx);
+                    }))
+                    .child(Icon::new(IconName::Folder).xsmall())
+                    .child(div().text_sm().child(t!("Files")))
+                    .into_any_element(),
+            ]
+        } else {
+            tools
+        };
+        h_flex()
+            .id("tool-tabs")
+            .test_support()
+            .h(px(34.))
+            .flex_none()
+            .items_center()
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .children(tabs)
+            .into_any_element()
+    }
+
     fn render_files_panel(
         &self,
         index: Option<usize>,
@@ -631,25 +853,13 @@ impl Workspace {
                 v_flex()
                     .size_full()
                     .child(
-                        h_flex()
-                            .items_center()
-                            .gap_2()
-                            .h(px(40.))
-                            .flex_none()
-                            .px_3()
-                            .border_b_1()
-                            .border_color(cx.theme().border)
-                            .child(Icon::new(IconName::Folder).small())
-                            .child(div().text_sm().child(t!("Files"))),
-                    )
-                    .child(
                         v_flex()
                             .flex_1()
                             .items_center()
                             .justify_center()
                             .gap_3()
                             .text_color(cx.theme().muted_foreground)
-                            .child(t!("Browse local and remote files below the terminal."))
+                            .child(t!("Connect a terminal to browse remote files."))
                             .child(
                                 Button::new("open-session-files")
                                     .outline()
@@ -664,7 +874,7 @@ impl Workspace {
             }
             Some(index) => {
                 let tab = &self.tabs[index];
-                let active = self.active_tab == Some(index);
+                let active = self.active_tool == Some(tab.id);
                 match &tab.state {
                     TabState::Connecting => v_flex()
                         .id(if active {
@@ -736,7 +946,15 @@ impl Workspace {
             .overflow_hidden()
             .border_t_1()
             .border_color(cx.theme().border)
-            .child(content)
+            .child(self.render_tool_tabs(host, cx))
+            .child(
+                div()
+                    .id("tool-content")
+                    .test_support()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .child(content),
+            )
             .into_any_element()
     }
 
@@ -940,7 +1158,7 @@ impl Render for Workspace {
             .min_w(px(0.))
             .h_full()
             .map(|this| {
-                if self.tabs.is_empty() {
+                if !self.tabs.iter().any(|tab| tab.kind == TabKind::Terminal) {
                     match &self.selected_host {
                         Some(host) => this.child(self.render_host_detail(host, cx)),
                         None => this.child(

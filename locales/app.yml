@@ -387,8 +387,32 @@ _version: 2
   en: Open a terminal for this host.
   zh-CN: 打开当前主机的终端。
 "Browse local and remote files below the terminal.":
-  en: Browse local and remote files below the terminal.
-  zh-CN: 在终端下方浏览本地和远程文件。
+  en: Connect a terminal to browse remote files.
+  zh-CN: 连接终端后浏览远程文件。
+"Directories":
+  en: Directories
+  zh-CN: 目录
+"Home directory":
+  en: Home directory
+  zh-CN: 主目录
+"Select a local file to upload":
+  en: Select a local file to upload
+  zh-CN: 选择要上传的本地文件
+"Size":
+  en: Size
+  zh-CN: 大小
+"Type":
+  en: Type
+  zh-CN: 类型
+"Modified":
+  en: Modified
+  zh-CN: 修改时间
+"Folder":
+  en: Folder
+  zh-CN: 文件夹
+"File":
+  en: File
+  zh-CN: 文件
 "Updating…":
   en: Updating…
   zh-CN: 更新中…

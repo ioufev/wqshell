@@ -6533,6 +6533,7 @@ version = "0.1.0"
 dependencies = [
  "alacritty_terminal",
  "anyhow",
+ "chrono",
  "dirs 6.0.0",
  "gpui-kit",
  "rssh-hosts",
