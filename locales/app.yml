@@ -347,9 +347,6 @@ _version: 2
 "New folder":
   en: New folder
   zh-CN: 新建文件夹
-"Enter a folder name without “/”.":
-  en: "Enter a folder name without “/”."
-  zh-CN: 请输入不含“/”的文件夹名称。
 "Folder created.":
   en: Folder created.
   zh-CN: 文件夹已创建。
@@ -413,6 +410,24 @@ _version: 2
 "File":
   en: File
   zh-CN: 文件
+"Open":
+  en: Open
+  zh-CN: 打开
+"Rename":
+  en: Rename
+  zh-CN: 重命名
+"New name":
+  en: New name
+  zh-CN: 新名称
+"Renamed.":
+  en: Renamed.
+  zh-CN: 已重命名。
+"Upload…":
+  en: Upload…
+  zh-CN: 上传…
+"Enter a valid name without “/”, “.” or “..”.":
+  en: "Enter a valid name without “/”, “.” or “..”."
+  zh-CN: 请输入有效名称，不能包含“/”，且不能是“.”或“..”。
 "Updating…":
   en: Updating…
   zh-CN: 更新中…

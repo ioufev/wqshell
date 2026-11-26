@@ -13,6 +13,7 @@ use gpui_kit::component::{
     dialog::{DialogAction, DialogButtonProps, DialogClose, DialogFooter},
     h_flex,
     input::{Input, InputState},
+    menu::{ContextMenuExt as _, PopupMenuItem},
     v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -252,6 +253,15 @@ impl SftpView {
         self.load_remote(self.remote.path.clone(), cx);
     }
 
+    fn open_entry(&mut self, entry: FileEntry, cx: &mut Context<Self>) {
+        if entry.is_dir {
+            self.remote.loading = true;
+            self.open_remote(entry.path, cx);
+        } else {
+            self.choose_download_entry(entry, cx);
+        }
+    }
+
     fn enter_row(&mut self, index: usize, cx: &mut Context<Self>) {
         let Some(entry) = self.remote.entries.get(index).cloned() else {
             return;
@@ -403,9 +413,6 @@ impl SftpView {
     }
 
     fn choose_download(&mut self, cx: &mut Context<Self>) {
-        if self.transfer.is_some() {
-            return;
-        }
         let Some(entry) = self
             .remote
             .selected
@@ -414,6 +421,13 @@ impl SftpView {
         else {
             return;
         };
+        self.choose_download_entry(entry, cx);
+    }
+
+    fn choose_download_entry(&mut self, entry: FileEntry, cx: &mut Context<Self>) {
+        if self.transfer.is_some() {
+            return;
+        }
         if entry.is_dir {
             self.status =
                 Some(t!("Only files can be transferred; open the folder first.").into_owned());
@@ -577,8 +591,11 @@ impl SftpView {
                 .button_props(DialogButtonProps::default().ok_text(t!("Create")).on_ok(
                     move |_, window, cx| {
                         let value = input.read(cx).value().trim().to_string();
-                        if value.is_empty() || value.contains('/') {
-                            window.push_notification(t!("Enter a folder name without “/”."), cx);
+                        if !valid_remote_name(&value) {
+                            window.push_notification(
+                                t!("Enter a valid name without “/”, “.” or “..”."),
+                                cx,
+                            );
                             return false;
                         }
                         let path = join_posix(&base, &value);
@@ -587,6 +604,94 @@ impl SftpView {
                     },
                 ))
         });
+    }
+
+    fn rename_entry(&mut self, entry: FileEntry, window: &mut Window, cx: &mut Context<Self>) {
+        let old_name = entry.name.clone();
+        let from = entry.path.clone();
+        let input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(t!("New name"))
+                .default_value(old_name.clone())
+        });
+        let view = cx.entity().clone();
+        let base = self.remote.path.clone();
+        window.open_dialog(cx, move |dialog, _, _| {
+            let input = input.clone();
+            let view = view.clone();
+            let base = base.clone();
+            let old_name = old_name.clone();
+            let from = from.clone();
+            let input_for_content = input.clone();
+            dialog
+                .title(t!("Rename {name}", name = &old_name))
+                .width(px(360.))
+                .content(move |content, _, _| {
+                    content.child(Input::new(&input_for_content).id("rename-name"))
+                })
+                .footer(
+                    DialogFooter::new()
+                        .gap_2()
+                        .child(
+                            DialogClose::new()
+                                .child(Button::new("cancel").label(t!("Cancel")).outline()),
+                        )
+                        .child(
+                            DialogAction::new()
+                                .child(Button::new("ok").label(t!("Rename")).primary()),
+                        ),
+                )
+                .button_props(DialogButtonProps::default().ok_text(t!("Rename")).on_ok(
+                    move |_, window, cx| {
+                        let value = input.read(cx).value().trim().to_string();
+                        if !valid_remote_name(&value) {
+                            window.push_notification(
+                                t!("Enter a valid name without “/”, “.” or “..”."),
+                                cx,
+                            );
+                            return false;
+                        }
+                        if value == old_name {
+                            return true;
+                        }
+                        let to = join_posix(&base, &value);
+                        view.update(cx, |view, cx| view.rename_remote(from.clone(), to, cx));
+                        true
+                    },
+                ))
+        });
+    }
+
+    fn rename_remote(&mut self, from: String, to: String, cx: &mut Context<Self>) {
+        let sftp = self.sftp.clone();
+        let refresh = self.remote.path.clone();
+        self.remote.loading = true;
+        cx.notify();
+        self.spawn(
+            async move { sftp.rename(&from, &to).await },
+            move |this, result, cx| match result {
+                Ok(()) => {
+                    this.status = Some(t!("Renamed.").into_owned());
+                    this.remote.loading = true;
+                    this.load_remote(refresh.clone(), cx);
+                    if let Some(node) = this
+                        .tree
+                        .as_mut()
+                        .and_then(|root| tree_node_mut(root, &refresh))
+                    {
+                        node.loaded = false;
+                        node.children.clear();
+                        node.expanded = true;
+                    }
+                }
+                Err(err) => {
+                    this.remote.loading = false;
+                    this.status = Some(format!("{err:#}"));
+                    cx.notify();
+                }
+            },
+            cx,
+        );
     }
 
     fn create_folder(&mut self, path: String, cx: &mut Context<Self>) {
@@ -618,14 +723,37 @@ impl SftpView {
         );
     }
 
+    fn rename_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(entry) = self
+            .remote
+            .selected
+            .and_then(|index| self.remote.entries.get(index))
+            .cloned()
+        else {
+            return;
+        };
+        self.rename_entry(entry, window, cx);
+    }
+
     fn confirm_delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(index) = self.remote.selected else {
+        let Some(entry) = self
+            .remote
+            .selected
+            .and_then(|index| self.remote.entries.get(index))
+            .cloned()
+        else {
             return;
         };
-        let Some(entry) = self.remote.entries.get(index).cloned() else {
-            return;
-        };
-        let path = join_posix(&self.remote.path, &entry.name);
+        self.confirm_delete_entry(entry, window, cx);
+    }
+
+    fn confirm_delete_entry(
+        &mut self,
+        entry: FileEntry,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let path = entry.path.clone();
         let view = cx.entity().clone();
         window.open_alert_dialog(cx, move |alert, _, _| {
             let view = view.clone();
@@ -689,14 +817,15 @@ impl SftpView {
 
     fn render_toolbar(&self, cx: &mut Context<Self>) -> AnyElement {
         let transferring = self.transfer.is_some();
-        let can_upload = !transferring && !self.remote.loading && !self.remote.path.is_empty();
-        let can_download = !transferring
+        let idle = !transferring && !self.remote.loading && self.remote.error.is_none();
+        let can_upload = idle && !self.remote.path.is_empty();
+        let can_download = idle
             && self
                 .remote
                 .selected
                 .and_then(|index| self.remote.entries.get(index))
                 .is_some_and(|entry| !entry.is_dir);
-        let can_delete = !transferring && self.remote.selected.is_some();
+        let can_delete = idle && self.remote.selected.is_some();
 
         h_flex()
             .items_center()
@@ -725,6 +854,15 @@ impl SftpView {
                     .label(t!("New folder"))
                     .disabled(transferring || self.remote.loading)
                     .on_click(cx.listener(|this, _, window, cx| this.new_folder(window, cx))),
+            )
+            .child(
+                Button::new("sftp-rename")
+                    .outline()
+                    .small()
+                    .icon(IconName::Pencil)
+                    .label(t!("Rename"))
+                    .disabled(!can_delete)
+                    .on_click(cx.listener(|this, _, window, cx| this.rename_selected(window, cx))),
             )
             .child(
                 Button::new("sftp-delete")
@@ -938,6 +1076,10 @@ impl SftpView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let selected = self.remote.selected == Some(index);
+        let view = cx.entity().clone();
+        let menu_entry = entry.clone();
+        let transferring = self.transfer.is_some();
+        let loading = self.remote.loading;
         h_flex()
             .id(ElementId::Name(format!("remote-row-{index}").into()))
             .test_support()
@@ -1007,6 +1149,83 @@ impl SftpView {
             .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                 this.activate_remote_row(index, event, cx)
             }))
+            .context_menu(move |menu, _, cx| {
+                view.update(cx, |this, cx| {
+                    this.remote.selected = Some(index);
+                    cx.notify();
+                });
+                let open_view = view.clone();
+                let open_entry = menu_entry.clone();
+                let rename_view = view.clone();
+                let rename_entry = menu_entry.clone();
+                let folder_view = view.clone();
+                let upload_view = view.clone();
+                let refresh_view = view.clone();
+                let delete_view = view.clone();
+                let delete_entry = menu_entry.clone();
+                menu.item(
+                    PopupMenuItem::new(if menu_entry.is_dir {
+                        t!("Open")
+                    } else {
+                        t!("Download")
+                    })
+                    .icon(Icon::new(if menu_entry.is_dir {
+                        IconName::FolderOpen
+                    } else {
+                        IconName::Download
+                    }))
+                    .disabled(transferring || loading)
+                    .on_click(move |_, _, cx| {
+                        open_view.update(cx, |view, cx| view.open_entry(open_entry.clone(), cx));
+                    }),
+                )
+                .item(
+                    PopupMenuItem::new(t!("Rename"))
+                        .icon(Icon::new(IconName::Pencil))
+                        .disabled(transferring || loading)
+                        .on_click(move |_, window, cx| {
+                            rename_view.update(cx, |view, cx| {
+                                view.rename_entry(rename_entry.clone(), window, cx)
+                            });
+                        }),
+                )
+                .separator()
+                .item(
+                    PopupMenuItem::new(t!("New folder"))
+                        .icon(Icon::new(IconName::FolderPlus))
+                        .disabled(transferring || loading)
+                        .on_click(move |_, window, cx| {
+                            folder_view.update(cx, |view, cx| view.new_folder(window, cx));
+                        }),
+                )
+                .item(
+                    PopupMenuItem::new(t!("Upload…"))
+                        .icon(Icon::new(IconName::FolderInput))
+                        .disabled(transferring || loading)
+                        .on_click(move |_, _, cx| {
+                            upload_view.update(cx, |view, cx| view.select_upload(cx));
+                        }),
+                )
+                .item(
+                    PopupMenuItem::new(t!("Refresh"))
+                        .icon(Icon::new(IconName::RefreshCw))
+                        .disabled(transferring || loading)
+                        .on_click(move |_, _, cx| {
+                            refresh_view.update(cx, |view, cx| view.refresh(cx));
+                        }),
+                )
+                .separator()
+                .item(
+                    PopupMenuItem::new(t!("Delete…"))
+                        .icon(Icon::new(IconName::Trash))
+                        .disabled(transferring || loading)
+                        .on_click(move |_, window, cx| {
+                            delete_view.update(cx, |view, cx| {
+                                view.confirm_delete_entry(delete_entry.clone(), window, cx)
+                            });
+                        }),
+                )
+            })
             .into_any_element()
     }
 
@@ -1056,6 +1275,10 @@ impl SftpView {
                 .collect()
         };
 
+        let view = cx.entity().clone();
+        let transferring = self.transfer.is_some();
+        let loading =
+            self.remote.loading || !self.remote.error.is_none() || self.remote.path.is_empty();
         v_flex()
             .flex_1()
             .min_w(px(0.))
@@ -1078,12 +1301,54 @@ impl SftpView {
                     .child(div().w(px(132.)).flex_none().child(t!("Modified"))),
             )
             .child(
-                div()
+                v_flex()
                     .id("remote-files")
                     .test_support()
                     .flex_1()
                     .overflow_y_scroll()
-                    .child(v_flex().children(rows)),
+                    .child(v_flex().children(rows))
+                    .child(
+                        div()
+                            .id("remote-files-blank")
+                            .w_full()
+                            .flex_1()
+                            .min_h(px(120.))
+                            .context_menu(move |menu, _, cx| {
+                                view.update(cx, |this, cx| {
+                                    this.remote.selected = None;
+                                    cx.notify();
+                                });
+                                let folder_view = view.clone();
+                                let upload_view = view.clone();
+                                let refresh_view = view.clone();
+                                menu.item(
+                                    PopupMenuItem::new(t!("New folder"))
+                                        .icon(Icon::new(IconName::FolderPlus))
+                                        .disabled(transferring || loading)
+                                        .on_click(move |_, window, cx| {
+                                            folder_view
+                                                .update(cx, |view, cx| view.new_folder(window, cx));
+                                        }),
+                                )
+                                .item(
+                                    PopupMenuItem::new(t!("Upload…"))
+                                        .icon(Icon::new(IconName::FolderInput))
+                                        .disabled(transferring || loading)
+                                        .on_click(move |_, _, cx| {
+                                            upload_view
+                                                .update(cx, |view, cx| view.select_upload(cx));
+                                        }),
+                                )
+                                .item(
+                                    PopupMenuItem::new(t!("Refresh"))
+                                        .icon(Icon::new(IconName::RefreshCw))
+                                        .disabled(transferring || loading)
+                                        .on_click(move |_, _, cx| {
+                                            refresh_view.update(cx, |view, cx| view.refresh(cx));
+                                        }),
+                                )
+                            }),
+                    ),
             )
             .into_any_element()
     }
@@ -1289,6 +1554,10 @@ fn join_posix(base: &str, name: &str) -> String {
     } else {
         format!("{base}/{name}")
     }
+}
+
+fn valid_remote_name(name: &str) -> bool {
+    !name.is_empty() && name != "." && name != ".." && !name.contains('/') && !name.contains('\0')
 }
 
 fn format_modified(seconds: u64) -> String {

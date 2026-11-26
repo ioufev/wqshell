@@ -1,4 +1,6 @@
-use super::{FileEntry, directory_nodes, fallback_tree, flatten_tree, parent_path};
+use super::{
+    FileEntry, directory_nodes, fallback_tree, flatten_tree, parent_path, valid_remote_name,
+};
 
 fn directory(path: &str) -> FileEntry {
     FileEntry {
@@ -52,6 +54,15 @@ fn tree_node_children_keep_absolute_paths() {
     assert_eq!(children.len(), 1);
     assert_eq!(children[0].name, "src");
     assert_eq!(children[0].path, "/src");
+}
+
+#[test]
+fn remote_names_reject_path_segments_and_empty_values() {
+    assert!(valid_remote_name("notes.txt"));
+    assert!(valid_remote_name("新文件.txt"));
+    for invalid in ["", ".", "..", "a/b", "../escape", "bad\0name"] {
+        assert!(!valid_remote_name(invalid), "{invalid:?} must be rejected");
+    }
 }
 
 #[test]
