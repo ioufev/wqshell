@@ -293,6 +293,70 @@ fn terminal_view_fills_the_remaining_tab_space(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn connected_workspace_has_monitoring_connections_and_split_tools(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let host = Host::new("web-1", "127.0.0.1", "deploy");
+    let terminal = cx.new(|_| Terminal::new(80, 24));
+    terminal.update(cx, |terminal, _| {
+        terminal.feed(b"rssh split terminal ready\r\n");
+    });
+    let terminal_view = cx.new(|cx| TerminalView::new(host.clone(), terminal.clone(), cx));
+
+    let handle = cx.open_window(size(px(1100.), px(800.)), |window, cx| {
+        let workspace = cx.new(|cx| {
+            let mut workspace = Workspace::new(
+                Store::open_in_memory().unwrap(),
+                Arc::new(MemorySecretStore::default()),
+                window,
+                cx,
+            );
+            workspace.insert_terminal_for_layout_test(host.clone(), terminal_view.clone(), cx);
+            workspace
+        });
+        Root::new(workspace, window, cx)
+    });
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        for _ in 0..4 {
+            window.render_frame(cx);
+        }
+        let sidebar = window.find("connection-sidebar");
+        let monitor = window.find("system-monitor");
+        let connections = window.find("connections-panel");
+        let terminal = window.find("terminal-panel");
+        let tools = window.find("tools-panel");
+        assert!(monitor.visible());
+        assert!(connections.visible());
+        assert!(terminal.visible());
+        assert!(tools.visible());
+        assert_eq!(monitor.bounds().origin.y, px(0.));
+        assert_eq!(monitor.bounds().bottom(), connections.bounds().origin.y);
+        assert_eq!(connections.bounds().bottom(), px(800.));
+        assert_eq!(terminal.bounds().origin.x, sidebar.bounds().right());
+        assert_eq!(terminal.bounds().right(), px(1100.));
+        assert!(terminal.bounds().bottom() <= tools.bounds().origin.y);
+        assert!(tools.bounds().origin.y > px(300.));
+        assert!(tools.bounds().origin.y < px(650.));
+        assert_eq!(tools.bounds().bottom(), px(800.));
+    })
+    .unwrap();
+
+    terminal.update(cx, |terminal, _| {
+        assert!(terminal.size().columns > 80);
+        assert!(terminal.size().rows > 10);
+        let content: String = terminal
+            .term()
+            .lock()
+            .renderable_content()
+            .display_iter
+            .take_while(|indexed| indexed.point.line.0 == 0)
+            .map(|indexed| indexed.cell.c)
+            .collect();
+        assert!(content.starts_with("rssh split terminal ready"));
+    });
+}
+
+#[gpui_kit::test]
 fn connect_without_a_secret_shows_an_error_tab(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let store = Store::open_in_memory().unwrap();

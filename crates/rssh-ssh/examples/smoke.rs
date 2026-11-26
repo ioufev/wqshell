@@ -26,7 +26,21 @@ async fn main() -> anyhow::Result<()> {
     eprintln!("connected and authenticated");
 
     let (writer, mut events) = session.split();
-    writer.write(b"echo rssh-smoke-$((6*7))\rexit\r".to_vec())?;
+    writer.write(b"printf 'interactive-marker-%s\\n' \"$((6*7))\"\r".to_vec())?;
+
+    let exec_result = writer
+        .exec("printf 'exec-marker-%s\\n' \"$((7*12))\"; exit 7".to_string())?
+        .await?;
+    let exec_error = exec_result
+        .expect_err("a nonzero exec status must fail")
+        .to_string();
+    anyhow::ensure!(
+        exec_error.contains("status 7"),
+        "unexpected exec error: {exec_error}"
+    );
+    eprintln!("separate exec channel returned the expected exit status");
+
+    writer.write(b"exit\r".to_vec())?;
 
     let mut output = Vec::new();
     let mut reason = None;
@@ -47,8 +61,8 @@ async fn main() -> anyhow::Result<()> {
     let text = String::from_utf8_lossy(&output);
     println!("--- session output ---\n{text}\n----------------------");
     anyhow::ensure!(
-        text.contains("rssh-smoke-42"),
-        "command output missing; disconnect reason: {reason:?}"
+        text.contains("interactive-marker-42") && !text.contains("exec-marker-84"),
+        "interactive output was corrupted; disconnect reason: {reason:?}"
     );
     println!("smoke test passed (disconnect reason: {reason:?})");
     Ok(())

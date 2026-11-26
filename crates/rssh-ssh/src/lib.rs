@@ -83,6 +83,10 @@ enum Command {
         forward: Forward,
         reply: oneshot::Sender<anyhow::Result<u16>>,
     },
+    Exec {
+        command: String,
+        reply: oneshot::Sender<anyhow::Result<String>>,
+    },
     Close,
 }
 
@@ -142,6 +146,20 @@ impl Session {
             .await
             .map_err(|_| anyhow!("the session is closed"))?
     }
+
+    pub fn exec(
+        &self,
+        command: String,
+    ) -> anyhow::Result<oneshot::Receiver<anyhow::Result<String>>> {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        self.cmd_tx
+            .send(Command::Exec {
+                command,
+                reply: reply_tx,
+            })
+            .map_err(|_| anyhow!("the session is closed"))?;
+        Ok(reply_rx)
+    }
 }
 
 impl SessionWriter {
@@ -155,6 +173,20 @@ impl SessionWriter {
         self.cmd_tx
             .send(Command::Resize { cols, rows })
             .map_err(|_| anyhow!("the session is closed"))
+    }
+
+    pub fn exec(
+        &self,
+        command: String,
+    ) -> anyhow::Result<oneshot::Receiver<anyhow::Result<String>>> {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        self.cmd_tx
+            .send(Command::Exec {
+                command,
+                reply: reply_tx,
+            })
+            .map_err(|_| anyhow!("the session is closed"))?;
+        Ok(reply_rx)
     }
 
     pub fn close(&self) {
@@ -578,6 +610,48 @@ async fn agent_auth<H: client::Handler<Error = anyhow::Error>>(
     Ok(false)
 }
 
+async fn exec_command<H: client::Handler<Error = anyhow::Error> + 'static>(
+    handle: &Handle<H>,
+    command: String,
+) -> anyhow::Result<String> {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        let mut channel = handle
+            .channel_open_session()
+            .await
+            .context("cannot open a monitoring channel")?;
+        channel
+            .exec(true, command.as_str())
+            .await
+            .context("the server rejected the monitoring command")?;
+        let mut output = Vec::new();
+        let mut exit_status = None;
+        while let Some(message) = channel.wait().await {
+            match message {
+                ChannelMsg::Data { data } | ChannelMsg::ExtendedData { data, .. } => {
+                    output.extend_from_slice(&data);
+                }
+                ChannelMsg::ExitStatus {
+                    exit_status: status,
+                } => exit_status = Some(status),
+                ChannelMsg::ExitSignal { signal_name, .. } => {
+                    bail!("the monitoring command was terminated by signal {signal_name:?}")
+                }
+                ChannelMsg::Eof => {}
+                ChannelMsg::Close => break,
+                _ => {}
+            }
+        }
+        let _ = channel.eof().await;
+        let _ = channel.close().await;
+        if let Some(status) = exit_status.filter(|status| *status != 0) {
+            bail!("the monitoring command exited with status {status}");
+        }
+        Ok(String::from_utf8_lossy(&output).into_owned())
+    })
+    .await
+    .map_err(|_| anyhow!("the monitoring command timed out"))?
+}
+
 async fn pump<H: client::Handler<Error = anyhow::Error> + 'static>(
     handle: Handle<H>,
     mut channel: russh::Channel<client::Msg>,
@@ -605,6 +679,12 @@ async fn pump<H: client::Handler<Error = anyhow::Error> + 'static>(
                 Some(Command::StartForward { forward, reply }) => {
                     let result = start_forward(&handle, &forwards, forward, &mut forward_tasks).await;
                     let _ = reply.send(result);
+                }
+                Some(Command::Exec { command, reply }) => {
+                    let handle = Arc::clone(&handle);
+                    tokio::spawn(async move {
+                        let _ = reply.send(exec_command(&handle, command).await);
+                    });
                 }
                 Some(Command::Close) | None => break,
             },

@@ -179,6 +179,15 @@ impl Terminal {
         }
     }
 
+    pub fn exec(
+        &self,
+        command: String,
+    ) -> Option<tokio::sync::oneshot::Receiver<anyhow::Result<String>>> {
+        self.writer
+            .as_ref()
+            .and_then(|writer| writer.exec(command).ok())
+    }
+
     pub fn scroll(&mut self, delta: i32) {
         self.term.lock().scroll_display(Scroll::Delta(delta));
     }

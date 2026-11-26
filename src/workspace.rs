@@ -6,7 +6,7 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
     notification::Notification,
-    v_flex,
+    resizable_panel, v_flex, v_resizable,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -19,6 +19,7 @@ use rssh_ssh::Auth;
 
 use crate::host_panel::{HostPanel, HostPanelEvent};
 use crate::i18n::t;
+use crate::monitor::MonitorPanel;
 use crate::sftp::SftpView;
 use crate::terminal::{Terminal, TerminalView};
 
@@ -28,6 +29,7 @@ pub struct Workspace {
     runtime: Arc<tokio::runtime::Runtime>,
     window_handle: AnyWindowHandle,
     host_panel: Entity<HostPanel>,
+    monitor: Entity<MonitorPanel>,
     selected_host: Option<Host>,
     tabs: Vec<Tab>,
     active_tab: Option<usize>,
@@ -70,6 +72,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Self {
         let host_panel = cx.new(|cx| HostPanel::new(store.clone(), secrets.clone(), window, cx));
+        let monitor = cx.new(MonitorPanel::new);
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
@@ -100,6 +103,7 @@ impl Workspace {
             runtime: Arc::new(runtime),
             window_handle: window.window_handle(),
             host_panel,
+            monitor,
             selected_host: None,
             tabs: Vec::new(),
             active_tab: None,
@@ -113,15 +117,66 @@ impl Workspace {
         self.host_panel.clone()
     }
 
+    #[cfg(debug_assertions)]
+    #[doc(hidden)]
+    pub fn insert_terminal_for_layout_test(
+        &mut self,
+        host: Host,
+        view: Entity<TerminalView>,
+        cx: &mut Context<Self>,
+    ) {
+        let id = self.next_tab_id;
+        self.next_tab_id += 1;
+        self.tabs.push(Tab {
+            id,
+            host,
+            kind: TabKind::Terminal,
+            state: TabState::Open(view),
+        });
+        self.active_tab = Some(self.tabs.len() - 1);
+        self.pending_focus = Some(id);
+        self.sync_monitor(cx);
+        cx.notify();
+    }
+
+    fn activate_tab(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.get(index) else {
+            return;
+        };
+        self.active_tab = Some(index);
+        self.pending_focus = (tab.kind == TabKind::Terminal).then_some(tab.id);
+        self.sync_monitor(cx);
+        cx.notify();
+    }
+
+    fn sync_monitor(&mut self, cx: &mut Context<Self>) {
+        let active_host = self
+            .active_tab
+            .and_then(|index| self.tabs.get(index))
+            .map(|tab| tab.host.clone());
+        let terminal = active_host.as_ref().and_then(|host| {
+            self.tabs.iter().find_map(|tab| {
+                if tab.host.id == host.id
+                    && let TabState::Open(view) = &tab.state
+                {
+                    Some(view.read(cx).terminal.clone())
+                } else {
+                    None
+                }
+            })
+        });
+        self.monitor.update(cx, |monitor, cx| {
+            monitor.set_host(active_host, terminal, cx);
+        });
+    }
+
     fn open_tab(&mut self, host: Host, kind: TabKind, cx: &mut Context<Self>) {
         if let Some(index) = self
             .tabs
             .iter()
             .position(|tab| tab.host.id == host.id && tab.kind == kind)
         {
-            self.active_tab = Some(index);
-            self.pending_focus = Some(self.tabs[index].id);
-            cx.notify();
+            self.activate_tab(index, cx);
             return;
         }
         let id = self.next_tab_id;
@@ -134,6 +189,7 @@ impl Workspace {
         });
         self.active_tab = Some(self.tabs.len() - 1);
         self.start_connect(id, cx);
+        self.sync_monitor(cx);
         cx.notify();
     }
 
@@ -307,6 +363,7 @@ impl Workspace {
                 tab.state = TabState::Failed(format!("{err:#}"));
             }
         }
+        self.sync_monitor(cx);
         cx.notify();
     }
 
@@ -337,6 +394,7 @@ impl Workspace {
             Some(active) if active > index => Some(active - 1),
             other => other,
         };
+        self.sync_monitor(cx);
         cx.notify();
     }
 
@@ -386,9 +444,7 @@ impl Workspace {
                     .cursor_pointer()
                     .when(active, |this| this.bg(cx.theme().secondary))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.active_tab = Some(index);
-                        this.pending_focus = Some(this.tabs[index].id);
-                        cx.notify();
+                        this.activate_tab(index, cx);
                     }))
                     .child(div().size(px(6.)).rounded_full().bg(status_color))
                     .child(div().text_sm().child(label))
@@ -407,17 +463,98 @@ impl Workspace {
     }
 
     fn render_tab_content(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let Some(index) = self.active_tab else {
+        let Some(active) = self.active_tab else {
             return div().into_any_element();
         };
-        let Some(tab) = self.tabs.get(index) else {
+        let Some(tab) = self.tabs.get(active) else {
             return div().into_any_element();
         };
+        let host = tab.host.clone();
+        let terminal_index = self
+            .tabs
+            .iter()
+            .position(|tab| tab.host.id == host.id && tab.kind == TabKind::Terminal);
+        let files_index = self
+            .tabs
+            .iter()
+            .position(|tab| tab.host.id == host.id && tab.kind == TabKind::Sftp);
+        let terminal = self.render_terminal_panel(terminal_index, &host, window, cx);
+        let files = self.render_files_panel(files_index, &host, cx);
+
+        div()
+            .id("session-workspace")
+            .test_support()
+            .flex_1()
+            .min_h(px(0.))
+            .child(
+                v_resizable("session-split")
+                    .child(
+                        resizable_panel()
+                            .size(px(360.))
+                            .size_range(px(180.)..px(720.))
+                            .child(terminal),
+                    )
+                    .child(
+                        resizable_panel()
+                            .size(px(220.))
+                            .size_range(px(160.)..px(600.))
+                            .child(files),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    fn render_terminal_panel(
+        &mut self,
+        index: Option<usize>,
+        host: &Host,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some(index) = index else {
+            let connect_host = host.clone();
+            return v_flex()
+                .id("terminal-panel")
+                .test_support()
+                .size_full()
+                .child(
+                    h_flex()
+                        .items_center()
+                        .gap_2()
+                        .h(px(40.))
+                        .flex_none()
+                        .px_3()
+                        .border_b_1()
+                        .border_color(cx.theme().border)
+                        .child(Icon::new(IconName::Terminal).small())
+                        .child(div().text_sm().child(t!("Terminal"))),
+                )
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .items_center()
+                        .justify_center()
+                        .gap_3()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(t!("Open a terminal for this host."))
+                        .child(
+                            Button::new("connect-session-terminal")
+                                .primary()
+                                .icon(IconName::Play)
+                                .label(t!("Connect"))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.open_tab(connect_host.clone(), TabKind::Terminal, cx);
+                                })),
+                        ),
+                )
+                .into_any_element();
+        };
+        let tab = &self.tabs[index];
         match &tab.state {
             TabState::Connecting => v_flex()
                 .id("connecting")
                 .test_support()
-                .flex_1()
+                .size_full()
                 .items_center()
                 .justify_center()
                 .gap_2()
@@ -432,7 +569,7 @@ impl Workspace {
             TabState::Failed(message) => v_flex()
                 .id("connection-error")
                 .test_support()
-                .flex_1()
+                .size_full()
                 .items_center()
                 .justify_center()
                 .gap_3()
@@ -464,18 +601,143 @@ impl Workspace {
                 )
                 .into_any_element(),
             TabState::Open(view) => {
-                if self.pending_focus == Some(tab.id) {
+                if self.active_tab == Some(index) && self.pending_focus == Some(tab.id) {
                     let focus_handle = view.read(cx).focus_handle().clone();
                     focus_handle.focus(window, cx);
                     self.pending_focus = None;
                 }
-                view.clone().into_any_element()
+                v_flex()
+                    .id("terminal-panel")
+                    .test_support()
+                    .size_full()
+                    .min_h(px(0.))
+                    .overflow_hidden()
+                    .child(view.clone())
+                    .into_any_element()
             }
-            TabState::Sftp(view) => {
-                self.pending_focus = None;
-                view.clone().into_any_element()
-            }
+            TabState::Sftp(_) => div().into_any_element(),
         }
+    }
+
+    fn render_files_panel(
+        &self,
+        index: Option<usize>,
+        host: &Host,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let content = match index {
+            None => {
+                let files_host = host.clone();
+                v_flex()
+                    .size_full()
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .gap_2()
+                            .h(px(40.))
+                            .flex_none()
+                            .px_3()
+                            .border_b_1()
+                            .border_color(cx.theme().border)
+                            .child(Icon::new(IconName::Folder).small())
+                            .child(div().text_sm().child(t!("Files"))),
+                    )
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .items_center()
+                            .justify_center()
+                            .gap_3()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(t!("Browse local and remote files below the terminal."))
+                            .child(
+                                Button::new("open-session-files")
+                                    .outline()
+                                    .icon(IconName::Folder)
+                                    .label(t!("Browse files"))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.open_tab(files_host.clone(), TabKind::Sftp, cx);
+                                    })),
+                            ),
+                    )
+                    .into_any_element()
+            }
+            Some(index) => {
+                let tab = &self.tabs[index];
+                let active = self.active_tab == Some(index);
+                match &tab.state {
+                    TabState::Connecting => v_flex()
+                        .id(if active {
+                            "connecting"
+                        } else {
+                            "sftp-connecting"
+                        })
+                        .test_support()
+                        .size_full()
+                        .items_center()
+                        .justify_center()
+                        .gap_2()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(Icon::new(IconName::LoaderCircle).large())
+                        .child(t!(
+                            "Connecting to {username}@{address}…",
+                            username = &tab.host.username,
+                            address = &tab.host.address
+                        ))
+                        .into_any_element(),
+                    TabState::Failed(message) => v_flex()
+                        .id(if active {
+                            "connection-error"
+                        } else {
+                            "sftp-error"
+                        })
+                        .test_support()
+                        .size_full()
+                        .items_center()
+                        .justify_center()
+                        .gap_3()
+                        .px_8()
+                        .child(
+                            Icon::new(IconName::CircleAlert)
+                                .large()
+                                .text_color(cx.theme().danger),
+                        )
+                        .child(div().text_sm().child(message.clone()))
+                        .child(
+                            h_flex()
+                                .gap_2()
+                                .child(Button::new("retry").primary().label(t!("Retry")).on_click(
+                                    cx.listener(move |this, _, _, cx| {
+                                        if let Some(tab) = this.tabs.get(index) {
+                                            this.start_connect(tab.id, cx);
+                                        }
+                                    }),
+                                ))
+                                .child(
+                                    Button::new("close-failed")
+                                        .outline()
+                                        .label(t!("Close"))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.close_tab(index, cx);
+                                        })),
+                                ),
+                        )
+                        .into_any_element(),
+                    TabState::Sftp(view) => view.clone().into_any_element(),
+                    TabState::Open(_) => div().into_any_element(),
+                }
+            }
+        };
+        v_flex()
+            .id("tools-panel")
+            .test_support()
+            .size_full()
+            .min_h(px(0.))
+            .overflow_hidden()
+            .border_t_1()
+            .border_color(cx.theme().border)
+            .child(content)
+            .into_any_element()
     }
 
     fn render_host_detail(&self, host: &Host, cx: &mut Context<Self>) -> AnyElement {
@@ -673,28 +935,33 @@ async fn connect_host(
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let main = if self.tabs.is_empty() {
-            match &self.selected_host {
-                Some(host) => self.render_host_detail(host, cx),
-                None => v_flex()
-                    .flex_1()
-                    .items_center()
-                    .justify_center()
-                    .gap_2()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(div().text_lg().child("rssh"))
-                    .child(t!(
-                        "Double-click a host to open it, or create one with “New host”."
-                    ))
-                    .into_any_element(),
-            }
-        } else {
-            v_flex()
-                .flex_1()
-                .child(self.render_tab_bar(cx))
-                .child(self.render_tab_content(window, cx))
-                .into_any_element()
-        };
+        let main = v_flex()
+            .flex_1()
+            .min_w(px(0.))
+            .h_full()
+            .map(|this| {
+                if self.tabs.is_empty() {
+                    match &self.selected_host {
+                        Some(host) => this.child(self.render_host_detail(host, cx)),
+                        None => this.child(
+                            v_flex()
+                                .flex_1()
+                                .items_center()
+                                .justify_center()
+                                .gap_2()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(div().text_lg().child("rssh"))
+                                .child(t!(
+                                    "Double-click a host to open it, or create one with “New host”."
+                                )),
+                        ),
+                    }
+                } else {
+                    this.child(self.render_tab_bar(cx))
+                        .child(self.render_tab_content(window, cx))
+                }
+            })
+            .into_any_element();
 
         h_flex()
             .size_full()
@@ -702,12 +969,23 @@ impl Render for Workspace {
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
             .child(
-                div()
+                v_flex()
+                    .id("connection-sidebar")
+                    .test_support()
                     .w(px(280.))
                     .h_full()
+                    .flex_none()
                     .border_r_1()
                     .border_color(cx.theme().border)
-                    .child(self.host_panel.clone()),
+                    .child(self.monitor.clone())
+                    .child(
+                        div()
+                            .id("connections-panel")
+                            .test_support()
+                            .flex_1()
+                            .min_h(px(0.))
+                            .child(self.host_panel.clone()),
+                    ),
             )
             .child(main)
             .children(Root::render_dialog_layer(window, cx))
