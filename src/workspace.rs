@@ -1,10 +1,14 @@
+use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Duration;
 
+use anyhow::bail;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme, Icon, Root, Sizable, WindowExt,
+    ActiveTheme, Disableable, Icon, Root, Sizable, WindowExt,
     button::{Button, ButtonVariants as _},
     h_flex,
+    input::{Input, InputState},
     notification::Notification,
     resizable_panel, v_flex, v_resizable,
 };
@@ -20,7 +24,7 @@ use rssh_ssh::Auth;
 use crate::host_panel::{HostPanel, HostPanelEvent};
 use crate::i18n::t;
 use crate::monitor::MonitorPanel;
-use crate::sftp::SftpView;
+use crate::sftp::{SftpView, TransferLog};
 use crate::terminal::{Terminal, TerminalView};
 
 pub struct Workspace {
@@ -33,7 +37,8 @@ pub struct Workspace {
     selected_host: Option<Host>,
     tabs: Vec<Tab>,
     active_tab: Option<usize>,
-    active_tool: Option<usize>,
+    host_tools: HashMap<String, HostToolState>,
+    transfers: Entity<TransferLog>,
     next_tab_id: usize,
     pending_focus: Option<usize>,
     _subscriptions: Vec<Subscription>,
@@ -65,6 +70,98 @@ enum ConnectOutcome {
     Files(rssh_sftp::Sftp),
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+enum ToolKind {
+    #[default]
+    Files,
+    Transfers,
+    Forwarding,
+    Processes,
+    Network,
+    Command,
+}
+
+impl ToolKind {
+    const ALL: [Self; 6] = [
+        Self::Files,
+        Self::Transfers,
+        Self::Forwarding,
+        Self::Processes,
+        Self::Network,
+        Self::Command,
+    ];
+
+    fn id(self) -> &'static str {
+        match self {
+            Self::Files => "files",
+            Self::Transfers => "transfers",
+            Self::Forwarding => "forwarding",
+            Self::Processes => "processes",
+            Self::Network => "network",
+            Self::Command => "command",
+        }
+    }
+
+    fn icon(self) -> IconName {
+        match self {
+            Self::Files => IconName::Folder,
+            Self::Transfers => IconName::ArrowDownUp,
+            Self::Forwarding => IconName::ArrowLeftRight,
+            Self::Processes => IconName::Activity,
+            Self::Network => IconName::Network,
+            Self::Command => IconName::Terminal,
+        }
+    }
+
+    fn label(self) -> std::borrow::Cow<'static, str> {
+        match self {
+            Self::Files => t!("Files"),
+            Self::Transfers => t!("Transfers"),
+            Self::Forwarding => t!("Forwarding"),
+            Self::Processes => t!("Processes"),
+            Self::Network => t!("Network"),
+            Self::Command => t!("Command"),
+        }
+    }
+
+    fn output_mut(self, state: &mut HostToolState) -> &mut RemoteToolOutput {
+        match self {
+            Self::Processes => &mut state.processes,
+            Self::Network => &mut state.network,
+            Self::Command => &mut state.command,
+            _ => unreachable!("only remote tools have command output"),
+        }
+    }
+
+    fn output(self, state: &HostToolState) -> &RemoteToolOutput {
+        match self {
+            Self::Processes => &state.processes,
+            Self::Network => &state.network,
+            Self::Command => &state.command,
+            _ => unreachable!("only remote tools have command output"),
+        }
+    }
+}
+
+#[derive(Default)]
+struct RemoteToolOutput {
+    text: String,
+    loading: bool,
+    error: Option<String>,
+    request: u64,
+    started: bool,
+}
+
+#[derive(Default)]
+struct HostToolState {
+    active: ToolKind,
+    terminal: Option<Entity<Terminal>>,
+    processes: RemoteToolOutput,
+    network: RemoteToolOutput,
+    command: RemoteToolOutput,
+    command_input: Option<Entity<InputState>>,
+}
+
 impl Workspace {
     pub fn new(
         store: Store,
@@ -74,6 +171,7 @@ impl Workspace {
     ) -> Self {
         let host_panel = cx.new(|cx| HostPanel::new(store.clone(), secrets.clone(), window, cx));
         let monitor = cx.new(MonitorPanel::new);
+        let transfers = cx.new(|_| TransferLog::default());
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
@@ -108,7 +206,8 @@ impl Workspace {
             selected_host: None,
             tabs: Vec::new(),
             active_tab: None,
-            active_tool: None,
+            host_tools: HashMap::new(),
+            transfers,
             next_tab_id: 0,
             pending_focus: None,
             _subscriptions: subscriptions,
@@ -127,6 +226,13 @@ impl Workspace {
         view: Entity<TerminalView>,
         cx: &mut Context<Self>,
     ) {
+        let terminal = view.read(cx).terminal.clone();
+        let terminal_id = terminal.entity_id();
+        let state = self.host_tools.entry(host.id.clone()).or_default();
+        if state.terminal.as_ref().map(Entity::entity_id) != Some(terminal_id) {
+            *state = HostToolState::default();
+            state.terminal = Some(terminal.clone());
+        }
         let id = self.next_tab_id;
         self.next_tab_id += 1;
         self.tabs.push(Tab {
@@ -148,11 +254,11 @@ impl Workspace {
         self.next_tab_id += 1;
         self.tabs.push(Tab {
             id,
-            host,
+            host: host.clone(),
             kind: TabKind::Sftp,
             state: TabState::Connecting,
         });
-        self.active_tool = Some(id);
+        self.host_tools.entry(host.id.clone()).or_default().active = ToolKind::Files;
         cx.notify();
     }
 
@@ -166,30 +272,140 @@ impl Workspace {
         self.active_tab = Some(index);
         self.pending_focus = Some(tab.id);
         let host_id = tab.host.id.clone();
-        if !self.active_tool.is_some_and(|id| {
-            self.tabs
-                .iter()
-                .any(|tab| tab.id == id && tab.host.id == host_id && tab.kind != TabKind::Terminal)
-        }) {
-            self.active_tool = self
-                .tabs
-                .iter()
-                .find(|tab| tab.host.id == host_id && tab.kind != TabKind::Terminal)
-                .map(|tab| tab.id);
-        }
+        self.host_tools.entry(host_id).or_default();
         self.sync_monitor(cx);
         cx.notify();
     }
 
-    fn activate_tool(&mut self, id: usize, cx: &mut Context<Self>) {
-        if self
-            .tabs
-            .iter()
-            .any(|tab| tab.id == id && tab.kind != TabKind::Terminal)
-        {
-            self.active_tool = Some(id);
-            cx.notify();
+    fn activate_tool(
+        &mut self,
+        host: &Host,
+        kind: ToolKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if kind == ToolKind::Files {
+            self.host_tools.entry(host.id.clone()).or_default().active = ToolKind::Files;
+            self.open_tab(host.clone(), TabKind::Sftp, cx);
+            return;
         }
+        let terminal = self.tabs.iter().find_map(|tab| {
+            if tab.host.id == host.id
+                && let TabState::Open(view) = &tab.state
+            {
+                Some(view.read(cx).terminal.clone())
+            } else {
+                None
+            }
+        });
+        let refresh = {
+            let state = self.host_tools.entry(host.id.clone()).or_default();
+            state.active = kind;
+            if state.terminal.as_ref().map(Entity::entity_id)
+                != terminal.as_ref().map(Entity::entity_id)
+            {
+                state.terminal = terminal.clone();
+                state.processes = RemoteToolOutput::default();
+                state.network = RemoteToolOutput::default();
+                state.command = RemoteToolOutput::default();
+                state.command_input = None;
+            }
+            if kind == ToolKind::Command && state.command_input.is_none() {
+                state.command_input = Some(cx.new(|cx| {
+                    InputState::new(window, cx).placeholder(t!("Enter a remote command"))
+                }));
+            }
+            matches!(kind, ToolKind::Processes | ToolKind::Network) && !kind.output(state).started
+        };
+        if refresh {
+            self.refresh_remote_tool(&host.id, kind, cx);
+        }
+        cx.notify();
+    }
+
+    fn refresh_remote_tool(&mut self, host_id: &str, kind: ToolKind, cx: &mut Context<Self>) {
+        self.start_remote_command(host_id, kind, remote_tool_command(kind), false, cx);
+    }
+
+    fn run_remote_command(&mut self, host_id: &str, cx: &mut Context<Self>) {
+        let command = self
+            .host_tools
+            .get(host_id)
+            .and_then(|state| state.command_input.as_ref())
+            .map(|input| input.read(cx).value().trim().to_string())
+            .unwrap_or_default();
+        if command.is_empty() {
+            return;
+        }
+        self.start_remote_command(host_id, ToolKind::Command, command, true, cx);
+    }
+
+    fn start_remote_command(
+        &mut self,
+        host_id: &str,
+        kind: ToolKind,
+        command: String,
+        echo: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(state) = self.host_tools.get_mut(host_id) else {
+            return;
+        };
+        let terminal = state.terminal.clone();
+        let output = kind.output_mut(state);
+        output.request += 1;
+        let request = output.request;
+        output.loading = true;
+        output.error = None;
+        output.started = true;
+        if echo {
+            output.text.push_str(&format!("$ {command}\n"));
+        } else {
+            output.text.clear();
+        }
+        let Some(terminal) = terminal else {
+            output.loading = false;
+            output.error = Some(t!("Connect a terminal to use this tool.").into_owned());
+            cx.notify();
+            return;
+        };
+        if !terminal.read(cx).is_connected() {
+            output.loading = false;
+            output.error = Some(t!("Connect a terminal to use this tool.").into_owned());
+            cx.notify();
+            return;
+        }
+        let Some(receiver) = terminal.update(cx, |terminal, _| terminal.exec(command)) else {
+            output.loading = false;
+            output.error = Some(t!("Connect a terminal to use this tool.").into_owned());
+            cx.notify();
+            return;
+        };
+        cx.notify();
+        let timer = cx.background_executor().timer(Duration::from_secs(12));
+        let host_id = host_id.to_string();
+        cx.spawn(async move |this, cx| {
+            let result = await_remote_output(receiver, timer).await;
+            let _ = this.update(cx, |this, cx| {
+                if let Some(state) = this.host_tools.get_mut(&host_id)
+                    && kind.output(state).request == request
+                {
+                    let output = kind.output_mut(state);
+                    output.loading = false;
+                    match result {
+                        Ok(text) => {
+                            output
+                                .text
+                                .push_str(&text.chars().take(131_072).collect::<String>());
+                            output.error = None;
+                        }
+                        Err(err) => output.error = Some(format!("{err:#}")),
+                    }
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     fn sync_monitor(&mut self, cx: &mut Context<Self>) {
@@ -225,6 +441,9 @@ impl Workspace {
                 return self.open_tab(host, TabKind::Terminal, cx);
             }
         }
+        if kind == TabKind::Sftp {
+            self.host_tools.entry(host.id.clone()).or_default().active = ToolKind::Files;
+        }
         if let Some(index) = self
             .tabs
             .iter()
@@ -233,7 +452,7 @@ impl Workspace {
             if kind == TabKind::Terminal {
                 self.activate_tab(index, cx);
             } else {
-                self.activate_tool(self.tabs[index].id, cx);
+                cx.notify();
             }
             return;
         }
@@ -241,15 +460,13 @@ impl Workspace {
         self.next_tab_id += 1;
         self.tabs.push(Tab {
             id,
-            host,
+            host: host.clone(),
             kind,
             state: TabState::Connecting,
         });
         if kind == TabKind::Terminal {
             self.active_tab = Some(self.tabs.len() - 1);
-            self.active_tool = None;
-        } else {
-            self.active_tool = Some(id);
+            self.host_tools.entry(host.id.clone()).or_default();
         }
         self.start_connect(id, cx);
         self.sync_monitor(cx);
@@ -405,6 +622,16 @@ impl Workspace {
                 Terminal::attach(&terminal, session, cx);
                 let host = tab.host.clone();
                 let terminal_tab_id = tab.id;
+                let terminal_for_tools = terminal.clone();
+                let state = self.host_tools.entry(host.id.clone()).or_default();
+                if state.terminal.as_ref().map(Entity::entity_id)
+                    != Some(terminal_for_tools.entity_id())
+                {
+                    *state = HostToolState {
+                        terminal: Some(terminal_for_tools),
+                        ..HostToolState::default()
+                    };
+                }
                 let view = cx.new(|cx| TerminalView::new(host.clone(), terminal, cx));
                 tab.state = TabState::Open(view);
                 self.pending_focus = Some(terminal_tab_id);
@@ -421,7 +648,6 @@ impl Workspace {
                         kind: TabKind::Sftp,
                         state: TabState::Connecting,
                     });
-                    self.active_tool = Some(id);
                     self.start_connect(id, cx);
                 }
                 self.active_tab = self.tabs.iter().position(|tab| tab.id == terminal_tab_id);
@@ -437,7 +663,8 @@ impl Workspace {
             Ok(ConnectOutcome::Files(sftp)) => {
                 let host = tab.host.clone();
                 let runtime = self.runtime.clone();
-                let view = cx.new(|cx| SftpView::new(host, sftp, runtime, cx));
+                let transfers = self.transfers.clone();
+                let view = cx.new(|cx| SftpView::new(host, sftp, runtime, transfers, cx));
                 tab.state = TabState::Sftp(view);
             }
             Err(err) => {
@@ -458,7 +685,6 @@ impl Workspace {
             .active_tab
             .and_then(|index| self.tabs.get(index))
             .map(|tab| tab.id);
-        let active_tool_id = self.active_tool;
         let removed_ids: Vec<usize> = self
             .tabs
             .iter()
@@ -466,6 +692,14 @@ impl Workspace {
                 candidate.id == tab.id || (close_tools && candidate.host.id == host_id)
             })
             .map(|candidate| candidate.id)
+            .collect();
+        let closed_host_ids: Vec<String> = self
+            .tabs
+            .iter()
+            .filter(|candidate| {
+                close_tools && candidate.kind == TabKind::Terminal && candidate.host.id == host_id
+            })
+            .map(|candidate| candidate.host.id.clone())
             .collect();
         for tab in &self.tabs {
             if !removed_ids.contains(&tab.id) {
@@ -497,24 +731,8 @@ impl Workspace {
                         .find(|index| self.tabs[*index].kind == TabKind::Terminal)
                 }),
         };
-        self.active_tool = active_tool_id.and_then(|id| {
-            self.tabs
-                .iter()
-                .position(|tab| tab.id == id && tab.kind != TabKind::Terminal)
-                .map(|_| id)
-        });
-        if self.active_tool.is_none()
-            && let Some(host) = self
-                .active_tab
-                .and_then(|index| self.tabs.get(index))
-                .map(|tab| tab.host.id.clone())
-        {
-            self.active_tool = self
-                .tabs
-                .iter()
-                .find(|tab| tab.host.id == host && tab.kind != TabKind::Terminal)
-                .map(|tab| tab.id);
-        }
+        self.host_tools
+            .retain(|id, _| !closed_host_ids.contains(id));
         if self.active_tab.is_none() {
             self.pending_focus = None;
         }
@@ -610,13 +828,17 @@ impl Workspace {
             .tabs
             .iter()
             .position(|tab| tab.host.id == host.id && tab.kind == TabKind::Terminal);
-        let files_index = self.active_tool.and_then(|id| {
-            self.tabs
-                .iter()
-                .position(|tab| tab.id == id && tab.host.id == host.id && tab.kind == TabKind::Sftp)
-        });
+        let files_index = self
+            .tabs
+            .iter()
+            .position(|tab| tab.host.id == host.id && tab.kind == TabKind::Sftp);
+        let active_tool = self
+            .host_tools
+            .get(&host.id)
+            .map(|state| state.active)
+            .unwrap_or_default();
         let terminal = self.render_terminal_panel(terminal_index, &host, window, cx);
-        let files = self.render_files_panel(files_index, &host, cx);
+        let tools = self.render_tools_panel(files_index, &host, active_tool, cx);
 
         div()
             .id("session-workspace")
@@ -635,7 +857,7 @@ impl Workspace {
                         resizable_panel()
                             .size(px(300.))
                             .size_range(px(200.)..px(600.))
-                            .child(files),
+                            .child(tools),
                     ),
             )
             .into_any_element()
@@ -756,22 +978,28 @@ impl Workspace {
         }
     }
 
-    fn render_tool_tabs(&self, host: &Host, cx: &mut Context<Self>) -> AnyElement {
-        let tools: Vec<_> = self
-            .tabs
-            .iter()
-            .enumerate()
-            .filter(|(_, tab)| tab.host.id == host.id && tab.kind != TabKind::Terminal)
-            .map(|(index, tab)| {
-                let tab_id = tab.id;
-                let active = self.active_tool == Some(tab_id);
-                let label = match tab.kind {
-                    TabKind::Sftp => t!("Files"),
-                    TabKind::Terminal => unreachable!(),
-                };
+    fn render_tool_tabs(
+        &self,
+        host: &Host,
+        active: ToolKind,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        h_flex()
+            .id("tool-tabs")
+            .test_support()
+            .h(px(34.))
+            .flex_none()
+            .items_center()
+            .overflow_x_scroll()
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .children(ToolKind::ALL.into_iter().map(|kind| {
+                let selected = active == kind;
+                let tool_host = host.clone();
                 h_flex()
-                    .id(ElementId::Name(format!("tool-tab-{}", tab.id).into()))
+                    .id(ElementId::Name(format!("tool-{}", kind.id()).into()))
                     .test_support()
+                    .flex_none()
                     .items_center()
                     .gap_1p5()
                     .h_full()
@@ -779,69 +1007,26 @@ impl Workspace {
                     .cursor_pointer()
                     .border_r_1()
                     .border_color(cx.theme().border)
-                    .when(active, |this| {
+                    .when(selected, |this| {
                         this.bg(cx.theme().secondary)
                             .border_b_2()
                             .border_color(cx.theme().primary)
                     })
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.activate_tool(tab_id, cx);
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.activate_tool(&tool_host, kind, window, cx);
                     }))
-                    .child(div().size(px(6.)).rounded_full().bg(if active {
+                    .child(Icon::new(kind.icon()).xsmall().text_color(if selected {
                         cx.theme().primary
                     } else {
                         cx.theme().muted_foreground
                     }))
-                    .child(div().text_sm().child(label))
-                    .child(
-                        Button::new(ElementId::Name(format!("close-tool-{}", tab.id).into()))
-                            .ghost()
-                            .xsmall()
-                            .icon(IconName::X)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.close_tab(index, cx);
-                                cx.stop_propagation();
-                            })),
-                    )
+                    .child(div().text_sm().child(kind.label()))
                     .into_any_element()
-            })
-            .collect();
-        let tabs = if tools.is_empty() {
-            let files_host = host.clone();
-            vec![
-                h_flex()
-                    .id("tool-files")
-                    .test_support()
-                    .items_center()
-                    .gap_1p5()
-                    .h_full()
-                    .px_3()
-                    .cursor_pointer()
-                    .border_b_2()
-                    .border_color(cx.theme().primary)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.open_tab(files_host.clone(), TabKind::Sftp, cx);
-                    }))
-                    .child(Icon::new(IconName::Folder).xsmall())
-                    .child(div().text_sm().child(t!("Files")))
-                    .into_any_element(),
-            ]
-        } else {
-            tools
-        };
-        h_flex()
-            .id("tool-tabs")
-            .test_support()
-            .h(px(34.))
-            .flex_none()
-            .items_center()
-            .border_b_1()
-            .border_color(cx.theme().border)
-            .children(tabs)
+            }))
             .into_any_element()
     }
 
-    fn render_files_panel(
+    fn render_files_content(
         &self,
         index: Option<usize>,
         host: &Host,
@@ -874,14 +1059,9 @@ impl Workspace {
             }
             Some(index) => {
                 let tab = &self.tabs[index];
-                let active = self.active_tool == Some(tab.id);
                 match &tab.state {
                     TabState::Connecting => v_flex()
-                        .id(if active {
-                            "connecting"
-                        } else {
-                            "sftp-connecting"
-                        })
+                        .id("connecting")
                         .test_support()
                         .size_full()
                         .items_center()
@@ -896,11 +1076,7 @@ impl Workspace {
                         ))
                         .into_any_element(),
                     TabState::Failed(message) => v_flex()
-                        .id(if active {
-                            "connection-error"
-                        } else {
-                            "sftp-error"
-                        })
+                        .id("connection-error")
                         .test_support()
                         .size_full()
                         .items_center()
@@ -938,6 +1114,24 @@ impl Workspace {
                 }
             }
         };
+        content.into_any_element()
+    }
+
+    fn render_tools_panel(
+        &self,
+        files_index: Option<usize>,
+        host: &Host,
+        active: ToolKind,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let content = match active {
+            ToolKind::Files => self.render_files_content(files_index, host, cx),
+            ToolKind::Transfers => self.transfers.clone().into_any_element(),
+            ToolKind::Forwarding => self.render_forwarding_panel(host, cx),
+            ToolKind::Processes | ToolKind::Network | ToolKind::Command => {
+                self.render_remote_tool_panel(host, active, cx)
+            }
+        };
         v_flex()
             .id("tools-panel")
             .test_support()
@@ -946,7 +1140,7 @@ impl Workspace {
             .overflow_hidden()
             .border_t_1()
             .border_color(cx.theme().border)
-            .child(self.render_tool_tabs(host, cx))
+            .child(self.render_tool_tabs(host, active, cx))
             .child(
                 div()
                     .id("tool-content")
@@ -956,6 +1150,207 @@ impl Workspace {
                     .child(content),
             )
             .into_any_element()
+    }
+
+    fn render_forwarding_panel(&self, host: &Host, cx: &mut Context<Self>) -> AnyElement {
+        let rules = self.store.forward_rules(&host.id).unwrap_or_default();
+        let edit_host = host.clone();
+        let edit_store = self.store.clone();
+        let mut list = v_flex()
+            .id("forwarding-list")
+            .test_support()
+            .flex_1()
+            .min_h(px(0.))
+            .overflow_y_scroll();
+        if rules.is_empty() {
+            list = list.child(
+                div()
+                    .p_4()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(t!("No forwarding rules yet.")),
+            );
+        } else {
+            list = list.children(rules.iter().enumerate().map(|(index, rule)| {
+                h_flex()
+                    .id(ElementId::Name(format!("forward-row-{index}").into()))
+                    .test_support()
+                    .items_center()
+                    .gap_2()
+                    .px_3()
+                    .py_2()
+                    .border_b_1()
+                    .border_color(cx.theme().border)
+                    .child(
+                        Icon::new(IconName::ArrowLeftRight)
+                            .xsmall()
+                            .text_color(cx.theme().muted_foreground),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .font(font(cx.theme().mono_font_family.clone()))
+                            .child(forward_rule_label(rule)),
+                    )
+                    .into_any_element()
+            }));
+        }
+        v_flex()
+            .size_full()
+            .min_h(px(0.))
+            .child(
+                h_flex()
+                    .h(px(40.))
+                    .flex_none()
+                    .items_center()
+                    .gap_2()
+                    .px_3()
+                    .border_b_1()
+                    .border_color(cx.theme().border)
+                    .child(
+                        Icon::new(IconName::ArrowLeftRight)
+                            .small()
+                            .text_color(cx.theme().primary),
+                    )
+                    .child(div().text_sm().child(t!("Forwarding")))
+                    .child(div().flex_1())
+                    .child(
+                        Button::new("edit-forward-rules")
+                            .outline()
+                            .small()
+                            .label(t!("Manage"))
+                            .on_click(move |_, window, cx| {
+                                crate::forward_dialog::open(
+                                    &edit_host,
+                                    edit_store.clone(),
+                                    window,
+                                    cx,
+                                );
+                            }),
+                    ),
+            )
+            .child(list)
+            .into_any_element()
+    }
+
+    fn render_remote_tool_panel(
+        &self,
+        host: &Host,
+        kind: ToolKind,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let state = self.host_tools.get(&host.id);
+        let output = state.map(|state| kind.output(state));
+        let text = output.map(|output| output.text.clone()).unwrap_or_default();
+        let loading = output.is_some_and(|output| output.loading);
+        let error = output.and_then(|output| output.error.clone());
+        let connected = state
+            .and_then(|state| state.terminal.as_ref())
+            .is_some_and(|terminal| terminal.read(cx).is_connected());
+        let command_input = state.and_then(|state| state.command_input.clone());
+        let host_id = host.id.clone();
+        let refresh_host = host.clone();
+        let mut panel = v_flex()
+            .id(ElementId::Name(format!("{}-panel", kind.id()).into()))
+            .test_support()
+            .size_full()
+            .min_h(px(0.))
+            .child(
+                h_flex()
+                    .h(px(40.))
+                    .flex_none()
+                    .items_center()
+                    .gap_2()
+                    .px_3()
+                    .border_b_1()
+                    .border_color(cx.theme().border)
+                    .child(
+                        Icon::new(kind.icon())
+                            .small()
+                            .text_color(cx.theme().primary),
+                    )
+                    .child(div().text_sm().child(kind.label()))
+                    .child(div().flex_1()),
+            );
+        if kind == ToolKind::Command {
+            panel = panel.child(
+                h_flex()
+                    .flex_none()
+                    .items_center()
+                    .gap_2()
+                    .p_2()
+                    .border_b_1()
+                    .border_color(cx.theme().border)
+                    .child(
+                        div().flex_1().child(
+                            command_input
+                                .as_ref()
+                                .map(|input| {
+                                    Input::new(input)
+                                        .id("remote-command-input")
+                                        .into_any_element()
+                                })
+                                .unwrap_or_else(|| div().into_any_element()),
+                        ),
+                    )
+                    .child(
+                        Button::new("run-remote-command")
+                            .primary()
+                            .small()
+                            .icon(IconName::Play)
+                            .label(t!("Run"))
+                            .disabled(!connected || loading)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.run_remote_command(&host_id, cx);
+                            })),
+                    ),
+            );
+        } else {
+            panel = panel.child(
+                h_flex()
+                    .h(px(32.))
+                    .flex_none()
+                    .justify_end()
+                    .px_2()
+                    .border_b_1()
+                    .border_color(cx.theme().border)
+                    .child(
+                        Button::new("refresh-remote-tool")
+                            .ghost()
+                            .xsmall()
+                            .icon(IconName::RefreshCw)
+                            .label(t!("Refresh"))
+                            .disabled(!connected || loading)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.refresh_remote_tool(&refresh_host.id, kind, cx);
+                            })),
+                    ),
+            );
+        }
+        panel = panel.child(
+            div()
+                .id(ElementId::Name(format!("{}-output", kind.id()).into()))
+                .test_support()
+                .flex_1()
+                .min_h(px(0.))
+                .overflow_y_scroll()
+                .p_3()
+                .font(font(cx.theme().mono_font_family.clone()))
+                .text_xs()
+                .map(|this| match &error {
+                    Some(error) => this.text_color(cx.theme().danger).child(error.clone()),
+                    None if text.is_empty() => {
+                        this.text_color(cx.theme().muted_foreground)
+                            .child(if loading {
+                                t!("Updating…")
+                            } else {
+                                t!("No output.")
+                            })
+                    }
+                    None => this.child(text),
+                }),
+        );
+        panel.into_any_element()
     }
 
     fn render_host_detail(&self, host: &Host, cx: &mut Context<Self>) -> AnyElement {
@@ -1151,6 +1546,72 @@ async fn connect_host(
     }
 }
 
+fn forward_rule_label(rule: &rssh_hosts::ForwardRule) -> String {
+    match rule.direction {
+        ForwardDirection::Local => format!(
+            "-L 127.0.0.1:{} → {}:{}",
+            rule.listen_port, rule.target_host, rule.target_port
+        ),
+        ForwardDirection::Remote => {
+            let listen_host = if rule.listen_host.is_empty() {
+                "127.0.0.1"
+            } else {
+                &rule.listen_host
+            };
+            format!(
+                "-R {listen_host}:{} → {}:{}",
+                rule.listen_port, rule.target_host, rule.target_port
+            )
+        }
+    }
+}
+
+fn remote_tool_command(kind: ToolKind) -> String {
+    match kind {
+        ToolKind::Processes => r#"
+if [ "$(uname -s)" = "Darwin" ]; then
+  ps -axo pid,user,pcpu,pmem,comm -r 2>/dev/null | head -n 100
+elif ps -eo pid,user,pcpu,pmem,comm --sort=-pcpu >/dev/null 2>&1; then
+  ps -eo pid,user,pcpu,pmem,comm --sort=-pcpu | head -n 100
+else
+  ps -ef | head -n 100
+fi
+"#
+        .to_string(),
+        ToolKind::Network => r#"
+if command -v ss >/dev/null 2>&1; then
+  connections=$(ss -tunap 2>/dev/null | head -n 120)
+elif command -v netstat >/dev/null 2>&1; then
+  connections=$({ netstat -anv -p tcp; netstat -anv -p udp; } 2>/dev/null | head -n 120)
+else
+  connections=''
+fi
+if [ -n "$connections" ]; then
+  printf '%s\n' "$connections"
+else
+  printf 'No network connection information is available.\n'
+fi
+"#
+        .to_string(),
+        _ => unreachable!("only process and network tools use fixed commands"),
+    }
+}
+
+async fn await_remote_output(
+    receiver: tokio::sync::oneshot::Receiver<anyhow::Result<String>>,
+    timer: Task<()>,
+) -> anyhow::Result<String> {
+    let output = tokio::select! {
+        result = receiver => match result {
+            Ok(Ok(output)) => output,
+            Ok(Err(err)) => return Err(err),
+            Err(_) => bail!("the remote command channel was closed"),
+        },
+        _ = timer => bail!("the remote command timed out"),
+    };
+    Ok(output)
+}
+
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let main = v_flex()
@@ -1209,5 +1670,38 @@ impl Render for Workspace {
             .children(Root::render_dialog_layer(window, cx))
             .children(Root::render_sheet_layer(window, cx))
             .children(Root::render_notification_layer(window, cx))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::{ToolKind, await_remote_output, remote_tool_command};
+
+    #[cfg(unix)]
+    #[test]
+    fn remote_process_and_network_commands_produce_output() {
+        for kind in [ToolKind::Processes, ToolKind::Network] {
+            let output = std::process::Command::new("/bin/sh")
+                .arg("-c")
+                .arg(remote_tool_command(kind))
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{kind:?}: {output:?}");
+            assert!(!output.stdout.is_empty(), "{kind:?} returned no output");
+        }
+    }
+
+    #[gpui_kit::test]
+    fn remote_command_timeout_does_not_require_a_tokio_runtime(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (_reply, receiver) = tokio::sync::oneshot::channel();
+        let timer = cx.background_executor.timer(Duration::from_millis(1));
+        let error = cx
+            .foreground_executor()
+            .block_on(await_remote_output(receiver, timer))
+            .unwrap_err();
+        assert_eq!(error.to_string(), "the remote command timed out");
     }
 }

@@ -389,31 +389,58 @@ fn shell_tabs_switch_host_scoped_tool_tabs(cx: &mut TestAppContext) {
         assert!(window.try_find("tab-2").is_some());
         assert!(window.try_find("tab-1").is_none());
         assert!(window.try_find("tab-3").is_none());
-        assert!(window.try_find("tool-tab-3").is_some());
-        assert!(window.try_find("tool-tab-1").is_none());
+        assert!(window.try_find("tool-files").is_some());
+        assert!(window.try_find("tool-transfers").is_some());
+        assert!(window.try_find("tool-forwarding").is_some());
+        assert!(window.try_find("tool-processes").is_some());
+        assert!(window.try_find("tool-network").is_some());
+        assert!(window.try_find("tool-command").is_some());
+        assert!(window.try_find("close-tool-1").is_none());
 
         window.click("tab-0", cx);
         window.render_frame(cx);
-        assert!(window.try_find("tool-tab-1").is_some());
-        assert!(window.try_find("tool-tab-3").is_none());
+        window.click("tool-network", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("network-panel").is_some());
 
         window.click("tab-2", cx);
         window.render_frame(cx);
-        assert!(window.try_find("tool-tab-3").is_some());
-        assert!(window.try_find("tool-tab-1").is_none());
+        assert!(window.try_find("tool-files").is_some());
+        assert!(window.try_find("network-panel").is_none());
 
+        window.click("tab-0", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("network-panel").is_some());
+
+        window.click("tab-2", cx);
+        window.render_frame(cx);
         window.click("close-tab-2", cx);
         window.render_frame(cx);
         assert!(window.try_find("tab-2").is_none());
-        assert!(window.try_find("tool-tab-3").is_none());
         assert!(window.try_find("tab-0").is_some());
-        assert!(window.try_find("tool-tab-1").is_some());
-
-        window.click("close-tool-1", cx);
-        window.render_frame(cx);
-        assert!(window.try_find("tab-0").is_some());
-        assert!(window.try_find("tool-tab-1").is_none());
         assert!(window.try_find("tool-files").is_some());
+
+        window.click("tool-files", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("tool-files").is_some());
+        assert!(window.try_find("network-panel").is_none());
+
+        window.click("tool-transfers", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("transfer-log").is_some());
+
+        window.click("tool-forwarding", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("forwarding-list").is_some());
+
+        window.click("tool-processes", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("processes-panel").is_some());
+
+        window.click("tool-command", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("command-panel").is_some());
+        assert!(window.try_find("remote-command-input").is_some());
     })
     .unwrap();
 }

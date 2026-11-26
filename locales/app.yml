@@ -368,6 +368,39 @@ _version: 2
 "Files":
   en: Files
   zh-CN: 文件
+"Transfers":
+  en: Transfers
+  zh-CN: 传输
+"Forwarding":
+  en: Forwarding
+  zh-CN: 隧道
+"Processes":
+  en: Processes
+  zh-CN: 进程
+"Network":
+  en: Network
+  zh-CN: 网络
+"Command":
+  en: Command
+  zh-CN: 命令
+"Run":
+  en: Run
+  zh-CN: 运行
+"Manage":
+  en: Manage
+  zh-CN: 管理
+"Enter a remote command":
+  en: Enter a remote command
+  zh-CN: 输入远程命令
+"Connect a terminal to use this tool.":
+  en: Connect a terminal to use this tool.
+  zh-CN: 连接终端后使用此工具。
+"No output.":
+  en: No output.
+  zh-CN: 暂无输出。
+"No transfers yet.":
+  en: No transfers yet.
+  zh-CN: 暂无传输记录。
 "Terminal":
   en: Terminal
   zh-CN: 终端

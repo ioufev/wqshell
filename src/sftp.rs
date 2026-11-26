@@ -14,6 +14,7 @@ use gpui_kit::component::{
     h_flex,
     input::{Input, InputState},
     menu::{ContextMenuExt as _, PopupMenuItem},
+    progress::Progress,
     v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -81,21 +82,88 @@ struct TreeRow {
     has_children: bool,
 }
 
-struct Transfer {
+#[derive(Clone)]
+struct TransferProgress {
+    id: u64,
     name: String,
+    host: String,
     upload: bool,
     transferred: u64,
     total: u64,
+}
+
+#[derive(Clone)]
+struct TransferRecord {
+    name: String,
+    host: String,
+    upload: bool,
+    bytes: u64,
+    finished: DateTime<Local>,
+    error: Option<String>,
+}
+
+#[derive(Default)]
+pub struct TransferLog {
+    next_id: u64,
+    active: Option<TransferProgress>,
+    history: Vec<TransferRecord>,
+}
+
+impl TransferLog {
+    fn begin(&mut self, name: String, host: String, upload: bool, total: u64) -> u64 {
+        self.next_id += 1;
+        let id = self.next_id;
+        self.active = Some(TransferProgress {
+            id,
+            name,
+            host,
+            upload,
+            transferred: 0,
+            total,
+        });
+        id
+    }
+
+    fn progress(&mut self, id: u64, transferred: u64) {
+        if let Some(active) = &mut self.active
+            && active.id == id
+        {
+            active.transferred = transferred;
+        }
+    }
+
+    fn finish(&mut self, id: u64, bytes: Option<u64>, error: Option<String>) {
+        let Some(active) = self.active.take() else {
+            return;
+        };
+        if active.id != id {
+            self.active = Some(active);
+            return;
+        }
+        self.history.insert(
+            0,
+            TransferRecord {
+                name: active.name,
+                host: active.host,
+                upload: active.upload,
+                bytes: bytes.unwrap_or(0),
+                finished: Local::now(),
+                error,
+            },
+        );
+        self.history.truncate(50);
+    }
 }
 
 pub struct SftpView {
     host: Host,
     sftp: Arc<rssh_sftp::Sftp>,
     runtime: Arc<tokio::runtime::Runtime>,
+    transfers: Entity<TransferLog>,
+    transfer_id: Option<u64>,
     remote: Pane,
     tree: Option<TreeNode>,
     home_path: Option<String>,
-    transfer: Option<Transfer>,
     status: Option<String>,
 }
 
@@ -104,6 +172,7 @@ impl SftpView {
         host: Host,
         sftp: rssh_sftp::Sftp,
         runtime: Arc<tokio::runtime::Runtime>,
+        transfers: Entity<TransferLog>,
         cx: &mut Context<Self>,
     ) -> Self {
         let sftp = Arc::new(sftp);
@@ -111,10 +180,11 @@ impl SftpView {
             host,
             sftp: sftp.clone(),
             runtime,
+            transfers,
+            transfer_id: None,
             remote: Pane::new(String::new()),
             tree: None,
             home_path: None,
-            transfer: None,
             status: None,
         };
         view.spawn(
@@ -133,7 +203,17 @@ impl SftpView {
     }
 
     /// Gracefully close the SFTP connection in the background.
-    pub fn close(&self, cx: &mut App) {
+    pub fn close(&mut self, cx: &mut App) {
+        if let Some(id) = self.transfer_id.take() {
+            self.transfers.update(cx, |log, cx| {
+                log.finish(
+                    id,
+                    None,
+                    Some(t!("the transfer was cancelled").into_owned()),
+                );
+                cx.notify();
+            });
+        }
         let sftp = self.sftp.clone();
         cx.spawn(async move |_| {
             sftp.close().await;
@@ -354,7 +434,10 @@ impl SftpView {
     }
 
     fn select_upload(&mut self, cx: &mut Context<Self>) {
-        if self.transfer.is_some() || self.remote.loading || self.remote.path.is_empty() {
+        if self.transfers.read(cx).active.is_some()
+            || self.remote.loading
+            || self.remote.path.is_empty()
+        {
             return;
         }
         let receiver = cx.prompt_for_paths(PathPromptOptions {
@@ -425,7 +508,7 @@ impl SftpView {
     }
 
     fn choose_download_entry(&mut self, entry: FileEntry, cx: &mut Context<Self>) {
-        if self.transfer.is_some() {
+        if self.transfers.read(cx).active.is_some() {
             return;
         }
         if entry.is_dir {
@@ -468,12 +551,14 @@ impl SftpView {
         remote: String,
         cx: &mut Context<Self>,
     ) {
-        self.transfer = Some(Transfer {
-            name,
-            upload,
-            transferred: 0,
-            total,
+        let host = self.host.name.clone();
+        let transfers = self.transfers.clone();
+        let id = transfers.update(cx, |log, cx| {
+            let id = log.begin(name.clone(), host, upload, total);
+            cx.notify();
+            id
         });
+        self.transfer_id = Some(id);
         self.status = None;
         let sftp = self.sftp.clone();
         let (progress_tx, mut progress_rx) = tokio::sync::mpsc::unbounded_channel::<u64>();
@@ -495,10 +580,14 @@ impl SftpView {
         cx.spawn(async move |this, cx| {
             while let Some(bytes) = progress_rx.recv().await {
                 let updated = this.update(cx, |this, cx| {
-                    if let Some(transfer) = &mut this.transfer {
-                        transfer.transferred = bytes;
-                        cx.notify();
+                    let transfers = this.transfers.clone();
+                    if let Some(id) = this.transfer_id {
+                        transfers.update(cx, |log, cx| {
+                            log.progress(id, bytes);
+                            cx.notify();
+                        });
                     }
+                    cx.notify();
                 });
                 if updated.is_err() {
                     break;
@@ -527,7 +616,23 @@ impl SftpView {
         refresh_path: String,
         cx: &mut Context<Self>,
     ) {
-        let name = self.transfer.take().map(|transfer| transfer.name);
+        let transfer_id = self.transfer_id.take();
+        let name = transfer_id.and_then(|id| {
+            self.transfers
+                .read(cx)
+                .active
+                .as_ref()
+                .filter(|transfer| transfer.id == id)
+                .map(|transfer| transfer.name.clone())
+        });
+        let error = result.as_ref().err().map(|err| format!("{err:#}"));
+        let bytes = result.as_ref().ok().copied();
+        if let Some(id) = transfer_id {
+            self.transfers.update(cx, |log, cx| {
+                log.finish(id, bytes, error);
+                cx.notify();
+            });
+        }
         match result {
             Ok(bytes) => {
                 if let Some(name) = name {
@@ -816,7 +921,7 @@ impl SftpView {
     }
 
     fn render_toolbar(&self, cx: &mut Context<Self>) -> AnyElement {
-        let transferring = self.transfer.is_some();
+        let transferring = self.transfers.read(cx).active.is_some();
         let idle = !transferring && !self.remote.loading && self.remote.error.is_none();
         let can_upload = idle && !self.remote.path.is_empty();
         let can_download = idle
@@ -1078,7 +1183,7 @@ impl SftpView {
         let selected = self.remote.selected == Some(index);
         let view = cx.entity().clone();
         let menu_entry = entry.clone();
-        let transferring = self.transfer.is_some();
+        let transferring = self.transfers.read(cx).active.is_some();
         let loading = self.remote.loading;
         h_flex()
             .id(ElementId::Name(format!("remote-row-{index}").into()))
@@ -1276,7 +1381,7 @@ impl SftpView {
         };
 
         let view = cx.entity().clone();
-        let transferring = self.transfer.is_some();
+        let transferring = self.transfers.read(cx).active.is_some();
         let loading =
             self.remote.loading || !self.remote.error.is_none() || self.remote.path.is_empty();
         v_flex()
@@ -1354,7 +1459,8 @@ impl SftpView {
     }
 
     fn render_status(&self, cx: &mut Context<Self>) -> AnyElement {
-        let text = match &self.transfer {
+        let active = self.transfers.read(cx).active.clone();
+        let text = match &active {
             Some(transfer) => {
                 let transferred = format_size(transfer.transferred);
                 let total = format_size(transfer.total);
@@ -1415,6 +1521,160 @@ impl Render for SftpView {
                     .child(self.render_remote_list(cx)),
             )
             .child(self.render_status(cx))
+    }
+}
+
+impl Render for TransferLog {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let active = self.active.clone();
+        let history = self.history.clone();
+        let content = v_flex()
+            .id("transfer-log")
+            .test_support()
+            .size_full()
+            .min_h(px(0.))
+            .child(
+                h_flex()
+                    .h(px(40.))
+                    .flex_none()
+                    .items_center()
+                    .gap_2()
+                    .px_3()
+                    .border_b_1()
+                    .border_color(cx.theme().border)
+                    .child(
+                        Icon::new(IconName::ArrowDownUp)
+                            .small()
+                            .text_color(cx.theme().primary),
+                    )
+                    .child(div().text_sm().child(t!("Transfers"))),
+            )
+            .map(|this| {
+                if let Some(transfer) = active {
+                    let percent = if transfer.total == 0 {
+                        0.
+                    } else {
+                        transfer.transferred as f32 / transfer.total as f32 * 100.
+                    };
+                    let status = if transfer.upload {
+                        t!(
+                            "Uploading {name} — {transferred} / {total}",
+                            name = &transfer.name,
+                            transferred = format_size(transfer.transferred),
+                            total = format_size(transfer.total),
+                        )
+                        .into_owned()
+                    } else {
+                        t!(
+                            "Downloading {name} — {transferred} / {total}",
+                            name = &transfer.name,
+                            transferred = format_size(transfer.transferred),
+                            total = format_size(transfer.total),
+                        )
+                        .into_owned()
+                    };
+                    this.child(
+                        v_flex()
+                            .p_3()
+                            .gap_2()
+                            .border_b_1()
+                            .border_color(cx.theme().border)
+                            .child(
+                                h_flex()
+                                    .text_xs()
+                                    .child(div().flex_1().child(status))
+                                    .child(
+                                        div()
+                                            .text_color(cx.theme().muted_foreground)
+                                            .child(transfer.host),
+                                    ),
+                            )
+                            .child(
+                                Progress::new("active-transfer")
+                                    .small()
+                                    .value(percent.clamp(0., 100.)),
+                            ),
+                    )
+                } else {
+                    this
+                }
+            })
+            .child(if history.is_empty() {
+                div()
+                    .p_4()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(t!("No transfers yet."))
+                    .into_any_element()
+            } else {
+                v_flex()
+                    .id("transfer-history")
+                    .test_support()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .overflow_y_scroll()
+                    .children(history.into_iter().enumerate().map(|(index, record)| {
+                        let direction = if record.upload {
+                            t!("Upload")
+                        } else {
+                            t!("Download")
+                        };
+                        let detail = match &record.error {
+                            Some(error) => error.clone(),
+                            None => format_size(record.bytes),
+                        };
+                        h_flex()
+                            .id(ElementId::Name(format!("transfer-row-{index}").into()))
+                            .test_support()
+                            .items_center()
+                            .gap_2()
+                            .px_3()
+                            .py_2()
+                            .border_b_1()
+                            .border_color(cx.theme().border)
+                            .child(
+                                Icon::new(if record.upload {
+                                    IconName::Upload
+                                } else {
+                                    IconName::Download
+                                })
+                                .xsmall()
+                                .text_color(
+                                    if record.error.is_some() {
+                                        cx.theme().danger
+                                    } else {
+                                        cx.theme().success
+                                    },
+                                ),
+                            )
+                            .child(
+                                v_flex()
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .gap_0p5()
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .overflow_hidden()
+                                            .child(format!("{direction} · {}", record.name)),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(cx.theme().muted_foreground)
+                                            .child(format!(
+                                                "{} · {} · {}",
+                                                record.host,
+                                                detail,
+                                                record.finished.format("%H:%M:%S")
+                                            )),
+                                    ),
+                            )
+                            .into_any_element()
+                    }))
+                    .into_any_element()
+            });
+        content.into_any_element()
     }
 }
 

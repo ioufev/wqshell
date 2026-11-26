@@ -1,5 +1,6 @@
 use super::{
-    FileEntry, directory_nodes, fallback_tree, flatten_tree, parent_path, valid_remote_name,
+    FileEntry, TransferLog, directory_nodes, fallback_tree, flatten_tree, parent_path,
+    valid_remote_name,
 };
 
 fn directory(path: &str) -> FileEntry {
@@ -63,6 +64,23 @@ fn remote_names_reject_path_segments_and_empty_values() {
     for invalid in ["", ".", "..", "a/b", "../escape", "bad\0name"] {
         assert!(!valid_remote_name(invalid), "{invalid:?} must be rejected");
     }
+}
+
+#[test]
+fn transfer_log_keeps_progress_and_completion_with_the_owning_transfer() {
+    let mut log = TransferLog::default();
+    let id = log.begin("notes.txt".into(), "web-1".into(), true, 100);
+    log.progress(id + 1, 90);
+    assert_eq!(log.active.as_ref().unwrap().transferred, 0);
+    log.progress(id, 40);
+    log.finish(id + 1, Some(90), None);
+    assert!(log.active.is_some());
+    assert!(log.history.is_empty());
+    log.finish(id, Some(40), None);
+    assert!(log.active.is_none());
+    assert_eq!(log.history.len(), 1);
+    assert_eq!(log.history[0].name, "notes.txt");
+    assert_eq!(log.history[0].bytes, 40);
 }
 
 #[test]
