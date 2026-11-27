@@ -345,8 +345,9 @@ mod tests {
         let palette = scheme.palette();
         let tomorrow = TerminalScheme::parse("tomorrow-night").palette();
         assert_eq!(scheme, TerminalScheme::FINALLYSHELL);
+        assert_eq!(palette.foreground, rgb(0xffffff));
+        assert_eq!(palette.ansi[7], rgb(0xffffff));
         assert_eq!(&palette.ansi[..7], &tomorrow.ansi[..7]);
-        assert_ne!(palette.ansi[7], tomorrow.ansi[7]);
         assert!(palette.gradient.is_some());
         assert_eq!(
             palette.background,

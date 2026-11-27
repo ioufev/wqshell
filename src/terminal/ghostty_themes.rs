@@ -232,7 +232,7 @@ pub static THEMES: &[TerminalTheme] = &[
         scheme: TerminalScheme::new("finallyshell"),
         label: "FinalShell",
         palette: Palette {
-            foreground: rgb(0xd8e6f5),
+            foreground: rgb(0xffffff),
             background: rgb(0x0b1729),
             cursor: rgb(0x7dd3fc),
             ansi: [
@@ -243,7 +243,7 @@ pub static THEMES: &[TerminalTheme] = &[
                 rgb(0x81a2be),
                 rgb(0xb294bb),
                 rgb(0x8abeb7),
-                rgb(0xd8e6f5),
+                rgb(0xffffff),
                 rgb(0x4c566a),
                 rgb(0xff7b7b),
                 rgb(0xc7d98b),

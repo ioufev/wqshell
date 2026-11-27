@@ -1060,10 +1060,11 @@ impl Workspace {
 
     fn render_tab_bar(&self, cx: &mut Context<Self>) -> AnyElement {
         let palette = self.terminal_scheme.palette();
-        let terminal_background = palette.background_fill();
         let terminal_foreground = to_hsla(palette.foreground);
         let terminal_muted = terminal_foreground.opacity(0.72);
-        let terminal_border = terminal_foreground.opacity(0.18);
+        let terminal_border = terminal_foreground.opacity(0.24);
+        let tab_bar_background =
+            to_hsla(palette.background).blend(terminal_foreground.opacity(0.10));
         h_flex()
             .id("tab-bar")
             .test_support()
@@ -1071,7 +1072,7 @@ impl Workspace {
             .gap_1()
             .px_2()
             .py_1()
-            .bg(terminal_background)
+            .bg(tab_bar_background)
             .border_b_1()
             .border_color(terminal_border)
             .children(
@@ -1105,11 +1106,15 @@ impl Workspace {
                             .rounded_md()
                             .cursor_pointer()
                             .text_color(if active {
-                                terminal_foreground
+                                cx.theme().button_primary_foreground
                             } else {
                                 terminal_muted
                             })
-                            .when(active, |this| this.bg(terminal_foreground.opacity(0.12)))
+                            .when(active, |this| {
+                                this.bg(cx.theme().primary)
+                                    .border_1()
+                                    .border_color(cx.theme().primary)
+                            })
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.activate_tab(index, cx);
                             }))
@@ -1126,10 +1131,24 @@ impl Workspace {
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .text_color(terminal_muted)
+                                    .text_color(if active {
+                                        cx.theme().button_primary_foreground.opacity(0.78)
+                                    } else {
+                                        terminal_muted
+                                    })
                                     .hover(|this| {
-                                        this.bg(terminal_foreground.opacity(0.12))
-                                            .text_color(terminal_foreground)
+                                        this.bg(if active {
+                                            cx.theme().button_primary_foreground.opacity(0.14)
+                                        } else {
+                                            terminal_foreground.opacity(0.12)
+                                        })
+                                        .text_color(
+                                            if active {
+                                                cx.theme().button_primary_foreground
+                                            } else {
+                                                terminal_foreground
+                                            },
+                                        )
                                     })
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.close_tab(index, cx);
