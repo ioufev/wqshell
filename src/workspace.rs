@@ -1359,18 +1359,19 @@ impl Workspace {
                     .border_r_1()
                     .border_color(visual::divider(cx))
                     .when(selected, |this| {
-                        this.bg(visual::surface(cx))
+                        this.bg(visual::selected(cx))
                             .border_b_2()
                             .border_color(cx.theme().primary)
+                            .text_color(cx.theme().primary)
                     })
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.activate_tool(&tool_host, kind, window, cx);
                     }))
-                    .child(
-                        Icon::new(kind.icon())
-                            .xsmall()
-                            .text_color(kind.icon_color(cx)),
-                    )
+                    .child(Icon::new(kind.icon()).xsmall().text_color(if selected {
+                        cx.theme().primary
+                    } else {
+                        kind.icon_color(cx)
+                    }))
                     .child(div().text_sm().child(kind.label()))
                     .into_any_element()
             }))

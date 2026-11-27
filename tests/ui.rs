@@ -532,12 +532,12 @@ fn connected_workspace_has_monitoring_connections_and_split_tools(cx: &mut TestA
         Root::new(workspace, window, cx)
     });
     let workspace = workspace_check.unwrap();
-    cx.simulate_resize(size(px(1100.), px(800.)));
+    cx.simulate_resize(size(px(1100.), px(1000.)));
 
     cx.update(|window, cx| {
         workspace.update(cx, |workspace, cx| {
             workspace.insert_monitor_output_for_layout_test(
-                "hostname=web-1\nos=Linux 6.8.0\nos_name=Ubuntu 24.04\nip=10.0.0.8\nmodel=PowerEdge R650\ncpu_model=Intel Xeon\ncores=16\narch=x86_64\nuptime=90061\nload=0.10 0.20 0.30\ncpu=4.0\nmemory=1073741824 4294967296\nswap=0 2147483648\ninterface=eth0 1048576 2097152\ninterface=eth1 4096 8192\n",
+                "hostname=web-1\nos=Linux 6.8.0\nos_name=Ubuntu 24.04\nip=10.0.0.8\nmodel=PowerEdge R650\ncpu_model=Intel Xeon\ncores=16\narch=x86_64\nuptime=90061\nload=0.10 0.20 0.30\ncpu=4.0\nmemory=1073741824 4294967296\nswap=0 2147483648\nlatency=12.5\ninterface=eth0 1048576 2097152\ninterface=eth1 4096 8192\ndisk=/ 1073741824 53687091200\ndisk=/boot 1073741824 2147483648\nprocess=2048\t55.0\tjava -jar app.jar\nprocess=1024\t2.5\tpython worker.py\n",
                 cx,
             );
         });
@@ -556,16 +556,21 @@ fn connected_workspace_has_monitoring_connections_and_split_tools(cx: &mut TestA
         assert_eq!(window.find("tab-0").label(), Some("web-1"));
         assert_eq!(monitor.bounds().origin.y, px(0.));
         assert_eq!(monitor.bounds().bottom(), connections.bounds().origin.y);
-        assert_eq!(connections.bounds().bottom(), px(800.));
+        assert_eq!(connections.bounds().bottom(), px(1000.));
         assert_eq!(terminal.bounds().origin.x, sidebar.bounds().right());
         assert_eq!(terminal.bounds().right(), px(1100.));
         assert!(terminal.bounds().bottom() <= tools.bounds().origin.y);
         assert!(tools.bounds().origin.y > px(300.));
-        assert!(tools.bounds().origin.y < px(650.));
-        assert_eq!(tools.bounds().bottom(), px(800.));
+        assert!(tools.bounds().origin.y < px(850.));
+        assert_eq!(tools.bounds().bottom(), px(1000.));
         assert!(window.try_find("copy-monitor-ip").is_some());
         assert!(window.try_find("show-system-info").is_some());
         assert!(window.try_find("monitor-interface-select").is_some());
+        assert!(window.try_find("network-history").is_some());
+        assert!(window.try_find("network-traffic-history").is_some());
+        assert!(window.try_find("network-latency-history").is_some());
+        assert!(window.try_find("disk-meter-0").is_some());
+        assert!(window.try_find("process-cpu-0").is_some());
         assert!(window.try_find("system-info-preview").is_none());
         window.click("copy-monitor-ip", cx);
         assert_eq!(
@@ -650,7 +655,7 @@ fn connected_workspace_has_monitoring_connections_and_split_tools(cx: &mut TestA
         let connections = window.find("connections-panel");
         assert!(monitor.bounds().bottom() >= divider_y + px(40.));
         assert_eq!(monitor.bounds().bottom(), connections.bounds().origin.y);
-        assert_eq!(connections.bounds().bottom(), px(800.));
+        assert_eq!(connections.bounds().bottom(), px(1000.));
     });
 
     terminal.update(cx, |terminal, _| {

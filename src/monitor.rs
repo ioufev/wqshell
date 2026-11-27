@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, bail};
@@ -12,6 +12,7 @@ use gpui_kit::component::{
     notification::Notification,
     progress::Progress,
     select::{Select, SelectEvent, SelectState},
+    spinner::Spinner,
     v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -26,6 +27,7 @@ use crate::i18n::t;
 use crate::terminal::Terminal;
 use crate::visual;
 
+const LATENCY_COMMAND: &str = "printf rssh-latency";
 const MONITOR_COMMAND: &str = r#"
 printf 'hostname=%s\n' "$(hostname 2>/dev/null || uname -n)"
 printf 'os=%s %s\n' "$(uname -s)" "$(uname -r)"
@@ -114,10 +116,17 @@ if [ -r /proc/net/dev ]; then
 elif command -v netstat >/dev/null 2>&1; then
   netstat -ibn 2>/dev/null | awk '$3 ~ /^<Link#/ && $1 != "lo0" {printf "interface=%s %.0f %.0f\n", $1, $7, $10}'
 fi
+seen_disks=' '
 for mount_path in / /boot /home; do
   if [ "$mount_path" != / ] && [ ! -d "$mount_path" ]; then continue; fi
-  set -- $(df -Pk "$mount_path" 2>/dev/null | awk 'NR==2 {print $2, $4}')
-  if [ "$#" -eq 2 ] && [ "$2" -gt 0 ]; then printf 'disk=%s %s %s\n' "$mount_path" "$(($2 * 1024))" "$(($1 * 1024))"; fi
+  set -- $(df -Pk "$mount_path" 2>/dev/null | awk 'NR==2 {print $1, $2, $4}')
+  if [ "$#" -eq 3 ] && [ "$2" -gt 0 ]; then
+    case "$seen_disks" in
+      *" $1 "*) continue ;;
+    esac
+    seen_disks="$seen_disks$1 "
+    printf 'disk=%s %s %s\n' "$mount_path" "$(($3 * 1024))" "$(($2 * 1024))"
+  fi
 done
 if ps -axo rss=,pcpu=,comm= >/dev/null 2>&1; then
   ps -axo rss=,pcpu=,comm= 2>/dev/null | sort -nr | head -n 5 | while read -r rss cpu name; do
@@ -141,6 +150,20 @@ async fn await_monitor_output(
     parse_metrics(&output)
 }
 
+async fn measure_latency(
+    receiver: tokio::sync::oneshot::Receiver<anyhow::Result<String>>,
+    started: Instant,
+    timer: Task<()>,
+) -> Option<f32> {
+    tokio::select! {
+        result = receiver => match result {
+            Ok(Ok(_)) => Some(started.elapsed().as_secs_f32() * 1000.),
+            _ => None,
+        },
+        _ = timer => None,
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 struct DiskUsage {
     path: String,
@@ -162,6 +185,13 @@ struct NetworkInterface {
     sent: u64,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct NetworkSample {
+    down: u64,
+    up: u64,
+    latency: Option<f32>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 struct SystemMetrics {
     hostname: String,
@@ -176,6 +206,7 @@ struct SystemMetrics {
     cpu: Option<f32>,
     memory: Option<(u64, u64)>,
     swap: Option<(u64, u64)>,
+    latency: Option<f32>,
     interfaces: Vec<NetworkInterface>,
     disks: Vec<DiskUsage>,
     processes: Vec<MonitorProcess>,
@@ -190,6 +221,8 @@ pub struct MonitorPanel {
     request: u64,
     last_network: HashMap<String, (Instant, u64, u64)>,
     network_rate: HashMap<String, (u64, u64)>,
+    network_history: HashMap<String, VecDeque<NetworkSample>>,
+    refresh_pending: bool,
     interface_select: Option<Entity<SelectState<Vec<String>>>>,
     interface_subscription: Option<Subscription>,
     interface_names: Vec<String>,
@@ -206,6 +239,8 @@ impl MonitorPanel {
             request: 0,
             last_network: HashMap::new(),
             network_rate: HashMap::new(),
+            network_history: HashMap::new(),
+            refresh_pending: false,
             interface_select: None,
             interface_subscription: None,
             interface_names: Vec::new(),
@@ -215,7 +250,19 @@ impl MonitorPanel {
     #[cfg(debug_assertions)]
     #[doc(hidden)]
     pub fn insert_monitor_output_for_layout_test(&mut self, output: &str, cx: &mut Context<Self>) {
-        self.metrics = parse_metrics(output).ok();
+        if let Ok(metrics) = parse_metrics(output) {
+            for interface in &metrics.interfaces {
+                self.record_network_sample(
+                    interface.name.clone(),
+                    NetworkSample {
+                        down: interface.received,
+                        up: interface.sent,
+                        latency: metrics.latency,
+                    },
+                );
+            }
+            self.metrics = Some(metrics);
+        }
         self.loading = false;
         self.error = None;
         cx.notify();
@@ -241,6 +288,8 @@ impl MonitorPanel {
         self.error = None;
         self.last_network.clear();
         self.network_rate.clear();
+        self.network_history.clear();
+        self.refresh_pending = false;
         self.interface_select = None;
         self.interface_subscription = None;
         self.interface_names.clear();
@@ -252,8 +301,26 @@ impl MonitorPanel {
         }
     }
 
+    fn record_network_sample(&mut self, name: String, sample: NetworkSample) {
+        let history = self.network_history.entry(name).or_default();
+        history.push_back(sample);
+        while history.len() > 40 {
+            history.pop_front();
+        }
+    }
+
+    fn request_refresh(&mut self, terminal: &Entity<Terminal>, cx: &mut Context<Self>) {
+        if self.loading {
+            self.refresh_pending = true;
+            cx.notify();
+        } else {
+            self.refresh(terminal, cx);
+        }
+    }
+
     fn refresh(&mut self, terminal: &Entity<Terminal>, cx: &mut Context<Self>) {
         self.request += 1;
+        self.refresh_pending = false;
         let request = self.request;
         self.loading = true;
         self.error = None;
@@ -265,6 +332,9 @@ impl MonitorPanel {
             cx.notify();
             return;
         }
+        let latency_started = Instant::now();
+        let latency_receiver =
+            terminal.update(cx, |terminal, _| terminal.exec(LATENCY_COMMAND.to_string()));
         let Some(receiver) =
             terminal.update(cx, |terminal, _| terminal.exec(MONITOR_COMMAND.to_string()))
         else {
@@ -274,8 +344,14 @@ impl MonitorPanel {
             cx.notify();
             return;
         };
+        let latency_timer = cx.background_executor().timer(Duration::from_secs(2));
         let timer = cx.background_executor().timer(Duration::from_secs(12));
         cx.spawn(async move |this, cx| {
+            let latency = if let Some(receiver) = latency_receiver {
+                measure_latency(receiver, latency_started, latency_timer).await
+            } else {
+                None
+            };
             let result = await_monitor_output(receiver, timer).await;
             let _ = this.update(cx, |this, cx| {
                 if this.request != request {
@@ -283,35 +359,49 @@ impl MonitorPanel {
                 }
                 this.loading = false;
                 match result {
-                    Ok(metrics) => {
+                    Ok(mut metrics) => {
+                        metrics.latency = latency.or(metrics.latency);
                         let now = Instant::now();
                         let mut next_last_network = HashMap::new();
                         let mut next_network_rate = HashMap::new();
                         for interface in &metrics.interfaces {
-                            if let Some((previous, old_received, old_sent)) =
+                            let rate = if let Some((previous, old_received, old_sent)) =
                                 this.last_network.get(&interface.name)
                             {
                                 let elapsed = now.duration_since(*previous).as_secs_f32();
                                 if elapsed > 0. {
-                                    next_network_rate.insert(
-                                        interface.name.clone(),
-                                        (
-                                            (interface.received.saturating_sub(*old_received)
-                                                as f32
-                                                / elapsed)
-                                                as u64,
-                                            (interface.sent.saturating_sub(*old_sent) as f32
-                                                / elapsed)
-                                                as u64,
-                                        ),
-                                    );
+                                    Some((
+                                        (interface.received.saturating_sub(*old_received) as f32
+                                            / elapsed)
+                                            as u64,
+                                        (interface.sent.saturating_sub(*old_sent) as f32 / elapsed)
+                                            as u64,
+                                    ))
+                                } else {
+                                    None
                                 }
+                            } else {
+                                None
+                            };
+                            if let Some(rate) = rate {
+                                next_network_rate.insert(interface.name.clone(), rate);
                             }
+                            this.record_network_sample(
+                                interface.name.clone(),
+                                NetworkSample {
+                                    down: rate.map(|(down, _)| down).unwrap_or(0),
+                                    up: rate.map(|(_, up)| up).unwrap_or(0),
+                                    latency: metrics.latency,
+                                },
+                            );
                             next_last_network.insert(
                                 interface.name.clone(),
                                 (now, interface.received, interface.sent),
                             );
                         }
+                        this.network_history.retain(|name, _| {
+                            metrics.interfaces.iter().any(|item| &item.name == name)
+                        });
                         this.last_network = next_last_network;
                         this.network_rate = next_network_rate;
                         this.metrics = Some(metrics);
@@ -322,16 +412,24 @@ impl MonitorPanel {
                 cx.notify();
                 let terminal = this.terminal.clone();
                 if let Some(terminal) = terminal {
-                    let timer = cx.background_executor().timer(Duration::from_secs(5));
-                    cx.spawn(async move |this, cx| {
-                        timer.await;
-                        let _ = this.update(cx, |this, cx| {
-                            if this.terminal.as_ref() == Some(&terminal) {
-                                this.refresh(&terminal, cx);
-                            }
-                        });
-                    })
-                    .detach();
+                    if this.refresh_pending {
+                        this.refresh_pending = false;
+                        this.refresh(&terminal, cx);
+                    } else {
+                        let scheduled_request = this.request;
+                        let timer = cx.background_executor().timer(Duration::from_secs(5));
+                        cx.spawn(async move |this, cx| {
+                            timer.await;
+                            let _ = this.update(cx, |this, cx| {
+                                if this.request == scheduled_request
+                                    && this.terminal.as_ref() == Some(&terminal)
+                                {
+                                    this.refresh(&terminal, cx);
+                                }
+                            });
+                        })
+                        .detach();
+                    }
                 }
             });
         })
@@ -364,6 +462,18 @@ impl MonitorPanel {
             .as_ref()
             .map(|metrics| format_system_info(metrics, &address));
         let show_system_info = system_info.clone();
+        let refresh_icon: AnyElement = if self.loading {
+            Spinner::new()
+                .icon(IconName::LoaderCircle)
+                .xsmall()
+                .color(cx.theme().primary)
+                .into_any_element()
+        } else {
+            Icon::new(IconName::RefreshCw)
+                .xsmall()
+                .text_color(cx.theme().muted_foreground)
+                .into_any_element()
+        };
         v_flex()
             .id("system-monitor")
             .test_support()
@@ -387,6 +497,7 @@ impl MonitorPanel {
                         div()
                             .text_xs()
                             .flex_1()
+                            .min_w(px(0.))
                             .whitespace_nowrap()
                             .text_ellipsis()
                             .child(format!("{} {address}", t!("Address"))),
@@ -471,12 +582,16 @@ impl MonitorPanel {
                         Button::new("refresh-monitor")
                             .ghost()
                             .xsmall()
-                            .icon(IconName::RefreshCw)
-                            .tooltip(t!("Refresh"))
-                            .disabled(terminal.is_none() || self.loading)
+                            .child(refresh_icon)
+                            .tooltip(if self.loading {
+                                t!("Refreshing…")
+                            } else {
+                                t!("Refresh")
+                            })
+                            .disabled(terminal.is_none())
                             .on_click(cx.listener(|this, _, _, cx| {
                                 if let Some(terminal) = this.terminal.clone() {
-                                    this.refresh(&terminal, cx);
+                                    this.request_refresh(&terminal, cx);
                                 }
                             })),
                     ),
@@ -667,6 +782,20 @@ impl MonitorPanel {
                         )
                         .child(format!("{}/s", format_bytes_compact(up))),
                 )
+                .child(
+                    h_flex()
+                        .items_center()
+                        .gap_1()
+                        .child(
+                            Icon::new(IconName::Activity)
+                                .xsmall()
+                                .text_color(visual::purple_icon(cx)),
+                        )
+                        .child(match metrics.latency {
+                            Some(latency) => format!("{latency:.0} ms"),
+                            None => "—".to_string(),
+                        }),
+                )
                 .child(div().flex_1());
             if let Some(select) = &self.interface_select {
                 row = row.child(
@@ -678,6 +807,9 @@ impl MonitorPanel {
                 );
             }
             children.push(row.into_any_element());
+            if let Some(history) = self.network_history.get(&interface.name) {
+                children.push(render_network_history(history, cx));
+            }
         }
         if !metrics.disks.is_empty() {
             children.push(
@@ -696,15 +828,48 @@ impl MonitorPanel {
                             .child(div().flex_1())
                             .child(t!("Available / size")),
                     )
-                    .children(metrics.disks.iter().map(|disk| {
-                        h_flex()
-                            .text_xs()
-                            .child(div().flex_1().child(disk.path.clone()))
-                            .child(format!(
-                                "{} / {}",
-                                format_bytes(disk.available),
-                                format_bytes(disk.total)
-                            ))
+                    .children(metrics.disks.iter().enumerate().map(|(index, disk)| {
+                        let used = disk.total.saturating_sub(disk.available);
+                        let used_percent = percentage(used, disk.total);
+                        v_flex()
+                            .id(ElementId::Name(format!("disk-usage-{index}").into()))
+                            .test_support()
+                            .gap_1()
+                            .child(
+                                h_flex()
+                                    .text_xs()
+                                    .child(div().flex_1().child(disk.path.clone()))
+                                    .child(
+                                        div()
+                                            .text_color(disk_usage_color(used_percent, cx))
+                                            .child(format!("{used_percent:.0}%")),
+                                    )
+                                    .child(
+                                        div()
+                                            .w(px(112.))
+                                            .text_right()
+                                            .text_color(cx.theme().muted_foreground)
+                                            .child(format!(
+                                                "{} / {}",
+                                                format_bytes(disk.available),
+                                                format_bytes(disk.total)
+                                            )),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .id(ElementId::Name(format!("disk-meter-{index}").into()))
+                                    .test_support()
+                                    .w_full()
+                                    .child(
+                                        Progress::new(ElementId::Name(
+                                            format!("disk-meter-fill-{index}").into(),
+                                        ))
+                                        .value(used_percent)
+                                        .color(disk_usage_color(used_percent, cx))
+                                        .h(px(4.)),
+                                    ),
+                            )
                             .into_any_element()
                     }))
                     .into_any_element(),
@@ -729,20 +894,36 @@ impl MonitorPanel {
                             .child(div().w(px(42.)))
                             .child(t!("CPU")),
                     )
-                    .children(metrics.processes.iter().take(5).map(|process| {
-                        h_flex()
-                            .text_xs()
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .whitespace_nowrap()
-                                    .text_ellipsis()
-                                    .child(process.name.clone()),
-                            )
-                            .child(div().w(px(58.)).child(format_bytes(process.memory)))
-                            .child(div().w(px(42.)).child(format!("{:.1}%", process.cpu)))
-                            .into_any_element()
-                    }))
+                    .children(metrics.processes.iter().take(5).enumerate().map(
+                        |(index, process)| {
+                            let cpu_color = process_cpu_color(process.cpu, cx);
+                            h_flex()
+                                .id(ElementId::Name(format!("monitor-process-{index}").into()))
+                                .test_support()
+                                .text_xs()
+                                .when(process.cpu >= 20., |this| {
+                                    this.bg(cx.theme().danger.opacity(0.06))
+                                })
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w(px(0.))
+                                        .whitespace_nowrap()
+                                        .text_ellipsis()
+                                        .child(process.name.clone()),
+                                )
+                                .child(div().w(px(58.)).child(format_bytes(process.memory)))
+                                .child(
+                                    div()
+                                        .id(ElementId::Name(format!("process-cpu-{index}").into()))
+                                        .test_support()
+                                        .w(px(42.))
+                                        .text_color(cpu_color)
+                                        .child(format!("{:.1}%", process.cpu)),
+                                )
+                                .into_any_element()
+                        },
+                    ))
                     .into_any_element(),
             );
         }
@@ -753,6 +934,128 @@ impl MonitorPanel {
 impl Render for MonitorPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.render_panel(window, cx)
+    }
+}
+
+fn render_network_history(
+    samples: &VecDeque<NetworkSample>,
+    cx: &mut Context<MonitorPanel>,
+) -> AnyElement {
+    let max_rate = samples
+        .iter()
+        .map(|sample| sample.down.max(sample.up))
+        .max()
+        .unwrap_or(0)
+        .max(1) as f32;
+    let max_latency = samples
+        .iter()
+        .filter_map(|sample| sample.latency)
+        .filter(|latency| latency.is_finite())
+        .fold(1., f32::max);
+    let current_latency = samples.iter().rev().find_map(|sample| sample.latency);
+    v_flex()
+        .id("network-history")
+        .test_support()
+        .gap_1()
+        .p_2()
+        .rounded_md()
+        .border_1()
+        .border_color(visual::divider(cx))
+        .bg(visual::surface(cx))
+        .child(
+            h_flex()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(t!("Recent activity"))
+                .child(div().flex_1())
+                .child(match current_latency {
+                    Some(latency) => format!("{} {latency:.0} ms", t!("Latency")),
+                    None => format!("{} —", t!("Latency")),
+                }),
+        )
+        .child(
+            h_flex()
+                .id("network-traffic-history")
+                .test_support()
+                .h(px(34.))
+                .gap(px(1.))
+                .items_end()
+                .children(samples.iter().map(|sample| {
+                    let down_height = (sample.down as f32 / max_rate * 30.).clamp(1., 30.);
+                    let up_height = (sample.up as f32 / max_rate * 30.).clamp(1., 30.);
+                    div()
+                        .relative()
+                        .flex_1()
+                        .h_full()
+                        .child(
+                            div()
+                                .absolute()
+                                .bottom_0()
+                                .left_0()
+                                .right(px(1.))
+                                .h(px(down_height))
+                                .rounded_sm()
+                                .bg(visual::cyan_icon(cx)),
+                        )
+                        .child(
+                            div()
+                                .absolute()
+                                .bottom_0()
+                                .left(px(1.))
+                                .right_0()
+                                .h(px(up_height))
+                                .rounded_sm()
+                                .bg(visual::success_icon(cx)),
+                        )
+                })),
+        )
+        .child(
+            h_flex()
+                .id("network-latency-history")
+                .test_support()
+                .h(px(14.))
+                .gap(px(1.))
+                .items_end()
+                .children(samples.iter().map(|sample| {
+                    let height = sample
+                        .latency
+                        .filter(|latency| latency.is_finite())
+                        .map(|latency| (latency / max_latency * 12.).clamp(1., 12.))
+                        .unwrap_or(0.);
+                    div().relative().flex_1().h_full().child(
+                        div()
+                            .absolute()
+                            .bottom_0()
+                            .left_0()
+                            .right_0()
+                            .h(px(height))
+                            .rounded_sm()
+                            .bg(visual::purple_icon(cx)),
+                    )
+                })),
+        )
+        .into_any_element()
+}
+
+fn disk_usage_color(used: f32, cx: &Context<MonitorPanel>) -> Hsla {
+    if used >= 90. {
+        cx.theme().danger
+    } else if used >= 75. {
+        cx.theme().warning
+    } else {
+        visual::success_icon(cx)
+    }
+}
+
+fn process_cpu_color(cpu: f32, cx: &Context<MonitorPanel>) -> Hsla {
+    if cpu >= 50. {
+        cx.theme().danger
+    } else if cpu >= 20. {
+        cx.theme().warning
+    } else if cpu >= 5. {
+        visual::success_icon(cx)
+    } else {
+        cx.theme().muted_foreground
     }
 }
 
@@ -823,6 +1126,7 @@ fn parse_metrics(output: &str) -> anyhow::Result<SystemMetrics> {
     let mut cpu = None;
     let mut memory = None;
     let mut swap = None;
+    let mut latency = None;
     let mut interfaces = Vec::new();
     let mut disks = Vec::new();
     let mut processes = Vec::new();
@@ -854,6 +1158,7 @@ fn parse_metrics(output: &str) -> anyhow::Result<SystemMetrics> {
             "cpu" => cpu = Some(value.parse::<f32>().context("invalid CPU usage")?),
             "memory" => memory = Some(parse_pair(value)?),
             "swap" => swap = Some(parse_pair(value)?),
+            "latency" => latency = Some(value.parse::<f32>().context("invalid latency")?),
             "interface" => {
                 let mut values = value.split_whitespace();
                 let name = values.next().context("missing interface name")?.to_string();
@@ -917,6 +1222,7 @@ fn parse_metrics(output: &str) -> anyhow::Result<SystemMetrics> {
         cpu,
         memory,
         swap,
+        latency,
         interfaces,
         disks,
         processes,
@@ -1038,7 +1344,7 @@ mod tests {
     #[test]
     fn parses_linux_metrics() {
         let metrics = parse_metrics(
-            "hostname=web-1\nos=Linux 6.8.0\nuptime=90061\nload=0.10 0.20 0.30\ncpu=12.5\nmemory=4096 16384\nswap=0 8192\ninterface=eth0 1048576 2097152\ninterface=eth1 4096 8192\n",
+            "hostname=web-1\nos=Linux 6.8.0\nuptime=90061\nload=0.10 0.20 0.30\ncpu=12.5\nmemory=4096 16384\nswap=0 8192\nlatency=12.5\ninterface=eth0 1048576 2097152\ninterface=eth1 4096 8192\n",
         )
         .unwrap();
         assert_eq!(metrics.hostname, "web-1");
@@ -1046,6 +1352,7 @@ mod tests {
         assert_eq!(metrics.load, [0.1, 0.2, 0.3]);
         assert_eq!(metrics.cpu, Some(12.5));
         assert_eq!(metrics.memory, Some((4096, 16_384)));
+        assert_eq!(metrics.latency, Some(12.5));
         assert_eq!(percentage(4096, 16_384), 25.);
         assert_eq!(metrics.interfaces.len(), 2);
         assert_eq!(metrics.interfaces[0].name, "eth0");
@@ -1082,6 +1389,41 @@ mod tests {
         assert!(!info.contains("10.0.0.8"));
         assert!(info.contains("CPU: Intel Xeon"));
         assert!(info.contains("Logical CPUs: 16"));
+    }
+
+    #[gpui_kit::test]
+    fn refresh_clicks_during_loading_are_queued(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(gpui_kit::init);
+        let terminal = cx.new(|_| Terminal::new(80, 24));
+        let panel = cx.new(MonitorPanel::new);
+        panel.update(cx, |panel, cx| {
+            panel.terminal = Some(terminal.clone());
+            panel.loading = true;
+            panel.request_refresh(&terminal, cx);
+            assert!(panel.refresh_pending);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn network_history_keeps_the_latest_forty_samples(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(gpui_kit::init);
+        let panel = cx.new(MonitorPanel::new);
+        panel.update(cx, |panel, _| {
+            for index in 0..45 {
+                panel.record_network_sample(
+                    "eth0".to_string(),
+                    NetworkSample {
+                        down: index,
+                        up: index * 2,
+                        latency: Some(index as f32),
+                    },
+                );
+            }
+            let history = &panel.network_history["eth0"];
+            assert_eq!(history.len(), 40);
+            assert_eq!(history.front().map(|sample| sample.down), Some(5));
+            assert_eq!(history.back().map(|sample| sample.down), Some(44));
+        });
     }
 
     #[gpui_kit::test]

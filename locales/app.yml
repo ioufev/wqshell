@@ -380,6 +380,12 @@ _version: 2
 "Network":
   en: Network
   zh-CN: 网络
+"Recent activity":
+  en: Recent activity
+  zh-CN: 最近记录
+"Latency":
+  en: Latency
+  zh-CN: 延迟
 "Command":
   en: Command
   zh-CN: 命令
@@ -608,6 +614,9 @@ _version: 2
 "Refresh":
   en: Refresh
   zh-CN: 刷新
+"Refreshing…":
+  en: Refreshing…
+  zh-CN: 正在刷新…
 "Download":
   en: Download
   zh-CN: 下载
