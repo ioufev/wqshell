@@ -40,16 +40,9 @@ fn main() {
             .expect("cannot open the encrypted secret vault"),
     );
 
-    let application = gpui_kit::application().with_assets(gpui_kit::assets::AllAssets);
-    let reopen_store = store.clone();
-    let reopen_secrets = secrets.clone();
-    application.on_reopen(move |cx| {
-        if cx.windows().is_empty() {
-            open_main_window(reopen_store.clone(), reopen_secrets.clone(), cx);
-        } else {
-            cx.activate(true);
-        }
-    });
+    let application = gpui_kit::application()
+        .with_assets(gpui_kit::assets::AllAssets)
+        .with_quit_mode(gpui_kit::QuitMode::LastWindowClosed);
     application.run(move |cx| {
         gpui_kit::init(cx);
         open_main_window(store, secrets, cx);
