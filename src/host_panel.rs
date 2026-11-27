@@ -446,7 +446,10 @@ impl Render for HostPanel {
                                 Button::new("import-config")
                                     .ghost()
                                     .xsmall()
-                                    .icon(IconName::FileInput)
+                                    .icon(
+                                        Icon::new(IconName::FileInput)
+                                            .text_color(cx.theme().foreground),
+                                    )
                                     .tooltip(t!("Import ~/.ssh/config"))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         import_dialog::open(
@@ -461,7 +464,10 @@ impl Render for HostPanel {
                                 Button::new("credentials")
                                     .ghost()
                                     .xsmall()
-                                    .icon(IconName::KeyRound)
+                                    .icon(
+                                        Icon::new(IconName::KeyRound)
+                                            .text_color(cx.theme().foreground),
+                                    )
                                     .tooltip(t!("Shared credentials"))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         credential_dialog::open(
@@ -476,7 +482,10 @@ impl Render for HostPanel {
                                 Button::new("new-group")
                                     .ghost()
                                     .xsmall()
-                                    .icon(IconName::FolderPlus)
+                                    .icon(
+                                        Icon::new(IconName::FolderPlus)
+                                            .text_color(cx.theme().foreground),
+                                    )
                                     .tooltip(t!("New group"))
                                     .on_click(move |_, window, cx| {
                                         group_dialog::open_new(
@@ -491,7 +500,10 @@ impl Render for HostPanel {
                                 Button::new("settings")
                                     .ghost()
                                     .xsmall()
-                                    .icon(IconName::Settings)
+                                    .icon(
+                                        Icon::new(IconName::Settings)
+                                            .text_color(cx.theme().foreground),
+                                    )
                                     .tooltip(t!("Settings"))
                                     .on_click(cx.listener(|_, _, _, cx| {
                                         cx.emit(HostPanelEvent::Settings);
@@ -501,7 +513,10 @@ impl Render for HostPanel {
                                 Button::new("new-host")
                                     .primary()
                                     .xsmall()
-                                    .icon(IconName::Plus)
+                                    .icon(
+                                        Icon::new(IconName::Plus)
+                                            .text_color(cx.theme().button_primary_foreground),
+                                    )
                                     .tooltip(t!("New host"))
                                     .on_click(move |_, window, cx| {
                                         host_dialog::open_new(window, cx, panel_new_host.clone());

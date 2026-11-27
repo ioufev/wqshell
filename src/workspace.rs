@@ -338,10 +338,15 @@ impl Workspace {
                                 |(appearance, label, icon)| {
                                     let selected = selected.clone();
                                     let workspace = workspace.clone();
+                                    let icon_color = match appearance {
+                                        Appearance::System => cx.theme().primary,
+                                        Appearance::Light => rgb(0xf59e0b).into(),
+                                        Appearance::Dark => rgb(0x8b5cf6).into(),
+                                    };
                                     Button::new(ElementId::Name(
                                         format!("appearance-{}", appearance.as_str()).into(),
                                     ))
-                                    .icon(icon)
+                                    .icon(Icon::new(icon).text_color(icon_color))
                                     .label(label)
                                     .when(current == appearance, |button| button.primary())
                                     .when(current != appearance, |button| button.outline())

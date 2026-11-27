@@ -40,7 +40,7 @@ fn main() {
             .expect("cannot open the encrypted secret vault"),
     );
 
-    let application = gpui_kit::application().with_assets(gpui_kit::assets::Assets);
+    let application = gpui_kit::application().with_assets(gpui_kit::assets::AllAssets);
     let reopen_store = store.clone();
     let reopen_secrets = secrets.clone();
     application.on_reopen(move |cx| {
@@ -54,4 +54,28 @@ fn main() {
         gpui_kit::init(cx);
         open_main_window(store, secrets, cx);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::AssetSource as _;
+
+    #[test]
+    fn toolbar_and_appearance_icons_are_embedded() {
+        for path in [
+            "icons/file-input.svg",
+            "icons/key-round.svg",
+            "icons/folder-plus.svg",
+            "icons/settings.svg",
+            "icons/plus.svg",
+            "icons/sun-moon.svg",
+            "icons/sun.svg",
+            "icons/moon.svg",
+        ] {
+            assert!(
+                gpui_kit::assets::AllAssets.load(path).unwrap().is_some(),
+                "missing embedded icon: {path}"
+            );
+        }
+    }
 }
