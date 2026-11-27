@@ -401,12 +401,12 @@ _version: 2
 "No transfers yet.":
   en: No transfers yet.
   zh-CN: 暂无传输记录。
-"Copy IP address":
-  en: Copy IP address
-  zh-CN: 复制 IP 地址
-"IP address copied.":
-  en: IP address copied.
-  zh-CN: IP 地址已复制。
+"Copy host address":
+  en: Copy host address
+  zh-CN: 复制主机地址
+"Host address copied.":
+  en: Host address copied.
+  zh-CN: 主机地址已复制。
 "System information":
   en: System information
   zh-CN: 系统信息

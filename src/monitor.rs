@@ -1,22 +1,24 @@
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, bail};
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme, Disableable, Icon, Sizable, WindowExt,
+    ActiveTheme, Disableable, Icon, IndexPath, Sizable, WindowExt,
     button::{Button, ButtonVariants as _},
     dialog::DialogFooter,
     h_flex,
     notification::Notification,
     progress::Progress,
+    select::{Select, SelectEvent, SelectState},
     v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, ClipboardItem, Context, ElementId, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Task, Window, div,
-    font, px,
+    AnyElement, AppContext, ClipboardItem, Context, ElementId, Entity, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _,
+    Subscription, Task, Window, div, font, px,
 };
 use rssh_hosts::Host;
 
@@ -28,16 +30,6 @@ const MONITOR_COMMAND: &str = r#"
 printf 'hostname=%s\n' "$(hostname 2>/dev/null || uname -n)"
 printf 'os=%s %s\n' "$(uname -s)" "$(uname -r)"
 printf 'arch=%s\n' "$(uname -m)"
-ip=''
-if command -v ip >/dev/null 2>&1; then
-  ip=$(ip -4 -o addr show scope global 2>/dev/null | awk '{split($4, a, "/"); print a[1]; exit}')
-elif command -v ipconfig >/dev/null 2>&1; then
-  iface=$(route -n get default 2>/dev/null | awk '/interface:/ {print $2; exit}')
-  if [ -n "$iface" ]; then ip=$(ipconfig getifaddr "$iface" 2>/dev/null); fi
-  if [ -z "$ip" ]; then ip=$(ipconfig getifaddr en0 2>/dev/null); fi
-fi
-if [ -z "$ip" ]; then ip=$(hostname -I 2>/dev/null | awk '{print $1}'); fi
-printf 'ip=%s\n' "$ip"
 if [ -r /etc/os-release ]; then
   . /etc/os-release
   printf 'os_name=%s\n' "${PRETTY_NAME:-Linux}"
@@ -111,9 +103,16 @@ elif command -v vm_stat >/dev/null 2>&1; then
     }'
 fi
 if [ -r /proc/net/dev ]; then
-  awk 'NR>2 {rx+=$2; tx+=$10} END {printf "network=%.0f %.0f\n", rx, tx}' /proc/net/dev
+  awk 'NR>2 {
+    line=$0; sub(/^[ \t]+/, "", line); colon=index(line, ":");
+    if (colon > 0) {
+      name=substr(line, 1, colon-1); gsub(/^[ \t]+|[ \t]+$/, "", name);
+      rest=substr(line, colon+1); split(rest, values, " ");
+      if (name != "lo") printf "interface=%s %.0f %.0f\n", name, values[1], values[9];
+    }
+  }' /proc/net/dev
 elif command -v netstat >/dev/null 2>&1; then
-  netstat -ibn 2>/dev/null | awk '$3 ~ /^<Link#/ && $1 != "lo0" {rx+=$7; tx+=$10} END {if (NR > 1) printf "network=%.0f %.0f\n", rx, tx}'
+  netstat -ibn 2>/dev/null | awk '$3 ~ /^<Link#/ && $1 != "lo0" {printf "interface=%s %.0f %.0f\n", $1, $7, $10}'
 fi
 for mount_path in / /boot /home; do
   if [ "$mount_path" != / ] && [ ! -d "$mount_path" ]; then continue; fi
@@ -157,10 +156,16 @@ struct MonitorProcess {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+struct NetworkInterface {
+    name: String,
+    received: u64,
+    sent: u64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 struct SystemMetrics {
     hostname: String,
     os: String,
-    ip: Option<String>,
     os_name: Option<String>,
     model: Option<String>,
     cpu_model: Option<String>,
@@ -171,7 +176,7 @@ struct SystemMetrics {
     cpu: Option<f32>,
     memory: Option<(u64, u64)>,
     swap: Option<(u64, u64)>,
-    network: Option<(u64, u64)>,
+    interfaces: Vec<NetworkInterface>,
     disks: Vec<DiskUsage>,
     processes: Vec<MonitorProcess>,
 }
@@ -183,8 +188,11 @@ pub struct MonitorPanel {
     loading: bool,
     error: Option<String>,
     request: u64,
-    last_network: Option<(Instant, u64, u64)>,
-    network_rate: Option<(u64, u64)>,
+    last_network: HashMap<String, (Instant, u64, u64)>,
+    network_rate: HashMap<String, (u64, u64)>,
+    interface_select: Option<Entity<SelectState<Vec<String>>>>,
+    interface_subscription: Option<Subscription>,
+    interface_names: Vec<String>,
 }
 
 impl MonitorPanel {
@@ -196,8 +204,11 @@ impl MonitorPanel {
             loading: false,
             error: None,
             request: 0,
-            last_network: None,
-            network_rate: None,
+            last_network: HashMap::new(),
+            network_rate: HashMap::new(),
+            interface_select: None,
+            interface_subscription: None,
+            interface_names: Vec::new(),
         }
     }
 
@@ -228,8 +239,11 @@ impl MonitorPanel {
         self.terminal = terminal.clone();
         self.metrics = None;
         self.error = None;
-        self.last_network = None;
-        self.network_rate = None;
+        self.last_network.clear();
+        self.network_rate.clear();
+        self.interface_select = None;
+        self.interface_subscription = None;
+        self.interface_names.clear();
         self.loading = terminal.is_some();
         if let Some(terminal) = terminal {
             self.refresh(&terminal, cx);
@@ -261,7 +275,6 @@ impl MonitorPanel {
             return;
         };
         let timer = cx.background_executor().timer(Duration::from_secs(12));
-        let last_network = self.last_network;
         cx.spawn(async move |this, cx| {
             let result = await_monitor_output(receiver, timer).await;
             let _ = this.update(cx, |this, cx| {
@@ -271,23 +284,36 @@ impl MonitorPanel {
                 this.loading = false;
                 match result {
                     Ok(metrics) => {
-                        if let Some((received, sent)) = metrics.network {
-                            let now = Instant::now();
-                            if let Some((previous, old_received, old_sent)) = last_network {
-                                let elapsed = now.duration_since(previous).as_secs_f32();
+                        let now = Instant::now();
+                        let mut next_last_network = HashMap::new();
+                        let mut next_network_rate = HashMap::new();
+                        for interface in &metrics.interfaces {
+                            if let Some((previous, old_received, old_sent)) =
+                                this.last_network.get(&interface.name)
+                            {
+                                let elapsed = now.duration_since(*previous).as_secs_f32();
                                 if elapsed > 0. {
-                                    this.network_rate = Some((
-                                        (received.saturating_sub(old_received) as f32 / elapsed)
-                                            as u64,
-                                        (sent.saturating_sub(old_sent) as f32 / elapsed) as u64,
-                                    ));
+                                    next_network_rate.insert(
+                                        interface.name.clone(),
+                                        (
+                                            (interface.received.saturating_sub(*old_received)
+                                                as f32
+                                                / elapsed)
+                                                as u64,
+                                            (interface.sent.saturating_sub(*old_sent) as f32
+                                                / elapsed)
+                                                as u64,
+                                        ),
+                                    );
                                 }
                             }
-                            this.last_network = Some((now, received, sent));
-                        } else {
-                            this.last_network = None;
-                            this.network_rate = None;
+                            next_last_network.insert(
+                                interface.name.clone(),
+                                (now, interface.received, interface.sent),
+                            );
                         }
+                        this.last_network = next_last_network;
+                        this.network_rate = next_network_rate;
                         this.metrics = Some(metrics);
                         this.error = None;
                     }
@@ -312,57 +338,42 @@ impl MonitorPanel {
         .detach();
     }
 
-    fn render_panel(&self, cx: &mut Context<Self>) -> AnyElement {
-        let terminal = self.terminal.clone();
-        let host = self.host.clone();
-        let address = self
+    fn render_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let interface_names = self
             .metrics
             .as_ref()
-            .and_then(|metrics| metrics.ip.clone())
-            .filter(|ip| !ip.is_empty())
-            .or_else(|| host.as_ref().map(|host| host.address.clone()))
+            .map(|metrics| {
+                metrics
+                    .interfaces
+                    .iter()
+                    .map(|interface| interface.name.clone())
+                    .collect::<Vec<_>>()
+            })
             .unwrap_or_default();
-        let copy_ip = address.clone();
-        let system_info = self.metrics.as_ref().map(format_system_info);
+        self.sync_interface_select(&interface_names, window, cx);
+
+        let terminal = self.terminal.clone();
+        let host = self.host.clone();
+        let address = host
+            .as_ref()
+            .map(|host| host.address.clone())
+            .unwrap_or_default();
+        let copy_address = address.clone();
+        let system_info = self
+            .metrics
+            .as_ref()
+            .map(|metrics| format_system_info(metrics, &address));
         let show_system_info = system_info.clone();
         v_flex()
             .id("system-monitor")
             .test_support()
             .size_full()
-            .gap_3()
-            .p_3()
+            .gap_2()
+            .p_2()
             .bg(visual::sidebar(cx))
             .border_b_1()
             .border_color(visual::divider(cx))
             .overflow_y_scroll()
-            .child(
-                h_flex()
-                    .items_center()
-                    .gap_2()
-                    .pb_2()
-                    .border_b_1()
-                    .border_color(visual::divider(cx))
-                    .child(
-                        Icon::new(IconName::Activity)
-                            .small()
-                            .text_color(cx.theme().primary),
-                    )
-                    .child(div().text_sm().child(t!("System monitoring")))
-                    .child(div().flex_1())
-                    .child(
-                        Button::new("refresh-monitor")
-                            .ghost()
-                            .xsmall()
-                            .icon(IconName::RefreshCw)
-                            .tooltip(t!("Refresh"))
-                            .disabled(terminal.is_none() || self.loading)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                if let Some(terminal) = this.terminal.clone() {
-                                    this.refresh(&terminal, cx);
-                                }
-                            })),
-                    ),
-            )
             .child(
                 h_flex()
                     .items_center()
@@ -378,29 +389,31 @@ impl MonitorPanel {
                             .flex_1()
                             .whitespace_nowrap()
                             .text_ellipsis()
-                            .child(format!("IP {address}")),
+                            .child(format!("{} {address}", t!("Address"))),
                     )
                     .child(
                         Button::new("copy-monitor-ip")
                             .ghost()
                             .xsmall()
                             .icon(IconName::Copy)
-                            .tooltip(t!("Copy IP address"))
+                            .tooltip(t!("Copy host address"))
                             .disabled(address.is_empty())
                             .on_click(cx.listener(move |_, _, window, cx| {
-                                cx.write_to_clipboard(ClipboardItem::new_string(copy_ip.clone()));
+                                cx.write_to_clipboard(ClipboardItem::new_string(
+                                    copy_address.clone(),
+                                ));
                                 window.push_notification(
-                                    Notification::success(t!("IP address copied.")),
+                                    Notification::success(t!("Host address copied.")),
                                     cx,
                                 );
                             })),
                     )
                     .child(
                         Button::new("show-system-info")
-                            .outline()
+                            .ghost()
                             .xsmall()
                             .icon(IconName::Info)
-                            .label(t!("System information"))
+                            .tooltip(t!("System information"))
                             .disabled(system_info.is_none())
                             .on_click(cx.listener(move |_, _, window, cx| {
                                 let Some(info) = show_system_info.clone() else {
@@ -453,35 +466,21 @@ impl MonitorPanel {
                                         )
                                 });
                             })),
+                    )
+                    .child(
+                        Button::new("refresh-monitor")
+                            .ghost()
+                            .xsmall()
+                            .icon(IconName::RefreshCw)
+                            .tooltip(t!("Refresh"))
+                            .disabled(terminal.is_none() || self.loading)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if let Some(terminal) = this.terminal.clone() {
+                                    this.refresh(&terminal, cx);
+                                }
+                            })),
                     ),
             )
-            .when_some(host, |this, host| {
-                this.child(
-                    h_flex()
-                        .gap_2()
-                        .child(
-                            div()
-                                .text_xs()
-                                .flex_1()
-                                .overflow_hidden()
-                                .child(format!("{} · {}", host.username, host.address)),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(if self.loading {
-                                    cx.theme().warning
-                                } else {
-                                    cx.theme().success
-                                })
-                                .child(if self.loading {
-                                    t!("Updating…")
-                                } else {
-                                    t!("Live")
-                                }),
-                        ),
-                )
-            })
             .map(|this| match (&self.metrics, &self.error) {
                 (Some(metrics), _) => this.children(self.render_metrics(metrics, cx)),
                 (None, Some(error)) => this.child(
@@ -500,31 +499,74 @@ impl MonitorPanel {
             .into_any_element()
     }
 
+    fn sync_interface_select(
+        &mut self,
+        names: &[String],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if names.is_empty() {
+            self.interface_select = None;
+            self.interface_subscription = None;
+            self.interface_names.clear();
+            return;
+        }
+
+        let current = self
+            .interface_select
+            .as_ref()
+            .and_then(|select| select.read(cx).selected_value().cloned());
+        let selected = current
+            .filter(|name| names.iter().any(|candidate| candidate == name))
+            .or_else(|| names.first().cloned());
+        let Some(selected) = selected else {
+            return;
+        };
+        let selected_index = names
+            .iter()
+            .position(|name| name == &selected)
+            .unwrap_or_default();
+        let items_changed = self.interface_names != names;
+        let selection_changed = self.interface_select.as_ref().and_then(|select| {
+            select
+                .read(cx)
+                .selected_value()
+                .map(|value| value != &selected)
+        }) != Some(false);
+
+        if self.interface_select.is_none() {
+            let select = cx.new(|cx| {
+                SelectState::new(
+                    names.to_vec(),
+                    Some(IndexPath::new(selected_index)),
+                    window,
+                    cx,
+                )
+            });
+            self.interface_subscription = Some(cx.subscribe(&select, move |_, _, event, cx| {
+                if matches!(event, SelectEvent::Confirm(_)) {
+                    cx.notify();
+                }
+            }));
+            self.interface_select = Some(select);
+        } else if let Some(select) = &self.interface_select
+            && (items_changed || selection_changed)
+        {
+            let select = select.clone();
+            select.update(cx, |select, cx| {
+                if items_changed {
+                    select.set_items(names.to_vec(), window, cx);
+                }
+                select.set_selected_index(Some(IndexPath::new(selected_index)), window, cx);
+            });
+        }
+        self.interface_names = names.to_vec();
+    }
+
     fn render_metrics(&self, metrics: &SystemMetrics, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut children = vec![
-            h_flex()
-                .gap_2()
-                .child(
-                    div()
-                        .text_xs()
-                        .flex_1()
-                        .overflow_hidden()
-                        .child(metrics.hostname.clone()),
-                )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(
-                            metrics
-                                .os_name
-                                .clone()
-                                .unwrap_or_else(|| metrics.os.clone()),
-                        ),
-                )
-                .into_any_element(),
-            h_flex()
-                .gap_3()
+            v_flex()
+                .gap_1()
                 .text_xs()
                 .text_color(cx.theme().muted_foreground)
                 .child(t!("Uptime: {value}", value = format_uptime(metrics.uptime)))
@@ -544,7 +586,11 @@ impl MonitorPanel {
                 "memory",
                 t!("Memory"),
                 percentage(used, total),
-                Some(format!("{} / {}", format_bytes(used), format_bytes(total))),
+                Some(format!(
+                    "{}/{}",
+                    format_bytes_compact(used),
+                    format_bytes_compact(total)
+                )),
                 cx,
             ));
         }
@@ -553,54 +599,76 @@ impl MonitorPanel {
                 "swap",
                 t!("Swap"),
                 percentage(used, total),
-                Some(format!("{} / {}", format_bytes(used), format_bytes(total))),
+                Some(format!(
+                    "{}/{}",
+                    format_bytes_compact(used),
+                    format_bytes_compact(total)
+                )),
                 cx,
             ));
         }
-        if let Some((received, sent)) = metrics.network {
-            let (down, up) = self.network_rate.unwrap_or((received, sent));
-            let suffix = if self.network_rate.is_some() {
-                "/s"
-            } else {
-                ""
-            };
-            children.push(
-                h_flex()
-                    .items_center()
-                    .gap_3()
-                    .p_2()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(visual::divider(cx))
-                    .bg(visual::surface(cx))
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(t!("Network"))
-                    .child(div().flex_1())
-                    .child(
-                        h_flex()
-                            .items_center()
-                            .gap_1()
-                            .child(
-                                Icon::new(IconName::ArrowDown)
-                                    .xsmall()
-                                    .text_color(visual::cyan_icon(cx)),
-                            )
-                            .child(format!("{}{}", format_bytes(down), suffix)),
-                    )
-                    .child(
-                        h_flex()
-                            .items_center()
-                            .gap_1()
-                            .child(
-                                Icon::new(IconName::ArrowUp)
-                                    .xsmall()
-                                    .text_color(visual::success_icon(cx)),
-                            )
-                            .child(format!("{}{}", format_bytes(up), suffix)),
-                    )
-                    .into_any_element(),
-            );
+        let selected_interface = self
+            .interface_select
+            .as_ref()
+            .and_then(|select| select.read(cx).selected_value().cloned());
+        let interface = selected_interface
+            .as_deref()
+            .and_then(|name| {
+                metrics
+                    .interfaces
+                    .iter()
+                    .find(|interface| interface.name == name)
+            })
+            .or_else(|| metrics.interfaces.first());
+        if let Some(interface) = interface {
+            let (down, up) = self
+                .network_rate
+                .get(&interface.name)
+                .copied()
+                .unwrap_or((0, 0));
+            let mut row = h_flex()
+                .items_center()
+                .gap_2()
+                .p_2()
+                .rounded_md()
+                .border_1()
+                .border_color(visual::divider(cx))
+                .bg(visual::surface(cx))
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(
+                    h_flex()
+                        .items_center()
+                        .gap_1()
+                        .child(
+                            Icon::new(IconName::ArrowDown)
+                                .xsmall()
+                                .text_color(visual::cyan_icon(cx)),
+                        )
+                        .child(format!("{}/s", format_bytes_compact(down))),
+                )
+                .child(
+                    h_flex()
+                        .items_center()
+                        .gap_1()
+                        .child(
+                            Icon::new(IconName::ArrowUp)
+                                .xsmall()
+                                .text_color(visual::success_icon(cx)),
+                        )
+                        .child(format!("{}/s", format_bytes_compact(up))),
+                )
+                .child(div().flex_1());
+            if let Some(select) = &self.interface_select {
+                row = row.child(
+                    div()
+                        .id("monitor-interface-select")
+                        .test_support()
+                        .w(px(88.))
+                        .child(Select::new(select).xsmall().placeholder("—")),
+                );
+            }
+            children.push(row.into_any_element());
         }
         if !metrics.disks.is_empty() {
             children.push(
@@ -674,8 +742,8 @@ impl MonitorPanel {
 }
 
 impl Render for MonitorPanel {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.render_panel(cx)
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.render_panel(window, cx)
     }
 }
 
@@ -694,37 +762,54 @@ fn render_usage(
     } else {
         cx.theme().success
     };
-    v_flex()
-        .gap_1()
-        .p_2()
-        .rounded_md()
-        .border_1()
-        .border_color(visual::divider(cx))
-        .bg(visual::surface(cx))
+    h_flex()
+        .items_center()
+        .gap_2()
+        .min_h(px(22.))
+        .text_xs()
+        .child(div().w(px(52.)).child(label))
         .child(
-            h_flex()
-                .text_xs()
-                .child(label)
-                .child(div().flex_1())
-                .when_some(detail, |this, detail| {
-                    this.child(div().text_color(cx.theme().muted_foreground).child(detail))
-                })
-                .child(div().w(px(30.)))
-                .child(format!("{value:.0}%")),
+            div()
+                .relative()
+                .flex_1()
+                .h(px(18.))
+                .rounded_sm()
+                .overflow_hidden()
+                .child(
+                    Progress::new(ElementId::Name(id.into()))
+                        .value(value)
+                        .color(color)
+                        .h(px(18.)),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .right_0()
+                        .bottom_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_color(cx.theme().foreground)
+                        .child(format!("{value:.0}%")),
+                ),
         )
-        .child(
-            Progress::new(ElementId::Name(id.into()))
-                .small()
-                .value(value)
-                .color(color),
-        )
+        .when_some(detail, |this, detail| {
+            this.child(
+                div()
+                    .w(px(104.))
+                    .text_right()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(detail),
+            )
+        })
         .into_any_element()
 }
 
 fn parse_metrics(output: &str) -> anyhow::Result<SystemMetrics> {
     let mut hostname = None;
     let mut os = None;
-    let mut ip = None;
     let mut os_name = None;
     let mut model = None;
     let mut cpu_model = None;
@@ -735,7 +820,7 @@ fn parse_metrics(output: &str) -> anyhow::Result<SystemMetrics> {
     let mut cpu = None;
     let mut memory = None;
     let mut swap = None;
-    let mut network = None;
+    let mut interfaces = Vec::new();
     let mut disks = Vec::new();
     let mut processes = Vec::new();
     for line in output.lines() {
@@ -746,7 +831,6 @@ fn parse_metrics(output: &str) -> anyhow::Result<SystemMetrics> {
         match key {
             "hostname" => hostname = Some(value.to_string()),
             "os" => os = Some(value.to_string()),
-            "ip" => ip = optional_string(value),
             "os_name" => os_name = optional_string(value),
             "model" => model = optional_string(value),
             "cpu_model" => cpu_model = optional_string(value),
@@ -767,7 +851,26 @@ fn parse_metrics(output: &str) -> anyhow::Result<SystemMetrics> {
             "cpu" => cpu = Some(value.parse::<f32>().context("invalid CPU usage")?),
             "memory" => memory = Some(parse_pair(value)?),
             "swap" => swap = Some(parse_pair(value)?),
-            "network" => network = Some(parse_pair(value)?),
+            "interface" => {
+                let mut values = value.split_whitespace();
+                let name = values.next().context("missing interface name")?.to_string();
+                let received = values
+                    .next()
+                    .context("missing interface received bytes")?
+                    .parse::<u64>()?;
+                let sent = values
+                    .next()
+                    .context("missing interface sent bytes")?
+                    .parse::<u64>()?;
+                if values.next().is_some() {
+                    bail!("too many interface values");
+                }
+                interfaces.push(NetworkInterface {
+                    name,
+                    received,
+                    sent,
+                });
+            }
             "disk" => {
                 let mut values = value.split_whitespace();
                 let path = values.next().context("missing disk path")?.to_string();
@@ -801,7 +904,6 @@ fn parse_metrics(output: &str) -> anyhow::Result<SystemMetrics> {
     Ok(SystemMetrics {
         hostname: hostname.context("missing hostname")?,
         os: os.context("missing operating system")?,
-        ip,
         os_name,
         model,
         cpu_model,
@@ -812,7 +914,7 @@ fn parse_metrics(output: &str) -> anyhow::Result<SystemMetrics> {
         cpu,
         memory,
         swap,
-        network,
+        interfaces,
         disks,
         processes,
     })
@@ -846,10 +948,10 @@ fn percentage(used: u64, total: u64) -> f32 {
     }
 }
 
-fn format_system_info(metrics: &SystemMetrics) -> String {
+fn format_system_info(metrics: &SystemMetrics, host_address: &str) -> String {
     let mut lines = vec![
         format!("Hostname: {}", metrics.hostname),
-        format!("IP: {}", metrics.ip.as_deref().unwrap_or("unavailable")),
+        format!("Host address: {host_address}"),
         format!("OS: {}", metrics.os_name.as_deref().unwrap_or(&metrics.os)),
         format!("Kernel: {}", metrics.os),
         format!(
@@ -909,6 +1011,23 @@ pub(crate) fn format_bytes(bytes: u64) -> String {
     }
 }
 
+fn format_bytes_compact(bytes: u64) -> String {
+    const UNITS: [&str; 5] = ["B", "K", "M", "G", "T"];
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1024. && unit < UNITS.len() - 1 {
+        value /= 1024.;
+        unit += 1;
+    }
+    if unit == 0 {
+        format!("{bytes}B")
+    } else if value >= 100. {
+        format!("{value:.0}{}", UNITS[unit])
+    } else {
+        format!("{value:.1}{}", UNITS[unit])
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -916,7 +1035,7 @@ mod tests {
     #[test]
     fn parses_linux_metrics() {
         let metrics = parse_metrics(
-            "hostname=web-1\nos=Linux 6.8.0\nuptime=90061\nload=0.10 0.20 0.30\ncpu=12.5\nmemory=4096 16384\nswap=0 8192\nnetwork=1048576 2097152\n",
+            "hostname=web-1\nos=Linux 6.8.0\nuptime=90061\nload=0.10 0.20 0.30\ncpu=12.5\nmemory=4096 16384\nswap=0 8192\ninterface=eth0 1048576 2097152\ninterface=eth1 4096 8192\n",
         )
         .unwrap();
         assert_eq!(metrics.hostname, "web-1");
@@ -925,6 +1044,11 @@ mod tests {
         assert_eq!(metrics.cpu, Some(12.5));
         assert_eq!(metrics.memory, Some((4096, 16_384)));
         assert_eq!(percentage(4096, 16_384), 25.);
+        assert_eq!(metrics.interfaces.len(), 2);
+        assert_eq!(metrics.interfaces[0].name, "eth0");
+        assert_eq!(metrics.interfaces[0].received, 1_048_576);
+        assert_eq!(metrics.interfaces[0].sent, 2_097_152);
+        assert_eq!(metrics.interfaces[1].name, "eth1");
     }
 
     #[test]
@@ -940,18 +1064,19 @@ mod tests {
     #[test]
     fn parses_system_details_disks_and_top_processes() {
         let metrics = parse_metrics(
-            "hostname=web-1\nos=Linux 6.8.0\nos_name=Ubuntu 24.04\nip=10.0.0.8\nmodel=PowerEdge R650\ncpu_model=Intel Xeon\ncores=16\narch=x86_64\nuptime=90061\nload=0.10 0.20 0.30\nmemory=4096 16384\ndisk=/ 1000 10000\ndisk=/boot 500 2000\nprocess=2048\t1.5\tjava -jar app.jar\n",
+            "hostname=web-1\nos=Linux 6.8.0\nos_name=Ubuntu 24.04\nmodel=PowerEdge R650\ncpu_model=Intel Xeon\ncores=16\narch=x86_64\nuptime=90061\nload=0.10 0.20 0.30\nmemory=4096 16384\ninterface=eth0 1048576 2097152\ndisk=/ 1000 10000\ndisk=/boot 500 2000\nprocess=2048\t1.5\tjava -jar app.jar\n",
         )
         .unwrap();
-        assert_eq!(metrics.ip.as_deref(), Some("10.0.0.8"));
         assert_eq!(metrics.model.as_deref(), Some("PowerEdge R650"));
         assert_eq!(metrics.cores, Some(16));
+        assert_eq!(metrics.interfaces[0].name, "eth0");
         assert_eq!(metrics.disks.len(), 2);
         assert_eq!(metrics.disks[0].available, 1000);
         assert_eq!(metrics.processes[0].memory, 2_097_152);
         assert_eq!(metrics.processes[0].name, "java -jar app.jar");
-        let info = format_system_info(&metrics);
-        assert!(info.contains("IP: 10.0.0.8"));
+        let info = format_system_info(&metrics, "203.0.113.10");
+        assert!(info.contains("Host address: 203.0.113.10"));
+        assert!(!info.contains("10.0.0.8"));
         assert!(info.contains("CPU: Intel Xeon"));
         assert!(info.contains("Logical CPUs: 16"));
     }
@@ -988,11 +1113,11 @@ mod tests {
         let metrics = parse_metrics(std::str::from_utf8(&output.stdout).unwrap()).unwrap();
         assert!(metrics.cpu.is_some());
         assert!(metrics.memory.is_some());
-        assert!(metrics.network.is_some());
+        assert!(!metrics.interfaces.is_empty());
         assert!(!metrics.disks.is_empty());
         assert!(metrics.disks.iter().all(|disk| disk.total > 0));
         assert!(!metrics.processes.is_empty());
         assert!(metrics.load.iter().all(|value| value.is_finite()));
-        assert!(format_system_info(&metrics).contains(&metrics.hostname));
+        assert!(format_system_info(&metrics, "127.0.0.1").contains(&metrics.hostname));
     }
 }

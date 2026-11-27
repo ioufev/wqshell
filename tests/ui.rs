@@ -465,7 +465,7 @@ fn terminal_view_fills_the_remaining_tab_space(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn connected_workspace_has_monitoring_connections_and_split_tools(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
-    let host = Host::new("web-1", "127.0.0.1", "deploy");
+    let host = Host::new("web-1", "203.0.113.10", "deploy");
     let terminal = cx.new(|_| Terminal::new(80, 24));
     terminal.update(cx, |terminal, _| {
         terminal.feed(b"rssh split terminal ready\r\n");
@@ -493,7 +493,7 @@ fn connected_workspace_has_monitoring_connections_and_split_tools(cx: &mut TestA
     cx.update(|window, cx| {
         workspace.update(cx, |workspace, cx| {
             workspace.insert_monitor_output_for_layout_test(
-                "hostname=web-1\nos=Linux 6.8.0\nos_name=Ubuntu 24.04\nip=127.0.0.1\nmodel=PowerEdge R650\ncpu_model=Intel Xeon\ncores=16\narch=x86_64\nuptime=90061\nload=0.10 0.20 0.30\nmemory=1073741824 4294967296\n",
+                "hostname=web-1\nos=Linux 6.8.0\nos_name=Ubuntu 24.04\nip=10.0.0.8\nmodel=PowerEdge R650\ncpu_model=Intel Xeon\ncores=16\narch=x86_64\nuptime=90061\nload=0.10 0.20 0.30\ncpu=4.0\nmemory=1073741824 4294967296\nswap=0 2147483648\ninterface=eth0 1048576 2097152\ninterface=eth1 4096 8192\n",
                 cx,
             );
         });
@@ -520,13 +520,14 @@ fn connected_workspace_has_monitoring_connections_and_split_tools(cx: &mut TestA
         assert_eq!(tools.bounds().bottom(), px(800.));
         assert!(window.try_find("copy-monitor-ip").is_some());
         assert!(window.try_find("show-system-info").is_some());
+        assert!(window.try_find("monitor-interface-select").is_some());
         assert!(window.try_find("system-info-preview").is_none());
         window.click("copy-monitor-ip", cx);
         assert_eq!(
             cx.read_from_clipboard()
                 .and_then(|item| item.text())
                 .as_deref(),
-            Some("127.0.0.1")
+            Some("203.0.113.10")
         );
 
         window.click("show-system-info", cx);
@@ -538,14 +539,14 @@ fn connected_workspace_has_monitoring_connections_and_split_tools(cx: &mut TestA
             cx.read_from_clipboard()
                 .and_then(|item| item.text())
                 .as_deref(),
-            Some("127.0.0.1"),
+            Some("203.0.113.10"),
             "opening the preview does not copy system information"
         );
 
         window.click("copy-system-info", cx);
         let system_info = concat!(
             "Hostname: web-1\n",
-            "IP: 127.0.0.1\n",
+            "Host address: 203.0.113.10\n",
             "OS: Ubuntu 24.04\n",
             "Kernel: Linux 6.8.0\n",
             "Architecture: x86_64\n",
