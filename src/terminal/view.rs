@@ -109,7 +109,8 @@ impl TerminalView {
 impl Render for TerminalView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mono_font = cx.theme().mono_font_family.clone();
-        let terminal_background = to_hsla(theme::palette(cx.theme().is_dark()).background);
+        let palette = self.terminal.read(cx).palette();
+        let terminal_background = to_hsla(palette.background);
         let status = self.terminal.read(cx).status.clone();
         v_flex()
             .id("terminal-view")
@@ -120,7 +121,7 @@ impl Render for TerminalView {
             .font(font(mono_font))
             .text_size(px(FONT_SIZE))
             .bg(terminal_background)
-            .text_color(to_hsla(theme::palette(cx.theme().is_dark()).foreground))
+            .text_color(to_hsla(palette.foreground))
             .on_key_down(cx.listener(Self::on_key_down))
             .on_scroll_wheel(cx.listener(Self::on_scroll_wheel))
             .child(
@@ -323,7 +324,7 @@ impl Element for TermElement {
         let term = terminal.term().lock();
         let content = term.renderable_content();
         let display_offset = content.display_offset;
-        let palette = theme::palette(cx.theme().is_dark());
+        let palette = terminal.palette();
 
         let mut grid: Vec<Vec<RenderCell>> = (0..rows)
             .map(|_| {
@@ -530,7 +531,7 @@ impl Element for TermElement {
             cx,
         );
         let view = self.view.clone();
-        let palette = theme::palette(cx.theme().is_dark());
+        let palette = self.terminal.read(cx).palette();
         let ime_bounds = state.ime_bounds;
         view.update(cx, |view, _| view.ime_bounds = ime_bounds);
 

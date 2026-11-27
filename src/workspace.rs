@@ -1,11 +1,10 @@
-use std::{cell::Cell, cmp::Ordering, collections::HashMap, rc::Rc, sync::Arc, time::Duration};
+use std::{cmp::Ordering, collections::HashMap, sync::Arc, time::Duration};
 
 use anyhow::bail;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme, Disableable, Icon, Root, Sizable, WindowExt,
     button::{Button, ButtonVariants as _},
-    dialog::{DialogClose, DialogFooter},
     h_flex,
     input::{Input, InputState},
     notification::Notification,
@@ -23,8 +22,10 @@ use rssh_ssh::Auth;
 use crate::host_panel::{HostPanel, HostPanelEvent};
 use crate::i18n::t;
 use crate::monitor::{MonitorPanel, format_bytes};
-use crate::settings::Appearance;
+use crate::settings::{Appearance, Settings};
+use crate::settings_dialog;
 use crate::sftp::{SftpView, TransferLog};
+use crate::terminal::theme::TerminalScheme;
 use crate::terminal::{Terminal, TerminalView};
 
 pub struct Workspace {
@@ -42,6 +43,7 @@ pub struct Workspace {
     next_tab_id: usize,
     pending_focus: Option<usize>,
     appearance: Appearance,
+    terminal_scheme: TerminalScheme,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -237,7 +239,26 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        appearance.apply(window, cx);
+        Self::new_with_settings(
+            store,
+            secrets,
+            Settings {
+                appearance,
+                ..Settings::default()
+            },
+            window,
+            cx,
+        )
+    }
+
+    pub fn new_with_settings(
+        store: Store,
+        secrets: Arc<dyn SecretStore>,
+        settings: Settings,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        settings.appearance.apply(window, cx);
         let host_panel = cx.new(|cx| HostPanel::new(store.clone(), secrets.clone(), window, cx));
         let monitor = cx.new(MonitorPanel::new);
         let transfers = cx.new(|_| TransferLog::default());
@@ -275,6 +296,8 @@ impl Workspace {
         subscriptions.push(cx.observe_window_appearance(window, |this, window, cx| {
             if this.appearance == Appearance::System {
                 this.appearance.apply(window, cx);
+                this.refresh_terminal_palettes(cx);
+                cx.notify();
             }
         }));
         Self {
@@ -291,13 +314,25 @@ impl Workspace {
             transfers,
             next_tab_id: 0,
             pending_focus: None,
-            appearance,
+            appearance: settings.appearance,
+            terminal_scheme: settings.terminal_scheme,
             _subscriptions: subscriptions,
         }
     }
 
     pub fn host_panel(&self) -> Entity<HostPanel> {
         self.host_panel.clone()
+    }
+
+    fn save_settings(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Err(err) = (Settings {
+            appearance: self.appearance,
+            terminal_scheme: self.terminal_scheme,
+        })
+        .save()
+        {
+            window.push_notification(format!("{err:#}"), cx);
+        }
     }
 
     fn set_appearance(
@@ -308,75 +343,63 @@ impl Workspace {
     ) {
         self.appearance = appearance;
         appearance.apply(window, cx);
-        if let Err(err) = appearance.save() {
-            window.push_notification(format!("{err:#}"), cx);
-        }
+        self.refresh_terminal_palettes(cx);
+        self.save_settings(window, cx);
         cx.notify();
     }
 
+    fn set_terminal_scheme(
+        &mut self,
+        scheme: TerminalScheme,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.terminal_scheme = scheme;
+        self.refresh_terminal_palettes(cx);
+        self.save_settings(window, cx);
+        cx.notify();
+    }
+
+    fn refresh_terminal_palettes(&mut self, cx: &mut Context<Self>) {
+        let palette = self.terminal_scheme.palette(cx.theme().is_dark());
+        for tab in &self.tabs {
+            if let TabState::Open(view) = &tab.state {
+                view.update(cx, |view, cx| {
+                    view.terminal
+                        .update(cx, |terminal, _| terminal.set_palette(palette));
+                    cx.notify();
+                });
+            }
+        }
+        for state in self.host_tools.values() {
+            if let Some(terminal) = &state.terminal {
+                terminal.update(cx, |terminal, cx| {
+                    terminal.set_palette(palette);
+                    cx.notify();
+                });
+            }
+        }
+    }
+
     fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let workspace = cx.entity().clone();
-        let selected = Rc::new(Cell::new(self.appearance));
-        window.open_dialog(cx, move |dialog, _, _| {
-            let selected = selected.clone();
-            let workspace = workspace.clone();
-            dialog
-                .title(t!("Settings"))
-                .width(px(480.))
-                .content(move |content, _, cx| {
-                    let current = selected.get();
-                    let options = [
-                        (Appearance::System, t!("Follow system"), IconName::SunMoon),
-                        (Appearance::Light, t!("Light"), IconName::Sun),
-                        (Appearance::Dark, t!("Dark"), IconName::Moon),
-                    ];
-                    content.child(
-                        v_flex()
-                            .gap_2()
-                            .child(div().text_sm().child(t!("Appearance")))
-                            .child(h_flex().gap_2().children(options.into_iter().map(
-                                |(appearance, label, icon)| {
-                                    let selected = selected.clone();
-                                    let workspace = workspace.clone();
-                                    let icon_color = match appearance {
-                                        Appearance::System => cx.theme().primary,
-                                        Appearance::Light => rgb(0xf59e0b).into(),
-                                        Appearance::Dark => rgb(0x8b5cf6).into(),
-                                    };
-                                    Button::new(ElementId::Name(
-                                        format!("appearance-{}", appearance.as_str()).into(),
-                                    ))
-                                    .icon(Icon::new(icon).text_color(icon_color))
-                                    .label(label)
-                                    .when(current == appearance, |button| button.primary())
-                                    .when(current != appearance, |button| button.outline())
-                                    .on_click(
-                                        move |_, window, cx| {
-                                            selected.set(appearance);
-                                            workspace.update(cx, |workspace, cx| {
-                                                workspace.set_appearance(appearance, window, cx);
-                                            });
-                                        },
-                                    )
-                                },
-                            )))
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(t!(
-                                        "Follow system switches with your desktop appearance."
-                                    )),
-                            ),
-                    )
-                })
-                .footer(
-                    DialogFooter::new().child(
-                        DialogClose::new()
-                            .child(Button::new("settings-done").label(t!("Done")).primary()),
-                    ),
-                )
-        });
+        let appearance_workspace = cx.entity().clone();
+        let scheme_workspace = cx.entity().clone();
+        settings_dialog::open(
+            window,
+            cx,
+            self.appearance,
+            self.terminal_scheme,
+            move |appearance, window, cx| {
+                appearance_workspace.update(cx, |workspace, cx| {
+                    workspace.set_appearance(appearance, window, cx);
+                });
+            },
+            move |scheme, window, cx| {
+                scheme_workspace.update(cx, |workspace, cx| {
+                    workspace.set_terminal_scheme(scheme, window, cx);
+                });
+            },
+        );
     }
 
     #[cfg(debug_assertions)]
@@ -389,6 +412,7 @@ impl Workspace {
     ) {
         self.appearance = appearance;
         appearance.apply(window, cx);
+        self.refresh_terminal_palettes(cx);
         cx.notify();
     }
 
@@ -396,6 +420,24 @@ impl Workspace {
     #[doc(hidden)]
     pub fn appearance_for_layout_test(&self) -> Appearance {
         self.appearance
+    }
+
+    #[cfg(debug_assertions)]
+    #[doc(hidden)]
+    pub fn terminal_scheme_for_layout_test(&self) -> TerminalScheme {
+        self.terminal_scheme
+    }
+
+    #[cfg(debug_assertions)]
+    #[doc(hidden)]
+    pub fn apply_terminal_scheme_for_layout_test(
+        &mut self,
+        scheme: TerminalScheme,
+        cx: &mut Context<Self>,
+    ) {
+        self.terminal_scheme = scheme;
+        self.refresh_terminal_palettes(cx);
+        cx.notify();
     }
 
     #[cfg(debug_assertions)]
@@ -847,7 +889,11 @@ impl Workspace {
         };
         match result {
             Ok(ConnectOutcome::Shell(session, warnings)) => {
-                let terminal = cx.new(|_| Terminal::new(80, 24));
+                let terminal = cx.new(|cx| {
+                    let mut terminal = Terminal::new(80, 24);
+                    terminal.set_palette(self.terminal_scheme.palette(cx.theme().is_dark()));
+                    terminal
+                });
                 Terminal::attach(&terminal, session, cx);
                 let host = tab.host.clone();
                 let terminal_tab_id = tab.id;

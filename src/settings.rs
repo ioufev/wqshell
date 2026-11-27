@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 
+use crate::terminal::theme::TerminalScheme;
 use anyhow::Context as _;
 use gpui_kit::{App, Window, component::theme::Theme};
 
@@ -43,20 +44,24 @@ impl Appearance {
             ),
         }
     }
+}
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Settings {
+    pub appearance: Appearance,
+    pub terminal_scheme: TerminalScheme,
+}
+
+impl Settings {
     pub fn load() -> Self {
         let Some(path) = settings_path() else {
             return Self::default();
         };
         match std::fs::read_to_string(path) {
-            Ok(contents) => contents
-                .lines()
-                .find_map(|line| line.strip_prefix("appearance = "))
-                .map(|value| Self::parse(value.trim_matches(['"', '\''])))
-                .unwrap_or_default(),
+            Ok(contents) => Self::parse(&contents),
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => Self::default(),
             Err(err) => {
-                eprintln!("rssh: cannot read appearance settings: {err}");
+                eprintln!("rssh: cannot read settings: {err}");
                 Self::default()
             }
         }
@@ -65,8 +70,34 @@ impl Appearance {
     pub fn save(self) -> anyhow::Result<()> {
         let path = settings_path().context("cannot resolve the settings directory")?;
         std::fs::create_dir_all(path.parent().expect("settings path has a parent"))?;
-        std::fs::write(path, format!("appearance = \"{}\"\n", self.as_str()))?;
+        std::fs::write(path, self.serialize())?;
         Ok(())
+    }
+
+    pub fn parse(contents: &str) -> Self {
+        let mut settings = Self::default();
+        for line in contents.lines() {
+            let Some((key, value)) = line.split_once('=') else {
+                continue;
+            };
+            let value = value.trim().trim_matches(['"', '\'']);
+            match key.trim() {
+                "appearance" => settings.appearance = Appearance::parse(value),
+                "terminal_scheme" => {
+                    settings.terminal_scheme = TerminalScheme::parse(value);
+                }
+                _ => {}
+            }
+        }
+        settings
+    }
+
+    pub fn serialize(self) -> String {
+        format!(
+            "appearance = \"{}\"\nterminal_scheme = \"{}\"\n",
+            self.appearance.as_str(),
+            self.terminal_scheme.as_str(),
+        )
     }
 }
 
@@ -87,9 +118,33 @@ mod tests {
     }
 
     #[test]
-    fn settings_file_contains_only_the_selected_mode() {
-        let value = format!("appearance = \"{}\"\n", Appearance::Dark.as_str());
-        assert_eq!(value, "appearance = \"dark\"\n");
-        assert!(!value.contains("password"));
+    fn combined_settings_round_trip_without_losing_appearance() {
+        for appearance in [Appearance::System, Appearance::Light, Appearance::Dark] {
+            for scheme in TerminalScheme::ALL {
+                let settings = Settings {
+                    appearance,
+                    terminal_scheme: scheme,
+                };
+                let serialized = settings.serialize();
+                assert_eq!(Settings::parse(&serialized), settings);
+                assert!(!serialized.contains("password"));
+                assert!(!serialized.contains("secret"));
+            }
+        }
+    }
+
+    #[test]
+    fn legacy_settings_only_containing_appearance_remain_readable() {
+        let settings = Settings::parse("appearance = \"dark\"\n");
+        assert_eq!(settings.appearance, Appearance::Dark);
+        assert_eq!(settings.terminal_scheme, TerminalScheme::default());
+    }
+
+    #[test]
+    fn unknown_scheme_falls_back_to_the_default() {
+        assert_eq!(
+            Settings::parse("terminal_scheme = \"unknown\"\n").terminal_scheme,
+            TerminalScheme::default()
+        );
     }
 }

@@ -16,6 +16,7 @@ rssh 是一个使用 Rust、GPUI 和 gpui-kit 构建的桌面 SSH 客户端。�
 - macOS `.app` 打包与应用图标
 - 简体中文界面，支持跟随系统语言及英文覆盖
 - 跟随系统、浅色和深色外观，终端配色同步切换
+- FinallyShell 风格双栏设置、8 套终端配色、搜索、实时预览与一键恢复默认
 - 系统资源监控、系统信息预览与可排序进程表
 
 ## 环境要求 / Requirements
@@ -53,9 +54,20 @@ RSSH_LANGUAGE=en cargo run --locked
 
 语言选择在本次启动期间生效，当前不提供应用内切换或持久化设置。
 
-## 外观设置 / Appearance
+## 外观与终端配色 / Appearance & Terminal Colors
 
-点击主机面板右上角的齿轮按钮打开 **Settings**，可选择 **Follow system**、**Light** 或 **Dark**，分别配合太阳与月亮图标。选择会保存到应用数据目录的 `settings.toml`，下次启动继续生效；跟随系统模式会随桌面外观变化。终端背景、默认文字、光标和 ANSI 调色板也会同步切换。
+点击主机面板右上角的齿轮按钮打开 **Settings**。左侧 **General** 可选择 **Follow system**、**Light** 或 **Dark**；跟随系统模式会随桌面外观变化。左侧 **Terminal → Color scheme** 提供 rssh、Ghostty、Modus Operandi Tritanopia、Modus Vivendi 系列和 Molokai 配色，支持搜索、ANSI 实时预览、恢复默认，并立即应用到所有已打开的终端及之后的新连接。
+
+主机区标题栏只保留 **Settings** 和 **New host** 两个图标。右键“主机”标题，可继续使用新建主机、新建分组、导入 `~/.ssh/config`、共享凭据和设置入口。
+
+外观与配色保存在应用数据目录的 `settings.toml`，例如：
+
+```toml
+appearance = "dark"
+terminal_scheme = "ghostty"
+```
+
+该文件只保存非敏感界面设置，不保存密码、私钥口令或凭据内容。
 
 ## 打包 macOS 应用 / Package for macOS
 
@@ -212,7 +224,7 @@ cargo test -p rssh-hosts secrets::tests
 
 ## 当前状态 / Status
 
-阶段 1–6 的功能、阶段 7 的简体中文支持以及外观设置已完成。当前适合自用和继续迭代；自动重连、known_hosts 管理界面、应用内语言切换与正式公证分发尚未实现。
+阶段 1–6 的功能、阶段 7 的简体中文支持、外观设置和终端配色方案已完成。当前适合自用和继续迭代；自动重连、known_hosts 管理界面、应用内语言切换与正式公证分发尚未实现。
 
 ## 许可 / License
 

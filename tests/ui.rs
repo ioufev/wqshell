@@ -1,12 +1,20 @@
+use std::cell::Cell;
+use std::rc::Rc;
 use std::sync::Arc;
 
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{
-    AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, Modifiers, MouseButton,
-    ParentElement as _, Render, Styled as _, TestAppContext, TestSupportExt as _, Window,
-    component::ActiveTheme as _, component::Root, component::h_flex, component::v_flex, div, point,
+    AppContext as _, Context, ElementId, Entity, InputEvent as _, InteractiveElement as _,
+    IntoElement, Modifiers, MouseButton, MouseDownEvent, ParentElement as _, Render, ScrollDelta,
+    Styled as _, TestAppContext, TestSupportExt as _, Window, component::ActiveTheme as _,
+    component::Root, component::button::Button, component::h_flex, component::v_flex, div, point,
     px, size,
 };
+use rssh::host_panel::HostPanel;
+use rssh::settings::{Appearance, Settings};
+use rssh::settings_dialog;
+use rssh::terminal::theme::TerminalScheme;
 use rssh::terminal::{Terminal, TerminalView};
 use rssh::workspace::Workspace;
 use rssh_hosts::{
@@ -34,6 +42,84 @@ impl Render for TerminalLayoutHarness {
     }
 }
 
+struct HostPanelHarness {
+    panel: Entity<HostPanel>,
+    visible: Rc<Cell<bool>>,
+}
+
+impl Render for HostPanelHarness {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .size_full()
+            .when(self.visible.get(), |this| this.child(self.panel.clone()))
+            .children(Root::render_dialog_layer(window, cx))
+    }
+}
+
+fn release_context_menu(window: &mut Window, cx: &mut gpui_kit::App, target: &str) {
+    let position = window
+        .find(ElementId::Name(target.to_owned().into()))
+        .bounds()
+        .center();
+    window.dispatch_event(
+        MouseDownEvent {
+            button: MouseButton::Right,
+            position,
+            modifiers: Modifiers::none(),
+            click_count: 1,
+            first_mouse: false,
+        }
+        .to_platform_input(),
+        cx,
+    );
+    // The component retains its menu through a subscription cycle; clear it before teardown.
+    window.remove_window();
+}
+
+struct SettingsHarness {
+    appearance: Rc<Cell<Appearance>>,
+    terminal_scheme: Rc<Cell<TerminalScheme>>,
+}
+
+impl SettingsHarness {
+    fn open_settings(
+        &mut self,
+        _: &gpui_kit::ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let callback_appearance = self.appearance.clone();
+        let callback_scheme = self.terminal_scheme.clone();
+        settings_dialog::open(
+            window,
+            cx,
+            self.appearance.get(),
+            self.terminal_scheme.get(),
+            move |value, _, cx| {
+                callback_appearance.set(value);
+                cx.refresh_windows();
+            },
+            move |value, _, cx| {
+                callback_scheme.set(value);
+                cx.refresh_windows();
+            },
+        );
+    }
+}
+
+impl Render for SettingsHarness {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .size_full()
+            .child(
+                Button::new("open-settings")
+                    .label("Settings")
+                    .on_click(cx.listener(Self::open_settings)),
+            )
+            .children(Root::render_dialog_layer(window, cx))
+    }
+}
+
 #[gpui_kit::test]
 fn creates_a_host_through_the_dialog(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
@@ -49,6 +135,11 @@ fn creates_a_host_through_the_dialog(cx: &mut TestAppContext) {
 
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
+        assert!(window.try_find("settings").is_some());
+        assert!(window.try_find("new-host").is_some());
+        assert!(window.try_find("new-group").is_none());
+        assert!(window.try_find("credentials").is_none());
+        assert!(window.try_find("import-config").is_none());
         window.click("new-host", cx);
         window.render_frame(cx);
         assert!(
@@ -215,15 +306,35 @@ fn creates_a_group_through_the_dialog(cx: &mut TestAppContext) {
     let store = Store::open_in_memory().unwrap();
     let secrets = Arc::new(MemorySecretStore::default());
     let store_check = store.clone();
+    let visible = Rc::new(Cell::new(true));
 
     let handle = cx.open_window(size(px(960.), px(640.)), |window, cx| {
-        let view = cx.new(|cx| Workspace::new(store.clone(), secrets.clone(), window, cx));
-        Root::new(view, window, cx)
+        let panel = cx.new(|cx| HostPanel::new(store.clone(), secrets.clone(), window, cx));
+        let harness = cx.new(|_| HostPanelHarness {
+            panel,
+            visible: visible.clone(),
+        });
+        Root::new(harness, window, cx)
     });
 
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
-        window.click("new-group", cx);
+        window.right_click("host-management-menu", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("popup-menu").is_some());
+        window.press("down", cx);
+        window.press("down", cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
         assert!(window.try_find("group-name").is_some());
 
@@ -241,10 +352,57 @@ fn creates_a_group_through_the_dialog(cx: &mut TestAppContext) {
         assert!(window.try_find("group-name").is_none());
     })
     .unwrap();
+    cx.update_window(handle.into(), |_, window, cx| {
+        release_context_menu(window, cx, "host-management-menu");
+    })
+    .unwrap();
 
     let groups = store_check.groups().unwrap();
     assert_eq!(groups.len(), 1);
     assert_eq!(groups[0].name, "Production");
+}
+
+#[gpui_kit::test]
+fn host_row_context_menu_keeps_host_actions(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let store = Store::open_in_memory().unwrap();
+    let secrets = Arc::new(MemorySecretStore::default());
+    let host = Host::new("web-1", "192.0.2.1", "deploy");
+    store.save_host(&host).unwrap();
+    let row_id = format!("host-{}", host.id);
+
+    let handle = cx.open_window(size(px(960.), px(640.)), |window, cx| {
+        let view = cx.new(|cx| Workspace::new(store.clone(), secrets.clone(), window, cx));
+        Root::new(view, window, cx)
+    });
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.right_click(row_id.clone(), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("popup-menu").is_some());
+        window.press("down", cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find("tab-bar").is_some(),
+            "the first host action opens a connection tab"
+        );
+        assert!(window.try_find("popup-menu").is_none());
+        assert!(window.try_find("host-name").is_none());
+        release_context_menu(window, cx, &row_id);
+    })
+    .unwrap();
 }
 
 #[gpui_kit::test]
@@ -512,6 +670,207 @@ fn settings_offer_system_light_and_dark_appearance(cx: &mut TestAppContext) {
         window.click("settings-done", cx);
         window.render_frame(cx);
         assert!(window.try_find("appearance-system").is_none());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn terminal_color_settings_search_preview_and_reset(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let appearance = Rc::new(Cell::new(Appearance::System));
+    let terminal_scheme = Rc::new(Cell::new(TerminalScheme::Rssh));
+    let handle = cx.open_window(size(px(1100.), px(800.)), |window, cx| {
+        let harness = cx.new(|_| SettingsHarness {
+            appearance: appearance.clone(),
+            terminal_scheme: terminal_scheme.clone(),
+        });
+        Root::new(harness, window, cx)
+    });
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("open-settings", cx);
+        assert!(gpui_kit::component::WindowExt::has_active_dialog(
+            window, cx
+        ));
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("settings-general-page").is_some());
+        assert!(window.try_find("appearance-system").is_some());
+        window.click("settings-terminal-colors", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("settings-colors-page").is_some());
+        assert!(window.try_find("terminal-scheme-list").is_some());
+        assert!(window.try_find("terminal-color-preview").is_some());
+        assert!(window.try_find("terminal-scheme-ghostty").is_some());
+        assert!(window.try_find("terminal-scheme-molokai").is_some());
+
+        window.click("terminal-scheme-ghostty", cx);
+        window.render_frame(cx);
+        assert_eq!(terminal_scheme.get(), TerminalScheme::Ghostty);
+
+        window.click("terminal-scheme-search", cx);
+        window.input("molokai", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("terminal-scheme-ghostty").is_none());
+        assert!(window.try_find("terminal-scheme-molokai").is_some());
+
+        window.click("terminal-scheme-molokai", cx);
+        window.render_frame(cx);
+        assert_eq!(terminal_scheme.get(), TerminalScheme::Molokai);
+        window.click("reset-terminal-scheme", cx);
+        window.render_frame(cx);
+        assert_eq!(terminal_scheme.get(), TerminalScheme::Rssh);
+
+        window.click("settings-done", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("settings-colors-page").is_none());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn workspace_starts_with_saved_appearance_and_terminal_scheme(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let settings = Settings {
+        appearance: Appearance::Dark,
+        terminal_scheme: TerminalScheme::Molokai,
+    };
+    let mut workspace_check = None;
+    let handle = cx.open_window(size(px(1100.), px(800.)), |window, cx| {
+        let workspace = cx.new(|cx| {
+            Workspace::new_with_settings(
+                Store::open_in_memory().unwrap(),
+                Arc::new(MemorySecretStore::default()),
+                settings,
+                window,
+                cx,
+            )
+        });
+        workspace_check = Some(workspace.clone());
+        Root::new(workspace, window, cx)
+    });
+    let workspace = workspace_check.unwrap();
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(cx.theme().is_dark());
+        assert_eq!(
+            workspace.read(cx).appearance_for_layout_test(),
+            Appearance::Dark
+        );
+        assert_eq!(
+            workspace.read(cx).terminal_scheme_for_layout_test(),
+            TerminalScheme::Molokai
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn settings_scroll_and_fit_at_the_minimum_window_size(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let store = Store::open_in_memory().unwrap();
+    let secrets = Arc::new(MemorySecretStore::default());
+    let handle = cx.open_window(size(px(720.), px(480.)), |window, cx| {
+        let view = cx.new(|cx| Workspace::new(store.clone(), secrets.clone(), window, cx));
+        Root::new(view, window, cx)
+    });
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("settings", cx);
+    })
+    .unwrap();
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let content = window.try_find("settings-content").unwrap();
+        assert!(content.visible(), "content bounds: {:?}", content.bounds());
+        let note = window.find("settings-local-note");
+        assert!(note.bounds().bottom() > content.bounds().bottom());
+        window.scroll(
+            "settings-general-page",
+            ScrollDelta::Lines(point(0., -400.)),
+            cx,
+        );
+        let note = window.find("settings-local-note");
+        assert!(
+            note.bounds().bottom() <= content.bounds().bottom() + px(1.),
+            "note bottom {:?}, viewport bottom {:?}",
+            note.bounds().bottom(),
+            content.bounds().bottom()
+        );
+
+        window.click("settings-terminal-colors", cx);
+        window.render_frame(cx);
+        let preview = window.find("terminal-color-preview");
+        let preview_viewport = window.find("terminal-preview-viewport");
+        assert!(
+            preview_viewport.visible(),
+            "preview viewport bounds: {:?}",
+            preview_viewport.bounds()
+        );
+        assert!(preview_viewport.bounds().size.height > px(0.));
+        for index in 0..16 {
+            let swatch = window.find(format!("terminal-ansi-{index}"));
+            assert!(swatch.bounds().left() >= preview.bounds().left());
+            assert!(swatch.bounds().right() <= preview.bounds().right() + px(1.));
+        }
+        window.click("settings-done", cx);
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn terminal_scheme_changes_refresh_every_open_terminal(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let alpha = Host::new("alpha", "127.0.0.1", "deploy");
+    let beta = Host::new("beta", "127.0.0.2", "deploy");
+    let alpha_terminal = cx.new(|_| Terminal::new(80, 24));
+    let beta_terminal = cx.new(|_| Terminal::new(80, 24));
+    let alpha_view = cx.new(|cx| TerminalView::new(alpha.clone(), alpha_terminal.clone(), cx));
+    let beta_view = cx.new(|cx| TerminalView::new(beta.clone(), beta_terminal.clone(), cx));
+    let mut workspace_check = None;
+    let handle = cx.open_window(size(px(1100.), px(800.)), |window, cx| {
+        let workspace = cx.new(|cx| {
+            let mut workspace = Workspace::new(
+                Store::open_in_memory().unwrap(),
+                Arc::new(MemorySecretStore::default()),
+                window,
+                cx,
+            );
+            workspace.insert_terminal_for_layout_test(alpha, alpha_view, cx);
+            workspace.insert_terminal_for_layout_test(beta, beta_view, cx);
+            workspace
+        });
+        workspace_check = Some(workspace.clone());
+        Root::new(workspace, window, cx)
+    });
+    let workspace = workspace_check.unwrap();
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        workspace.update(cx, |workspace, cx| {
+            workspace.apply_terminal_scheme_for_layout_test(TerminalScheme::Ghostty, cx);
+        });
+        assert_eq!(
+            workspace.read(cx).terminal_scheme_for_layout_test(),
+            TerminalScheme::Ghostty
+        );
+        let expected = TerminalScheme::Ghostty.palette(cx.theme().is_dark());
+        assert_eq!(alpha_terminal.read(cx).palette(), expected);
+        assert_eq!(beta_terminal.read(cx).palette(), expected);
+
+        workspace.update(cx, |workspace, cx| {
+            workspace.apply_terminal_scheme_for_layout_test(TerminalScheme::Rssh, cx);
+        });
+        let expected = TerminalScheme::Rssh.palette(cx.theme().is_dark());
+        assert_eq!(alpha_terminal.read(cx).palette(), expected);
+        assert_eq!(beta_terminal.read(cx).palette(), expected);
     })
     .unwrap();
 }
@@ -959,15 +1318,36 @@ fn credentials_are_managed_through_the_dialog(cx: &mut TestAppContext) {
     let secrets = Arc::new(MemorySecretStore::default());
     let store_check = store.clone();
     let secrets_check = Arc::clone(&secrets);
+    let visible = Rc::new(Cell::new(true));
 
     let handle = cx.open_window(size(px(960.), px(800.)), |window, cx| {
-        let view = cx.new(|cx| Workspace::new(store.clone(), secrets.clone(), window, cx));
-        Root::new(view, window, cx)
+        let panel = cx.new(|cx| HostPanel::new(store.clone(), secrets.clone(), window, cx));
+        let harness = cx.new(|_| HostPanelHarness {
+            panel,
+            visible: visible.clone(),
+        });
+        Root::new(harness, window, cx)
     });
 
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
-        window.click("credentials", cx);
+        window.right_click("host-management-menu", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("popup-menu").is_some());
+        for _ in 0..4 {
+            window.press("down", cx);
+        }
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
         assert!(
             window.try_find("credential-list").is_some(),
@@ -1061,6 +1441,10 @@ fn credentials_are_managed_through_the_dialog(cx: &mut TestAppContext) {
         None,
         "deleting removes the encrypted secret entry"
     );
+    cx.update_window(handle.into(), |_, window, cx| {
+        release_context_menu(window, cx, "host-management-menu");
+    })
+    .unwrap();
 }
 
 #[gpui_kit::test]
@@ -1070,15 +1454,36 @@ fn key_credentials_store_passphrases_and_warn_about_usage(cx: &mut TestAppContex
     let secrets = Arc::new(MemorySecretStore::default());
     let store_check = store.clone();
     let secrets_check = Arc::clone(&secrets);
+    let visible = Rc::new(Cell::new(true));
 
     let handle = cx.open_window(size(px(960.), px(800.)), |window, cx| {
-        let view = cx.new(|cx| Workspace::new(store.clone(), secrets.clone(), window, cx));
-        Root::new(view, window, cx)
+        let panel = cx.new(|cx| HostPanel::new(store.clone(), secrets.clone(), window, cx));
+        let harness = cx.new(|_| HostPanelHarness {
+            panel,
+            visible: visible.clone(),
+        });
+        Root::new(harness, window, cx)
     });
 
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
-        window.click("credentials", cx);
+        window.right_click("host-management-menu", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("popup-menu").is_some());
+        for _ in 0..4 {
+            window.press("down", cx);
+        }
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
 
         // Switch the kind to "Private key file" via the dropdown.
@@ -1217,6 +1622,10 @@ fn key_credentials_store_passphrases_and_warn_about_usage(cx: &mut TestAppContex
         },
         "the host keeps its reference and must be reassigned"
     );
+    cx.update_window(handle.into(), |_, window, cx| {
+        release_context_menu(window, cx, "host-management-menu");
+    })
+    .unwrap();
 }
 
 #[gpui_kit::test]

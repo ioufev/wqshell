@@ -9,7 +9,7 @@ use gpui_kit::component::{
     dialog::DialogButtonProps,
     h_flex,
     input::{Input, InputEvent, InputState},
-    menu::{ContextMenuExt as _, PopupMenuItem},
+    menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem},
     v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -421,6 +421,62 @@ impl HostPanel {
     }
 }
 
+fn host_management_menu(
+    menu: PopupMenu,
+    store: Store,
+    secrets: Arc<dyn SecretStore>,
+    panel: Entity<HostPanel>,
+) -> PopupMenu {
+    let import_panel = panel.clone();
+    let group_panel = panel;
+    menu.item(
+        PopupMenuItem::new(t!("New host"))
+            .icon(Icon::new(IconName::Plus))
+            .on_click({
+                let panel = group_panel.clone();
+                move |_, window, cx| host_dialog::open_new(window, cx, panel.clone())
+            }),
+    )
+    .item(
+        PopupMenuItem::new(t!("New group"))
+            .icon(Icon::new(IconName::FolderPlus))
+            .on_click({
+                let panel = group_panel.clone();
+                move |_, window, cx| group_dialog::open_new(None, window, cx, panel.clone())
+            }),
+    )
+    .separator()
+    .item(
+        PopupMenuItem::new(t!("Import ~/.ssh/config"))
+            .icon(Icon::new(IconName::FileInput))
+            .on_click({
+                let store = store.clone();
+                let panel = import_panel.clone();
+                move |_, window, cx| import_dialog::open(store.clone(), panel.clone(), window, cx)
+            }),
+    )
+    .item(
+        PopupMenuItem::new(t!("Shared credentials"))
+            .icon(Icon::new(IconName::KeyRound))
+            .on_click({
+                let store = store.clone();
+                let secrets = secrets.clone();
+                move |_, window, cx| {
+                    credential_dialog::open(store.clone(), secrets.clone(), window, cx)
+                }
+            }),
+    )
+    .separator()
+    .item(
+        PopupMenuItem::new(t!("Settings"))
+            .icon(Icon::new(IconName::Settings))
+            .on_click({
+                let panel = import_panel.clone();
+                move |_, _, cx| panel.update(cx, |_, cx| cx.emit(HostPanelEvent::Settings))
+            }),
+    )
+}
+
 fn log_error(err: anyhow::Error, _cx: &mut App) {
     eprintln!("rssh: {err:#}");
 }
@@ -428,7 +484,9 @@ fn log_error(err: anyhow::Error, _cx: &mut App) {
 impl Render for HostPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let panel_new_host = cx.entity().clone();
-        let panel_new_group = cx.entity().clone();
+        let panel_management = cx.entity().clone();
+        let management_store = self.store.clone();
+        let management_secrets = Arc::clone(&self.secrets);
 
         v_flex()
             .size_full()
@@ -438,64 +496,30 @@ impl Render for HostPanel {
                 h_flex()
                     .items_center()
                     .justify_between()
-                    .child(div().text_sm().child(t!("Hosts")))
+                    .child(
+                        div()
+                            .id("host-management-menu")
+                            .test_support()
+                            .cursor_pointer()
+                            .text_sm()
+                            .child(t!("Hosts"))
+                            .context_menu({
+                                let store = management_store.clone();
+                                let secrets = management_secrets.clone();
+                                let panel = panel_management.clone();
+                                move |menu, _, _| {
+                                    host_management_menu(
+                                        menu,
+                                        store.clone(),
+                                        secrets.clone(),
+                                        panel.clone(),
+                                    )
+                                }
+                            }),
+                    )
                     .child(
                         h_flex()
                             .gap_1()
-                            .child(
-                                Button::new("import-config")
-                                    .ghost()
-                                    .xsmall()
-                                    .icon(
-                                        Icon::new(IconName::FileInput)
-                                            .text_color(cx.theme().foreground),
-                                    )
-                                    .tooltip(t!("Import ~/.ssh/config"))
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        import_dialog::open(
-                                            this.store.clone(),
-                                            cx.entity().clone(),
-                                            window,
-                                            cx,
-                                        );
-                                    })),
-                            )
-                            .child(
-                                Button::new("credentials")
-                                    .ghost()
-                                    .xsmall()
-                                    .icon(
-                                        Icon::new(IconName::KeyRound)
-                                            .text_color(cx.theme().foreground),
-                                    )
-                                    .tooltip(t!("Shared credentials"))
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        credential_dialog::open(
-                                            this.store.clone(),
-                                            Arc::clone(&this.secrets),
-                                            window,
-                                            cx,
-                                        );
-                                    })),
-                            )
-                            .child(
-                                Button::new("new-group")
-                                    .ghost()
-                                    .xsmall()
-                                    .icon(
-                                        Icon::new(IconName::FolderPlus)
-                                            .text_color(cx.theme().foreground),
-                                    )
-                                    .tooltip(t!("New group"))
-                                    .on_click(move |_, window, cx| {
-                                        group_dialog::open_new(
-                                            None,
-                                            window,
-                                            cx,
-                                            panel_new_group.clone(),
-                                        );
-                                    }),
-                            )
                             .child(
                                 Button::new("settings")
                                     .ghost()

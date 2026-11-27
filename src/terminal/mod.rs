@@ -65,6 +65,7 @@ pub struct Terminal {
     pub status: TerminalStatus,
     pub title: Option<String>,
     pending_clipboard: Vec<String>,
+    palette: theme::Palette,
 }
 
 impl Terminal {
@@ -85,7 +86,16 @@ impl Terminal {
             status: TerminalStatus::Connected,
             title: None,
             pending_clipboard: Vec::new(),
+            palette: theme::palette(true),
         }
+    }
+
+    pub fn palette(&self) -> theme::Palette {
+        self.palette
+    }
+
+    pub fn set_palette(&mut self, palette: theme::Palette) {
+        self.palette = palette;
     }
 
     /// Wire a live SSH session into this terminal and drain its events on the
@@ -138,7 +148,8 @@ impl Terminal {
                     }
                 }
                 Event::ColorRequest(index, formatter) => {
-                    let rgb = term.colors()[index].unwrap_or(theme::default_color(index));
+                    let rgb =
+                        term.colors()[index].unwrap_or_else(|| self.palette.indexed_color(index));
                     if let Some(writer) = &self.writer {
                         let _ = writer.write(formatter(rgb).into_bytes());
                     }
