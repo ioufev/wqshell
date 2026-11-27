@@ -16,7 +16,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use rssh_hosts::{Group, Host, SecretStore, Store, host_key_passphrase_key, host_password_key};
 
-use crate::{credential_dialog, group_dialog, host_dialog, i18n::t, import_dialog};
+use crate::{credential_dialog, group_dialog, host_dialog, i18n::t, import_dialog, visual};
 
 pub enum HostPanelEvent {
     Activate(Host),
@@ -195,8 +195,8 @@ impl HostPanel {
             .pl(px(8. + depth as f32 * 16.))
             .rounded_md()
             .cursor_pointer()
-            .when(selected, |this| this.bg(cx.theme().secondary))
-            .hover(|this| this.bg(cx.theme().secondary))
+            .when(selected, |this| this.bg(visual::selected(cx)))
+            .hover(|this| this.bg(visual::hover(cx)))
             .child(
                 Icon::new(IconName::Server)
                     .small()
@@ -305,7 +305,7 @@ impl HostPanel {
                     .pl(px(8. + depth as f32 * 16.))
                     .rounded_md()
                     .cursor_pointer()
-                    .hover(|this| this.bg(cx.theme().secondary))
+                    .hover(|this| this.bg(visual::hover(cx)))
                     .child(
                         Icon::new(if expanded {
                             IconName::ChevronDown
@@ -490,8 +490,9 @@ impl Render for HostPanel {
 
         v_flex()
             .size_full()
-            .gap_2()
+            .gap_3()
             .p_2()
+            .bg(visual::sidebar(cx))
             .child(
                 h_flex()
                     .items_center()

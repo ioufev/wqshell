@@ -18,6 +18,7 @@ use gpui_kit::*;
 use crate::i18n::t;
 use crate::settings::Appearance;
 use crate::terminal::theme::{Palette, TerminalScheme};
+use crate::visual;
 
 type AppearanceCallback = dyn Fn(Appearance, &mut Window, &mut App);
 type SchemeCallback = dyn Fn(TerminalScheme, &mut Window, &mut App);
@@ -129,7 +130,7 @@ fn settings_navigation(
         .p_3()
         .gap_1()
         .border_r_1()
-        .border_color(cx.theme().border)
+        .border_color(visual::divider(cx))
         .bg(cx.theme().sidebar)
         .child(navigation_button(
             "settings-general",
@@ -184,7 +185,7 @@ fn navigation_button(
         .ghost()
         .w_full()
         .justify_start()
-        .when(selected, |button| button.bg(cx.theme().secondary))
+        .when(selected, |button| button.bg(visual::selected(cx)))
         .icon(Icon::new(icon).small().text_color(if selected {
             cx.theme().primary
         } else {
@@ -274,7 +275,7 @@ fn general_page(
                 .gap_2()
                 .rounded_lg()
                 .border_1()
-                .border_color(cx.theme().border)
+                .border_color(visual::divider(cx))
                 .bg(cx.theme().muted.opacity(0.35))
                 .child(
                     h_flex()
@@ -512,7 +513,7 @@ fn scheme_option(
     change_scheme: Rc<SchemeCallback>,
     cx: &mut App,
 ) -> AnyElement {
-    let palette = scheme.palette(cx.theme().is_dark());
+    let palette = scheme.palette();
     let is_selected = scheme == selected;
     div()
         .id(ElementId::Name(
@@ -527,15 +528,15 @@ fn scheme_option(
         .border_color(if is_selected {
             cx.theme().primary
         } else {
-            cx.theme().border
+            visual::divider(cx)
         })
         .bg(if is_selected {
-            cx.theme().secondary
+            visual::selected(cx)
         } else {
-            cx.theme().background
+            visual::surface(cx)
         })
         .cursor_pointer()
-        .hover(|this| this.bg(cx.theme().secondary))
+        .hover(|this| this.bg(visual::hover(cx)))
         .on_click(move |_, window, cx| {
             selected_state.set(scheme);
             change_scheme(scheme, window, cx);
@@ -580,14 +581,14 @@ fn scheme_option(
 }
 
 fn terminal_preview(scheme: TerminalScheme, compact: bool, cx: &mut App) -> AnyElement {
-    let palette = scheme.palette(cx.theme().is_dark());
+    let palette = scheme.palette();
     v_flex()
         .id("terminal-preview-content")
         .test_support()
         .size_full()
         .rounded_lg()
         .border_1()
-        .border_color(cx.theme().border)
+        .border_color(visual::divider(cx))
         .overflow_x_hidden()
         .overflow_y_scrollbar()
         .bg(to_hsla(palette.background))

@@ -13,4 +13,5 @@ pub mod settings;
 pub mod settings_dialog;
 pub mod sftp;
 pub mod terminal;
+mod visual;
 pub mod workspace;

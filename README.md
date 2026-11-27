@@ -15,8 +15,9 @@ rssh 是一个使用 Rust、GPUI 和 gpui-kit 构建的桌面 SSH 客户端。�
 - 从 `~/.ssh/config` 导入主机，支持 `HostName`、`User`、`Port`、`IdentityFile`、`ProxyJump` 和 `Include`
 - macOS `.app` 打包与应用图标
 - 简体中文界面，支持跟随系统语言及英文覆盖
-- 跟随系统、浅色和深色外观，终端配色同步切换
+- 跟随系统、浅色和深色外观，默认终端始终使用深色背景以保持清晰对比
 - FinallyShell 风格双栏设置、8 套终端配色、搜索、实时预览与一键恢复默认
+- 分层侧栏、工具栏与文件列表，强化面板边界和监控信息卡片
 - 系统资源监控、系统信息预览与可排序进程表
 
 ## 环境要求 / Requirements
@@ -56,7 +57,7 @@ RSSH_LANGUAGE=en cargo run --locked
 
 ## 外观与终端配色 / Appearance & Terminal Colors
 
-点击主机面板右上角的齿轮按钮打开 **Settings**。左侧 **General** 可选择 **Follow system**、**Light** 或 **Dark**；跟随系统模式会随桌面外观变化。左侧 **Terminal → Color scheme** 提供 rssh、Ghostty、Modus Operandi Tritanopia、Modus Vivendi 系列和 Molokai 配色，支持搜索、ANSI 实时预览、恢复默认，并立即应用到所有已打开的终端及之后的新连接。
+点击主机面板右上角的齿轮按钮打开 **Settings**。左侧 **General** 可选择 **Follow system**、**Light** 或 **Dark**；跟随系统模式会随桌面外观变化。默认 `rssh` 终端配色固定使用深色背景，避免浅色界面中命令区与文件区混成一片。左侧 **Terminal → Color scheme** 提供 rssh、Ghostty、Modus Operandi Tritanopia、Modus Vivendi 系列和 Molokai 配色，支持搜索、ANSI 实时预览、恢复默认，并立即应用到所有已打开的终端及之后的新连接。
 
 主机区标题栏只保留 **Settings** 和 **New host** 两个图标。右键“主机”标题，可继续使用新建主机、新建分组、导入 `~/.ssh/config`、共享凭据和设置入口。
 

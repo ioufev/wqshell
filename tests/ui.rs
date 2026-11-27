@@ -522,6 +522,7 @@ fn connected_workspace_has_monitoring_connections_and_split_tools(cx: &mut TestA
         window.render_frame(cx);
         assert!(window.try_find("system-info-preview").is_some());
         assert!(window.try_find("copy-system-info").is_some());
+        assert!(window.try_find("system-info-done").is_none());
         assert_eq!(
             cx.read_from_clipboard()
                 .and_then(|item| item.text())
@@ -551,7 +552,7 @@ fn connected_workspace_has_monitoring_connections_and_split_tools(cx: &mut TestA
             Some(system_info)
         );
         assert!(window.try_find("system-info-preview").is_some());
-        window.click("system-info-done", cx);
+        window.press("escape", cx);
         window.render_frame(cx);
         assert!(window.try_find("system-info-preview").is_none());
     });
@@ -861,16 +862,24 @@ fn terminal_scheme_changes_refresh_every_open_terminal(cx: &mut TestAppContext) 
             workspace.read(cx).terminal_scheme_for_layout_test(),
             TerminalScheme::Ghostty
         );
-        let expected = TerminalScheme::Ghostty.palette(cx.theme().is_dark());
+        let expected = TerminalScheme::Ghostty.palette();
         assert_eq!(alpha_terminal.read(cx).palette(), expected);
         assert_eq!(beta_terminal.read(cx).palette(), expected);
 
         workspace.update(cx, |workspace, cx| {
             workspace.apply_terminal_scheme_for_layout_test(TerminalScheme::Rssh, cx);
         });
-        let expected = TerminalScheme::Rssh.palette(cx.theme().is_dark());
+        let expected = TerminalScheme::Rssh.palette();
         assert_eq!(alpha_terminal.read(cx).palette(), expected);
         assert_eq!(beta_terminal.read(cx).palette(), expected);
+
+        for appearance in [Appearance::Light, Appearance::Dark] {
+            workspace.update(cx, |workspace, cx| {
+                workspace.apply_appearance_for_layout_test(appearance, window, cx);
+            });
+            assert_eq!(alpha_terminal.read(cx).palette(), expected);
+            assert_eq!(beta_terminal.read(cx).palette(), expected);
+        }
     })
     .unwrap();
 }

@@ -2,7 +2,7 @@ use std::future::Future;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use crate::i18n::t;
+use crate::{i18n::t, visual};
 use chrono::{DateTime, Local, Utc};
 use gpui_kit::PathPromptOptions;
 use gpui_kit::TestSupportExt as _;
@@ -938,8 +938,9 @@ impl SftpView {
             .h(px(40.))
             .flex_none()
             .px_3()
+            .bg(visual::chrome(cx))
             .border_b_1()
-            .border_color(cx.theme().border)
+            .border_color(visual::divider(cx))
             .child(
                 Icon::new(IconName::Folder)
                     .small()
@@ -989,7 +990,7 @@ impl SftpView {
             )
             .child(
                 Button::new("sftp-upload")
-                    .primary()
+                    .outline()
                     .small()
                     .icon(IconName::FolderInput)
                     .tooltip(t!("Upload"))
@@ -1006,8 +1007,9 @@ impl SftpView {
             .h(px(32.))
             .flex_none()
             .px_2()
+            .bg(visual::chrome(cx))
             .border_b_1()
-            .border_color(cx.theme().border)
+            .border_color(visual::subtle_divider(cx))
             .child(
                 Button::new("sftp-up")
                     .ghost()
@@ -1063,8 +1065,8 @@ impl SftpView {
             .h(px(28.))
             .px_1()
             .cursor_pointer()
-            .when(selected, |this| this.bg(cx.theme().secondary))
-            .hover(|this| this.bg(cx.theme().secondary))
+            .when(selected, |this| this.bg(visual::selected(cx)))
+            .hover(|this| this.bg(visual::hover(cx)))
             .child(if row.has_children {
                 Button::new(ElementId::Name(
                     format!("remote-tree-toggle-{index}").into(),
@@ -1148,14 +1150,16 @@ impl SftpView {
             .w(px(220.))
             .flex_none()
             .overflow_hidden()
+            .bg(visual::sidebar(cx))
             .child(
                 h_flex()
                     .h(px(28.))
                     .flex_none()
                     .items_center()
                     .px_3()
+                    .bg(visual::chrome(cx))
                     .border_b_1()
-                    .border_color(cx.theme().border)
+                    .border_color(visual::divider(cx))
                     .child(
                         div()
                             .text_xs()
@@ -1194,9 +1198,9 @@ impl SftpView {
             .px_2()
             .cursor_pointer()
             .border_b_1()
-            .border_color(cx.theme().border)
-            .when(selected, |this| this.bg(cx.theme().secondary))
-            .hover(|this| this.bg(cx.theme().secondary))
+            .border_color(visual::subtle_divider(cx))
+            .when(selected, |this| this.bg(visual::selected(cx)))
+            .hover(|this| this.bg(visual::hover(cx)))
             .child(
                 Icon::new(if entry.is_dir {
                     IconName::Folder
@@ -1395,8 +1399,9 @@ impl SftpView {
                     .items_center()
                     .gap_2()
                     .px_2()
+                    .bg(visual::chrome(cx))
                     .border_b_1()
-                    .border_color(cx.theme().border)
+                    .border_color(visual::divider(cx))
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
                     .child(Icon::new(IconName::File).xsmall())
@@ -1491,8 +1496,9 @@ impl SftpView {
             .flex_none()
             .items_center()
             .px_3()
+            .bg(visual::chrome(cx))
             .border_t_1()
-            .border_color(cx.theme().border)
+            .border_color(visual::divider(cx))
             .child(
                 div()
                     .flex_1()
@@ -1509,6 +1515,7 @@ impl Render for SftpView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         v_flex()
             .size_full()
+            .bg(visual::surface(cx))
             .child(self.render_toolbar(cx))
             .child(self.render_path_bar(cx))
             .child(
@@ -1517,7 +1524,7 @@ impl Render for SftpView {
                     .min_h(px(0.))
                     .overflow_hidden()
                     .child(self.render_tree(cx))
-                    .child(div().w(px(1.)).h_full().bg(cx.theme().border))
+                    .child(div().w(px(1.)).h_full().bg(visual::divider(cx)))
                     .child(self.render_remote_list(cx)),
             )
             .child(self.render_status(cx))
@@ -1533,6 +1540,7 @@ impl Render for TransferLog {
             .test_support()
             .size_full()
             .min_h(px(0.))
+            .bg(visual::surface(cx))
             .child(
                 h_flex()
                     .h(px(40.))
@@ -1540,8 +1548,9 @@ impl Render for TransferLog {
                     .items_center()
                     .gap_2()
                     .px_3()
+                    .bg(visual::chrome(cx))
                     .border_b_1()
-                    .border_color(cx.theme().border)
+                    .border_color(visual::divider(cx))
                     .child(
                         Icon::new(IconName::ArrowDownUp)
                             .small()
@@ -1578,7 +1587,7 @@ impl Render for TransferLog {
                             .p_3()
                             .gap_2()
                             .border_b_1()
-                            .border_color(cx.theme().border)
+                            .border_color(visual::subtle_divider(cx))
                             .child(
                                 h_flex()
                                     .text_xs()
@@ -1631,7 +1640,7 @@ impl Render for TransferLog {
                             .px_3()
                             .py_2()
                             .border_b_1()
-                            .border_color(cx.theme().border)
+                            .border_color(visual::subtle_divider(cx))
                             .child(
                                 Icon::new(if record.upload {
                                     IconName::Upload

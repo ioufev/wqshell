@@ -86,7 +86,7 @@ impl Terminal {
             status: TerminalStatus::Connected,
             title: None,
             pending_clipboard: Vec::new(),
-            palette: theme::palette(true),
+            palette: theme::palette(),
         }
     }
 

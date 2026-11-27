@@ -27,6 +27,7 @@ use crate::settings_dialog;
 use crate::sftp::{SftpView, TransferLog};
 use crate::terminal::theme::TerminalScheme;
 use crate::terminal::{Terminal, TerminalView};
+use crate::visual;
 
 pub struct Workspace {
     store: Store,
@@ -361,7 +362,7 @@ impl Workspace {
     }
 
     fn refresh_terminal_palettes(&mut self, cx: &mut Context<Self>) {
-        let palette = self.terminal_scheme.palette(cx.theme().is_dark());
+        let palette = self.terminal_scheme.palette();
         for tab in &self.tabs {
             if let TabState::Open(view) = &tab.state {
                 view.update(cx, |view, cx| {
@@ -889,9 +890,9 @@ impl Workspace {
         };
         match result {
             Ok(ConnectOutcome::Shell(session, warnings)) => {
-                let terminal = cx.new(|cx| {
+                let terminal = cx.new(|_| {
                     let mut terminal = Terminal::new(80, 24);
-                    terminal.set_palette(self.terminal_scheme.palette(cx.theme().is_dark()));
+                    terminal.set_palette(self.terminal_scheme.palette());
                     terminal
                 });
                 Terminal::attach(&terminal, session, cx);
@@ -1023,8 +1024,9 @@ impl Workspace {
             .gap_1()
             .px_2()
             .py_1()
+            .bg(visual::chrome(cx))
             .border_b_1()
-            .border_color(cx.theme().border)
+            .border_color(visual::divider(cx))
             .children(
                 self.tabs
                     .iter()
@@ -1066,7 +1068,9 @@ impl Workspace {
                             .py_1()
                             .rounded_md()
                             .cursor_pointer()
-                            .when(active, |this| this.bg(cx.theme().secondary))
+                            .when(active, |this| {
+                                this.bg(visual::surface(cx)).text_color(cx.theme().primary)
+                            })
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.activate_tab(index, cx);
                             }))
@@ -1120,6 +1124,7 @@ impl Workspace {
             .test_support()
             .flex_1()
             .min_h(px(0.))
+            .bg(visual::canvas(cx))
             .child(
                 v_resizable("session-split")
                     .child(
@@ -1151,6 +1156,8 @@ impl Workspace {
                 .id("terminal-panel")
                 .test_support()
                 .size_full()
+                .border_1()
+                .border_color(visual::divider(cx))
                 .child(
                     h_flex()
                         .items_center()
@@ -1159,7 +1166,7 @@ impl Workspace {
                         .flex_none()
                         .px_3()
                         .border_b_1()
-                        .border_color(cx.theme().border)
+                        .border_color(visual::divider(cx))
                         .child(Icon::new(IconName::Terminal).small())
                         .child(div().text_sm().child(t!("Terminal"))),
                 )
@@ -1244,6 +1251,8 @@ impl Workspace {
                     .id("terminal-panel")
                     .test_support()
                     .size_full()
+                    .border_1()
+                    .border_color(visual::divider(cx))
                     .min_h(px(0.))
                     .overflow_hidden()
                     .child(view.clone())
@@ -1266,8 +1275,9 @@ impl Workspace {
             .flex_none()
             .items_center()
             .overflow_x_scroll()
+            .bg(visual::chrome(cx))
             .border_b_1()
-            .border_color(cx.theme().border)
+            .border_color(visual::divider(cx))
             .children(ToolKind::ALL.into_iter().map(|kind| {
                 let selected = active == kind;
                 let tool_host = host.clone();
@@ -1281,9 +1291,9 @@ impl Workspace {
                     .px_3()
                     .cursor_pointer()
                     .border_r_1()
-                    .border_color(cx.theme().border)
+                    .border_color(visual::divider(cx))
                     .when(selected, |this| {
-                        this.bg(cx.theme().secondary)
+                        this.bg(visual::surface(cx))
                             .border_b_2()
                             .border_color(cx.theme().primary)
                     })
@@ -1413,8 +1423,9 @@ impl Workspace {
             .size_full()
             .min_h(px(0.))
             .overflow_hidden()
-            .border_t_1()
-            .border_color(cx.theme().border)
+            .bg(visual::surface(cx))
+            .border_1()
+            .border_color(visual::divider(cx))
             .child(self.render_tool_tabs(host, active, cx))
             .child(
                 div()
@@ -1455,7 +1466,7 @@ impl Workspace {
                     .px_3()
                     .py_2()
                     .border_b_1()
-                    .border_color(cx.theme().border)
+                    .border_color(visual::divider(cx))
                     .child(
                         Icon::new(IconName::ArrowLeftRight)
                             .xsmall()
@@ -1480,8 +1491,9 @@ impl Workspace {
                     .items_center()
                     .gap_2()
                     .px_3()
+                    .bg(visual::chrome(cx))
                     .border_b_1()
-                    .border_color(cx.theme().border)
+                    .border_color(visual::divider(cx))
                     .child(
                         Icon::new(IconName::ArrowLeftRight)
                             .small()
@@ -1537,8 +1549,9 @@ impl Workspace {
                     .items_center()
                     .gap_2()
                     .px_3()
+                    .bg(visual::chrome(cx))
                     .border_b_1()
-                    .border_color(cx.theme().border)
+                    .border_color(visual::divider(cx))
                     .child(
                         Icon::new(kind.icon())
                             .small()
@@ -1555,7 +1568,7 @@ impl Workspace {
                     .gap_2()
                     .p_2()
                     .border_b_1()
-                    .border_color(cx.theme().border)
+                    .border_color(visual::divider(cx))
                     .child(
                         div().flex_1().child(
                             command_input
@@ -1588,7 +1601,7 @@ impl Workspace {
                     .justify_end()
                     .px_2()
                     .border_b_1()
-                    .border_color(cx.theme().border)
+                    .border_color(visual::divider(cx))
                     .child(
                         Button::new("refresh-remote-tool")
                             .ghost()
@@ -1684,7 +1697,7 @@ impl Workspace {
                         .gap_2()
                         .px_2()
                         .border_b_1()
-                        .border_color(cx.theme().border)
+                        .border_color(visual::divider(cx))
                         .text_xs()
                         .child(self.render_process_sort_button(
                             host,
@@ -1742,7 +1755,7 @@ impl Workspace {
                                 .px_2()
                                 .text_xs()
                                 .border_b_1()
-                                .border_color(cx.theme().border)
+                                .border_color(visual::divider(cx))
                                 .child(div().w(px(64.)).child(process.pid.to_string()))
                                 .child(
                                     div()
@@ -2156,7 +2169,7 @@ impl Render for Workspace {
         h_flex()
             .size_full()
             .items_stretch()
-            .bg(cx.theme().background)
+            .bg(visual::canvas(cx))
             .text_color(cx.theme().foreground)
             .child(
                 v_flex()
@@ -2165,8 +2178,9 @@ impl Render for Workspace {
                     .w(px(280.))
                     .h_full()
                     .flex_none()
+                    .bg(visual::sidebar(cx))
                     .border_r_1()
-                    .border_color(cx.theme().border)
+                    .border_color(visual::divider(cx))
                     .child(
                         v_resizable("connection-sidebar-split")
                             .child(

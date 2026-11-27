@@ -6,7 +6,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme, Disableable, Icon, Sizable, WindowExt,
     button::{Button, ButtonVariants as _},
-    dialog::{DialogClose, DialogFooter},
+    dialog::DialogFooter,
     h_flex,
     notification::Notification,
     progress::Progress,
@@ -22,6 +22,7 @@ use rssh_hosts::Host;
 
 use crate::i18n::t;
 use crate::terminal::Terminal;
+use crate::visual;
 
 const MONITOR_COMMAND: &str = r#"
 printf 'hostname=%s\n' "$(hostname 2>/dev/null || uname -n)"
@@ -328,13 +329,19 @@ impl MonitorPanel {
             .id("system-monitor")
             .test_support()
             .size_full()
-            .gap_2()
+            .gap_3()
             .p_3()
+            .bg(visual::sidebar(cx))
+            .border_b_1()
+            .border_color(visual::divider(cx))
             .overflow_y_scroll()
             .child(
                 h_flex()
                     .items_center()
                     .gap_2()
+                    .pb_2()
+                    .border_b_1()
+                    .border_color(visual::divider(cx))
                     .child(
                         Icon::new(IconName::Activity)
                             .small()
@@ -360,6 +367,11 @@ impl MonitorPanel {
                 h_flex()
                     .items_center()
                     .gap_1()
+                    .p_2()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(visual::divider(cx))
+                    .bg(visual::surface(cx))
                     .child(
                         div()
                             .text_xs()
@@ -410,42 +422,34 @@ impl MonitorPanel {
                                                     .overflow_y_scroll()
                                                     .p_3()
                                                     .border_1()
-                                                    .border_color(cx.theme().border)
+                                                    .border_color(visual::divider(cx))
                                                     .rounded(cx.theme().radius)
-                                                    .bg(cx.theme().muted)
+                                                    .bg(visual::chrome(cx))
                                                     .font(font(cx.theme().mono_font_family.clone()))
                                                     .text_xs()
                                                     .child(preview.clone()),
                                             )
                                         })
                                         .footer(
-                                            DialogFooter::new()
-                                                .gap_2()
-                                                .child(
-                                                    Button::new("copy-system-info")
-                                                        .icon(IconName::Copy)
-                                                        .label(t!("Copy"))
-                                                        .on_click(move |_, window, cx| {
-                                                            cx.write_to_clipboard(
-                                                                ClipboardItem::new_string(
-                                                                    copy_info.clone(),
-                                                                ),
-                                                            );
-                                                            window.push_notification(
-                                                                Notification::success(t!(
-                                                                    "System information copied."
-                                                                )),
-                                                                cx,
-                                                            );
-                                                        }),
-                                                )
-                                                .child(
-                                                    DialogClose::new().child(
-                                                        Button::new("system-info-done")
-                                                            .label(t!("Done"))
-                                                            .primary(),
-                                                    ),
-                                                ),
+                                            DialogFooter::new().child(
+                                                Button::new("copy-system-info")
+                                                    .icon(IconName::Copy)
+                                                    .label(t!("Copy"))
+                                                    .primary()
+                                                    .on_click(move |_, window, cx| {
+                                                        cx.write_to_clipboard(
+                                                            ClipboardItem::new_string(
+                                                                copy_info.clone(),
+                                                            ),
+                                                        );
+                                                        window.push_notification(
+                                                            Notification::success(t!(
+                                                                "System information copied."
+                                                            )),
+                                                            cx,
+                                                        );
+                                                    }),
+                                            ),
                                         )
                                 });
                             })),
@@ -564,6 +568,11 @@ impl MonitorPanel {
                 h_flex()
                     .items_center()
                     .gap_3()
+                    .p_2()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(visual::divider(cx))
+                    .bg(visual::surface(cx))
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
                     .child(t!("Network"))
@@ -597,6 +606,11 @@ impl MonitorPanel {
             children.push(
                 v_flex()
                     .gap_1()
+                    .p_2()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(visual::divider(cx))
+                    .bg(visual::surface(cx))
                     .child(
                         h_flex()
                             .text_xs()
@@ -623,6 +637,11 @@ impl MonitorPanel {
             children.push(
                 v_flex()
                     .gap_1()
+                    .p_2()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(visual::divider(cx))
+                    .bg(visual::surface(cx))
                     .child(
                         h_flex()
                             .text_xs()
@@ -677,6 +696,11 @@ fn render_usage(
     };
     v_flex()
         .gap_1()
+        .p_2()
+        .rounded_md()
+        .border_1()
+        .border_color(visual::divider(cx))
+        .bg(visual::surface(cx))
         .child(
             h_flex()
                 .text_xs()
