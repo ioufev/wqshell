@@ -118,17 +118,6 @@ impl ToolKind {
         }
     }
 
-    fn icon_color(self, cx: &App) -> Hsla {
-        match self {
-            Self::Files => visual::folder_icon(cx),
-            Self::Transfers => visual::icon(cx),
-            Self::Forwarding => visual::purple_icon(cx),
-            Self::Processes => visual::success_icon(cx),
-            Self::Network => visual::cyan_icon(cx),
-            Self::Command => visual::icon(cx),
-        }
-    }
-
     fn label(self) -> std::borrow::Cow<'static, str> {
         match self {
             Self::Files => t!("Files"),
@@ -1354,7 +1343,6 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let selected_color = visual::icon(cx);
-        let selected_foreground = cx.theme().button_primary_foreground;
         h_flex()
             .id("tool-tabs")
             .test_support()
@@ -1373,25 +1361,19 @@ impl Workspace {
                     .test_support()
                     .flex_none()
                     .items_center()
-                    .gap_1p5()
                     .h_full()
                     .px_3()
                     .cursor_pointer()
-                    .border_r_1()
-                    .border_color(visual::divider(cx))
+                    .text_color(if selected {
+                        selected_color
+                    } else {
+                        cx.theme().muted_foreground
+                    })
                     .when(selected, |this| {
-                        this.bg(selected_color)
-                            .border_b_2()
-                            .border_color(selected_color)
-                            .text_color(selected_foreground)
+                        this.border_b_2().border_color(selected_color)
                     })
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.activate_tool(&tool_host, kind, window, cx);
-                    }))
-                    .child(Icon::new(kind.icon()).xsmall().text_color(if selected {
-                        selected_foreground
-                    } else {
-                        kind.icon_color(cx)
                     }))
                     .child(div().text_sm().child(kind.label()))
                     .into_any_element()

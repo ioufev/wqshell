@@ -574,6 +574,10 @@ fn connected_workspace_has_monitoring_connections_and_split_tools(cx: &mut TestA
         assert!(window.try_find("disk-meter-0").is_some());
         assert!(window.try_find("monitor-process-header").is_some());
         assert!(window.try_find("process-cpu-0").is_some());
+        assert!(
+            window.find("monitor-process-header").bounds().origin.y
+                < window.find("network-history").bounds().origin.y
+        );
         assert!(window.try_find("system-info-preview").is_none());
         window.click("copy-monitor-ip", cx);
         assert_eq!(

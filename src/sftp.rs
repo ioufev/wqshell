@@ -920,7 +920,7 @@ impl SftpView {
         );
     }
 
-    fn render_toolbar(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_path_bar(&self, cx: &mut Context<Self>) -> AnyElement {
         let transferring = self.transfers.read(cx).active.is_some();
         let idle = !transferring && !self.remote.loading && self.remote.error.is_none();
         let can_upload = idle && !self.remote.path.is_empty();
@@ -934,115 +934,28 @@ impl SftpView {
 
         h_flex()
             .items_center()
-            .gap_2()
-            .h(px(40.))
-            .flex_none()
-            .px_3()
-            .bg(visual::chrome(cx))
-            .border_b_1()
-            .border_color(visual::divider(cx))
-            .child(
-                Icon::new(IconName::Folder)
-                    .small()
-                    .text_color(visual::folder_icon(cx)),
-            )
-            .child(
-                div()
-                    .text_sm()
-                    .child(t!("Files · {name}", name = &self.host.name)),
-            )
-            .child(div().flex_1())
-            .child(
-                Button::new("sftp-new-folder")
-                    .outline()
-                    .small()
-                    .icon(Icon::new(IconName::FolderPlus).text_color(visual::folder_icon(cx)))
-                    .tooltip(t!("New folder"))
-                    .disabled(transferring || self.remote.loading)
-                    .on_click(cx.listener(|this, _, window, cx| this.new_folder(window, cx))),
-            )
-            .child(
-                Button::new("sftp-rename")
-                    .outline()
-                    .small()
-                    .icon(Icon::new(IconName::Pencil).text_color(visual::icon(cx)))
-                    .tooltip(t!("Rename"))
-                    .disabled(!can_delete)
-                    .on_click(cx.listener(|this, _, window, cx| this.rename_selected(window, cx))),
-            )
-            .child(
-                Button::new("sftp-delete")
-                    .outline()
-                    .small()
-                    .icon(Icon::new(IconName::Trash).text_color(cx.theme().danger))
-                    .tooltip(t!("Delete"))
-                    .disabled(!can_delete)
-                    .on_click(cx.listener(|this, _, window, cx| this.confirm_delete(window, cx))),
-            )
-            .child(
-                Button::new("sftp-download")
-                    .outline()
-                    .small()
-                    .icon(Icon::new(IconName::Download).text_color(visual::icon(cx)))
-                    .tooltip(t!("Download"))
-                    .disabled(!can_download)
-                    .on_click(cx.listener(|this, _, _, cx| this.choose_download(cx))),
-            )
-            .child(
-                Button::new("sftp-upload")
-                    .outline()
-                    .small()
-                    .icon(Icon::new(IconName::FolderInput).text_color(visual::success_icon(cx)))
-                    .tooltip(t!("Upload"))
-                    .disabled(!can_upload)
-                    .on_click(cx.listener(|this, _, _, cx| this.select_upload(cx))),
-            )
-            .into_any_element()
-    }
-
-    fn render_path_bar(&self, cx: &mut Context<Self>) -> AnyElement {
-        h_flex()
-            .items_center()
             .gap_1()
-            .h(px(32.))
+            .h(px(36.))
             .flex_none()
             .px_2()
             .bg(visual::chrome(cx))
             .border_b_1()
             .border_color(visual::subtle_divider(cx))
             .child(
-                Button::new("sftp-up")
-                    .ghost()
-                    .xsmall()
-                    .icon(Icon::new(IconName::ArrowUp).text_color(visual::icon(cx)))
-                    .tooltip(t!("Parent directory"))
-                    .disabled(self.remote.loading || self.remote.path == "/")
-                    .on_click(cx.listener(|this, _, _, cx| this.go_up(cx))),
-            )
-            .child(
-                Button::new("sftp-home")
-                    .ghost()
-                    .xsmall()
-                    .icon(Icon::new(IconName::House).text_color(visual::icon(cx)))
-                    .tooltip(t!("Home directory"))
-                    .disabled(self.remote.loading)
-                    .on_click(cx.listener(|this, _, _, cx| this.go_home(cx))),
-            )
-            .child(
-                Button::new("sftp-refresh")
-                    .ghost()
-                    .xsmall()
-                    .icon(Icon::new(IconName::RefreshCw).text_color(visual::icon(cx)))
-                    .tooltip(t!("Refresh"))
-                    .disabled(self.remote.loading)
-                    .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
-            )
-            .child(
                 div()
+                    .id("sftp-path-display")
+                    .test_support()
                     .flex_1()
                     .min_w(px(0.))
-                    .overflow_hidden()
+                    .h(px(26.))
                     .px_2()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(visual::divider(cx))
+                    .bg(visual::surface(cx))
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
                     .child(if self.remote.path.is_empty() {
@@ -1050,6 +963,123 @@ impl SftpView {
                     } else {
                         self.remote.path.clone()
                     }),
+            )
+            .child(
+                h_flex()
+                    .flex_none()
+                    .items_center()
+                    .gap_0p5()
+                    .child(
+                        Button::new("sftp-up")
+                            .ghost()
+                            .xsmall()
+                            .icon(Icon::new(IconName::ArrowUp).text_color(visual::icon(cx)))
+                            .tooltip(t!("Parent directory"))
+                            .disabled(self.remote.loading || self.remote.path == "/")
+                            .on_click(cx.listener(|this, _, _, cx| this.go_up(cx))),
+                    )
+                    .child(
+                        Button::new("sftp-refresh")
+                            .ghost()
+                            .xsmall()
+                            .icon(Icon::new(IconName::RefreshCw).text_color(visual::icon(cx)))
+                            .tooltip(t!("Refresh"))
+                            .disabled(self.remote.loading)
+                            .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
+                    )
+                    .child(
+                        Button::new("sftp-home")
+                            .ghost()
+                            .xsmall()
+                            .icon(Icon::new(IconName::House).text_color(visual::icon(cx)))
+                            .tooltip(t!("Home directory"))
+                            .disabled(self.remote.loading)
+                            .on_click(cx.listener(|this, _, _, cx| this.go_home(cx))),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .w(px(1.))
+                    .h(px(16.))
+                    .mx_1()
+                    .bg(visual::divider(cx)),
+            )
+            .child(
+                h_flex()
+                    .flex_none()
+                    .items_center()
+                    .gap_0p5()
+                    .child(
+                        Button::new("sftp-new-folder")
+                            .ghost()
+                            .xsmall()
+                            .icon(
+                                Icon::new(IconName::FolderPlus).text_color(visual::folder_icon(cx)),
+                            )
+                            .tooltip(t!("New folder"))
+                            .disabled(transferring || self.remote.loading)
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.new_folder(window, cx)),
+                            ),
+                    )
+                    .child(
+                        Button::new("sftp-rename")
+                            .ghost()
+                            .xsmall()
+                            .icon(Icon::new(IconName::Pencil).text_color(visual::icon(cx)))
+                            .tooltip(t!("Rename"))
+                            .disabled(!can_delete)
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.rename_selected(window, cx)),
+                            ),
+                    )
+                    .child(
+                        Button::new("sftp-delete")
+                            .ghost()
+                            .xsmall()
+                            .icon(Icon::new(IconName::Trash).text_color(cx.theme().danger))
+                            .tooltip(t!("Delete"))
+                            .disabled(!can_delete)
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.confirm_delete(window, cx)),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .w(px(1.))
+                    .h(px(16.))
+                    .mx_1()
+                    .bg(visual::divider(cx)),
+            )
+            .child(
+                h_flex()
+                    .flex_none()
+                    .items_center()
+                    .gap_0p5()
+                    .child(
+                        Button::new("sftp-download")
+                            .ghost()
+                            .xsmall()
+                            .icon(Icon::new(IconName::Download).text_color(visual::icon(cx)))
+                            .tooltip(t!("Download"))
+                            .disabled(!can_download)
+                            .on_click(cx.listener(|this, _, _, cx| this.choose_download(cx))),
+                    )
+                    .child(
+                        Button::new("sftp-upload")
+                            .ghost()
+                            .xsmall()
+                            .icon(
+                                Icon::new(IconName::FolderInput)
+                                    .text_color(visual::success_icon(cx)),
+                            )
+                            .tooltip(t!("Upload"))
+                            .disabled(!can_upload)
+                            .on_click(cx.listener(|this, _, _, cx| this.select_upload(cx))),
+                    ),
             )
             .into_any_element()
     }
@@ -1520,7 +1550,6 @@ impl Render for SftpView {
         v_flex()
             .size_full()
             .bg(visual::surface(cx))
-            .child(self.render_toolbar(cx))
             .child(self.render_path_bar(cx))
             .child(
                 h_flex()

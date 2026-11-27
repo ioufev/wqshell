@@ -523,14 +523,12 @@ impl Render for HostPanel {
                             )
                             .child(
                                 Button::new("new-host")
-                                    .primary()
+                                    .ghost()
                                     .xsmall()
-                                    .bg(visual::icon(cx))
-                                    .border_color(visual::icon(cx))
-                                    .icon(
-                                        Icon::new(IconName::Plus)
-                                            .text_color(cx.theme().button_primary_foreground),
-                                    )
+                                    .bg(visual::selected(cx))
+                                    .border_1()
+                                    .border_color(visual::icon(cx).opacity(0.22))
+                                    .icon(Icon::new(IconName::Plus).text_color(visual::icon(cx)))
                                     .tooltip(t!("New host"))
                                     .on_click(move |_, window, cx| {
                                         host_dialog::open_new(window, cx, panel_new_host.clone());

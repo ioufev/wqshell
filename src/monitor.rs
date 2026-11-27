@@ -674,6 +674,64 @@ impl MonitorPanel {
                 cx,
             ));
         }
+        if !metrics.processes.is_empty() {
+            children.push(
+                v_flex()
+                    .gap_1()
+                    .p_2()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(visual::divider(cx))
+                    .bg(visual::surface(cx))
+                    .child(
+                        h_flex()
+                            .id("monitor-process-header")
+                            .test_support()
+                            .px_1p5()
+                            .py_1()
+                            .rounded_sm()
+                            .bg(visual::icon(cx).opacity(0.10))
+                            .text_xs()
+                            .text_color(visual::icon(cx))
+                            .child(t!("Top processes"))
+                            .child(div().flex_1())
+                            .child(t!("Memory"))
+                            .child(div().w(px(42.)))
+                            .child(t!("CPU")),
+                    )
+                    .children(metrics.processes.iter().take(5).enumerate().map(
+                        |(index, process)| {
+                            let cpu_color = process_cpu_color(process.cpu, cx);
+                            h_flex()
+                                .id(ElementId::Name(format!("monitor-process-{index}").into()))
+                                .test_support()
+                                .text_xs()
+                                .when(process.cpu >= 20., |this| {
+                                    this.bg(cx.theme().danger.opacity(0.06))
+                                })
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w(px(0.))
+                                        .whitespace_nowrap()
+                                        .text_ellipsis()
+                                        .child(process.name.clone()),
+                                )
+                                .child(div().w(px(58.)).child(format_bytes(process.memory)))
+                                .child(
+                                    div()
+                                        .id(ElementId::Name(format!("process-cpu-{index}").into()))
+                                        .test_support()
+                                        .w(px(42.))
+                                        .text_color(cpu_color)
+                                        .child(format!("{:.1}%", process.cpu)),
+                                )
+                                .into_any_element()
+                        },
+                    ))
+                    .into_any_element(),
+            );
+        }
         let selected_interface = self
             .interface_select
             .as_ref()
@@ -818,64 +876,6 @@ impl MonitorPanel {
                     .into_any_element(),
             );
         }
-        if !metrics.processes.is_empty() {
-            children.push(
-                v_flex()
-                    .gap_1()
-                    .p_2()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(visual::divider(cx))
-                    .bg(visual::surface(cx))
-                    .child(
-                        h_flex()
-                            .id("monitor-process-header")
-                            .test_support()
-                            .px_1p5()
-                            .py_1()
-                            .rounded_sm()
-                            .bg(visual::icon(cx).opacity(0.10))
-                            .text_xs()
-                            .text_color(visual::icon(cx))
-                            .child(t!("Top processes"))
-                            .child(div().flex_1())
-                            .child(t!("Memory"))
-                            .child(div().w(px(42.)))
-                            .child(t!("CPU")),
-                    )
-                    .children(metrics.processes.iter().take(5).enumerate().map(
-                        |(index, process)| {
-                            let cpu_color = process_cpu_color(process.cpu, cx);
-                            h_flex()
-                                .id(ElementId::Name(format!("monitor-process-{index}").into()))
-                                .test_support()
-                                .text_xs()
-                                .when(process.cpu >= 20., |this| {
-                                    this.bg(cx.theme().danger.opacity(0.06))
-                                })
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w(px(0.))
-                                        .whitespace_nowrap()
-                                        .text_ellipsis()
-                                        .child(process.name.clone()),
-                                )
-                                .child(div().w(px(58.)).child(format_bytes(process.memory)))
-                                .child(
-                                    div()
-                                        .id(ElementId::Name(format!("process-cpu-{index}").into()))
-                                        .test_support()
-                                        .w(px(42.))
-                                        .text_color(cpu_color)
-                                        .child(format!("{:.1}%", process.cpu)),
-                                )
-                                .into_any_element()
-                        },
-                    ))
-                    .into_any_element(),
-            );
-        }
         children
     }
 }
@@ -944,12 +944,13 @@ fn render_network_history(
                         .flex_1()
                         .min_w(px(0.))
                         .h_full()
-                        .gap(px(1.))
+                        .justify_between()
                         .items_end()
                         .children(samples.iter().map(|sample| {
                             let height = (sample.down as f32 / max_rate * 16.).clamp(1., 16.);
                             div()
-                                .flex_1()
+                                .flex_none()
+                                .w(px(1.))
                                 .h(px(height))
                                 .rounded_sm()
                                 .bg(visual::cyan_icon(cx))
@@ -980,12 +981,13 @@ fn render_network_history(
                         .flex_1()
                         .min_w(px(0.))
                         .h_full()
-                        .gap(px(1.))
+                        .justify_between()
                         .items_end()
                         .children(samples.iter().map(|sample| {
                             let height = (sample.up as f32 / max_rate * 16.).clamp(1., 16.);
                             div()
-                                .flex_1()
+                                .flex_none()
+                                .w(px(1.))
                                 .h(px(height))
                                 .rounded_sm()
                                 .bg(visual::success_icon(cx))
@@ -1019,7 +1021,7 @@ fn render_network_history(
                         .flex_1()
                         .min_w(px(0.))
                         .h_full()
-                        .gap(px(1.))
+                        .justify_between()
                         .items_end()
                         .children(samples.iter().map(|sample| {
                             let height = sample
@@ -1028,7 +1030,8 @@ fn render_network_history(
                                 .map(|latency| (latency / max_latency * 16.).clamp(1., 16.))
                                 .unwrap_or(0.);
                             div()
-                                .flex_1()
+                                .flex_none()
+                                .w(px(1.))
                                 .h(px(height))
                                 .rounded_sm()
                                 .bg(visual::purple_icon(cx))
