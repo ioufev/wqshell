@@ -1039,6 +1039,9 @@ fn same_host_sessions_keep_tool_tabs_independent(cx: &mut TestAppContext) {
         window.render_frame(cx);
         assert!(window.try_find("tab-0").is_some());
         assert!(window.try_find("tab-1").is_some());
+        assert_eq!(window.find("tab-bar").bounds().size.height, px(40.));
+        assert_eq!(window.find("tab-0").bounds().size.width, px(168.));
+        assert_eq!(window.find("tab-0").bounds().size.height, px(32.));
 
         window.click("tool-network", cx);
         window.render_frame(cx);
@@ -1256,6 +1259,8 @@ fn repeated_double_click_opens_independent_session_tabs(cx: &mut TestAppContext)
         assert!(window.try_find("tab-1").is_some());
         assert!(window.try_find("connection-error").is_none());
 
+        window.click("tab-0", cx);
+        window.render_frame(cx);
         window.click("close-tab-0", cx);
         window.render_frame(cx);
         assert!(window.try_find("tab-0").is_none());

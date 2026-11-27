@@ -1101,17 +1101,26 @@ impl Workspace {
     fn render_tab_bar(&self, cx: &mut Context<Self>) -> AnyElement {
         let palette = self.terminal_scheme.palette();
         let terminal_foreground = to_hsla(palette.foreground);
-        let terminal_muted = terminal_foreground.opacity(0.72);
-        let terminal_border = terminal_foreground.opacity(0.24);
-        let tab_bar_background =
-            to_hsla(palette.background).blend(terminal_foreground.opacity(0.10));
+        let terminal_muted = terminal_foreground.opacity(0.66);
+        let terminal_border = terminal_foreground.opacity(0.16);
+        let tab_bar_background = to_hsla(palette.background);
+        let active_tab_background = palette
+            .gradient
+            .map(|gradient| to_hsla(gradient.top))
+            .unwrap_or_else(|| to_hsla(palette.background));
+        let inactive_tab_background = terminal_foreground.opacity(0.035);
+        let hovered_tab_background = terminal_foreground.opacity(0.075);
         h_flex()
             .id("tab-bar")
             .test_support()
-            .items_center()
+            .h(px(40.))
+            .flex_none()
+            .items_end()
             .gap_1()
             .px_2()
-            .py_1()
+            .pt_1p5()
+            .pb_0()
+            .overflow_x_scroll()
             .bg(tab_bar_background)
             .border_b_1()
             .border_color(terminal_border)
@@ -1123,6 +1132,7 @@ impl Workspace {
                     .map(|(index, tab)| {
                         let active = self.active_tab == Some(index);
                         let label = tab.host.name.clone();
+                        let group = format!("session-tab-{}", tab.id);
                         let status_color = match &tab.state {
                             TabState::Connecting => cx.theme().warning,
                             TabState::Failed(_) => cx.theme().danger,
@@ -1139,56 +1149,76 @@ impl Workspace {
                             .id(ElementId::Name(format!("tab-{}", tab.id).into()))
                             .test_support()
                             .aria_label(label.clone())
+                            .group(group.as_str())
+                            .flex_none()
+                            .w(px(168.))
+                            .h(px(32.))
                             .items_center()
-                            .gap_1p5()
-                            .px_2()
-                            .py_1()
-                            .rounded_md()
+                            .gap_2()
+                            .px_2p5()
                             .cursor_pointer()
+                            .rounded_tl(px(10.))
+                            .rounded_tr(px(10.))
+                            .rounded_bl(px(5.))
+                            .rounded_br(px(5.))
                             .text_color(if active {
-                                cx.theme().button_primary_foreground
+                                terminal_foreground
                             } else {
                                 terminal_muted
                             })
+                            .when(!active, |this| {
+                                this.bg(inactive_tab_background)
+                                    .hover(|this| this.bg(hovered_tab_background))
+                            })
                             .when(active, |this| {
-                                this.bg(cx.theme().primary)
-                                    .border_1()
-                                    .border_color(cx.theme().primary)
+                                this.bg(active_tab_background)
+                                    .rounded_bl(px(0.))
+                                    .rounded_br(px(0.))
+                                    .border_t_1()
+                                    .border_l_1()
+                                    .border_r_1()
+                                    .border_color(terminal_border)
                             })
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.activate_tab(index, cx);
                             }))
-                            .child(div().size(px(6.)).rounded_full().bg(status_color))
-                            .child(div().text_sm().child(label))
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .size(px(16.))
+                                    .rounded_sm()
+                                    .bg(status_color.opacity(0.14))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(div().size(px(6.)).rounded_full().bg(status_color)),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .text_sm()
+                                    .child(label),
+                            )
                             .child(
                                 div()
                                     .id(ElementId::Name(format!("close-tab-{}", tab.id).into()))
                                     .test_support()
                                     .flex_none()
-                                    .size(px(18.))
-                                    .rounded_sm()
+                                    .size(px(20.))
+                                    .rounded_md()
                                     .cursor_pointer()
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .text_color(if active {
-                                        cx.theme().button_primary_foreground.opacity(0.78)
-                                    } else {
-                                        terminal_muted
-                                    })
+                                    .text_color(terminal_muted)
+                                    .when(!active, |this| this.opacity(0.))
+                                    .group_hover(group.as_str(), |this| this.opacity(1.))
                                     .hover(|this| {
-                                        this.bg(if active {
-                                            cx.theme().button_primary_foreground.opacity(0.14)
-                                        } else {
-                                            terminal_foreground.opacity(0.12)
-                                        })
-                                        .text_color(
-                                            if active {
-                                                cx.theme().button_primary_foreground
-                                            } else {
-                                                terminal_foreground
-                                            },
-                                        )
+                                        this.bg(terminal_foreground.opacity(0.12))
+                                            .text_color(terminal_foreground)
                                     })
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.close_tab(index, cx);
