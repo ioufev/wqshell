@@ -1012,6 +1012,59 @@ fn terminal_scheme_changes_refresh_every_open_terminal(cx: &mut TestAppContext) 
 }
 
 #[gpui_kit::test]
+fn same_host_sessions_keep_tool_tabs_independent(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let host = Host::new("web-1", "127.0.0.1", "deploy");
+    let first_terminal = cx.new(|_| Terminal::new(80, 24));
+    let second_terminal = cx.new(|_| Terminal::new(80, 24));
+    let first_view = cx.new(|cx| TerminalView::new(host.clone(), first_terminal, cx));
+    let second_view = cx.new(|cx| TerminalView::new(host.clone(), second_terminal, cx));
+
+    let handle = cx.open_window(size(px(1100.), px(800.)), |window, cx| {
+        let workspace = cx.new(|cx| {
+            let mut workspace = Workspace::new(
+                Store::open_in_memory().unwrap(),
+                Arc::new(MemorySecretStore::default()),
+                window,
+                cx,
+            );
+            workspace.insert_terminal_for_layout_test(host.clone(), first_view, cx);
+            workspace.insert_terminal_for_layout_test(host.clone(), second_view, cx);
+            workspace
+        });
+        Root::new(workspace, window, cx)
+    });
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("tab-0").is_some());
+        assert!(window.try_find("tab-1").is_some());
+
+        window.click("tool-network", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("network-panel").is_some());
+
+        window.click("tab-0", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("network-panel").is_none());
+        window.click("tool-command", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("command-panel").is_some());
+
+        window.click("tab-1", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("network-panel").is_some());
+        assert!(window.try_find("command-panel").is_none());
+
+        window.click("tab-0", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("command-panel").is_some());
+        assert!(window.try_find("network-panel").is_none());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 fn shell_tabs_switch_host_scoped_tool_tabs(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let alpha = Host::new("alpha", "127.0.0.1", "deploy");
@@ -1167,7 +1220,7 @@ fn connect_without_a_secret_shows_an_error_tab(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn connect_with_a_password_starts_a_session_tab(cx: &mut TestAppContext) {
+fn repeated_double_click_opens_independent_session_tabs(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     // The SSH runtime outlives the tab; its shutdown wakes a GPUI task from a
     // tokio thread, which the deterministic scheduler only permits with parking.
@@ -1189,6 +1242,8 @@ fn connect_with_a_password_starts_a_session_tab(cx: &mut TestAppContext) {
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
         window.double_click(row_id.clone(), cx);
+        window.render_frame(cx);
+        window.double_click(row_id.clone(), cx);
     })
     .unwrap();
     cx.update_window(handle.into(), |_, window, cx| {
@@ -1197,11 +1252,23 @@ fn connect_with_a_password_starts_a_session_tab(cx: &mut TestAppContext) {
             window.try_find("connecting").is_some(),
             "double-clicking starts the session immediately"
         );
+        assert!(window.try_find("tab-0").is_some());
+        assert!(window.try_find("tab-1").is_some());
         assert!(window.try_find("connection-error").is_none());
 
         window.click("close-tab-0", cx);
         window.render_frame(cx);
-        assert!(window.try_find("tab-bar").is_none(), "the tab closes");
+        assert!(window.try_find("tab-0").is_none());
+        assert!(
+            window.try_find("tab-1").is_some(),
+            "closing one session keeps the other session open"
+        );
+        assert!(window.try_find("tab-bar").is_some());
+        assert!(window.try_find("connecting").is_some());
+
+        window.click("close-tab-1", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("tab-bar").is_none(), "the last tab closes");
     })
     .unwrap();
 }
