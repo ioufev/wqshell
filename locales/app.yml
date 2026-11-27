@@ -428,6 +428,30 @@ _version: 2
 "Color scheme":
   en: Color scheme
   zh-CN: 配色
+"Font":
+  en: Font
+  zh-CN: 字体
+"Font family":
+  en: Font family
+  zh-CN: 字体
+"Font size":
+  en: Font size
+  zh-CN: 字号
+"Line height":
+  en: Line height
+  zh-CN: 行高
+"Customize the terminal font, size, and line height.":
+  en: Customize the terminal font, size, and line height.
+  zh-CN: 自定义终端字体、字号和行高。
+"Only monospace fonts installed on this computer are listed.":
+  en: Only monospace fonts installed on this computer are listed.
+  zh-CN: 仅列出此电脑上已安装的等宽字体。
+"In pixels.":
+  en: In pixels.
+  zh-CN: 单位为像素。
+"A multiple of the font size.":
+  en: A multiple of the font size.
+  zh-CN: 为字号的倍数。
 "Terminal color scheme":
   en: Terminal color scheme
   zh-CN: 终端配色方案
@@ -494,9 +518,9 @@ _version: 2
 "Customize the appearance and language of rssh.":
   en: Customize the appearance and language of rssh.
   zh-CN: 自定义 rssh 的外观和界面语言。
-"Language, appearance, and terminal colors are saved automatically on this device.":
-  en: Language, appearance, and terminal colors are saved automatically on this device.
-  zh-CN: 语言、外观和终端配色会自动保存在本机。
+"Language, appearance, terminal font, and colors are saved automatically on this device.":
+  en: Language, appearance, terminal font, and colors are saved automatically on this device.
+  zh-CN: 语言、外观、终端字体和配色会自动保存在本机。
 "Follow system switches with your desktop appearance.":
   en: Follow system switches with your desktop appearance.
   zh-CN: 跟随系统会随电脑的浅色或深色外观自动切换。

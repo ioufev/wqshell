@@ -22,14 +22,15 @@ use rssh_hosts::Host;
 use super::input::{encode_key, encode_paste};
 use super::{Terminal, TerminalStatus, theme};
 use crate::i18n::t;
-
-const FONT_SIZE: f32 = 13.;
-const LINE_HEIGHT: f32 = 1.4;
+use crate::settings::Settings;
 
 pub struct TerminalView {
     pub host: Host,
     pub terminal: Entity<Terminal>,
     focus_handle: FocusHandle,
+    font_family: String,
+    font_size: u32,
+    line_height: u32,
     marked_text: String,
     marked_selection: Range<usize>,
     ime_bounds: Option<Bounds<Pixels>>,
@@ -38,15 +39,38 @@ pub struct TerminalView {
 
 impl TerminalView {
     pub fn new(host: Host, terminal: Entity<Terminal>, cx: &mut Context<Self>) -> Self {
+        let settings = Settings::default();
         Self {
             host,
             terminal: terminal.clone(),
             focus_handle: cx.focus_handle(),
+            font_family: settings.terminal_font,
+            font_size: settings.terminal_font_size,
+            line_height: settings.terminal_line_height,
             marked_text: String::new(),
             marked_selection: 0..0,
             ime_bounds: None,
             _subscription: cx.observe(&terminal, |_, _, cx| cx.notify()),
         }
+    }
+
+    pub fn set_terminal_font(
+        &mut self,
+        family: String,
+        size: u32,
+        line_height: u32,
+        cx: &mut Context<Self>,
+    ) {
+        self.font_family = family;
+        self.font_size = size;
+        self.line_height = line_height;
+        cx.notify();
+    }
+
+    #[cfg(debug_assertions)]
+    #[doc(hidden)]
+    pub fn terminal_font_for_layout_test(&self) -> (&str, u32, u32) {
+        (&self.font_family, self.font_size, self.line_height)
     }
 
     pub fn focus(&self, window: &mut Window, cx: &mut App) {
@@ -93,9 +117,9 @@ impl TerminalView {
     ) {
         let lines = match event.delta {
             ScrollDelta::Lines(delta) => delta.y.round() as i32,
-            ScrollDelta::Pixels(delta) => {
-                (delta.y.as_f32() / (FONT_SIZE * LINE_HEIGHT)).trunc() as i32
-            }
+            ScrollDelta::Pixels(delta) => (delta.y.as_f32()
+                / (self.font_size as f32 * self.line_height as f32 / 100.))
+                .trunc() as i32,
         };
         if lines != 0 {
             self.terminal.update(cx, |terminal, cx| {
@@ -108,7 +132,6 @@ impl TerminalView {
 
 impl Render for TerminalView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let mono_font = cx.theme().mono_font_family.clone();
         let palette = self.terminal.read(cx).palette();
         let terminal_background = palette.background_fill();
         let status = self.terminal.read(cx).status.clone();
@@ -118,8 +141,9 @@ impl Render for TerminalView {
             .test_support()
             .key_context("Terminal")
             .track_focus(&self.focus_handle)
-            .font(font(mono_font))
-            .text_size(px(FONT_SIZE))
+            .font(font(self.font_family.clone()))
+            .text_size(px(self.font_size as f32))
+            .line_height(px(self.font_size as f32 * self.line_height as f32 / 100.))
             .bg(terminal_background)
             .text_color(to_hsla(palette.foreground))
             .on_key_down(cx.listener(Self::on_key_down))
@@ -128,6 +152,7 @@ impl Render for TerminalView {
                 TermElement {
                     view: cx.entity(),
                     terminal: self.terminal.clone(),
+                    line_height: self.line_height as f32 / 100.,
                 }
                 .into_any_element(),
             )
@@ -246,6 +271,7 @@ impl EntityInputHandler for TerminalView {
 struct TermElement {
     view: Entity<TerminalView>,
     terminal: Entity<Terminal>,
+    line_height: f32,
 }
 
 struct PaintState {
@@ -304,7 +330,7 @@ impl Element for TermElement {
         let font_size = text_style.font_size.to_pixels(window.rem_size());
         let base_font = text_style.font();
         let cell_width = measure_cell_width(base_font.clone(), font_size, window);
-        let row_height = window.pixel_snap(font_size * LINE_HEIGHT).max(px(1.));
+        let row_height = window.pixel_snap(font_size * self.line_height).max(px(1.));
         let columns = ((bounds.size.width / cell_width).floor() as usize).max(2);
         let rows = ((bounds.size.height / row_height).floor() as usize).max(1);
 

@@ -46,6 +46,9 @@ pub struct Workspace {
     language: Language,
     appearance: Appearance,
     terminal_scheme: TerminalScheme,
+    terminal_font: String,
+    terminal_font_size: u32,
+    terminal_line_height: u32,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -260,7 +263,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let mut settings = settings;
         settings.appearance.apply(window, cx);
+        settings.normalize_terminal_font(cx);
         let host_panel = cx.new(|cx| HostPanel::new(store.clone(), secrets.clone(), window, cx));
         let monitor = cx.new(MonitorPanel::new);
         let transfers = cx.new(|_| TransferLog::default());
@@ -316,6 +321,9 @@ impl Workspace {
             language: settings.language,
             appearance: settings.appearance,
             terminal_scheme: settings.terminal_scheme,
+            terminal_font: settings.terminal_font,
+            terminal_font_size: settings.terminal_font_size,
+            terminal_line_height: settings.terminal_line_height,
             _subscriptions: subscriptions,
         }
     }
@@ -329,6 +337,9 @@ impl Workspace {
             language: self.language,
             appearance: self.appearance,
             terminal_scheme: self.terminal_scheme,
+            terminal_font: self.terminal_font.clone(),
+            terminal_font_size: self.terminal_font_size,
+            terminal_line_height: self.terminal_line_height,
         })
         .save()
         {
@@ -368,6 +379,35 @@ impl Workspace {
         cx.notify();
     }
 
+    fn set_terminal_font(
+        &mut self,
+        family: String,
+        size: u32,
+        line_height: u32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.terminal_font = family;
+        self.terminal_font_size = size;
+        self.terminal_line_height = line_height;
+        self.refresh_terminal_fonts(cx);
+        self.save_settings(window, cx);
+        cx.notify();
+    }
+
+    fn refresh_terminal_fonts(&mut self, cx: &mut Context<Self>) {
+        let family = self.terminal_font.clone();
+        let size = self.terminal_font_size;
+        let line_height = self.terminal_line_height;
+        for tab in &self.tabs {
+            if let TabState::Open(view) = &tab.state {
+                view.update(cx, |view, cx| {
+                    view.set_terminal_font(family.clone(), size, line_height, cx);
+                });
+            }
+        }
+    }
+
     fn refresh_terminal_palettes(&mut self, cx: &mut Context<Self>) {
         let palette = self.terminal_scheme.palette();
         for tab in &self.tabs {
@@ -393,6 +433,7 @@ impl Workspace {
         let language_workspace = cx.entity().clone();
         let appearance_workspace = cx.entity().clone();
         let scheme_workspace = cx.entity().clone();
+        let font_workspace = cx.entity().clone();
         settings_dialog::open(
             window,
             cx,
@@ -400,6 +441,9 @@ impl Workspace {
                 language: self.language,
                 appearance: self.appearance,
                 terminal_scheme: self.terminal_scheme,
+                terminal_font: self.terminal_font.clone(),
+                terminal_font_size: self.terminal_font_size,
+                terminal_line_height: self.terminal_line_height,
             },
             move |language, window, cx| {
                 language_workspace.update(cx, |workspace, cx| {
@@ -416,6 +460,12 @@ impl Workspace {
                 scheme_workspace.update(cx, |workspace, cx| {
                     workspace.set_terminal_scheme(scheme, window, cx);
                 });
+            },
+            move |family, size, line_height, window, cx| {
+                font_workspace.update(cx, |workspace, cx| {
+                    workspace.set_terminal_font(family, size, line_height, window, cx);
+                });
+                cx.refresh_windows();
             },
         );
     }
@@ -474,6 +524,32 @@ impl Workspace {
 
     #[cfg(debug_assertions)]
     #[doc(hidden)]
+    pub fn apply_terminal_font_for_layout_test(
+        &mut self,
+        family: String,
+        size: u32,
+        line_height: u32,
+        cx: &mut Context<Self>,
+    ) {
+        self.terminal_font = family;
+        self.terminal_font_size = size;
+        self.terminal_line_height = line_height;
+        self.refresh_terminal_fonts(cx);
+        cx.notify();
+    }
+
+    #[cfg(debug_assertions)]
+    #[doc(hidden)]
+    pub fn terminal_font_for_layout_test(&self) -> (&str, u32, u32) {
+        (
+            &self.terminal_font,
+            self.terminal_font_size,
+            self.terminal_line_height,
+        )
+    }
+
+    #[cfg(debug_assertions)]
+    #[doc(hidden)]
     pub fn insert_terminal_for_layout_test(
         &mut self,
         host: Host,
@@ -481,6 +557,12 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let terminal = view.read(cx).terminal.clone();
+        let family = self.terminal_font.clone();
+        let size = self.terminal_font_size;
+        let line_height = self.terminal_line_height;
+        view.update(cx, |view, cx| {
+            view.set_terminal_font(family, size, line_height, cx);
+        });
         let id = self.next_tab_id;
         self.next_tab_id += 1;
         let state = self.tool_states.entry(id).or_default();
@@ -952,6 +1034,11 @@ impl Workspace {
             .active_tab
             .and_then(|index| self.tabs.get(index))
             .is_some_and(|active| active.id == tab_id);
+        let terminal_font = (
+            self.terminal_font.clone(),
+            self.terminal_font_size,
+            self.terminal_line_height,
+        );
         let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == tab_id) else {
             return;
         };
@@ -976,6 +1063,14 @@ impl Workspace {
                     };
                 }
                 let view = cx.new(|cx| TerminalView::new(host.clone(), terminal, cx));
+                view.update(cx, |view, cx| {
+                    view.set_terminal_font(
+                        terminal_font.0.clone(),
+                        terminal_font.1,
+                        terminal_font.2,
+                        cx,
+                    );
+                });
                 tab.state = TabState::Open(view);
                 if activate {
                     self.pending_focus = Some(terminal_tab_id);

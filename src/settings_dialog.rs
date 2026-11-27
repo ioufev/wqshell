@@ -5,28 +5,34 @@ use alacritty_terminal::vte::ansi::Rgb;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{
-    ActiveTheme, Disableable, Icon, Sizable, WindowExt,
+    ActiveTheme, Disableable, Icon, IndexPath, Sizable, WindowExt,
     button::{Button, ButtonVariants as _},
     dialog::{DialogClose, DialogFooter},
     h_flex,
     input::{Input, InputEvent, InputState},
+    select::{Select, SelectEvent, SelectState},
     v_flex,
 };
 use gpui_kit::prelude::{FluentBuilder as _, Styled as _};
 use gpui_kit::*;
 
 use crate::i18n::{Language, t};
-use crate::settings::{Appearance, Settings};
+use crate::settings::{
+    Appearance, MAX_TERMINAL_FONT_SIZE, MAX_TERMINAL_LINE_HEIGHT, MIN_TERMINAL_FONT_SIZE,
+    MIN_TERMINAL_LINE_HEIGHT, Settings, installed_monospace_fonts,
+};
 use crate::terminal::theme::{Palette, TerminalScheme};
 use crate::visual;
 
 type LanguageCallback = dyn Fn(Language, &mut Window, &mut App);
 type AppearanceCallback = dyn Fn(Appearance, &mut Window, &mut App);
 type SchemeCallback = dyn Fn(TerminalScheme, &mut Window, &mut App);
+type FontCallback = dyn Fn(String, u32, u32, &mut Window, &mut App);
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum SettingsSection {
     General,
+    TerminalFont,
     TerminalColors,
 }
 
@@ -37,6 +43,7 @@ pub fn open(
     change_language: impl Fn(Language, &mut Window, &mut App) + 'static,
     change_appearance: impl Fn(Appearance, &mut Window, &mut App) + 'static,
     change_scheme: impl Fn(TerminalScheme, &mut Window, &mut App) + 'static,
+    change_font: impl Fn(String, u32, u32, &mut Window, &mut App) + 'static,
 ) {
     let section = Rc::new(Cell::new(SettingsSection::General));
     let selected_language = Rc::new(Cell::new(settings.language));
@@ -77,6 +84,92 @@ pub fn open(
     );
     let change_appearance = Rc::new(change_appearance);
     let change_scheme = Rc::new(change_scheme);
+    let fonts = installed_monospace_fonts(cx);
+    let selected_font_index = fonts
+        .iter()
+        .position(|font| font.eq_ignore_ascii_case(&settings.terminal_font))
+        .unwrap_or(0);
+    let font_select =
+        cx.new(|cx| SelectState::new(fonts, Some(IndexPath::new(selected_font_index)), window, cx));
+    let font_size = cx.new(|cx| {
+        InputState::new(window, cx).default_value(settings.terminal_font_size.to_string())
+    });
+    let line_height = cx.new(|cx| {
+        InputState::new(window, cx).default_value(format!("{:.2}", settings.terminal_line_height()))
+    });
+    let current_font = Rc::new(RefCell::new((
+        settings.terminal_font,
+        settings.terminal_font_size,
+        settings.terminal_line_height,
+    )));
+    let dialog_window = window.window_handle();
+    let change_font: Rc<FontCallback> = Rc::new(change_font);
+    let font_select_for_subscription = font_select.clone();
+    let font_size_for_subscription = font_size.clone();
+    let line_height_for_subscription = line_height.clone();
+    let current_font_for_subscription = current_font.clone();
+    let change_font_for_subscription = change_font.clone();
+    subscriptions
+        .borrow_mut()
+        .push(cx.subscribe(&font_select, move |_, event, cx| {
+            if matches!(event, SelectEvent::Confirm(_)) {
+                let _ = cx.update_window(dialog_window, |_, window, cx| {
+                    apply_font_settings(
+                        &font_select_for_subscription,
+                        &font_size_for_subscription,
+                        &line_height_for_subscription,
+                        &current_font_for_subscription,
+                        &change_font_for_subscription,
+                        window,
+                        cx,
+                    );
+                });
+            }
+        }));
+    let font_select_for_subscription = font_select.clone();
+    let font_size_for_subscription = font_size.clone();
+    let line_height_for_subscription = line_height.clone();
+    let current_font_for_subscription = current_font.clone();
+    let change_font_for_subscription = change_font.clone();
+    subscriptions
+        .borrow_mut()
+        .push(cx.subscribe(&font_size, move |_, event, cx| {
+            if matches!(event, InputEvent::Change) {
+                let _ = cx.update_window(dialog_window, |_, window, cx| {
+                    apply_font_settings(
+                        &font_select_for_subscription,
+                        &font_size_for_subscription,
+                        &line_height_for_subscription,
+                        &current_font_for_subscription,
+                        &change_font_for_subscription,
+                        window,
+                        cx,
+                    );
+                });
+            }
+        }));
+    let font_select_for_subscription = font_select.clone();
+    let font_size_for_subscription = font_size.clone();
+    let line_height_for_subscription = line_height.clone();
+    let current_font_for_subscription = current_font.clone();
+    let change_font_for_subscription = change_font;
+    subscriptions
+        .borrow_mut()
+        .push(cx.subscribe(&line_height, move |_, event, cx| {
+            if matches!(event, InputEvent::Change) {
+                let _ = cx.update_window(dialog_window, |_, window, cx| {
+                    apply_font_settings(
+                        &font_select_for_subscription,
+                        &font_size_for_subscription,
+                        &line_height_for_subscription,
+                        &current_font_for_subscription,
+                        &change_font_for_subscription,
+                        window,
+                        cx,
+                    );
+                });
+            }
+        }));
 
     window.open_dialog(cx, move |dialog, window, _| {
         let viewport = window.viewport_size();
@@ -86,6 +179,10 @@ pub fn open(
         let selected_language = selected_language.clone();
         let selected_appearance = selected_appearance.clone();
         let selected_scheme = selected_scheme.clone();
+        let font_select = font_select.clone();
+        let font_size = font_size.clone();
+        let line_height = line_height.clone();
+        let current_font = current_font.clone();
         let search_state = search_state.clone();
         let subscriptions = subscriptions.clone();
         let change_language = change_language.clone();
@@ -130,6 +227,14 @@ pub fn open(
                                                     selected_appearance.get(),
                                                     selected_appearance.clone(),
                                                     change_appearance.clone(),
+                                                    cx,
+                                                ),
+                                                SettingsSection::TerminalFont => font_page(
+                                                    font_select.clone(),
+                                                    font_size.clone(),
+                                                    line_height.clone(),
+                                                    current_font.clone(),
+                                                    selected_scheme.get().palette(),
                                                     cx,
                                                 ),
                                                 SettingsSection::TerminalColors => {
@@ -192,6 +297,20 @@ fn settings_navigation(
                 .text_color(cx.theme().muted_foreground)
                 .child(t!("Terminal")),
         )
+        .child(navigation_button(
+            "settings-terminal-font",
+            t!("Font"),
+            IconName::Type,
+            selected == SettingsSection::TerminalFont,
+            {
+                let section = section.clone();
+                move |_window, cx| {
+                    section.set(SettingsSection::TerminalFont);
+                    cx.refresh_windows();
+                }
+            },
+            cx,
+        ))
         .child(navigation_button(
             "settings-terminal-colors",
             t!("Color scheme"),
@@ -378,7 +497,7 @@ fn general_page(
                         .text_xs()
                         .text_color(cx.theme().muted_foreground)
                         .child(t!(
-                            "Language, appearance, and terminal colors are saved automatically on this device."
+                            "Language, appearance, terminal font, and colors are saved automatically on this device."
                         )),
                 ),
         )
@@ -483,6 +602,204 @@ fn appearance_option(
         change_appearance(appearance, window, cx);
     })
     .into_any_element()
+}
+
+fn apply_font_settings(
+    font_select: &Entity<SelectState<Vec<String>>>,
+    font_size: &Entity<InputState>,
+    line_height: &Entity<InputState>,
+    current_font: &Rc<RefCell<(String, u32, u32)>>,
+    change_font: &Rc<FontCallback>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let current = current_font.borrow();
+    let family = font_select
+        .read(cx)
+        .selected_value()
+        .cloned()
+        .unwrap_or_else(|| current.0.clone());
+    let size = font_size
+        .read(cx)
+        .value()
+        .parse::<u32>()
+        .unwrap_or(current.1)
+        .clamp(MIN_TERMINAL_FONT_SIZE, MAX_TERMINAL_FONT_SIZE);
+    let height = (line_height
+        .read(cx)
+        .value()
+        .parse::<f32>()
+        .unwrap_or(current.2 as f32 / 100.)
+        * 100.)
+        .round() as u32;
+    let height = height.clamp(MIN_TERMINAL_LINE_HEIGHT, MAX_TERMINAL_LINE_HEIGHT);
+    drop(current);
+    *current_font.borrow_mut() = (family.clone(), size, height);
+    change_font(family, size, height, window, cx);
+    cx.refresh_windows();
+}
+
+fn font_page(
+    font_select: Entity<SelectState<Vec<String>>>,
+    font_size: Entity<InputState>,
+    line_height: Entity<InputState>,
+    current_font: Rc<RefCell<(String, u32, u32)>>,
+    palette: Palette,
+    cx: &mut App,
+) -> AnyElement {
+    let current = current_font.borrow();
+    let family = font_select
+        .read(cx)
+        .selected_value()
+        .cloned()
+        .unwrap_or_else(|| current.0.clone());
+    let size = font_size
+        .read(cx)
+        .value()
+        .parse::<u32>()
+        .unwrap_or(current.1)
+        .clamp(MIN_TERMINAL_FONT_SIZE, MAX_TERMINAL_FONT_SIZE);
+    let height = (line_height
+        .read(cx)
+        .value()
+        .parse::<f32>()
+        .unwrap_or(current.2 as f32 / 100.)
+        * 100.)
+        .round() as u32;
+    let height = height.clamp(MIN_TERMINAL_LINE_HEIGHT, MAX_TERMINAL_LINE_HEIGHT);
+    drop(current);
+
+    v_flex()
+        .id("settings-font-page")
+        .test_support()
+        .gap_5()
+        .child(
+            v_flex()
+                .gap_1()
+                .child(
+                    div()
+                        .text_lg()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(t!("Font")),
+                )
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(t!("Customize the terminal font, size, and line height.")),
+                ),
+        )
+        .child(
+            v_flex()
+                .id("terminal-font-family-section")
+                .test_support()
+                .gap_2()
+                .child(
+                    div()
+                        .text_sm()
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(t!("Font family")),
+                )
+                .child(
+                    Select::new(&font_select)
+                        .id("terminal-font-family")
+                        .w(px(300.)),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(t!(
+                            "Only monospace fonts installed on this computer are listed."
+                        )),
+                ),
+        )
+        .child(
+            h_flex()
+                .id("terminal-font-metrics")
+                .test_support()
+                .gap_4()
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .gap_2()
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_weight(FontWeight::MEDIUM)
+                                .child(t!("Font size")),
+                        )
+                        .child(Input::new(&font_size).id("terminal-font-size").w(px(120.)))
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(t!("In pixels.")),
+                        ),
+                )
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .gap_2()
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_weight(FontWeight::MEDIUM)
+                                .child(t!("Line height")),
+                        )
+                        .child(
+                            Input::new(&line_height)
+                                .id("terminal-line-height")
+                                .w(px(120.)),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(t!("A multiple of the font size.")),
+                        ),
+                ),
+        )
+        .child(
+            v_flex()
+                .gap_2()
+                .child(
+                    div()
+                        .text_sm()
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(t!("Preview")),
+                )
+                .child(
+                    div()
+                        .id("terminal-font-preview")
+                        .test_support()
+                        .w_full()
+                        .min_h(px(154.))
+                        .p_4()
+                        .rounded_lg()
+                        .border_1()
+                        .border_color(cx.theme().border)
+                        .bg(palette.background_fill())
+                        .text_color(to_hsla(palette.foreground))
+                        .font(font(family))
+                        .text_size(px(size as f32))
+                        .line_height(px(size as f32 * height as f32 / 100.))
+                        .child(
+                            v_flex()
+                                .whitespace_nowrap()
+                                .child("ABCDEFGHIJKLMNOPQRSTUVWXYZ")
+                                .child("abcdefghijklmnopqrstuvwxyz")
+                                .child("0123456789 00 11 []{}<>/~")
+                                .child(
+                                    div()
+                                        .text_color(to_hsla(palette.ansi[2]))
+                                        .child("中文预览：你好，世界！"),
+                                )
+                                .child("root@web-01:~# tail -f /var/log/syslog"),
+                        ),
+                ),
+        )
+        .into_any_element()
 }
 
 fn color_scheme_page(

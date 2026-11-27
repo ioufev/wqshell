@@ -1,4 +1,4 @@
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -81,6 +81,7 @@ struct SettingsHarness {
     language: Rc<Cell<Language>>,
     appearance: Rc<Cell<Appearance>>,
     terminal_scheme: Rc<Cell<TerminalScheme>>,
+    terminal_font: Rc<RefCell<(String, u32, u32)>>,
 }
 
 impl SettingsHarness {
@@ -93,6 +94,8 @@ impl SettingsHarness {
         let callback_language = self.language.clone();
         let callback_appearance = self.appearance.clone();
         let callback_scheme = self.terminal_scheme.clone();
+        let callback_font = self.terminal_font.clone();
+        let (family, size, line_height) = callback_font.borrow().clone();
         settings_dialog::open(
             window,
             cx,
@@ -100,6 +103,9 @@ impl SettingsHarness {
                 language: self.language.get(),
                 appearance: self.appearance.get(),
                 terminal_scheme: self.terminal_scheme.get(),
+                terminal_font: family,
+                terminal_font_size: size,
+                terminal_line_height: line_height,
             },
             move |value, _, cx| {
                 callback_language.set(value);
@@ -112,6 +118,10 @@ impl SettingsHarness {
             },
             move |value, _, cx| {
                 callback_scheme.set(value);
+                cx.refresh_windows();
+            },
+            move |family, size, line_height, _, cx| {
+                *callback_font.borrow_mut() = (family, size, line_height);
                 cx.refresh_windows();
             },
         );
@@ -756,6 +766,11 @@ fn settings_switch_interface_language_immediately(cx: &mut TestAppContext) {
             language: language.clone(),
             appearance: appearance.clone(),
             terminal_scheme: terminal_scheme.clone(),
+            terminal_font: Rc::new(RefCell::new((
+                Settings::default().terminal_font,
+                Settings::default().terminal_font_size,
+                Settings::default().terminal_line_height,
+            ))),
         });
         Root::new(harness, window, cx)
     });
@@ -804,6 +819,11 @@ fn terminal_color_settings_search_preview_and_reset(cx: &mut TestAppContext) {
             language: language.clone(),
             appearance: appearance.clone(),
             terminal_scheme: terminal_scheme.clone(),
+            terminal_font: Rc::new(RefCell::new((
+                Settings::default().terminal_font,
+                Settings::default().terminal_font_size,
+                Settings::default().terminal_line_height,
+            ))),
         });
         Root::new(harness, window, cx)
     });
@@ -860,12 +880,147 @@ fn terminal_color_settings_search_preview_and_reset(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn terminal_font_settings_apply_and_clamp_immediately(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let language = Rc::new(Cell::new(Language::System));
+    let appearance = Rc::new(Cell::new(Appearance::System));
+    let terminal_scheme = Rc::new(Cell::new(TerminalScheme::RSSH));
+    let default = Settings::default();
+    let family = cx.update(|cx| rssh::settings::resolve_terminal_font(&default.terminal_font, cx));
+    let fonts = cx.update(|cx| rssh::settings::installed_monospace_fonts(&*cx));
+    let terminal_font = Rc::new(RefCell::new((
+        family.clone(),
+        default.terminal_font_size,
+        default.terminal_line_height,
+    )));
+    let handle = cx.open_window(size(px(1100.), px(800.)), |window, cx| {
+        let harness = cx.new(|_| SettingsHarness {
+            language: language.clone(),
+            appearance: appearance.clone(),
+            terminal_scheme: terminal_scheme.clone(),
+            terminal_font: terminal_font.clone(),
+        });
+        Root::new(harness, window, cx)
+    });
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("open-settings", cx);
+        window.click("settings-terminal-font", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("settings-font-page").is_some());
+        assert!(window.try_find("terminal-font-family").is_some());
+        assert!(window.try_find("terminal-font-metrics").is_some());
+        assert!(window.try_find("terminal-font-size").is_some());
+        assert!(window.try_find("terminal-line-height").is_some());
+        assert!(window.try_find("terminal-font-preview").is_some());
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.click("terminal-font-size", cx);
+        window.press("cmd-a", cx);
+        window.input("999", cx);
+        window.click("terminal-line-height", cx);
+        window.press("cmd-a", cx);
+        window.input("0.20", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    cx.update_window(handle.into(), |_, _, _| {
+        let current = terminal_font.borrow();
+        assert_eq!(current.0, family);
+        assert_eq!(current.1, rssh::settings::MAX_TERMINAL_FONT_SIZE);
+        assert_eq!(current.2, rssh::settings::MIN_TERMINAL_LINE_HEIGHT);
+    })
+    .unwrap();
+
+    if fonts.len() > 1 {
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.click("terminal-font-family", cx);
+            window.render_frame(cx);
+            window.press("down", cx);
+            window.press("enter", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(handle.into(), |_, _, _| {
+            assert_ne!(terminal_font.borrow().0, family);
+        })
+        .unwrap();
+    }
+}
+
+#[gpui_kit::test]
+fn terminal_font_changes_refresh_open_and_new_sessions(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let family = cx
+        .update(|cx| rssh::settings::resolve_terminal_font(&Settings::default().terminal_font, cx));
+    let alpha = Host::new("alpha", "127.0.0.1", "deploy");
+    let beta = Host::new("beta", "127.0.0.2", "deploy");
+    let gamma = Host::new("gamma", "127.0.0.3", "deploy");
+    let alpha_view =
+        cx.new(|cx| TerminalView::new(alpha.clone(), cx.new(|_| Terminal::new(80, 24)), cx));
+    let beta_view =
+        cx.new(|cx| TerminalView::new(beta.clone(), cx.new(|_| Terminal::new(80, 24)), cx));
+    let gamma_view =
+        cx.new(|cx| TerminalView::new(gamma.clone(), cx.new(|_| Terminal::new(80, 24)), cx));
+    let mut workspace_check = None;
+    let handle = cx.open_window(size(px(1100.), px(800.)), |window, cx| {
+        let workspace = cx.new(|cx| {
+            let mut workspace = Workspace::new(
+                Store::open_in_memory().unwrap(),
+                Arc::new(MemorySecretStore::default()),
+                window,
+                cx,
+            );
+            workspace.insert_terminal_for_layout_test(alpha, alpha_view.clone(), cx);
+            workspace.insert_terminal_for_layout_test(beta, beta_view.clone(), cx);
+            workspace
+        });
+        workspace_check = Some(workspace.clone());
+        Root::new(workspace, window, cx)
+    });
+    let workspace = workspace_check.unwrap();
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        workspace.update(cx, |workspace, cx| {
+            workspace.apply_terminal_font_for_layout_test(family.clone(), 19, 165, cx);
+        });
+        assert_eq!(
+            workspace.read(cx).terminal_font_for_layout_test(),
+            (family.as_str(), 19, 165)
+        );
+        assert_eq!(
+            alpha_view.read(cx).terminal_font_for_layout_test(),
+            (family.as_str(), 19, 165)
+        );
+        assert_eq!(
+            beta_view.read(cx).terminal_font_for_layout_test(),
+            (family.as_str(), 19, 165)
+        );
+
+        workspace.update(cx, |workspace, cx| {
+            workspace.insert_terminal_for_layout_test(gamma, gamma_view.clone(), cx);
+        });
+        assert_eq!(
+            gamma_view.read(cx).terminal_font_for_layout_test(),
+            (family.as_str(), 19, 165)
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 fn workspace_starts_with_saved_appearance_and_terminal_scheme(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let settings = Settings {
         language: Language::System,
         appearance: Appearance::Dark,
         terminal_scheme: TerminalScheme::MOLOKAI,
+        ..Settings::default()
     };
     let mut workspace_check = None;
     let handle = cx.open_window(size(px(1100.), px(800.)), |window, cx| {
