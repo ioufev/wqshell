@@ -25,7 +25,7 @@ use crate::monitor::{MonitorPanel, format_bytes};
 use crate::settings::{Appearance, Settings};
 use crate::settings_dialog;
 use crate::sftp::{SftpView, TransferLog};
-use crate::terminal::theme::TerminalScheme;
+use crate::terminal::theme::{TerminalScheme, to_hsla};
 use crate::terminal::{Terminal, TerminalView};
 use crate::visual;
 
@@ -292,9 +292,6 @@ impl Workspace {
                     }
                     HostPanelEvent::Connect(host) => {
                         this.open_tab(host.clone(), TabKind::Terminal, cx);
-                    }
-                    HostPanelEvent::Files(host) => {
-                        this.open_tab(host.clone(), TabKind::Sftp, cx);
                     }
                     HostPanelEvent::Settings => this.open_settings(window, cx),
                     HostPanelEvent::Changed => {
@@ -1062,6 +1059,11 @@ impl Workspace {
     }
 
     fn render_tab_bar(&self, cx: &mut Context<Self>) -> AnyElement {
+        let palette = self.terminal_scheme.palette();
+        let terminal_background = palette.background_fill();
+        let terminal_foreground = to_hsla(palette.foreground);
+        let terminal_muted = terminal_foreground.opacity(0.72);
+        let terminal_border = terminal_foreground.opacity(0.18);
         h_flex()
             .id("tab-bar")
             .test_support()
@@ -1069,9 +1071,9 @@ impl Workspace {
             .gap_1()
             .px_2()
             .py_1()
-            .bg(visual::chrome(cx))
+            .bg(terminal_background)
             .border_b_1()
-            .border_color(visual::divider(cx))
+            .border_color(terminal_border)
             .children(
                 self.tabs
                     .iter()
@@ -1079,19 +1081,7 @@ impl Workspace {
                     .filter(|(_, tab)| tab.kind == TabKind::Terminal)
                     .map(|(index, tab)| {
                         let active = self.active_tab == Some(index);
-                        let label = match &tab.state {
-                            TabState::Open(view) => view
-                                .read(cx)
-                                .terminal
-                                .read(cx)
-                                .title
-                                .clone()
-                                .unwrap_or_else(|| tab.host.name.clone()),
-                            TabState::Sftp(_) => {
-                                t!("{name} · files", name = &tab.host.name).into_owned()
-                            }
-                            _ => tab.host.name.clone(),
-                        };
+                        let label = tab.host.name.clone();
                         let status_color = match &tab.state {
                             TabState::Connecting => cx.theme().warning,
                             TabState::Failed(_) => cx.theme().danger,
@@ -1107,33 +1097,45 @@ impl Workspace {
                         h_flex()
                             .id(ElementId::Name(format!("tab-{}", tab.id).into()))
                             .test_support()
+                            .aria_label(label.clone())
                             .items_center()
                             .gap_1p5()
                             .px_2()
                             .py_1()
                             .rounded_md()
                             .cursor_pointer()
-                            .when(active, |this| {
-                                this.bg(visual::surface(cx)).text_color(cx.theme().primary)
+                            .text_color(if active {
+                                terminal_foreground
+                            } else {
+                                terminal_muted
                             })
+                            .when(active, |this| this.bg(terminal_foreground.opacity(0.12)))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.activate_tab(index, cx);
                             }))
                             .child(div().size(px(6.)).rounded_full().bg(status_color))
                             .child(div().text_sm().child(label))
                             .child(
-                                Button::new(ElementId::Name(
-                                    format!("close-tab-{}", tab.id).into(),
-                                ))
-                                .ghost()
-                                .xsmall()
-                                .icon(IconName::X)
-                                .on_click(cx.listener(
-                                    move |this, _, _, cx| {
+                                div()
+                                    .id(ElementId::Name(format!("close-tab-{}", tab.id).into()))
+                                    .test_support()
+                                    .flex_none()
+                                    .size(px(18.))
+                                    .rounded_sm()
+                                    .cursor_pointer()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_color(terminal_muted)
+                                    .hover(|this| {
+                                        this.bg(terminal_foreground.opacity(0.12))
+                                            .text_color(terminal_foreground)
+                                    })
+                                    .on_click(cx.listener(move |this, _, _, cx| {
                                         this.close_tab(index, cx);
                                         cx.stop_propagation();
-                                    },
-                                )),
+                                    }))
+                                    .child(Icon::new(IconName::X).xsmall()),
                             )
                     }),
             )
@@ -1195,14 +1197,20 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let palette = self.terminal_scheme.palette();
+        let terminal_background = palette.background_fill();
+        let terminal_foreground = to_hsla(palette.foreground);
+        let terminal_muted = terminal_foreground.opacity(0.72);
+        let terminal_border = terminal_foreground.opacity(0.18);
         let Some(index) = index else {
             let connect_host = host.clone();
             return v_flex()
                 .id("terminal-panel")
                 .test_support()
                 .size_full()
+                .bg(terminal_background)
                 .border_1()
-                .border_color(visual::divider(cx))
+                .border_color(terminal_border)
                 .child(
                     h_flex()
                         .items_center()
@@ -1211,13 +1219,18 @@ impl Workspace {
                         .flex_none()
                         .px_3()
                         .border_b_1()
-                        .border_color(visual::divider(cx))
+                        .border_color(terminal_border)
                         .child(
                             Icon::new(IconName::Terminal)
                                 .small()
-                                .text_color(visual::icon(cx)),
+                                .text_color(terminal_foreground),
                         )
-                        .child(div().text_sm().child(t!("Terminal"))),
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_color(terminal_foreground)
+                                .child(t!("Terminal")),
+                        ),
                 )
                 .child(
                     v_flex()
@@ -1225,7 +1238,7 @@ impl Workspace {
                         .items_center()
                         .justify_center()
                         .gap_3()
-                        .text_color(cx.theme().muted_foreground)
+                        .text_color(terminal_muted)
                         .child(t!("Open a terminal for this host."))
                         .child(
                             Button::new("connect-session-terminal")
@@ -1245,10 +1258,11 @@ impl Workspace {
                 .id("connecting")
                 .test_support()
                 .size_full()
+                .bg(terminal_background)
                 .items_center()
                 .justify_center()
                 .gap_2()
-                .text_color(cx.theme().muted_foreground)
+                .text_color(terminal_muted)
                 .child(Icon::new(IconName::LoaderCircle).large())
                 .child(t!(
                     "Connecting to {username}@{address}…",
@@ -1260,10 +1274,12 @@ impl Workspace {
                 .id("connection-error")
                 .test_support()
                 .size_full()
+                .bg(terminal_background)
                 .items_center()
                 .justify_center()
                 .gap_3()
                 .px_8()
+                .text_color(terminal_muted)
                 .child(
                     Icon::new(IconName::CircleAlert)
                         .large()
@@ -1300,8 +1316,9 @@ impl Workspace {
                     .id("terminal-panel")
                     .test_support()
                     .size_full()
+                    .bg(terminal_background)
                     .border_1()
-                    .border_color(visual::divider(cx))
+                    .border_color(terminal_border)
                     .min_h(px(0.))
                     .overflow_hidden()
                     .child(view.clone())
@@ -2204,7 +2221,7 @@ impl Render for Workspace {
                                 .text_color(cx.theme().muted_foreground)
                                 .child(div().text_lg().child("rssh"))
                                 .child(t!(
-                                    "Double-click a host to open it, or create one with “New host”."
+                                    "Double-click a host to connect, or create one with “New host”."
                                 )),
                         ),
                     }

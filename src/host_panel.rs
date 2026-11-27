@@ -21,7 +21,6 @@ use crate::{credential_dialog, group_dialog, host_dialog, i18n::t, import_dialog
 pub enum HostPanelEvent {
     Activate(Host),
     Connect(Host),
-    Files(Host),
     Settings,
     Changed,
 }
@@ -177,11 +176,9 @@ impl HostPanel {
         let selected = self.selected_id.as_deref() == Some(&host.id);
         let host_row = host.clone();
         let host_menu = host.clone();
-        let host_files = host.clone();
         let host_edit = host.clone();
         let host_delete = host.clone();
         let panel = cx.entity().clone();
-        let panel_files = cx.entity().clone();
         let panel_edit = cx.entity().clone();
         let panel_delete = cx.entity().clone();
 
@@ -217,18 +214,17 @@ impl HostPanel {
             )
             .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                 this.selected_id = Some(host_row.id.clone());
+                cx.emit(HostPanelEvent::Activate(host_row.clone()));
                 if event.click_count() >= 2 {
-                    cx.emit(HostPanelEvent::Activate(host_row.clone()));
+                    cx.emit(HostPanelEvent::Connect(host_row.clone()));
                 }
                 cx.notify();
             }))
             .context_menu(move |menu, _, _| {
                 let activate = host_menu.clone();
-                let files = host_files.clone();
                 let edit = host_edit.clone();
                 let delete = host_delete.clone();
                 let panel_activate = panel.clone();
-                let panel_files = panel_files.clone();
                 let panel_edit = panel_edit.clone();
                 let panel_delete = panel_delete.clone();
                 menu.item(
@@ -238,14 +234,6 @@ impl HostPanel {
                             panel_activate.update(cx, |_, cx| {
                                 cx.emit(HostPanelEvent::Connect(activate.clone()))
                             });
-                        }),
-                )
-                .item(
-                    PopupMenuItem::new(t!("Browse files"))
-                        .icon(Icon::new(IconName::Folder))
-                        .on_click(move |_, _, cx| {
-                            panel_files
-                                .update(cx, |_, cx| cx.emit(HostPanelEvent::Files(files.clone())));
                         }),
                 )
                 .item(

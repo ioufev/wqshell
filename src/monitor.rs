@@ -16,9 +16,9 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, AppContext, ClipboardItem, Context, ElementId, Entity, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Task, Window, div, font, px,
+    AnyElement, AppContext, ClipboardItem, Context, ElementId, Entity, Hsla,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, font, px,
 };
 use rssh_hosts::Host;
 
@@ -579,13 +579,21 @@ impl MonitorPanel {
                 .into_any_element(),
         ];
         if let Some(cpu) = metrics.cpu {
-            children.push(render_usage("cpu", t!("CPU"), cpu, None, cx));
+            children.push(render_usage(
+                "cpu",
+                t!("CPU"),
+                cpu,
+                visual::cpu_meter(),
+                None,
+                cx,
+            ));
         }
         if let Some((used, total)) = metrics.memory {
             children.push(render_usage(
                 "memory",
                 t!("Memory"),
                 percentage(used, total),
+                visual::memory_meter(),
                 Some(format!(
                     "{}/{}",
                     format_bytes_compact(used),
@@ -599,6 +607,7 @@ impl MonitorPanel {
                 "swap",
                 t!("Swap"),
                 percentage(used, total),
+                visual::swap_meter(),
                 Some(format!(
                     "{}/{}",
                     format_bytes_compact(used),
@@ -751,17 +760,11 @@ fn render_usage(
     id: &'static str,
     label: std::borrow::Cow<'static, str>,
     value: f32,
+    color: Hsla,
     detail: Option<String>,
     cx: &mut Context<MonitorPanel>,
 ) -> AnyElement {
     let value = value.clamp(0., 100.);
-    let color = if value >= 90. {
-        cx.theme().danger
-    } else if value >= 70. {
-        cx.theme().warning
-    } else {
-        cx.theme().success
-    };
     h_flex()
         .items_center()
         .gap_2()
@@ -791,7 +794,7 @@ fn render_usage(
                         .flex()
                         .items_center()
                         .justify_center()
-                        .text_color(cx.theme().foreground)
+                        .text_color(visual::meter_text())
                         .child(format!("{value:.0}%")),
                 ),
         )

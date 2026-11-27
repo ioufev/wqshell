@@ -128,9 +128,9 @@ _version: 2
 "No hosts yet. Click “New host” to add one.":
   en: "No hosts yet. Click “New host” to add one."
   zh-CN: 尚无主机。点击“新建主机”添加。
-"Double-click a host to open it, or create one with “New host”.":
-  en: "Double-click a host to open it, or create one with “New host”."
-  zh-CN: 双击主机打开，或点击“新建主机”添加。
+"Double-click a host to connect, or create one with “New host”.":
+  en: "Double-click a host to connect, or create one with “New host”."
+  zh-CN: 双击主机立即连接，或点击“新建主机”添加。
 "Display name":
   en: Display name
   zh-CN: 显示名称

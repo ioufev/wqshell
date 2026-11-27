@@ -198,11 +198,11 @@ fn creates_a_host_through_the_dialog(cx: &mut TestAppContext) {
         "the password goes to the secret store, not the database"
     );
 
-    // Double-clicking the saved host opens its detail view with a Connect button.
+    // Single-clicking the saved host opens its detail view with a Connect button.
     let row_id = format!("host-{}", hosts[0].id);
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
-        window.double_click(row_id.clone(), cx);
+        window.click(row_id.clone(), cx);
     })
     .unwrap();
     cx.update_window(handle.into(), |_, window, cx| {
@@ -211,6 +211,50 @@ fn creates_a_host_through_the_dialog(cx: &mut TestAppContext) {
             window.try_find("connect").is_some(),
             "the host detail view appears"
         );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn host_context_menu_has_no_browse_files_item(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let store = Store::open_in_memory().unwrap();
+    let secrets = Arc::new(MemorySecretStore::default());
+    let host = Host::new("web-1", "10.0.0.5", "deploy");
+    store.save_host(&host).unwrap();
+    let row_id = format!("host-{}", host.id);
+
+    let handle = cx.open_window(size(px(960.), px(640.)), |window, cx| {
+        let view = cx.new(|cx| Workspace::new(store.clone(), secrets.clone(), window, cx));
+        Root::new(view, window, cx)
+    });
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.right_click(row_id.clone(), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("popup-menu").is_some());
+        window.press("down", cx);
+        window.press("down", cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find("host-name").is_some(),
+            "the second menu item is Edit, not Browse files"
+        );
+        window.click("cancel", cx);
+        window.render_frame(cx);
+        release_context_menu(window, cx, &row_id);
     })
     .unwrap();
 }
@@ -286,7 +330,7 @@ fn host_dialog_saves_a_private_key_passphrase(cx: &mut TestAppContext) {
 
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
-        window.double_click(format!("host-{host_id}"), cx);
+        window.click(format!("host-{host_id}"), cx);
     })
     .unwrap();
     cx.update_window(handle.into(), |_, window, cx| {
@@ -468,7 +512,7 @@ fn connected_workspace_has_monitoring_connections_and_split_tools(cx: &mut TestA
     let host = Host::new("web-1", "203.0.113.10", "deploy");
     let terminal = cx.new(|_| Terminal::new(80, 24));
     terminal.update(cx, |terminal, _| {
-        terminal.feed(b"rssh split terminal ready\r\n");
+        terminal.feed(b"\x1b]0;remote-hostname\x07rssh split terminal ready\r\n");
     });
     let terminal_view = cx.new(|cx| TerminalView::new(host.clone(), terminal.clone(), cx));
 
@@ -509,6 +553,7 @@ fn connected_workspace_has_monitoring_connections_and_split_tools(cx: &mut TestA
         assert!(connections.visible());
         assert!(terminal.visible());
         assert!(tools.visible());
+        assert_eq!(window.find("tab-0").label(), Some("web-1"));
         assert_eq!(monitor.bounds().origin.y, px(0.));
         assert_eq!(monitor.bounds().bottom(), connections.bounds().origin.y);
         assert_eq!(connections.bounds().bottom(), px(800.));
@@ -1088,11 +1133,9 @@ fn connect_without_a_secret_shows_an_error_tab(cx: &mut TestAppContext) {
     .unwrap();
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
-        window.click("connect", cx);
-        window.render_frame(cx);
         assert!(
             window.try_find("tab-bar").is_some(),
-            "connecting opens a tab"
+            "double-clicking connects immediately"
         );
         assert!(
             window.try_find("connection-error").is_some(),
@@ -1138,11 +1181,9 @@ fn connect_with_a_password_starts_a_session_tab(cx: &mut TestAppContext) {
     .unwrap();
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
-        window.click("connect", cx);
-        window.render_frame(cx);
         assert!(
             window.try_find("connecting").is_some(),
-            "the tab shows the connecting state while SSH negotiates"
+            "double-clicking starts the session immediately"
         );
         assert!(window.try_find("connection-error").is_none());
 
@@ -1171,7 +1212,7 @@ fn forward_rules_are_managed_through_the_dialog(cx: &mut TestAppContext) {
 
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
-        window.double_click(row_id.clone(), cx);
+        window.click(row_id.clone(), cx);
     })
     .unwrap();
     cx.update_window(handle.into(), |_, window, cx| {
@@ -1261,8 +1302,6 @@ fn connect_through_a_jump_without_a_secret_fails_immediately(cx: &mut TestAppCon
     .unwrap();
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
-        window.click("connect", cx);
-        window.render_frame(cx);
         assert!(
             window.try_find("connection-error").is_some(),
             "the jump host's missing secret fails the tab"
@@ -1301,8 +1340,6 @@ fn a_jump_host_cycle_fails_the_tab(cx: &mut TestAppContext) {
     .unwrap();
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
-        window.click("connect", cx);
-        window.render_frame(cx);
         assert!(
             window.try_find("connection-error").is_some(),
             "a jump cycle fails the tab instead of connecting"
@@ -1328,7 +1365,7 @@ fn sftp_without_a_secret_shows_an_error_tab(cx: &mut TestAppContext) {
 
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
-        window.double_click(row_id.clone(), cx);
+        window.click(row_id.clone(), cx);
     })
     .unwrap();
     cx.update_window(handle.into(), |_, window, cx| {
@@ -1370,7 +1407,7 @@ fn sftp_with_a_password_starts_a_connecting_tab(cx: &mut TestAppContext) {
 
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
-        window.double_click(row_id.clone(), cx);
+        window.click(row_id.clone(), cx);
     })
     .unwrap();
     cx.update_window(handle.into(), |_, window, cx| {
