@@ -1,13 +1,11 @@
-use std::cmp::Ordering;
-use std::collections::HashMap;
-use std::sync::Arc;
-use std::time::Duration;
+use std::{cell::Cell, cmp::Ordering, collections::HashMap, rc::Rc, sync::Arc, time::Duration};
 
 use anyhow::bail;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme, Disableable, Icon, Root, Sizable, WindowExt,
     button::{Button, ButtonVariants as _},
+    dialog::{DialogClose, DialogFooter},
     h_flex,
     input::{Input, InputState},
     notification::Notification,
@@ -25,6 +23,7 @@ use rssh_ssh::Auth;
 use crate::host_panel::{HostPanel, HostPanelEvent};
 use crate::i18n::t;
 use crate::monitor::{MonitorPanel, format_bytes};
+use crate::settings::Appearance;
 use crate::sftp::{SftpView, TransferLog};
 use crate::terminal::{Terminal, TerminalView};
 
@@ -42,6 +41,7 @@ pub struct Workspace {
     transfers: Entity<TransferLog>,
     next_tab_id: usize,
     pending_focus: Option<usize>,
+    appearance: Appearance,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -227,6 +227,17 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        Self::new_with_appearance(store, secrets, Appearance::System, window, cx)
+    }
+
+    pub fn new_with_appearance(
+        store: Store,
+        secrets: Arc<dyn SecretStore>,
+        appearance: Appearance,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        appearance.apply(window, cx);
         let host_panel = cx.new(|cx| HostPanel::new(store.clone(), secrets.clone(), window, cx));
         let monitor = cx.new(MonitorPanel::new);
         let transfers = cx.new(|_| TransferLog::default());
@@ -236,22 +247,34 @@ impl Workspace {
             .build()
             .expect("cannot start the SSH runtime");
         let mut subscriptions = Vec::new();
-        subscriptions.push(cx.subscribe(&host_panel, |this, _, event, cx| match event {
-            HostPanelEvent::Activate(host) => {
-                this.selected_host = Some(host.clone());
-                cx.notify();
-            }
-            HostPanelEvent::Connect(host) => {
-                this.open_tab(host.clone(), TabKind::Terminal, cx);
-            }
-            HostPanelEvent::Files(host) => {
-                this.open_tab(host.clone(), TabKind::Sftp, cx);
-            }
-            HostPanelEvent::Changed => {
-                if let Some(selected) = &this.selected_host {
-                    this.selected_host = this.store.host(&selected.id).ok().flatten();
-                }
-                cx.notify();
+        subscriptions.push(
+            cx.subscribe_in(
+                &host_panel,
+                window,
+                |this, _, event, window, cx| match event {
+                    HostPanelEvent::Activate(host) => {
+                        this.selected_host = Some(host.clone());
+                        cx.notify();
+                    }
+                    HostPanelEvent::Connect(host) => {
+                        this.open_tab(host.clone(), TabKind::Terminal, cx);
+                    }
+                    HostPanelEvent::Files(host) => {
+                        this.open_tab(host.clone(), TabKind::Sftp, cx);
+                    }
+                    HostPanelEvent::Settings => this.open_settings(window, cx),
+                    HostPanelEvent::Changed => {
+                        if let Some(selected) = &this.selected_host {
+                            this.selected_host = this.store.host(&selected.id).ok().flatten();
+                        }
+                        cx.notify();
+                    }
+                },
+            ),
+        );
+        subscriptions.push(cx.observe_window_appearance(window, |this, window, cx| {
+            if this.appearance == Appearance::System {
+                this.appearance.apply(window, cx);
             }
         }));
         Self {
@@ -268,12 +291,106 @@ impl Workspace {
             transfers,
             next_tab_id: 0,
             pending_focus: None,
+            appearance,
             _subscriptions: subscriptions,
         }
     }
 
     pub fn host_panel(&self) -> Entity<HostPanel> {
         self.host_panel.clone()
+    }
+
+    fn set_appearance(
+        &mut self,
+        appearance: Appearance,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.appearance = appearance;
+        appearance.apply(window, cx);
+        if let Err(err) = appearance.save() {
+            window.push_notification(format!("{err:#}"), cx);
+        }
+        cx.notify();
+    }
+
+    fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let workspace = cx.entity().clone();
+        let selected = Rc::new(Cell::new(self.appearance));
+        window.open_dialog(cx, move |dialog, _, _| {
+            let selected = selected.clone();
+            let workspace = workspace.clone();
+            dialog
+                .title(t!("Settings"))
+                .width(px(480.))
+                .content(move |content, _, cx| {
+                    let current = selected.get();
+                    let options = [
+                        (Appearance::System, t!("Follow system"), IconName::SunMoon),
+                        (Appearance::Light, t!("Light"), IconName::Sun),
+                        (Appearance::Dark, t!("Dark"), IconName::Moon),
+                    ];
+                    content.child(
+                        v_flex()
+                            .gap_2()
+                            .child(div().text_sm().child(t!("Appearance")))
+                            .child(h_flex().gap_2().children(options.into_iter().map(
+                                |(appearance, label, icon)| {
+                                    let selected = selected.clone();
+                                    let workspace = workspace.clone();
+                                    Button::new(ElementId::Name(
+                                        format!("appearance-{}", appearance.as_str()).into(),
+                                    ))
+                                    .icon(icon)
+                                    .label(label)
+                                    .when(current == appearance, |button| button.primary())
+                                    .when(current != appearance, |button| button.outline())
+                                    .on_click(
+                                        move |_, window, cx| {
+                                            selected.set(appearance);
+                                            workspace.update(cx, |workspace, cx| {
+                                                workspace.set_appearance(appearance, window, cx);
+                                            });
+                                        },
+                                    )
+                                },
+                            )))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(t!(
+                                        "Follow system switches with your desktop appearance."
+                                    )),
+                            ),
+                    )
+                })
+                .footer(
+                    DialogFooter::new().child(
+                        DialogClose::new()
+                            .child(Button::new("settings-done").label(t!("Done")).primary()),
+                    ),
+                )
+        });
+    }
+
+    #[cfg(debug_assertions)]
+    #[doc(hidden)]
+    pub fn apply_appearance_for_layout_test(
+        &mut self,
+        appearance: Appearance,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.appearance = appearance;
+        appearance.apply(window, cx);
+        cx.notify();
+    }
+
+    #[cfg(debug_assertions)]
+    #[doc(hidden)]
+    pub fn appearance_for_layout_test(&self) -> Appearance {
+        self.appearance
     }
 
     #[cfg(debug_assertions)]
@@ -303,6 +420,14 @@ impl Workspace {
         self.pending_focus = Some(id);
         self.sync_monitor(cx);
         cx.notify();
+    }
+
+    #[cfg(debug_assertions)]
+    #[doc(hidden)]
+    pub fn insert_monitor_output_for_layout_test(&mut self, output: &str, cx: &mut Context<Self>) {
+        self.monitor.update(cx, |monitor, cx| {
+            monitor.insert_monitor_output_for_layout_test(output, cx);
+        });
     }
 
     #[cfg(debug_assertions)]

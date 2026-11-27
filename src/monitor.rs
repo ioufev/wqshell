@@ -6,6 +6,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme, Disableable, Icon, Sizable, WindowExt,
     button::{Button, ButtonVariants as _},
+    dialog::{DialogClose, DialogFooter},
     h_flex,
     notification::Notification,
     progress::Progress,
@@ -15,7 +16,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, ClipboardItem, Context, ElementId, Entity, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Task, Window, div,
-    px,
+    font, px,
 };
 use rssh_hosts::Host;
 
@@ -199,6 +200,15 @@ impl MonitorPanel {
         }
     }
 
+    #[cfg(debug_assertions)]
+    #[doc(hidden)]
+    pub fn insert_monitor_output_for_layout_test(&mut self, output: &str, cx: &mut Context<Self>) {
+        self.metrics = parse_metrics(output).ok();
+        self.loading = false;
+        self.error = None;
+        cx.notify();
+    }
+
     pub fn set_host(
         &mut self,
         host: Option<Host>,
@@ -313,7 +323,7 @@ impl MonitorPanel {
             .unwrap_or_default();
         let copy_ip = address.clone();
         let system_info = self.metrics.as_ref().map(format_system_info);
-        let copy_system_info = system_info.clone();
+        let show_system_info = system_info.clone();
         v_flex()
             .id("system-monitor")
             .test_support()
@@ -374,21 +384,70 @@ impl MonitorPanel {
                             })),
                     )
                     .child(
-                        Button::new("copy-system-info")
+                        Button::new("show-system-info")
                             .outline()
                             .xsmall()
-                            .icon(IconName::Copy)
+                            .icon(IconName::Info)
                             .label(t!("System information"))
                             .disabled(system_info.is_none())
                             .on_click(cx.listener(move |_, _, window, cx| {
-                                let Some(info) = copy_system_info.clone() else {
+                                let Some(info) = show_system_info.clone() else {
                                     return;
                                 };
-                                cx.write_to_clipboard(ClipboardItem::new_string(info));
-                                window.push_notification(
-                                    Notification::success(t!("System information copied.")),
-                                    cx,
-                                );
+                                let copy_info = info.clone();
+                                window.open_dialog(cx, move |dialog, _, _| {
+                                    let preview = info.clone();
+                                    let copy_info = copy_info.clone();
+                                    dialog
+                                        .title(t!("System information"))
+                                        .width(px(560.))
+                                        .content(move |content, _, cx| {
+                                            content.child(
+                                                div()
+                                                    .id("system-info-preview")
+                                                    .test_support()
+                                                    .max_h(px(360.))
+                                                    .overflow_y_scroll()
+                                                    .p_3()
+                                                    .border_1()
+                                                    .border_color(cx.theme().border)
+                                                    .rounded(cx.theme().radius)
+                                                    .bg(cx.theme().muted)
+                                                    .font(font(cx.theme().mono_font_family.clone()))
+                                                    .text_xs()
+                                                    .child(preview.clone()),
+                                            )
+                                        })
+                                        .footer(
+                                            DialogFooter::new()
+                                                .gap_2()
+                                                .child(
+                                                    Button::new("copy-system-info")
+                                                        .icon(IconName::Copy)
+                                                        .label(t!("Copy"))
+                                                        .on_click(move |_, window, cx| {
+                                                            cx.write_to_clipboard(
+                                                                ClipboardItem::new_string(
+                                                                    copy_info.clone(),
+                                                                ),
+                                                            );
+                                                            window.push_notification(
+                                                                Notification::success(t!(
+                                                                    "System information copied."
+                                                                )),
+                                                                cx,
+                                                            );
+                                                        }),
+                                                )
+                                                .child(
+                                                    DialogClose::new().child(
+                                                        Button::new("system-info-done")
+                                                            .label(t!("Done"))
+                                                            .primary(),
+                                                    ),
+                                                ),
+                                        )
+                                });
                             })),
                     ),
             )

@@ -15,6 +15,8 @@ rssh 是一个使用 Rust、GPUI 和 gpui-kit 构建的桌面 SSH 客户端。�
 - 从 `~/.ssh/config` 导入主机，支持 `HostName`、`User`、`Port`、`IdentityFile`、`ProxyJump` 和 `Include`
 - macOS `.app` 打包与应用图标
 - 简体中文界面，支持跟随系统语言及英文覆盖
+- 跟随系统、浅色和深色外观，终端配色同步切换
+- 系统资源监控、系统信息预览与可排序进程表
 
 ## 环境要求 / Requirements
 
@@ -50,6 +52,10 @@ RSSH_LANGUAGE=en cargo run --locked
 ```
 
 语言选择在本次启动期间生效，当前不提供应用内切换或持久化设置。
+
+## 外观设置 / Appearance
+
+点击主机面板右上角的齿轮按钮打开 **Settings**，可选择 **Follow system**、**Light** 或 **Dark**，分别配合太阳与月亮图标。选择会保存到应用数据目录的 `settings.toml`，下次启动继续生效；跟随系统模式会随桌面外观变化。终端背景、默认文字、光标和 ANSI 调色板也会同步切换。
 
 ## 打包 macOS 应用 / Package for macOS
 
@@ -126,7 +132,7 @@ RSSH_BUNDLE_ID=com.example.rssh ./scripts/package-macos.sh
 
 ### 系统监控与进程
 
-左侧上方展示远程主机 IP、CPU、内存、磁盘、网络速率和内存占用最高的进程。IP 旁可一键复制，**System information** 可复制主机名、IP、操作系统、硬件型号、CPU、内存、架构、运行时间和负载等系统信息。左侧监控与主机列表之间可拖动调整高度；监控内容较多时可滚动查看。
+左侧上方展示远程主机 IP、CPU、内存、磁盘、网络速率和内存占用最高的进程。IP 旁可一键复制；点击 **System information** 会先弹窗展示主机名、IP、操作系统、硬件型号、CPU、内存、架构、运行时间和负载，确认内容后再点击复制图标，点击 Done 关闭。左侧监控与主机列表之间可拖动调整高度；监控内容较多时可滚动查看。
 
 右下角 **进程** 页以表格展示 PID、用户、内存、CPU 和命令，点击列头可按该列排序，再次点击切换升序/降序，默认按内存从高到低排列。文件工具栏使用图标按钮，悬停可查看上传、下载、新建文件夹、重命名和删除提示。
 
@@ -147,6 +153,7 @@ macOS 数据目录：
 ~/Library/Application Support/rssh/hosts.db
 ~/Library/Application Support/rssh/secrets.vault
 ~/Library/Application Support/rssh/vault.key
+~/Library/Application Support/rssh/settings.toml
 ```
 
 其他平台使用 `dirs::data_dir()` 对应的 `rssh` 目录。
@@ -205,7 +212,7 @@ cargo test -p rssh-hosts secrets::tests
 
 ## 当前状态 / Status
 
-阶段 1–6 的功能与阶段 7 的简体中文支持已完成。当前适合自用和继续迭代；自动重连、known_hosts 管理界面、应用内语言切换与设置持久化和正式公证分发尚未实现。
+阶段 1–6 的功能、阶段 7 的简体中文支持以及外观设置已完成。当前适合自用和继续迭代；自动重连、known_hosts 管理界面、应用内语言切换与正式公证分发尚未实现。
 
 ## 许可 / License
 

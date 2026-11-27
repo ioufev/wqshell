@@ -9,6 +9,7 @@ pub mod i18n;
 pub mod import_dialog;
 pub mod key_fields;
 pub mod monitor;
+pub mod settings;
 pub mod sftp;
 pub mod terminal;
 pub mod workspace;

@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use gpui_kit::component::Root;
 use gpui_kit::*;
+use rssh::settings::Appearance;
 use rssh::workspace::Workspace;
 use rssh_hosts::{EncryptedSecretStore, Store};
 
@@ -17,7 +18,9 @@ fn open_main_window(store: Store, secrets: Arc<EncryptedSecretStore>, cx: &mut A
                 ..Default::default()
             },
             |window, cx| {
-                let view = cx.new(|cx| Workspace::new(store, secrets, window, cx));
+                let view = cx.new(|cx| {
+                    Workspace::new_with_appearance(store, secrets, Appearance::load(), window, cx)
+                });
                 cx.new(|cx| Root::new(view, window, cx))
             },
         )

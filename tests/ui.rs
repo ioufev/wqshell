@@ -4,7 +4,8 @@ use gpui_kit::test::TestWindowExt;
 use gpui_kit::{
     AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, Modifiers, MouseButton,
     ParentElement as _, Render, Styled as _, TestAppContext, TestSupportExt as _, Window,
-    component::Root, component::h_flex, component::v_flex, div, point, px, size,
+    component::ActiveTheme as _, component::Root, component::h_flex, component::v_flex, div, point,
+    px, size,
 };
 use rssh::terminal::{Terminal, TerminalView};
 use rssh::workspace::Workspace;
@@ -302,6 +303,7 @@ fn connected_workspace_has_monitoring_connections_and_split_tools(cx: &mut TestA
     });
     let terminal_view = cx.new(|cx| TerminalView::new(host.clone(), terminal.clone(), cx));
 
+    let mut workspace_check = None;
     let (_root, cx) = cx.add_window_view(|window, cx| {
         let workspace = cx.new(|cx| {
             let mut workspace = Workspace::new(
@@ -313,11 +315,19 @@ fn connected_workspace_has_monitoring_connections_and_split_tools(cx: &mut TestA
             workspace.insert_terminal_for_layout_test(host.clone(), terminal_view.clone(), cx);
             workspace
         });
+        workspace_check = Some(workspace.clone());
         Root::new(workspace, window, cx)
     });
+    let workspace = workspace_check.unwrap();
     cx.simulate_resize(size(px(1100.), px(800.)));
 
     cx.update(|window, cx| {
+        workspace.update(cx, |workspace, cx| {
+            workspace.insert_monitor_output_for_layout_test(
+                "hostname=web-1\nos=Linux 6.8.0\nos_name=Ubuntu 24.04\nip=127.0.0.1\nmodel=PowerEdge R650\ncpu_model=Intel Xeon\ncores=16\narch=x86_64\nuptime=90061\nload=0.10 0.20 0.30\nmemory=1073741824 4294967296\n",
+                cx,
+            );
+        });
         for _ in 0..4 {
             window.render_frame(cx);
         }
@@ -340,7 +350,8 @@ fn connected_workspace_has_monitoring_connections_and_split_tools(cx: &mut TestA
         assert!(tools.bounds().origin.y < px(650.));
         assert_eq!(tools.bounds().bottom(), px(800.));
         assert!(window.try_find("copy-monitor-ip").is_some());
-        assert!(window.try_find("copy-system-info").is_some());
+        assert!(window.try_find("show-system-info").is_some());
+        assert!(window.try_find("system-info-preview").is_none());
         window.click("copy-monitor-ip", cx);
         assert_eq!(
             cx.read_from_clipboard()
@@ -348,6 +359,43 @@ fn connected_workspace_has_monitoring_connections_and_split_tools(cx: &mut TestA
                 .as_deref(),
             Some("127.0.0.1")
         );
+
+        window.click("show-system-info", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("system-info-preview").is_some());
+        assert!(window.try_find("copy-system-info").is_some());
+        assert_eq!(
+            cx.read_from_clipboard()
+                .and_then(|item| item.text())
+                .as_deref(),
+            Some("127.0.0.1"),
+            "opening the preview does not copy system information"
+        );
+
+        window.click("copy-system-info", cx);
+        let system_info = concat!(
+            "Hostname: web-1\n",
+            "IP: 127.0.0.1\n",
+            "OS: Ubuntu 24.04\n",
+            "Kernel: Linux 6.8.0\n",
+            "Architecture: x86_64\n",
+            "Model: PowerEdge R650\n",
+            "CPU: Intel Xeon\n",
+            "Logical CPUs: 16\n",
+            "Memory: 1.0 GiB / 4.0 GiB\n",
+            "Uptime: 1d 1h\n",
+            "Load average: 0.10, 0.20, 0.30"
+        );
+        assert_eq!(
+            cx.read_from_clipboard()
+                .and_then(|item| item.text())
+                .as_deref(),
+            Some(system_info)
+        );
+        assert!(window.try_find("system-info-preview").is_some());
+        window.click("system-info-done", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("system-info-preview").is_none());
     });
 
     let (divider_x, divider_y) = cx.update(|window, _| {
@@ -402,6 +450,70 @@ fn connected_workspace_has_monitoring_connections_and_split_tools(cx: &mut TestA
             .collect();
         assert!(content.starts_with("rssh split terminal ready"));
     });
+}
+
+#[gpui_kit::test]
+fn settings_offer_system_light_and_dark_appearance(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let store = Store::open_in_memory().unwrap();
+    let secrets = Arc::new(MemorySecretStore::default());
+    let mut workspace_check = None;
+    let handle = cx.open_window(size(px(960.), px(640.)), |window, cx| {
+        let workspace = cx.new(|cx| Workspace::new(store.clone(), secrets.clone(), window, cx));
+        workspace_check = Some(workspace.clone());
+        Root::new(workspace, window, cx)
+    });
+    let workspace = workspace_check.unwrap();
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let settings_button = window.try_find("settings").expect("settings button exists");
+        assert!(settings_button.visible(), "settings button is visible");
+        assert!(settings_button.bounds().size.width > px(0.));
+        assert!(settings_button.bounds().size.height > px(0.));
+        window.click("settings", cx);
+    })
+    .unwrap();
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("appearance-system").is_some());
+        assert!(window.try_find("appearance-light").is_some());
+        assert!(window.try_find("appearance-dark").is_some());
+
+        workspace.update(cx, |workspace, cx| {
+            workspace.apply_appearance_for_layout_test(
+                rssh::settings::Appearance::Light,
+                window,
+                cx,
+            );
+        });
+        window.render_frame(cx);
+        assert!(!cx.theme().is_dark());
+        assert_eq!(
+            workspace.read(cx).appearance_for_layout_test(),
+            rssh::settings::Appearance::Light
+        );
+
+        workspace.update(cx, |workspace, cx| {
+            workspace.apply_appearance_for_layout_test(
+                rssh::settings::Appearance::Dark,
+                window,
+                cx,
+            );
+        });
+        window.render_frame(cx);
+        assert!(cx.theme().is_dark());
+        assert_eq!(
+            workspace.read(cx).appearance_for_layout_test(),
+            rssh::settings::Appearance::Dark
+        );
+
+        window.click("settings-done", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("appearance-system").is_none());
+    })
+    .unwrap();
 }
 
 #[gpui_kit::test]

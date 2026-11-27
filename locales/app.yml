@@ -413,6 +413,27 @@ _version: 2
 "System information copied.":
   en: System information copied.
   zh-CN: 系统信息已复制。
+"Settings":
+  en: Settings
+  zh-CN: 设置
+"Appearance":
+  en: Appearance
+  zh-CN: 外观
+"Follow system":
+  en: Follow system
+  zh-CN: 跟随系统
+"Light":
+  en: Light
+  zh-CN: 浅色
+"Dark":
+  en: Dark
+  zh-CN: 深色
+"Follow system switches with your desktop appearance.":
+  en: Follow system switches with your desktop appearance.
+  zh-CN: 跟随系统会随电脑的浅色或深色外观自动切换。
+"Copy":
+  en: Copy
+  zh-CN: 复制
 "Top processes":
   en: Top processes
   zh-CN: 进程资源占用

@@ -18,6 +18,136 @@ pub const CURSOR: Rgb = Rgb {
     b: 0xe8,
 };
 
+pub struct Palette {
+    pub foreground: Rgb,
+    pub background: Rgb,
+    pub cursor: Rgb,
+    pub ansi: [Rgb; 16],
+}
+
+impl Palette {
+    pub fn indexed_color(&self, index: usize) -> Rgb {
+        match index {
+            0..=15 => self.ansi[index],
+            256 => self.foreground,
+            257 => self.background,
+            258 => self.cursor,
+            _ => default_color(index),
+        }
+    }
+}
+
+pub fn palette(dark: bool) -> Palette {
+    if dark {
+        Palette {
+            foreground: FOREGROUND,
+            background: BACKGROUND,
+            cursor: CURSOR,
+            ansi: ANSI_16,
+        }
+    } else {
+        Palette {
+            foreground: Rgb {
+                r: 0x20,
+                g: 0x21,
+                b: 0x24,
+            },
+            background: Rgb {
+                r: 0xf7,
+                g: 0xf7,
+                b: 0xf8,
+            },
+            cursor: Rgb {
+                r: 0x00,
+                g: 0x67,
+                b: 0xc0,
+            },
+            ansi: [
+                Rgb {
+                    r: 0x2a,
+                    g: 0x2a,
+                    b: 0x2a,
+                },
+                Rgb {
+                    r: 0xc6,
+                    g: 0x28,
+                    b: 0x28,
+                },
+                Rgb {
+                    r: 0x2e,
+                    g: 0x7d,
+                    b: 0x32,
+                },
+                Rgb {
+                    r: 0x9a,
+                    g: 0x67,
+                    b: 0x00,
+                },
+                Rgb {
+                    r: 0x15,
+                    g: 0x65,
+                    b: 0xc0,
+                },
+                Rgb {
+                    r: 0x7b,
+                    g: 0x1f,
+                    b: 0xa2,
+                },
+                Rgb {
+                    r: 0x00,
+                    g: 0x83,
+                    b: 0x8f,
+                },
+                Rgb {
+                    r: 0xe0,
+                    g: 0xe0,
+                    b: 0xe0,
+                },
+                Rgb {
+                    r: 0x66,
+                    g: 0x66,
+                    b: 0x66,
+                },
+                Rgb {
+                    r: 0xef,
+                    g: 0x53,
+                    b: 0x50,
+                },
+                Rgb {
+                    r: 0x66,
+                    g: 0xbb,
+                    b: 0x6a,
+                },
+                Rgb {
+                    r: 0xfd,
+                    g: 0xd8,
+                    b: 0x35,
+                },
+                Rgb {
+                    r: 0x42,
+                    g: 0xa5,
+                    b: 0xf5,
+                },
+                Rgb {
+                    r: 0xab,
+                    g: 0x47,
+                    b: 0xbc,
+                },
+                Rgb {
+                    r: 0x26,
+                    g: 0xc6,
+                    b: 0xda,
+                },
+                Rgb {
+                    r: 0xff,
+                    g: 0xff,
+                    b: 0xff,
+                },
+            ],
+        }
+    }
+}
+
 pub const ANSI_16: [Rgb; 16] = [
     Rgb {
         r: 0x22,
@@ -152,6 +282,23 @@ pub fn named_color(color: NamedColor) -> Rgb {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn light_and_dark_palettes_use_distinct_readable_surfaces() {
+        let dark = palette(true);
+        let light = palette(false);
+        assert_eq!(dark.background, BACKGROUND);
+        assert_eq!(dark.foreground, FOREGROUND);
+        assert_ne!(dark.background, light.background);
+        assert_ne!(dark.foreground, light.foreground);
+        assert_ne!(dark.cursor, light.cursor);
+        assert_ne!(dark.ansi[1], light.ansi[1]);
+        assert_eq!(light.indexed_color(1), light.ansi[1]);
+        assert_eq!(light.indexed_color(256), light.foreground);
+        assert_eq!(light.indexed_color(257), light.background);
+        assert_eq!(light.indexed_color(258), light.cursor);
+        assert_eq!(light.indexed_color(16), default_color(16));
+    }
 
     #[test]
     fn color_cube_and_grayscale_match_xterm() {

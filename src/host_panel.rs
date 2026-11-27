@@ -22,6 +22,7 @@ pub enum HostPanelEvent {
     Activate(Host),
     Connect(Host),
     Files(Host),
+    Settings,
     Changed,
 }
 
@@ -487,11 +488,21 @@ impl Render for HostPanel {
                                     }),
                             )
                             .child(
+                                Button::new("settings")
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(IconName::Settings)
+                                    .tooltip(t!("Settings"))
+                                    .on_click(cx.listener(|_, _, _, cx| {
+                                        cx.emit(HostPanelEvent::Settings);
+                                    })),
+                            )
+                            .child(
                                 Button::new("new-host")
                                     .primary()
                                     .xsmall()
                                     .icon(IconName::Plus)
-                                    .label(t!("New host"))
+                                    .tooltip(t!("New host"))
                                     .on_click(move |_, window, cx| {
                                         host_dialog::open_new(window, cx, panel_new_host.clone());
                                     }),

@@ -6,7 +6,7 @@ use std::panic::Location;
 
 use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::term::color::Colors;
-use alacritty_terminal::vte::ansi::{Color, CursorShape, Rgb};
+use alacritty_terminal::vte::ansi::{Color, CursorShape, NamedColor, Rgb};
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -109,6 +109,7 @@ impl TerminalView {
 impl Render for TerminalView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mono_font = cx.theme().mono_font_family.clone();
+        let terminal_background = to_hsla(theme::palette(cx.theme().is_dark()).background);
         let status = self.terminal.read(cx).status.clone();
         v_flex()
             .id("terminal-view")
@@ -118,6 +119,8 @@ impl Render for TerminalView {
             .track_focus(&self.focus_handle)
             .font(font(mono_font))
             .text_size(px(FONT_SIZE))
+            .bg(terminal_background)
+            .text_color(to_hsla(theme::palette(cx.theme().is_dark()).foreground))
             .on_key_down(cx.listener(Self::on_key_down))
             .on_scroll_wheel(cx.listener(Self::on_scroll_wheel))
             .child(
@@ -140,7 +143,8 @@ impl Render for TerminalView {
                         h_flex()
                             .px_3()
                             .py_1p5()
-                            .bg(gpui_kit::rgb(0x3a2a2a))
+                            .bg(cx.theme().danger.opacity(0.15))
+                            .text_color(cx.theme().danger)
                             .child(message),
                     )
                 },
@@ -319,14 +323,15 @@ impl Element for TermElement {
         let term = terminal.term().lock();
         let content = term.renderable_content();
         let display_offset = content.display_offset;
+        let palette = theme::palette(cx.theme().is_dark());
 
         let mut grid: Vec<Vec<RenderCell>> = (0..rows)
             .map(|_| {
                 vec![
                     RenderCell {
                         text: " ".to_string(),
-                        fg: theme::FOREGROUND,
-                        bg: theme::BACKGROUND,
+                        fg: palette.foreground,
+                        bg: palette.background,
                         flags: Flags::empty(),
                     };
                     columns
@@ -340,8 +345,8 @@ impl Element for TermElement {
                 continue;
             }
             let cell = &indexed.cell;
-            let mut fg = resolve_color(cell.fg, content.colors);
-            let mut bg = resolve_color(cell.bg, content.colors);
+            let mut fg = resolve_color(cell.fg, content.colors, &palette);
+            let mut bg = resolve_color(cell.bg, content.colors, &palette);
             if cell.flags.contains(Flags::INVERSE) {
                 (fg, bg) = (bg, fg);
             }
@@ -372,7 +377,7 @@ impl Element for TermElement {
 
         let mut backgrounds = Vec::new();
         let mut lines = Vec::with_capacity(rows);
-        let default_bg = to_hsla(theme::BACKGROUND);
+        let default_bg = to_hsla(palette.background);
         for (row_index, row) in grid.iter().enumerate() {
             let mut text = String::new();
             let mut runs = Vec::new();
@@ -468,7 +473,7 @@ impl Element for TermElement {
         });
         let cursor = cursor_bounds
             .filter(|_| focused && display_offset == 0 && marked_text.is_empty())
-            .and_then(|bounds| cursor_quad(bounds, cursor_shape));
+            .and_then(|bounds| cursor_quad(bounds, cursor_shape, &palette));
         let ime_bounds = cursor_bounds;
 
         let preedit = if marked_text.is_empty() {
@@ -478,11 +483,11 @@ impl Element for TermElement {
                 let run = TextRun {
                     len: marked_text.len(),
                     font: base_font.clone(),
-                    color: to_hsla(theme::FOREGROUND),
-                    background_color: Some(to_hsla(theme::BACKGROUND)),
+                    color: to_hsla(palette.foreground),
+                    background_color: Some(to_hsla(palette.background)),
                     underline: Some(UnderlineStyle {
                         thickness: px(1.),
-                        color: Some(to_hsla(theme::FOREGROUND)),
+                        color: Some(to_hsla(palette.foreground)),
                         wavy: false,
                     }),
                     strikethrough: None,
@@ -525,13 +530,14 @@ impl Element for TermElement {
             cx,
         );
         let view = self.view.clone();
+        let palette = theme::palette(cx.theme().is_dark());
         let ime_bounds = state.ime_bounds;
         view.update(cx, |view, _| view.ime_bounds = ime_bounds);
 
         let bounds = window.pixel_snap_bounds(bounds);
         let row_height = state.row_height;
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
-            window.paint_quad(fill(bounds, to_hsla(theme::BACKGROUND)));
+            window.paint_quad(fill(bounds, to_hsla(palette.background)));
             for background in state.backgrounds.drain(..) {
                 window.paint_quad(background);
             }
@@ -579,13 +585,32 @@ fn measure_cell_width(font: Font, font_size: Pixels, window: &Window) -> Pixels 
     window.pixel_snap(width).max(px(1.))
 }
 
-fn resolve_color(color: Color, overrides: &Colors) -> Rgb {
+fn resolve_color(color: Color, overrides: &Colors, palette: &theme::Palette) -> Rgb {
     match color {
         Color::Spec(rgb) => rgb,
         Color::Indexed(index) => {
-            overrides[index as usize].unwrap_or(theme::default_color(index as usize))
+            overrides[index as usize].unwrap_or_else(|| palette.indexed_color(index as usize))
         }
-        Color::Named(named) => overrides[named].unwrap_or(theme::named_color(named)),
+        Color::Named(named) => overrides[named].unwrap_or_else(|| match named {
+            NamedColor::Foreground => palette.foreground,
+            NamedColor::Background => palette.background,
+            NamedColor::Cursor => palette.cursor,
+            NamedColor::BrightForeground => palette.ansi[15],
+            NamedColor::DimForeground => Rgb {
+                r: 0x8a,
+                g: 0x8a,
+                b: 0x8a,
+            },
+            NamedColor::DimBlack
+            | NamedColor::DimRed
+            | NamedColor::DimGreen
+            | NamedColor::DimYellow
+            | NamedColor::DimBlue
+            | NamedColor::DimMagenta
+            | NamedColor::DimCyan
+            | NamedColor::DimWhite => palette.ansi[named as usize - NamedColor::DimBlack as usize],
+            named => palette.ansi[named as usize],
+        }),
     }
 }
 
@@ -611,8 +636,12 @@ fn cell_bounds(
     )
 }
 
-fn cursor_quad(bounds: Bounds<Pixels>, shape: CursorShape) -> Option<gpui_kit::PaintQuad> {
-    let color = to_hsla(theme::CURSOR);
+fn cursor_quad(
+    bounds: Bounds<Pixels>,
+    shape: CursorShape,
+    palette: &theme::Palette,
+) -> Option<gpui_kit::PaintQuad> {
+    let color = to_hsla(palette.cursor);
     match shape {
         CursorShape::Hidden => None,
         CursorShape::Block => Some(fill(bounds, color.opacity(0.7))),
