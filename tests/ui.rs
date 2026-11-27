@@ -2,9 +2,9 @@ use std::sync::Arc;
 
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{
-    AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
-    Render, Styled as _, TestAppContext, TestSupportExt as _, Window, component::Root,
-    component::h_flex, component::v_flex, div, px, size,
+    AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, Modifiers, MouseButton,
+    ParentElement as _, Render, Styled as _, TestAppContext, TestSupportExt as _, Window,
+    component::Root, component::h_flex, component::v_flex, div, point, px, size,
 };
 use rssh::terminal::{Terminal, TerminalView};
 use rssh::workspace::Workspace;
@@ -302,7 +302,7 @@ fn connected_workspace_has_monitoring_connections_and_split_tools(cx: &mut TestA
     });
     let terminal_view = cx.new(|cx| TerminalView::new(host.clone(), terminal.clone(), cx));
 
-    let handle = cx.open_window(size(px(1100.), px(800.)), |window, cx| {
+    let (_root, cx) = cx.add_window_view(|window, cx| {
         let workspace = cx.new(|cx| {
             let mut workspace = Workspace::new(
                 Store::open_in_memory().unwrap(),
@@ -315,8 +315,9 @@ fn connected_workspace_has_monitoring_connections_and_split_tools(cx: &mut TestA
         });
         Root::new(workspace, window, cx)
     });
+    cx.simulate_resize(size(px(1100.), px(800.)));
 
-    cx.update_window(handle.into(), |_, window, cx| {
+    cx.update(|window, cx| {
         for _ in 0..4 {
             window.render_frame(cx);
         }
@@ -338,8 +339,55 @@ fn connected_workspace_has_monitoring_connections_and_split_tools(cx: &mut TestA
         assert!(tools.bounds().origin.y > px(300.));
         assert!(tools.bounds().origin.y < px(650.));
         assert_eq!(tools.bounds().bottom(), px(800.));
-    })
-    .unwrap();
+        assert!(window.try_find("copy-monitor-ip").is_some());
+        assert!(window.try_find("copy-system-info").is_some());
+        window.click("copy-monitor-ip", cx);
+        assert_eq!(
+            cx.read_from_clipboard()
+                .and_then(|item| item.text())
+                .as_deref(),
+            Some("127.0.0.1")
+        );
+    });
+
+    let (divider_x, divider_y) = cx.update(|window, _| {
+        let sidebar = window.find("connection-sidebar");
+        let monitor = window.find("system-monitor");
+        (
+            sidebar.bounds().origin.x + px(100.),
+            monitor.bounds().bottom(),
+        )
+    });
+    cx.simulate_mouse_down(
+        point(divider_x, divider_y - px(1.)),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+    cx.simulate_mouse_move(
+        point(divider_x, divider_y + px(6.)),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+    cx.simulate_mouse_move(
+        point(divider_x, divider_y + px(60.)),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+    cx.simulate_mouse_up(
+        point(divider_x, divider_y + px(60.)),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+    cx.update(|window, cx| {
+        for _ in 0..4 {
+            window.render_frame(cx);
+        }
+        let monitor = window.find("system-monitor");
+        let connections = window.find("connections-panel");
+        assert!(monitor.bounds().bottom() >= divider_y + px(40.));
+        assert_eq!(monitor.bounds().bottom(), connections.bounds().origin.y);
+        assert_eq!(connections.bounds().bottom(), px(800.));
+    });
 
     terminal.update(cx, |terminal, _| {
         assert!(terminal.size().columns > 80);
@@ -365,7 +413,9 @@ fn shell_tabs_switch_host_scoped_tool_tabs(cx: &mut TestAppContext) {
     let beta_terminal = cx.new(|_| Terminal::new(80, 24));
     let alpha_view = cx.new(|cx| TerminalView::new(alpha.clone(), alpha_terminal, cx));
     let beta_view = cx.new(|cx| TerminalView::new(beta.clone(), beta_terminal, cx));
+    let alpha_id = alpha.id.clone();
 
+    let mut workspace_check = None;
     let handle = cx.open_window(size(px(1100.), px(800.)), |window, cx| {
         let workspace = cx.new(|cx| {
             let mut workspace = Workspace::new(
@@ -380,8 +430,10 @@ fn shell_tabs_switch_host_scoped_tool_tabs(cx: &mut TestAppContext) {
             workspace.insert_tool_tab_for_layout_test(beta.clone(), cx);
             workspace
         });
+        workspace_check = Some(workspace.clone());
         Root::new(workspace, window, cx)
     });
+    let workspace_check = workspace_check.unwrap();
 
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
@@ -436,6 +488,26 @@ fn shell_tabs_switch_host_scoped_tool_tabs(cx: &mut TestAppContext) {
         window.click("tool-processes", cx);
         window.render_frame(cx);
         assert!(window.try_find("processes-panel").is_some());
+        workspace_check.update(cx, |workspace, cx| {
+            workspace.insert_process_output_for_layout_test(
+                &alpha_id,
+                "20 root 3.5 2048 java -jar app.jar\n10 deploy 12.0 4096 python worker.py\n",
+                cx,
+            );
+        });
+        window.render_frame(cx);
+        assert!(window.try_find("process-sort-memory").is_some());
+        assert!(window.try_find("process-sort-cpu").is_some());
+        assert!(
+            window.find("process-row-10").bounds().origin.y
+                < window.find("process-row-20").bounds().origin.y
+        );
+        window.click("process-sort-memory", cx);
+        window.render_frame(cx);
+        assert!(
+            window.find("process-row-20").bounds().origin.y
+                < window.find("process-row-10").bounds().origin.y
+        );
 
         window.click("tool-command", cx);
         window.render_frame(cx);

@@ -1,19 +1,21 @@
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, bail};
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme, Disableable, Icon, Sizable,
+    ActiveTheme, Disableable, Icon, Sizable, WindowExt,
     button::{Button, ButtonVariants as _},
     h_flex,
+    notification::Notification,
     progress::Progress,
     v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, Context, ElementId, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, Styled as _, Task, Window, div, px,
+    AnyElement, ClipboardItem, Context, ElementId, Entity, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Task, Window, div,
+    px,
 };
 use rssh_hosts::Host;
 
@@ -23,6 +25,40 @@ use crate::terminal::Terminal;
 const MONITOR_COMMAND: &str = r#"
 printf 'hostname=%s\n' "$(hostname 2>/dev/null || uname -n)"
 printf 'os=%s %s\n' "$(uname -s)" "$(uname -r)"
+printf 'arch=%s\n' "$(uname -m)"
+ip=''
+if command -v ip >/dev/null 2>&1; then
+  ip=$(ip -4 -o addr show scope global 2>/dev/null | awk '{split($4, a, "/"); print a[1]; exit}')
+elif command -v ipconfig >/dev/null 2>&1; then
+  iface=$(route -n get default 2>/dev/null | awk '/interface:/ {print $2; exit}')
+  if [ -n "$iface" ]; then ip=$(ipconfig getifaddr "$iface" 2>/dev/null); fi
+  if [ -z "$ip" ]; then ip=$(ipconfig getifaddr en0 2>/dev/null); fi
+fi
+if [ -z "$ip" ]; then ip=$(hostname -I 2>/dev/null | awk '{print $1}'); fi
+printf 'ip=%s\n' "$ip"
+if [ -r /etc/os-release ]; then
+  . /etc/os-release
+  printf 'os_name=%s\n' "${PRETTY_NAME:-Linux}"
+elif command -v sw_vers >/dev/null 2>&1; then
+  printf 'os_name=%s %s\n' "$(sw_vers -productName)" "$(sw_vers -productVersion)"
+fi
+model=''
+if [ -r /sys/devices/virtual/dmi/id/product_name ]; then
+  model=$(cat /sys/devices/virtual/dmi/id/product_name 2>/dev/null)
+elif command -v sysctl >/dev/null 2>&1; then
+  model=$(sysctl -n hw.model 2>/dev/null)
+fi
+printf 'model=%s\n' "$model"
+cpu_model=''
+if command -v lscpu >/dev/null 2>&1; then
+  cpu_model=$(lscpu 2>/dev/null | awk -F: '/Model name/ {sub(/^[ \t]+/, "", $2); print $2; exit}')
+elif [ -r /proc/cpuinfo ]; then
+  cpu_model=$(awk -F: '/model name/ {sub(/^[ \t]+/, "", $2); print $2; exit}' /proc/cpuinfo)
+elif command -v sysctl >/dev/null 2>&1; then
+  cpu_model=$(sysctl -n machdep.cpu.brand_string 2>/dev/null)
+fi
+printf 'cpu_model=%s\n' "$cpu_model"
+printf 'cores=%s\n' "$(getconf _NPROCESSORS_ONLN 2>/dev/null || nproc 2>/dev/null)"
 if [ -r /proc/uptime ]; then
   awk '{printf "uptime=%.0f\n", $1}' /proc/uptime
 elif command -v sysctl >/dev/null 2>&1; then
@@ -74,6 +110,18 @@ elif command -v vm_stat >/dev/null 2>&1; then
 fi
 if [ -r /proc/net/dev ]; then
   awk 'NR>2 {rx+=$2; tx+=$10} END {printf "network=%.0f %.0f\n", rx, tx}' /proc/net/dev
+elif command -v netstat >/dev/null 2>&1; then
+  netstat -ibn 2>/dev/null | awk '$3 ~ /^<Link#/ && $1 != "lo0" {rx+=$7; tx+=$10} END {if (NR > 1) printf "network=%.0f %.0f\n", rx, tx}'
+fi
+for mount_path in / /boot /home; do
+  if [ "$mount_path" != / ] && [ ! -d "$mount_path" ]; then continue; fi
+  set -- $(df -Pk "$mount_path" 2>/dev/null | awk 'NR==2 {print $2, $4}')
+  if [ "$#" -eq 2 ] && [ "$2" -gt 0 ]; then printf 'disk=%s %s %s\n' "$mount_path" "$(($2 * 1024))" "$(($1 * 1024))"; fi
+done
+if ps -axo rss=,pcpu=,comm= >/dev/null 2>&1; then
+  ps -axo rss=,pcpu=,comm= 2>/dev/null | sort -nr | head -n 5 | while read -r rss cpu name; do
+    printf 'process=%s\t%s\t%s\n' "$rss" "$cpu" "$name"
+  done
 fi
 "#;
 
@@ -93,15 +141,37 @@ async fn await_monitor_output(
 }
 
 #[derive(Clone, Debug, PartialEq)]
+struct DiskUsage {
+    path: String,
+    available: u64,
+    total: u64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct MonitorProcess {
+    memory: u64,
+    cpu: f32,
+    name: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 struct SystemMetrics {
     hostname: String,
     os: String,
+    ip: Option<String>,
+    os_name: Option<String>,
+    model: Option<String>,
+    cpu_model: Option<String>,
+    cores: Option<u64>,
+    arch: Option<String>,
     uptime: u64,
     load: [f32; 3],
     cpu: Option<f32>,
     memory: Option<(u64, u64)>,
     swap: Option<(u64, u64)>,
     network: Option<(u64, u64)>,
+    disks: Vec<DiskUsage>,
+    processes: Vec<MonitorProcess>,
 }
 
 pub struct MonitorPanel {
@@ -111,6 +181,8 @@ pub struct MonitorPanel {
     loading: bool,
     error: Option<String>,
     request: u64,
+    last_network: Option<(Instant, u64, u64)>,
+    network_rate: Option<(u64, u64)>,
 }
 
 impl MonitorPanel {
@@ -122,6 +194,8 @@ impl MonitorPanel {
             loading: false,
             error: None,
             request: 0,
+            last_network: None,
+            network_rate: None,
         }
     }
 
@@ -143,6 +217,8 @@ impl MonitorPanel {
         self.terminal = terminal.clone();
         self.metrics = None;
         self.error = None;
+        self.last_network = None;
+        self.network_rate = None;
         self.loading = terminal.is_some();
         if let Some(terminal) = terminal {
             self.refresh(&terminal, cx);
@@ -174,6 +250,7 @@ impl MonitorPanel {
             return;
         };
         let timer = cx.background_executor().timer(Duration::from_secs(12));
+        let last_network = self.last_network;
         cx.spawn(async move |this, cx| {
             let result = await_monitor_output(receiver, timer).await;
             let _ = this.update(cx, |this, cx| {
@@ -183,6 +260,23 @@ impl MonitorPanel {
                 this.loading = false;
                 match result {
                     Ok(metrics) => {
+                        if let Some((received, sent)) = metrics.network {
+                            let now = Instant::now();
+                            if let Some((previous, old_received, old_sent)) = last_network {
+                                let elapsed = now.duration_since(previous).as_secs_f32();
+                                if elapsed > 0. {
+                                    this.network_rate = Some((
+                                        (received.saturating_sub(old_received) as f32 / elapsed)
+                                            as u64,
+                                        (sent.saturating_sub(old_sent) as f32 / elapsed) as u64,
+                                    ));
+                                }
+                            }
+                            this.last_network = Some((now, received, sent));
+                        } else {
+                            this.last_network = None;
+                            this.network_rate = None;
+                        }
                         this.metrics = Some(metrics);
                         this.error = None;
                     }
@@ -210,16 +304,23 @@ impl MonitorPanel {
     fn render_panel(&self, cx: &mut Context<Self>) -> AnyElement {
         let terminal = self.terminal.clone();
         let host = self.host.clone();
+        let address = self
+            .metrics
+            .as_ref()
+            .and_then(|metrics| metrics.ip.clone())
+            .filter(|ip| !ip.is_empty())
+            .or_else(|| host.as_ref().map(|host| host.address.clone()))
+            .unwrap_or_default();
+        let copy_ip = address.clone();
+        let system_info = self.metrics.as_ref().map(format_system_info);
+        let copy_system_info = system_info.clone();
         v_flex()
             .id("system-monitor")
             .test_support()
-            .h(px(252.))
-            .flex_none()
-            .flex_shrink_0()
+            .size_full()
             .gap_2()
             .p_3()
-            .border_b_1()
-            .border_color(cx.theme().border)
+            .overflow_y_scroll()
             .child(
                 h_flex()
                     .items_center()
@@ -242,6 +343,52 @@ impl MonitorPanel {
                                 if let Some(terminal) = this.terminal.clone() {
                                     this.refresh(&terminal, cx);
                                 }
+                            })),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .items_center()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_xs()
+                            .flex_1()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .child(format!("IP {address}")),
+                    )
+                    .child(
+                        Button::new("copy-monitor-ip")
+                            .ghost()
+                            .xsmall()
+                            .icon(IconName::Copy)
+                            .tooltip(t!("Copy IP address"))
+                            .disabled(address.is_empty())
+                            .on_click(cx.listener(move |_, _, window, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(copy_ip.clone()));
+                                window.push_notification(
+                                    Notification::success(t!("IP address copied.")),
+                                    cx,
+                                );
+                            })),
+                    )
+                    .child(
+                        Button::new("copy-system-info")
+                            .outline()
+                            .xsmall()
+                            .icon(IconName::Copy)
+                            .label(t!("System information"))
+                            .disabled(system_info.is_none())
+                            .on_click(cx.listener(move |_, _, window, cx| {
+                                let Some(info) = copy_system_info.clone() else {
+                                    return;
+                                };
+                                cx.write_to_clipboard(ClipboardItem::new_string(info));
+                                window.push_notification(
+                                    Notification::success(t!("System information copied.")),
+                                    cx,
+                                );
                             })),
                     ),
             )
@@ -305,7 +452,12 @@ impl MonitorPanel {
                     div()
                         .text_xs()
                         .text_color(cx.theme().muted_foreground)
-                        .child(metrics.os.clone()),
+                        .child(
+                            metrics
+                                .os_name
+                                .clone()
+                                .unwrap_or_else(|| metrics.os.clone()),
+                        ),
                 )
                 .into_any_element(),
             h_flex()
@@ -322,13 +474,14 @@ impl MonitorPanel {
                 .into_any_element(),
         ];
         if let Some(cpu) = metrics.cpu {
-            children.push(render_usage("cpu", t!("CPU"), cpu, cx));
+            children.push(render_usage("cpu", t!("CPU"), cpu, None, cx));
         }
         if let Some((used, total)) = metrics.memory {
             children.push(render_usage(
                 "memory",
                 t!("Memory"),
                 percentage(used, total),
+                Some(format!("{} / {}", format_bytes(used), format_bytes(total))),
                 cx,
             ));
         }
@@ -337,17 +490,104 @@ impl MonitorPanel {
                 "swap",
                 t!("Swap"),
                 percentage(used, total),
+                Some(format!("{} / {}", format_bytes(used), format_bytes(total))),
                 cx,
             ));
         }
         if let Some((received, sent)) = metrics.network {
+            let (down, up) = self.network_rate.unwrap_or((received, sent));
+            let suffix = if self.network_rate.is_some() {
+                "/s"
+            } else {
+                ""
+            };
             children.push(
                 h_flex()
+                    .items_center()
                     .gap_3()
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
-                    .child(t!("↓ {value}", value = format_bytes(received)))
-                    .child(t!("↑ {value}", value = format_bytes(sent)))
+                    .child(t!("Network"))
+                    .child(div().flex_1())
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .gap_1()
+                            .child(Icon::new(IconName::ArrowDown).xsmall())
+                            .child(t!(
+                                "{value}{suffix}",
+                                value = format_bytes(down),
+                                suffix = suffix
+                            )),
+                    )
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .gap_1()
+                            .child(Icon::new(IconName::ArrowUp).xsmall())
+                            .child(t!(
+                                "{value}{suffix}",
+                                value = format_bytes(up),
+                                suffix = suffix
+                            )),
+                    )
+                    .into_any_element(),
+            );
+        }
+        if !metrics.disks.is_empty() {
+            children.push(
+                v_flex()
+                    .gap_1()
+                    .child(
+                        h_flex()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(t!("Disk"))
+                            .child(div().flex_1())
+                            .child(t!("Available / size")),
+                    )
+                    .children(metrics.disks.iter().map(|disk| {
+                        h_flex()
+                            .text_xs()
+                            .child(div().flex_1().child(disk.path.clone()))
+                            .child(format!(
+                                "{} / {}",
+                                format_bytes(disk.available),
+                                format_bytes(disk.total)
+                            ))
+                            .into_any_element()
+                    }))
+                    .into_any_element(),
+            );
+        }
+        if !metrics.processes.is_empty() {
+            children.push(
+                v_flex()
+                    .gap_1()
+                    .child(
+                        h_flex()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(t!("Top processes"))
+                            .child(div().flex_1())
+                            .child(t!("Memory"))
+                            .child(div().w(px(42.)))
+                            .child(t!("CPU")),
+                    )
+                    .children(metrics.processes.iter().take(5).map(|process| {
+                        h_flex()
+                            .text_xs()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .child(process.name.clone()),
+                            )
+                            .child(div().w(px(58.)).child(format_bytes(process.memory)))
+                            .child(div().w(px(42.)).child(format!("{:.1}%", process.cpu)))
+                            .into_any_element()
+                    }))
                     .into_any_element(),
             );
         }
@@ -365,6 +605,7 @@ fn render_usage(
     id: &'static str,
     label: std::borrow::Cow<'static, str>,
     value: f32,
+    detail: Option<String>,
     cx: &mut Context<MonitorPanel>,
 ) -> AnyElement {
     let value = value.clamp(0., 100.);
@@ -382,6 +623,10 @@ fn render_usage(
                 .text_xs()
                 .child(label)
                 .child(div().flex_1())
+                .when_some(detail, |this, detail| {
+                    this.child(div().text_color(cx.theme().muted_foreground).child(detail))
+                })
+                .child(div().w(px(30.)))
                 .child(format!("{value:.0}%")),
         )
         .child(
@@ -396,12 +641,20 @@ fn render_usage(
 fn parse_metrics(output: &str) -> anyhow::Result<SystemMetrics> {
     let mut hostname = None;
     let mut os = None;
+    let mut ip = None;
+    let mut os_name = None;
+    let mut model = None;
+    let mut cpu_model = None;
+    let mut cores = None;
+    let mut arch = None;
     let mut uptime = None;
     let mut load = None;
     let mut cpu = None;
     let mut memory = None;
     let mut swap = None;
     let mut network = None;
+    let mut disks = Vec::new();
+    let mut processes = Vec::new();
     for line in output.lines() {
         let Some((key, value)) = line.split_once('=') else {
             continue;
@@ -410,6 +663,14 @@ fn parse_metrics(output: &str) -> anyhow::Result<SystemMetrics> {
         match key {
             "hostname" => hostname = Some(value.to_string()),
             "os" => os = Some(value.to_string()),
+            "ip" => ip = optional_string(value),
+            "os_name" => os_name = optional_string(value),
+            "model" => model = optional_string(value),
+            "cpu_model" => cpu_model = optional_string(value),
+            "cores" if !value.is_empty() => {
+                cores = Some(value.parse::<u64>().context("invalid CPU core count")?)
+            }
+            "arch" => arch = optional_string(value),
             "uptime" => uptime = Some(value.parse::<u64>().context("invalid uptime")?),
             "load" => {
                 let values = value
@@ -424,19 +685,58 @@ fn parse_metrics(output: &str) -> anyhow::Result<SystemMetrics> {
             "memory" => memory = Some(parse_pair(value)?),
             "swap" => swap = Some(parse_pair(value)?),
             "network" => network = Some(parse_pair(value)?),
+            "disk" => {
+                let mut values = value.split_whitespace();
+                let path = values.next().context("missing disk path")?.to_string();
+                let available = values
+                    .next()
+                    .context("missing disk availability")?
+                    .parse::<u64>()?;
+                let total = values.next().context("missing disk size")?.parse::<u64>()?;
+                if values.next().is_some() {
+                    bail!("too many disk values");
+                }
+                disks.push(DiskUsage {
+                    path,
+                    available,
+                    total,
+                });
+            }
+            "process" => {
+                let values = value.split('\t').collect::<Vec<_>>();
+                if values.len() == 3 {
+                    processes.push(MonitorProcess {
+                        memory: values[0].parse::<u64>()? * 1024,
+                        cpu: values[1].parse::<f32>()?,
+                        name: values[2].to_string(),
+                    });
+                }
+            }
             _ => {}
         }
     }
     Ok(SystemMetrics {
         hostname: hostname.context("missing hostname")?,
         os: os.context("missing operating system")?,
+        ip,
+        os_name,
+        model,
+        cpu_model,
+        cores,
+        arch,
         uptime: uptime.context("missing uptime")?,
         load: load.context("missing load average")?,
         cpu,
         memory,
         swap,
         network,
+        disks,
+        processes,
     })
+}
+
+fn optional_string(value: &str) -> Option<String> {
+    (!value.is_empty()).then(|| value.to_string())
 }
 
 fn parse_pair(value: &str) -> anyhow::Result<(u64, u64)> {
@@ -463,6 +763,41 @@ fn percentage(used: u64, total: u64) -> f32 {
     }
 }
 
+fn format_system_info(metrics: &SystemMetrics) -> String {
+    let mut lines = vec![
+        format!("Hostname: {}", metrics.hostname),
+        format!("IP: {}", metrics.ip.as_deref().unwrap_or("unavailable")),
+        format!("OS: {}", metrics.os_name.as_deref().unwrap_or(&metrics.os)),
+        format!("Kernel: {}", metrics.os),
+        format!(
+            "Architecture: {}",
+            metrics.arch.as_deref().unwrap_or("unknown")
+        ),
+    ];
+    if let Some(model) = &metrics.model {
+        lines.push(format!("Model: {model}"));
+    }
+    if let Some(cpu) = &metrics.cpu_model {
+        lines.push(format!("CPU: {cpu}"));
+    }
+    if let Some(cores) = metrics.cores {
+        lines.push(format!("Logical CPUs: {cores}"));
+    }
+    if let Some((used, total)) = metrics.memory {
+        lines.push(format!(
+            "Memory: {} / {}",
+            format_bytes(used),
+            format_bytes(total)
+        ));
+    }
+    lines.push(format!("Uptime: {}", format_uptime(metrics.uptime)));
+    lines.push(format!(
+        "Load average: {:.2}, {:.2}, {:.2}",
+        metrics.load[0], metrics.load[1], metrics.load[2]
+    ));
+    lines.join("\n")
+}
+
 fn format_uptime(seconds: u64) -> String {
     let days = seconds / 86_400;
     let hours = seconds % 86_400 / 3_600;
@@ -476,7 +811,7 @@ fn format_uptime(seconds: u64) -> String {
     }
 }
 
-fn format_bytes(bytes: u64) -> String {
+pub(crate) fn format_bytes(bytes: u64) -> String {
     const UNITS: [&str; 4] = ["B", "KiB", "MiB", "GiB"];
     let mut value = bytes as f64;
     let mut unit = 0;
@@ -519,6 +854,25 @@ mod tests {
         assert_eq!(format_uptime(3600), "1h 0m");
     }
 
+    #[test]
+    fn parses_system_details_disks_and_top_processes() {
+        let metrics = parse_metrics(
+            "hostname=web-1\nos=Linux 6.8.0\nos_name=Ubuntu 24.04\nip=10.0.0.8\nmodel=PowerEdge R650\ncpu_model=Intel Xeon\ncores=16\narch=x86_64\nuptime=90061\nload=0.10 0.20 0.30\nmemory=4096 16384\ndisk=/ 1000 10000\ndisk=/boot 500 2000\nprocess=2048\t1.5\tjava -jar app.jar\n",
+        )
+        .unwrap();
+        assert_eq!(metrics.ip.as_deref(), Some("10.0.0.8"));
+        assert_eq!(metrics.model.as_deref(), Some("PowerEdge R650"));
+        assert_eq!(metrics.cores, Some(16));
+        assert_eq!(metrics.disks.len(), 2);
+        assert_eq!(metrics.disks[0].available, 1000);
+        assert_eq!(metrics.processes[0].memory, 2_097_152);
+        assert_eq!(metrics.processes[0].name, "java -jar app.jar");
+        let info = format_system_info(&metrics);
+        assert!(info.contains("IP: 10.0.0.8"));
+        assert!(info.contains("CPU: Intel Xeon"));
+        assert!(info.contains("Logical CPUs: 16"));
+    }
+
     #[gpui_kit::test]
     fn monitor_timeout_does_not_require_a_tokio_runtime(cx: &mut gpui_kit::TestAppContext) {
         cx.update(gpui_kit::init);
@@ -551,6 +905,11 @@ mod tests {
         let metrics = parse_metrics(std::str::from_utf8(&output.stdout).unwrap()).unwrap();
         assert!(metrics.cpu.is_some());
         assert!(metrics.memory.is_some());
+        assert!(metrics.network.is_some());
+        assert!(!metrics.disks.is_empty());
+        assert!(metrics.disks.iter().all(|disk| disk.total > 0));
+        assert!(!metrics.processes.is_empty());
         assert!(metrics.load.iter().all(|value| value.is_finite()));
+        assert!(format_system_info(&metrics).contains(&metrics.hostname));
     }
 }

@@ -401,6 +401,45 @@ _version: 2
 "No transfers yet.":
   en: No transfers yet.
   zh-CN: 暂无传输记录。
+"Copy IP address":
+  en: Copy IP address
+  zh-CN: 复制 IP 地址
+"IP address copied.":
+  en: IP address copied.
+  zh-CN: IP 地址已复制。
+"System information":
+  en: System information
+  zh-CN: 系统信息
+"System information copied.":
+  en: System information copied.
+  zh-CN: 系统信息已复制。
+"Top processes":
+  en: Top processes
+  zh-CN: 进程资源占用
+"Disk":
+  en: Disk
+  zh-CN: 磁盘
+"Available / size":
+  en: Available / size
+  zh-CN: 可用/大小
+"No process information is available.":
+  en: No process information is available.
+  zh-CN: 暂无进程信息。
+"PID":
+  en: PID
+  zh-CN: PID
+"User":
+  en: User
+  zh-CN: 用户
+"CPU %":
+  en: CPU %
+  zh-CN: CPU %
+"{count} processes":
+  en: "{count} processes"
+  zh-CN: "{count} 个进程"
+"Click a column to sort":
+  en: Click a column to sort
+  zh-CN: 点击列名排序
 "Terminal":
   en: Terminal
   zh-CN: 终端

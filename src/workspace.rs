@@ -1,3 +1,4 @@
+use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -23,7 +24,7 @@ use rssh_ssh::Auth;
 
 use crate::host_panel::{HostPanel, HostPanelEvent};
 use crate::i18n::t;
-use crate::monitor::MonitorPanel;
+use crate::monitor::{MonitorPanel, format_bytes};
 use crate::sftp::{SftpView, TransferLog};
 use crate::terminal::{Terminal, TerminalView};
 
@@ -143,6 +144,61 @@ impl ToolKind {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+enum ProcessSort {
+    Pid,
+    User,
+    #[default]
+    Memory,
+    Cpu,
+    Command,
+}
+
+struct ProcessSortState {
+    column: ProcessSort,
+    descending: bool,
+}
+
+impl Default for ProcessSortState {
+    fn default() -> Self {
+        Self {
+            column: ProcessSort::Memory,
+            descending: true,
+        }
+    }
+}
+
+impl ProcessSort {
+    fn id(self) -> &'static str {
+        match self {
+            Self::Pid => "pid",
+            Self::User => "user",
+            Self::Memory => "memory",
+            Self::Cpu => "cpu",
+            Self::Command => "command",
+        }
+    }
+
+    fn label(self) -> std::borrow::Cow<'static, str> {
+        match self {
+            Self::Pid => t!("PID"),
+            Self::User => t!("User"),
+            Self::Memory => t!("Memory"),
+            Self::Cpu => t!("CPU %"),
+            Self::Command => t!("Command"),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+struct ProcessInfo {
+    pid: u32,
+    user: String,
+    memory: u64,
+    cpu: f32,
+    command: String,
+}
+
 #[derive(Default)]
 struct RemoteToolOutput {
     text: String,
@@ -160,6 +216,8 @@ struct HostToolState {
     network: RemoteToolOutput,
     command: RemoteToolOutput,
     command_input: Option<Entity<InputState>>,
+    process_rows: Vec<ProcessInfo>,
+    process_sort: ProcessSortState,
 }
 
 impl Workspace {
@@ -262,6 +320,23 @@ impl Workspace {
         cx.notify();
     }
 
+    #[cfg(debug_assertions)]
+    #[doc(hidden)]
+    pub fn insert_process_output_for_layout_test(
+        &mut self,
+        host_id: &str,
+        output: &str,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(state) = self.host_tools.get_mut(host_id) {
+            state.active = ToolKind::Processes;
+            state.process_rows = parse_processes(output);
+            state.processes.loading = false;
+            state.processes.error = None;
+        }
+        cx.notify();
+    }
+
     fn activate_tab(&mut self, index: usize, cx: &mut Context<Self>) {
         let Some(tab) = self.tabs.get(index) else {
             return;
@@ -309,6 +384,7 @@ impl Workspace {
                 state.network = RemoteToolOutput::default();
                 state.command = RemoteToolOutput::default();
                 state.command_input = None;
+                state.process_rows.clear();
             }
             if kind == ToolKind::Command && state.command_input.is_none() {
                 state.command_input = Some(cx.new(|cx| {
@@ -340,6 +416,19 @@ impl Workspace {
         self.start_remote_command(host_id, ToolKind::Command, command, true, cx);
     }
 
+    fn sort_processes(&mut self, host_id: &str, column: ProcessSort, cx: &mut Context<Self>) {
+        if let Some(state) = self.host_tools.get_mut(host_id) {
+            if state.process_sort.column == column {
+                state.process_sort.descending = !state.process_sort.descending;
+            } else {
+                state.process_sort.column = column;
+                state.process_sort.descending =
+                    matches!(column, ProcessSort::Memory | ProcessSort::Cpu);
+            }
+        }
+        cx.notify();
+    }
+
     fn start_remote_command(
         &mut self,
         host_id: &str,
@@ -352,6 +441,9 @@ impl Workspace {
             return;
         };
         let terminal = state.terminal.clone();
+        if kind == ToolKind::Processes && !echo {
+            state.process_rows.clear();
+        }
         let output = kind.output_mut(state);
         output.request += 1;
         let request = output.request;
@@ -390,6 +482,10 @@ impl Workspace {
                 if let Some(state) = this.host_tools.get_mut(&host_id)
                     && kind.output(state).request == request
                 {
+                    let process_rows = match &result {
+                        Ok(text) if kind == ToolKind::Processes => Some(parse_processes(text)),
+                        _ => None,
+                    };
                     let output = kind.output_mut(state);
                     output.loading = false;
                     match result {
@@ -400,6 +496,9 @@ impl Workspace {
                             output.error = None;
                         }
                         Err(err) => output.error = Some(format!("{err:#}")),
+                    }
+                    if let Some(rows) = process_rows {
+                        state.process_rows = rows;
                     }
                     cx.notify();
                 }
@@ -1327,30 +1426,234 @@ impl Workspace {
                     ),
             );
         }
-        panel = panel.child(
-            div()
-                .id(ElementId::Name(format!("{}-output", kind.id()).into()))
-                .test_support()
-                .flex_1()
-                .min_h(px(0.))
-                .overflow_y_scroll()
-                .p_3()
-                .font(font(cx.theme().mono_font_family.clone()))
-                .text_xs()
-                .map(|this| match &error {
-                    Some(error) => this.text_color(cx.theme().danger).child(error.clone()),
-                    None if text.is_empty() => {
-                        this.text_color(cx.theme().muted_foreground)
+        if kind == ToolKind::Processes {
+            panel = panel.child(self.render_process_table(host, loading, error, cx));
+        } else {
+            panel = panel.child(
+                div()
+                    .id(ElementId::Name(format!("{}-output", kind.id()).into()))
+                    .test_support()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .overflow_y_scroll()
+                    .p_3()
+                    .font(font(cx.theme().mono_font_family.clone()))
+                    .text_xs()
+                    .map(|this| match &error {
+                        Some(error) => this.text_color(cx.theme().danger).child(error.clone()),
+                        None if text.is_empty() => this
+                            .text_color(cx.theme().muted_foreground)
                             .child(if loading {
                                 t!("Updating…")
                             } else {
                                 t!("No output.")
-                            })
-                    }
-                    None => this.child(text),
-                }),
-        );
+                            }),
+                        None => this.child(text),
+                    }),
+            );
+        }
         panel.into_any_element()
+    }
+
+    fn render_process_table(
+        &self,
+        host: &Host,
+        loading: bool,
+        error: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some(state) = self.host_tools.get(&host.id) else {
+            return div().into_any_element();
+        };
+        let sort = state.process_sort.column;
+        let descending = state.process_sort.descending;
+        let mut rows = state.process_rows.iter().collect::<Vec<_>>();
+        rows.sort_by(|left, right| {
+            let ordering = compare_processes(left, right, sort);
+            let ordering = if descending {
+                ordering.reverse()
+            } else {
+                ordering
+            };
+            ordering.then_with(|| left.pid.cmp(&right.pid))
+        });
+        let count = rows.len();
+        let content = if let Some(error) = error {
+            div()
+                .p_3()
+                .text_xs()
+                .text_color(cx.theme().danger)
+                .child(error)
+                .into_any_element()
+        } else if rows.is_empty() {
+            div()
+                .p_3()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(if loading {
+                    t!("Updating…")
+                } else {
+                    t!("No process information is available.")
+                })
+                .into_any_element()
+        } else {
+            v_flex()
+                .min_w(px(560.))
+                .h_full()
+                .child(
+                    h_flex()
+                        .h(px(30.))
+                        .flex_none()
+                        .items_center()
+                        .gap_2()
+                        .px_2()
+                        .border_b_1()
+                        .border_color(cx.theme().border)
+                        .text_xs()
+                        .child(self.render_process_sort_button(
+                            host,
+                            ProcessSort::Pid,
+                            sort,
+                            descending,
+                            cx,
+                        ))
+                        .child(self.render_process_sort_button(
+                            host,
+                            ProcessSort::User,
+                            sort,
+                            descending,
+                            cx,
+                        ))
+                        .child(self.render_process_sort_button(
+                            host,
+                            ProcessSort::Memory,
+                            sort,
+                            descending,
+                            cx,
+                        ))
+                        .child(self.render_process_sort_button(
+                            host,
+                            ProcessSort::Cpu,
+                            sort,
+                            descending,
+                            cx,
+                        ))
+                        .child(self.render_process_sort_button(
+                            host,
+                            ProcessSort::Command,
+                            sort,
+                            descending,
+                            cx,
+                        )),
+                )
+                .child(
+                    div()
+                        .id("process-rows")
+                        .test_support()
+                        .flex_1()
+                        .min_h(px(0.))
+                        .overflow_y_scroll()
+                        .children(rows.into_iter().map(|process| {
+                            h_flex()
+                                .id(ElementId::Name(
+                                    format!("process-row-{}", process.pid).into(),
+                                ))
+                                .test_support()
+                                .h(px(26.))
+                                .flex_none()
+                                .items_center()
+                                .gap_2()
+                                .px_2()
+                                .text_xs()
+                                .border_b_1()
+                                .border_color(cx.theme().border)
+                                .child(div().w(px(64.)).child(process.pid.to_string()))
+                                .child(
+                                    div()
+                                        .w(px(72.))
+                                        .whitespace_nowrap()
+                                        .text_ellipsis()
+                                        .child(process.user.clone()),
+                                )
+                                .child(div().w(px(76.)).child(format_bytes(process.memory)))
+                                .child(div().w(px(58.)).child(format!("{:.1}%", process.cpu)))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .whitespace_nowrap()
+                                        .text_ellipsis_middle()
+                                        .child(process.command.clone()),
+                                )
+                                .into_any_element()
+                        })),
+                )
+                .into_any_element()
+        };
+        div()
+            .id("process-table")
+            .test_support()
+            .flex_1()
+            .min_h(px(0.))
+            .overflow_x_scroll()
+            .child(
+                v_flex()
+                    .size_full()
+                    .child(
+                        h_flex()
+                            .h(px(26.))
+                            .flex_none()
+                            .items_center()
+                            .justify_between()
+                            .px_2()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(t!("{count} processes", count = count))
+                            .child(t!("Click a column to sort")),
+                    )
+                    .child(content),
+            )
+            .into_any_element()
+    }
+
+    fn render_process_sort_button(
+        &self,
+        host: &Host,
+        column: ProcessSort,
+        selected: ProcessSort,
+        descending: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let host_id = host.id.clone();
+        let width = match column {
+            ProcessSort::Pid => px(64.),
+            ProcessSort::User => px(72.),
+            ProcessSort::Memory => px(76.),
+            ProcessSort::Cpu => px(58.),
+            ProcessSort::Command => px(220.),
+        };
+        Button::new(ElementId::Name(
+            format!("process-sort-{}", column.id()).into(),
+        ))
+        .ghost()
+        .xsmall()
+        .icon(if selected == column {
+            if descending {
+                IconName::ArrowDown
+            } else {
+                IconName::ArrowUp
+            }
+        } else {
+            IconName::ArrowDownUp
+        })
+        .label(column.label())
+        .when(selected == column, |this| {
+            this.text_color(cx.theme().primary)
+        })
+        .on_click(cx.listener(move |this, _, _, cx| {
+            this.sort_processes(&host_id, column, cx);
+        }))
+        .w(width)
+        .into_any_element()
     }
 
     fn render_host_detail(&self, host: &Host, cx: &mut Context<Self>) -> AnyElement {
@@ -1566,15 +1869,47 @@ fn forward_rule_label(rule: &rssh_hosts::ForwardRule) -> String {
     }
 }
 
+fn parse_processes(output: &str) -> Vec<ProcessInfo> {
+    output
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split_whitespace();
+            let pid = fields.next()?.parse::<u32>().ok()?;
+            let user = fields.next()?.to_string();
+            let cpu = fields.next()?.parse::<f32>().ok()?;
+            let rss = fields.next()?.parse::<u64>().ok()?;
+            let command = fields.collect::<Vec<_>>().join(" ");
+            Some(ProcessInfo {
+                pid,
+                user,
+                memory: rss.saturating_mul(1024),
+                cpu,
+                command,
+            })
+        })
+        .take(500)
+        .collect()
+}
+
+fn compare_processes(left: &ProcessInfo, right: &ProcessInfo, sort: ProcessSort) -> Ordering {
+    match sort {
+        ProcessSort::Pid => left.pid.cmp(&right.pid),
+        ProcessSort::User => left.user.cmp(&right.user),
+        ProcessSort::Memory => left.memory.cmp(&right.memory),
+        ProcessSort::Cpu => left.cpu.partial_cmp(&right.cpu).unwrap_or(Ordering::Equal),
+        ProcessSort::Command => left.command.cmp(&right.command),
+    }
+}
+
 fn remote_tool_command(kind: ToolKind) -> String {
     match kind {
         ToolKind::Processes => r#"
-if [ "$(uname -s)" = "Darwin" ]; then
-  ps -axo pid,user,pcpu,pmem,comm -r 2>/dev/null | head -n 100
-elif ps -eo pid,user,pcpu,pmem,comm --sort=-pcpu >/dev/null 2>&1; then
-  ps -eo pid,user,pcpu,pmem,comm --sort=-pcpu | head -n 100
+if ps -axo pid=,user=,pcpu=,rss=,args= >/dev/null 2>&1; then
+  ps -axo pid=,user=,pcpu=,rss=,args= 2>/dev/null | head -n 500
+elif ps -eo pid=,user=,pcpu=,rss=,args= >/dev/null 2>&1; then
+  ps -eo pid=,user=,pcpu=,rss=,args= 2>/dev/null | head -n 500
 else
-  ps -ef | head -n 100
+  printf 'Process information is not available.\n'
 fi
 "#
         .to_string(),
@@ -1656,14 +1991,26 @@ impl Render for Workspace {
                     .flex_none()
                     .border_r_1()
                     .border_color(cx.theme().border)
-                    .child(self.monitor.clone())
                     .child(
-                        div()
-                            .id("connections-panel")
-                            .test_support()
-                            .flex_1()
-                            .min_h(px(0.))
-                            .child(self.host_panel.clone()),
+                        v_resizable("connection-sidebar-split")
+                            .child(
+                                resizable_panel()
+                                    .size(px(440.))
+                                    .size_range(px(240.)..px(640.))
+                                    .child(self.monitor.clone()),
+                            )
+                            .child(
+                                resizable_panel()
+                                    .size(px(360.))
+                                    .size_range(px(140.)..px(1000.))
+                                    .child(
+                                        div()
+                                            .id("connections-panel")
+                                            .test_support()
+                                            .size_full()
+                                            .child(self.host_panel.clone()),
+                                    ),
+                            ),
                     ),
             )
             .child(main)
@@ -1677,7 +2024,10 @@ impl Render for Workspace {
 mod tests {
     use std::time::Duration;
 
-    use super::{ToolKind, await_remote_output, remote_tool_command};
+    use super::{
+        ProcessSort, ToolKind, await_remote_output, compare_processes, parse_processes,
+        remote_tool_command,
+    };
 
     #[cfg(unix)]
     #[test]
@@ -1691,6 +2041,19 @@ mod tests {
             assert!(output.status.success(), "{kind:?}: {output:?}");
             assert!(!output.stdout.is_empty(), "{kind:?} returned no output");
         }
+    }
+
+    #[test]
+    fn process_rows_parse_and_sort_by_resource_usage() {
+        let mut rows = parse_processes(
+            "PID USER %CPU RSS COMMAND\n20 root 3.5 2048 java -jar app.jar\n10 deploy 12.0 4096 python worker.py\n",
+        );
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].memory, 2_097_152);
+        rows.sort_by(|left, right| compare_processes(left, right, ProcessSort::Memory).reverse());
+        assert_eq!(rows[0].pid, 10);
+        rows.sort_by(|left, right| compare_processes(left, right, ProcessSort::Cpu).reverse());
+        assert_eq!(rows[0].pid, 10);
     }
 
     #[gpui_kit::test]

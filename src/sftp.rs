@@ -956,7 +956,7 @@ impl SftpView {
                     .outline()
                     .small()
                     .icon(IconName::FolderPlus)
-                    .label(t!("New folder"))
+                    .tooltip(t!("New folder"))
                     .disabled(transferring || self.remote.loading)
                     .on_click(cx.listener(|this, _, window, cx| this.new_folder(window, cx))),
             )
@@ -965,7 +965,7 @@ impl SftpView {
                     .outline()
                     .small()
                     .icon(IconName::Pencil)
-                    .label(t!("Rename"))
+                    .tooltip(t!("Rename"))
                     .disabled(!can_delete)
                     .on_click(cx.listener(|this, _, window, cx| this.rename_selected(window, cx))),
             )
@@ -974,7 +974,7 @@ impl SftpView {
                     .outline()
                     .small()
                     .icon(IconName::Trash)
-                    .label(t!("Delete"))
+                    .tooltip(t!("Delete"))
                     .disabled(!can_delete)
                     .on_click(cx.listener(|this, _, window, cx| this.confirm_delete(window, cx))),
             )
@@ -983,7 +983,7 @@ impl SftpView {
                     .outline()
                     .small()
                     .icon(IconName::Download)
-                    .label(t!("Download"))
+                    .tooltip(t!("Download"))
                     .disabled(!can_download)
                     .on_click(cx.listener(|this, _, _, cx| this.choose_download(cx))),
             )
@@ -992,7 +992,7 @@ impl SftpView {
                     .primary()
                     .small()
                     .icon(IconName::FolderInput)
-                    .label(t!("Upload"))
+                    .tooltip(t!("Upload"))
                     .disabled(!can_upload)
                     .on_click(cx.listener(|this, _, _, cx| this.select_upload(cx))),
             )
