@@ -437,12 +437,6 @@ _version: 2
 "Local settings":
   en: Local settings
   zh-CN: 本地设置
-"Customize the appearance of rssh.":
-  en: Customize the appearance of rssh.
-  zh-CN: 自定义 rssh 的外观。
-"Appearance and terminal colors are saved automatically on this device.":
-  en: Appearance and terminal colors are saved automatically on this device.
-  zh-CN: 外观和终端配色会自动保存在本机。
 "Changes apply to every open terminal and are saved automatically.":
   en: Changes apply to every open terminal and are saved automatically.
   zh-CN: 更改会应用到所有已打开的终端，并自动保存。
@@ -482,6 +476,21 @@ _version: 2
 "Dark":
   en: Dark
   zh-CN: 深色
+"Interface language":
+  en: Interface language
+  zh-CN: 界面语言
+"English":
+  en: English
+  zh-CN: English
+"Simplified Chinese":
+  en: Simplified Chinese
+  zh-CN: 简体中文
+"Customize the appearance and language of rssh.":
+  en: Customize the appearance and language of rssh.
+  zh-CN: 自定义 rssh 的外观和界面语言。
+"Language, appearance, and terminal colors are saved automatically on this device.":
+  en: Language, appearance, and terminal colors are saved automatically on this device.
+  zh-CN: 语言、外观和终端配色会自动保存在本机。
 "Follow system switches with your desktop appearance.":
   en: Follow system switches with your desktop appearance.
   zh-CN: 跟随系统会随电脑的浅色或深色外观自动切换。

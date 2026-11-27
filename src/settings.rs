@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 
+use crate::i18n::Language;
 use crate::terminal::theme::TerminalScheme;
 use anyhow::Context as _;
 use gpui_kit::{App, Window, component::theme::Theme};
@@ -48,6 +49,7 @@ impl Appearance {
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Settings {
+    pub language: Language,
     pub appearance: Appearance,
     pub terminal_scheme: TerminalScheme,
 }
@@ -82,6 +84,7 @@ impl Settings {
             };
             let value = value.trim().trim_matches(['"', '\'']);
             match key.trim() {
+                "language" => settings.language = Language::parse(value),
                 "appearance" => settings.appearance = Appearance::parse(value),
                 "terminal_scheme" => {
                     settings.terminal_scheme = TerminalScheme::parse(value);
@@ -94,7 +97,8 @@ impl Settings {
 
     pub fn serialize(self) -> String {
         format!(
-            "appearance = \"{}\"\nterminal_scheme = \"{}\"\n",
+            "language = \"{}\"\nappearance = \"{}\"\nterminal_scheme = \"{}\"\n",
+            self.language.as_str(),
             self.appearance.as_str(),
             self.terminal_scheme.as_str(),
         )
@@ -118,17 +122,20 @@ mod tests {
     }
 
     #[test]
-    fn combined_settings_round_trip_without_losing_appearance() {
-        for appearance in [Appearance::System, Appearance::Light, Appearance::Dark] {
-            for scheme in TerminalScheme::ALL {
-                let settings = Settings {
-                    appearance,
-                    terminal_scheme: scheme,
-                };
-                let serialized = settings.serialize();
-                assert_eq!(Settings::parse(&serialized), settings);
-                assert!(!serialized.contains("password"));
-                assert!(!serialized.contains("secret"));
+    fn combined_settings_round_trip_without_losing_choices() {
+        for language in Language::ALL {
+            for appearance in [Appearance::System, Appearance::Light, Appearance::Dark] {
+                for scheme in TerminalScheme::ALL {
+                    let settings = Settings {
+                        language,
+                        appearance,
+                        terminal_scheme: scheme,
+                    };
+                    let serialized = settings.serialize();
+                    assert_eq!(Settings::parse(&serialized), settings);
+                    assert!(!serialized.contains("password"));
+                    assert!(!serialized.contains("secret"));
+                }
             }
         }
     }
@@ -137,7 +144,16 @@ mod tests {
     fn legacy_settings_only_containing_appearance_remain_readable() {
         let settings = Settings::parse("appearance = \"dark\"\n");
         assert_eq!(settings.appearance, Appearance::Dark);
+        assert_eq!(settings.language, Language::System);
         assert_eq!(settings.terminal_scheme, TerminalScheme::default());
+    }
+
+    #[test]
+    fn unknown_language_falls_back_to_following_the_system() {
+        assert_eq!(
+            Settings::parse("language = \"unknown\"\n").language,
+            Language::System
+        );
     }
 
     #[test]

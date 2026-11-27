@@ -1,4 +1,4 @@
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use alacritty_terminal::vte::ansi::Rgb;
@@ -15,11 +15,12 @@ use gpui_kit::component::{
 use gpui_kit::prelude::{FluentBuilder as _, Styled as _};
 use gpui_kit::*;
 
-use crate::i18n::t;
-use crate::settings::Appearance;
+use crate::i18n::{Language, t};
+use crate::settings::{Appearance, Settings};
 use crate::terminal::theme::{Palette, TerminalScheme};
 use crate::visual;
 
+type LanguageCallback = dyn Fn(Language, &mut Window, &mut App);
 type AppearanceCallback = dyn Fn(Appearance, &mut Window, &mut App);
 type SchemeCallback = dyn Fn(TerminalScheme, &mut Window, &mut App);
 
@@ -32,20 +33,48 @@ enum SettingsSection {
 pub fn open(
     window: &mut Window,
     cx: &mut App,
-    appearance: Appearance,
-    terminal_scheme: TerminalScheme,
+    settings: Settings,
+    change_language: impl Fn(Language, &mut Window, &mut App) + 'static,
     change_appearance: impl Fn(Appearance, &mut Window, &mut App) + 'static,
     change_scheme: impl Fn(TerminalScheme, &mut Window, &mut App) + 'static,
 ) {
     let section = Rc::new(Cell::new(SettingsSection::General));
-    let selected_appearance = Rc::new(Cell::new(appearance));
-    let selected_scheme = Rc::new(Cell::new(terminal_scheme));
+    let selected_language = Rc::new(Cell::new(settings.language));
+    let selected_appearance = Rc::new(Cell::new(settings.appearance));
+    let selected_scheme = Rc::new(Cell::new(settings.terminal_scheme));
     let search = cx.new(|cx| InputState::new(window, cx).placeholder(t!("Search color schemes…")));
-    let subscription = Rc::new(cx.subscribe(&search, |_, event, cx| {
-        if matches!(event, InputEvent::Change) {
-            cx.refresh_windows();
+    let search_state = Rc::new(RefCell::new(search.clone()));
+    let subscriptions = Rc::new(RefCell::new(Vec::new()));
+    subscriptions
+        .borrow_mut()
+        .push(cx.subscribe(&search, |_, event, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.refresh_windows();
+            }
+        }));
+    let rebuild_search = {
+        let search_state = search_state.clone();
+        let subscriptions = subscriptions.clone();
+        move |window: &mut Window, cx: &mut App| {
+            let search =
+                cx.new(|cx| InputState::new(window, cx).placeholder(t!("Search color schemes…")));
+            subscriptions
+                .borrow_mut()
+                .push(cx.subscribe(&search, |_, event, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        cx.refresh_windows();
+                    }
+                }));
+            *search_state.borrow_mut() = search;
         }
-    }));
+    };
+    let change_language_inner = Rc::new(change_language);
+    let change_language: Rc<LanguageCallback> = Rc::new(
+        move |language: Language, window: &mut Window, cx: &mut App| {
+            change_language_inner(language, &mut *window, &mut *cx);
+            rebuild_search(window, cx);
+        },
+    );
     let change_appearance = Rc::new(change_appearance);
     let change_scheme = Rc::new(change_scheme);
 
@@ -54,18 +83,22 @@ pub fn open(
         let width = (viewport.width.as_f32() - 48.).clamp(640., 900.);
         let compact = width < 760.;
         let section = section.clone();
+        let selected_language = selected_language.clone();
         let selected_appearance = selected_appearance.clone();
         let selected_scheme = selected_scheme.clone();
-        let search = search.clone();
+        let search_state = search_state.clone();
+        let subscriptions = subscriptions.clone();
+        let change_language = change_language.clone();
         let change_appearance = change_appearance.clone();
         let change_scheme = change_scheme.clone();
         dialog
             .title(t!("Settings"))
             .width(px(width))
             .content({
-                let subscription = subscription.clone();
+                let subscriptions = subscriptions.clone();
                 move |content, window, cx| {
-                    let _subscription = subscription.clone();
+                    let _subscriptions = subscriptions.clone();
+                    let search = search_state.borrow().clone();
                     let height = (window.viewport_size().height.as_f32() - 190.).clamp(320., 560.);
                     content.child(
                         h_flex()
@@ -91,6 +124,9 @@ pub fn open(
                                             .overflow_y_scrollbar()
                                             .child(match section.get() {
                                                 SettingsSection::General => general_page(
+                                                    selected_language.get(),
+                                                    selected_language.clone(),
+                                                    change_language.clone(),
                                                     selected_appearance.get(),
                                                     selected_appearance.clone(),
                                                     change_appearance.clone(),
@@ -197,6 +233,9 @@ fn navigation_button(
 }
 
 fn general_page(
+    selected_language: Language,
+    selected_language_state: Rc<Cell<Language>>,
+    change_language: Rc<LanguageCallback>,
     selected: Appearance,
     selected_state: Rc<Cell<Appearance>>,
     change_appearance: Rc<AppearanceCallback>,
@@ -219,8 +258,49 @@ fn general_page(
                     div()
                         .text_sm()
                         .text_color(cx.theme().muted_foreground)
-                        .child(t!("Customize the appearance of rssh.")),
+                        .child(t!("Customize the appearance and language of rssh.")),
                 ),
+        )
+        .child(
+            v_flex()
+                .id("settings-language-section")
+                .test_support()
+                .gap_3()
+                .child(
+                    div()
+                        .text_sm()
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(t!("Interface language")),
+                )
+                .child(h_flex().gap_3().children([
+                    language_option(
+                        Language::System,
+                        t!("Follow system"),
+                        IconName::SunMoon,
+                        selected_language,
+                        selected_language_state.clone(),
+                        change_language.clone(),
+                        cx,
+                    ),
+                    language_option(
+                        Language::English,
+                        t!("English"),
+                        IconName::Globe,
+                        selected_language,
+                        selected_language_state.clone(),
+                        change_language.clone(),
+                        cx,
+                    ),
+                    language_option(
+                        Language::SimplifiedChinese,
+                        t!("Simplified Chinese"),
+                        IconName::Languages,
+                        selected_language,
+                        selected_language_state,
+                        change_language,
+                        cx,
+                    ),
+                ])),
         )
         .child(
             v_flex()
@@ -298,11 +378,61 @@ fn general_page(
                         .text_xs()
                         .text_color(cx.theme().muted_foreground)
                         .child(t!(
-                            "Appearance and terminal colors are saved automatically on this device."
+                            "Language, appearance, and terminal colors are saved automatically on this device."
                         )),
                 ),
         )
         .into_any_element()
+}
+
+fn language_option(
+    language: Language,
+    label: std::borrow::Cow<'static, str>,
+    icon: IconName,
+    selected: Language,
+    selected_state: Rc<Cell<Language>>,
+    change_language: Rc<LanguageCallback>,
+    cx: &mut App,
+) -> AnyElement {
+    let is_selected = selected == language;
+    let icon_color = match language {
+        Language::System => cx.theme().primary,
+        Language::English => rgb(0x0ea5e9).into(),
+        Language::SimplifiedChinese => rgb(0xef4444).into(),
+    };
+    Button::new(ElementId::Name(
+        format!("language-{}", language.as_str().to_ascii_lowercase()).into(),
+    ))
+    .h(px(104.))
+    .w(px(178.))
+    .when(is_selected, |button| button.primary())
+    .when(!is_selected, |button| button.outline())
+    .child(
+        v_flex()
+            .items_center()
+            .gap_3()
+            .child(
+                div()
+                    .w(px(42.))
+                    .h(px(42.))
+                    .rounded_lg()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(if is_selected {
+                        cx.theme().primary_foreground.opacity(0.14)
+                    } else {
+                        cx.theme().muted
+                    })
+                    .child(Icon::new(icon).text_color(icon_color)),
+            )
+            .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(label)),
+    )
+    .on_click(move |_, window, cx| {
+        selected_state.set(language);
+        change_language(language, window, cx);
+    })
+    .into_any_element()
 }
 
 fn appearance_option(

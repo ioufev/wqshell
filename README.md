@@ -14,7 +14,7 @@ rssh 是一个使用 Rust、GPUI 和 gpui-kit 构建的桌面 SSH 客户端。�
 - 密码、私钥文件、SSH agent 和共享凭据
 - 从 `~/.ssh/config` 导入主机，支持 `HostName`、`User`、`Port`、`IdentityFile`、`ProxyJump` 和 `Include`
 - macOS `.app` 打包与应用图标
-- 简体中文界面，支持跟随系统语言及英文覆盖
+- 简体中文与英文界面，支持跟随系统、应用内即时切换和持久化选择
 - 跟随系统、浅色和深色外观，默认终端始终使用深色背景以保持清晰对比
 - FinallyShell 风格双栏设置、8 套终端配色、搜索、实时预览与一键恢复默认
 - 分层侧栏、工具栏与文件列表，强化面板边界和监控信息卡片
@@ -46,24 +46,25 @@ cargo build --release --locked --bin rssh
 
 ## 界面语言 / Language
 
-应用启动时自动跟随系统语言：简体中文系统显示中文，英文系统显示英文；无法识别的系统语言默认使用简体中文。也可以使用环境变量强制指定：
+应用启动时默认跟随系统语言：简体中文系统显示中文，英文系统显示英文；无法识别的系统语言默认使用简体中文。也可以在 **Settings → General → Interface language** 中选择 **Follow system**、**English** 或 **简体中文**，界面会立即切换并自动保存，重启后继续生效。
+
+`RSSH_LANGUAGE` 环境变量优先于已保存的语言选择，仅用于强制指定本次启动的界面语言：
 
 ```bash
 RSSH_LANGUAGE=zh-CN cargo run --locked
 RSSH_LANGUAGE=en cargo run --locked
 ```
 
-语言选择在本次启动期间生效，当前不提供应用内切换或持久化设置。
-
 ## 外观与终端配色 / Appearance & Terminal Colors
 
-点击主机面板右上角的齿轮按钮打开 **Settings**。左侧 **General** 可选择 **Follow system**、**Light** 或 **Dark**；跟随系统模式会随桌面外观变化。默认 `rssh` 终端配色固定使用深色背景，避免浅色界面中命令区与文件区混成一片。左侧 **Terminal → Color scheme** 提供 rssh、Ghostty、Modus Operandi Tritanopia、Modus Vivendi 系列和 Molokai 配色，支持搜索、ANSI 实时预览、恢复默认，并立即应用到所有已打开的终端及之后的新连接。
+点击主机面板右上角的齿轮按钮打开 **Settings**。左侧 **General** 可设置界面语言，并选择 **Follow system**、**Light** 或 **Dark** 外观；跟随系统模式会随桌面外观变化。默认 `rssh` 终端配色固定使用深色背景，避免浅色界面中命令区与文件区混成一片。左侧 **Terminal → Color scheme** 提供 rssh、Ghostty、Modus Operandi Tritanopia、Modus Vivendi 系列和 Molokai 配色，支持搜索、ANSI 实时预览、恢复默认，并立即应用到所有已打开的终端及之后的新连接。
 
 主机区标题栏只保留 **Settings** 和 **New host** 两个图标。右键“主机”标题，可继续使用新建主机、新建分组、导入 `~/.ssh/config`、共享凭据和设置入口。
 
 外观与配色保存在应用数据目录的 `settings.toml`，例如：
 
 ```toml
+language = "zh-CN"
 appearance = "dark"
 terminal_scheme = "ghostty"
 ```
@@ -225,7 +226,7 @@ cargo test -p rssh-hosts secrets::tests
 
 ## 当前状态 / Status
 
-阶段 1–6 的功能、阶段 7 的简体中文支持、外观设置和终端配色方案已完成。当前适合自用和继续迭代；自动重连、known_hosts 管理界面、应用内语言切换与正式公证分发尚未实现。
+阶段 1–6 的功能、阶段 7 的简体中文支持、应用内中英文切换、外观设置和终端配色方案已完成。当前适合自用和继续迭代；自动重连、known_hosts 管理界面与正式公证分发尚未实现。
 
 ## 许可 / License
 

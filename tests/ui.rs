@@ -12,6 +12,7 @@ use gpui_kit::{
     px, size,
 };
 use rssh::host_panel::HostPanel;
+use rssh::i18n::Language;
 use rssh::settings::{Appearance, Settings};
 use rssh::settings_dialog;
 use rssh::terminal::theme::TerminalScheme;
@@ -77,6 +78,7 @@ fn release_context_menu(window: &mut Window, cx: &mut gpui_kit::App, target: &st
 }
 
 struct SettingsHarness {
+    language: Rc<Cell<Language>>,
     appearance: Rc<Cell<Appearance>>,
     terminal_scheme: Rc<Cell<TerminalScheme>>,
 }
@@ -88,13 +90,22 @@ impl SettingsHarness {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let callback_language = self.language.clone();
         let callback_appearance = self.appearance.clone();
         let callback_scheme = self.terminal_scheme.clone();
         settings_dialog::open(
             window,
             cx,
-            self.appearance.get(),
-            self.terminal_scheme.get(),
+            Settings {
+                language: self.language.get(),
+                appearance: self.appearance.get(),
+                terminal_scheme: self.terminal_scheme.get(),
+            },
+            move |value, _, cx| {
+                callback_language.set(value);
+                value.apply();
+                cx.refresh_windows();
+            },
             move |value, _, cx| {
                 callback_appearance.set(value);
                 cx.refresh_windows();
@@ -676,12 +687,63 @@ fn settings_offer_system_light_and_dark_appearance(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn terminal_color_settings_search_preview_and_reset(cx: &mut TestAppContext) {
+fn settings_switch_interface_language_immediately(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
+    cx.update(|_| Language::SimplifiedChinese.apply());
+    let language = Rc::new(Cell::new(Language::System));
     let appearance = Rc::new(Cell::new(Appearance::System));
     let terminal_scheme = Rc::new(Cell::new(TerminalScheme::Rssh));
     let handle = cx.open_window(size(px(1100.), px(800.)), |window, cx| {
         let harness = cx.new(|_| SettingsHarness {
+            language: language.clone(),
+            appearance: appearance.clone(),
+            terminal_scheme: terminal_scheme.clone(),
+        });
+        Root::new(harness, window, cx)
+    });
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("open-settings", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("language-system").is_some());
+        assert!(window.try_find("language-en").is_some());
+        assert!(window.try_find("language-zh-cn").is_some());
+        assert_eq!(window.find("settings-general").label(), Some("常规"));
+
+        window.click("language-en", cx);
+        window.render_frame(cx);
+        assert_eq!(language.get(), Language::English);
+        assert_eq!(&*rust_i18n::locale(), "en");
+        assert_eq!(window.find("settings-general").label(), Some("General"));
+
+        window.click("language-zh-cn", cx);
+        window.render_frame(cx);
+        assert_eq!(language.get(), Language::SimplifiedChinese);
+        assert_eq!(&*rust_i18n::locale(), "zh-CN");
+        assert_eq!(window.find("settings-general").label(), Some("常规"));
+
+        window.click("settings-done", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("settings-general-page").is_none());
+    })
+    .unwrap();
+    cx.update(|_| Language::SimplifiedChinese.apply());
+}
+
+#[gpui_kit::test]
+fn terminal_color_settings_search_preview_and_reset(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let language = Rc::new(Cell::new(Language::System));
+    let appearance = Rc::new(Cell::new(Appearance::System));
+    let terminal_scheme = Rc::new(Cell::new(TerminalScheme::Rssh));
+    let handle = cx.open_window(size(px(1100.), px(800.)), |window, cx| {
+        let harness = cx.new(|_| SettingsHarness {
+            language: language.clone(),
             appearance: appearance.clone(),
             terminal_scheme: terminal_scheme.clone(),
         });
@@ -737,6 +799,7 @@ fn terminal_color_settings_search_preview_and_reset(cx: &mut TestAppContext) {
 fn workspace_starts_with_saved_appearance_and_terminal_scheme(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let settings = Settings {
+        language: Language::System,
         appearance: Appearance::Dark,
         terminal_scheme: TerminalScheme::Molokai,
     };

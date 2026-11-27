@@ -7,6 +7,8 @@ use rssh::workspace::Workspace;
 use rssh_hosts::{EncryptedSecretStore, Store};
 
 fn open_main_window(store: Store, secrets: Arc<EncryptedSecretStore>, cx: &mut App) {
+    let settings = Settings::load();
+    rssh::i18n::init(settings.language);
     cx.spawn(async move |cx| {
         cx.open_window(
             WindowOptions {
@@ -18,9 +20,8 @@ fn open_main_window(store: Store, secrets: Arc<EncryptedSecretStore>, cx: &mut A
                 ..Default::default()
             },
             |window, cx| {
-                let view = cx.new(|cx| {
-                    Workspace::new_with_settings(store, secrets, Settings::load(), window, cx)
-                });
+                let view =
+                    cx.new(|cx| Workspace::new_with_settings(store, secrets, settings, window, cx));
                 cx.new(|cx| Root::new(view, window, cx))
             },
         )
@@ -30,7 +31,6 @@ fn open_main_window(store: Store, secrets: Arc<EncryptedSecretStore>, cx: &mut A
 }
 
 fn main() {
-    rssh::i18n::init();
     let data_dir = dirs::data_dir()
         .expect("cannot resolve the user data directory")
         .join("rssh");

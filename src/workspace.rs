@@ -20,7 +20,7 @@ use rssh_hosts::{
 use rssh_ssh::Auth;
 
 use crate::host_panel::{HostPanel, HostPanelEvent};
-use crate::i18n::t;
+use crate::i18n::{Language, t};
 use crate::monitor::{MonitorPanel, format_bytes};
 use crate::settings::{Appearance, Settings};
 use crate::settings_dialog;
@@ -43,6 +43,7 @@ pub struct Workspace {
     transfers: Entity<TransferLog>,
     next_tab_id: usize,
     pending_focus: Option<usize>,
+    language: Language,
     appearance: Appearance,
     terminal_scheme: TerminalScheme,
     _subscriptions: Vec<Subscription>,
@@ -315,6 +316,7 @@ impl Workspace {
             transfers,
             next_tab_id: 0,
             pending_focus: None,
+            language: settings.language,
             appearance: settings.appearance,
             terminal_scheme: settings.terminal_scheme,
             _subscriptions: subscriptions,
@@ -327,6 +329,7 @@ impl Workspace {
 
     fn save_settings(&self, window: &mut Window, cx: &mut Context<Self>) {
         if let Err(err) = (Settings {
+            language: self.language,
             appearance: self.appearance,
             terminal_scheme: self.terminal_scheme,
         })
@@ -334,6 +337,13 @@ impl Workspace {
         {
             window.push_notification(format!("{err:#}"), cx);
         }
+    }
+
+    fn set_language(&mut self, language: Language, window: &mut Window, cx: &mut Context<Self>) {
+        self.language = language;
+        language.apply();
+        self.save_settings(window, cx);
+        cx.notify();
     }
 
     fn set_appearance(
@@ -383,13 +393,23 @@ impl Workspace {
     }
 
     fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let language_workspace = cx.entity().clone();
         let appearance_workspace = cx.entity().clone();
         let scheme_workspace = cx.entity().clone();
         settings_dialog::open(
             window,
             cx,
-            self.appearance,
-            self.terminal_scheme,
+            Settings {
+                language: self.language,
+                appearance: self.appearance,
+                terminal_scheme: self.terminal_scheme,
+            },
+            move |language, window, cx| {
+                language_workspace.update(cx, |workspace, cx| {
+                    workspace.set_language(language, window, cx);
+                });
+                cx.refresh_windows();
+            },
             move |appearance, window, cx| {
                 appearance_workspace.update(cx, |workspace, cx| {
                     workspace.set_appearance(appearance, window, cx);
@@ -401,6 +421,20 @@ impl Workspace {
                 });
             },
         );
+    }
+
+    #[cfg(debug_assertions)]
+    #[doc(hidden)]
+    pub fn apply_language_for_layout_test(&mut self, language: Language, cx: &mut Context<Self>) {
+        self.language = language;
+        language.apply();
+        cx.notify();
+    }
+
+    #[cfg(debug_assertions)]
+    #[doc(hidden)]
+    pub fn language_for_layout_test(&self) -> Language {
+        self.language
     }
 
     #[cfg(debug_assertions)]

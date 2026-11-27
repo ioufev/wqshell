@@ -1,11 +1,55 @@
 pub use rust_i18n::t;
 
-pub fn init() {
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Language {
+    #[default]
+    System,
+    English,
+    SimplifiedChinese,
+}
+
+impl Language {
+    pub const ALL: [Self; 3] = [Self::System, Self::English, Self::SimplifiedChinese];
+
+    pub fn parse(value: &str) -> Self {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "en" | "english" => Self::English,
+            "zh" | "zh-cn" | "chinese" | "simplified chinese" => Self::SimplifiedChinese,
+            _ => Self::System,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::System => "system",
+            Self::English => "en",
+            Self::SimplifiedChinese => "zh-CN",
+        }
+    }
+
+    pub fn resolved_locale(self) -> &'static str {
+        match self {
+            Self::System => system_locale(),
+            Self::English => "en",
+            Self::SimplifiedChinese => "zh-CN",
+        }
+    }
+
+    pub fn apply(self) {
+        set_locale(self.resolved_locale());
+    }
+}
+
+pub fn init(language: Language) {
     let locale = std::env::var("RSSH_LANGUAGE")
         .ok()
         .as_deref()
         .and_then(normalize_locale)
-        .unwrap_or_else(system_locale);
+        .unwrap_or_else(|| language.resolved_locale());
+    set_locale(locale);
+}
+
+fn set_locale(locale: &str) {
     rust_i18n::set_locale(locale);
     gpui_kit::component::set_locale(locale);
 }
@@ -33,7 +77,17 @@ fn normalize_locale(value: &str) -> Option<&'static str> {
 
 #[cfg(test)]
 mod tests {
-    use super::{normalize_locale, t};
+    use super::{Language, normalize_locale, t};
+
+    #[test]
+    fn language_values_round_trip() {
+        for language in Language::ALL {
+            assert_eq!(Language::parse(language.as_str()), language);
+        }
+        assert_eq!(Language::parse("unknown"), Language::System);
+        assert_eq!(Language::English.resolved_locale(), "en");
+        assert_eq!(Language::SimplifiedChinese.resolved_locale(), "zh-CN");
+    }
 
     #[test]
     fn recognizes_supported_system_locales() {
