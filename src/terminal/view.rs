@@ -110,7 +110,7 @@ impl Render for TerminalView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mono_font = cx.theme().mono_font_family.clone();
         let palette = self.terminal.read(cx).palette();
-        let terminal_background = to_hsla(palette.background);
+        let terminal_background = palette.background_fill();
         let status = self.terminal.read(cx).status.clone();
         v_flex()
             .id("terminal-view")
@@ -538,7 +538,7 @@ impl Element for TermElement {
         let bounds = window.pixel_snap_bounds(bounds);
         let row_height = state.row_height;
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
-            window.paint_quad(fill(bounds, to_hsla(palette.background)));
+            window.paint_quad(fill(bounds, palette.background_fill()));
             for background in state.backgrounds.drain(..) {
                 window.paint_quad(background);
             }

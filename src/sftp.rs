@@ -944,7 +944,7 @@ impl SftpView {
             .child(
                 Icon::new(IconName::Folder)
                     .small()
-                    .text_color(cx.theme().muted_foreground),
+                    .text_color(visual::folder_icon(cx)),
             )
             .child(
                 div()
@@ -956,7 +956,7 @@ impl SftpView {
                 Button::new("sftp-new-folder")
                     .outline()
                     .small()
-                    .icon(IconName::FolderPlus)
+                    .icon(Icon::new(IconName::FolderPlus).text_color(visual::folder_icon(cx)))
                     .tooltip(t!("New folder"))
                     .disabled(transferring || self.remote.loading)
                     .on_click(cx.listener(|this, _, window, cx| this.new_folder(window, cx))),
@@ -965,7 +965,7 @@ impl SftpView {
                 Button::new("sftp-rename")
                     .outline()
                     .small()
-                    .icon(IconName::Pencil)
+                    .icon(Icon::new(IconName::Pencil).text_color(visual::icon(cx)))
                     .tooltip(t!("Rename"))
                     .disabled(!can_delete)
                     .on_click(cx.listener(|this, _, window, cx| this.rename_selected(window, cx))),
@@ -974,7 +974,7 @@ impl SftpView {
                 Button::new("sftp-delete")
                     .outline()
                     .small()
-                    .icon(IconName::Trash)
+                    .icon(Icon::new(IconName::Trash).text_color(cx.theme().danger))
                     .tooltip(t!("Delete"))
                     .disabled(!can_delete)
                     .on_click(cx.listener(|this, _, window, cx| this.confirm_delete(window, cx))),
@@ -983,7 +983,7 @@ impl SftpView {
                 Button::new("sftp-download")
                     .outline()
                     .small()
-                    .icon(IconName::Download)
+                    .icon(Icon::new(IconName::Download).text_color(visual::icon(cx)))
                     .tooltip(t!("Download"))
                     .disabled(!can_download)
                     .on_click(cx.listener(|this, _, _, cx| this.choose_download(cx))),
@@ -992,7 +992,7 @@ impl SftpView {
                 Button::new("sftp-upload")
                     .outline()
                     .small()
-                    .icon(IconName::FolderInput)
+                    .icon(Icon::new(IconName::FolderInput).text_color(visual::success_icon(cx)))
                     .tooltip(t!("Upload"))
                     .disabled(!can_upload)
                     .on_click(cx.listener(|this, _, _, cx| this.select_upload(cx))),
@@ -1014,7 +1014,7 @@ impl SftpView {
                 Button::new("sftp-up")
                     .ghost()
                     .xsmall()
-                    .icon(IconName::ArrowUp)
+                    .icon(Icon::new(IconName::ArrowUp).text_color(visual::icon(cx)))
                     .tooltip(t!("Parent directory"))
                     .disabled(self.remote.loading || self.remote.path == "/")
                     .on_click(cx.listener(|this, _, _, cx| this.go_up(cx))),
@@ -1023,7 +1023,7 @@ impl SftpView {
                 Button::new("sftp-home")
                     .ghost()
                     .xsmall()
-                    .icon(IconName::House)
+                    .icon(Icon::new(IconName::House).text_color(visual::icon(cx)))
                     .tooltip(t!("Home directory"))
                     .disabled(self.remote.loading)
                     .on_click(cx.listener(|this, _, _, cx| this.go_home(cx))),
@@ -1032,7 +1032,7 @@ impl SftpView {
                 Button::new("sftp-refresh")
                     .ghost()
                     .xsmall()
-                    .icon(IconName::RefreshCw)
+                    .icon(Icon::new(IconName::RefreshCw).text_color(visual::icon(cx)))
                     .tooltip(t!("Refresh"))
                     .disabled(self.remote.loading)
                     .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
@@ -1208,7 +1208,11 @@ impl SftpView {
                     IconName::File
                 })
                 .small()
-                .text_color(cx.theme().muted_foreground),
+                .text_color(if entry.is_dir {
+                    visual::folder_icon(cx)
+                } else {
+                    visual::icon(cx)
+                }),
             )
             .child(
                 div()

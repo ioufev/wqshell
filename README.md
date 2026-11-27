@@ -16,7 +16,7 @@ rssh 是一个使用 Rust、GPUI 和 gpui-kit 构建的桌面 SSH 客户端。�
 - macOS `.app` 打包与应用图标
 - 简体中文与英文界面，支持跟随系统、应用内即时切换和持久化选择
 - 跟随系统、浅色和深色外观，默认终端始终使用深色背景以保持清晰对比
-- FinallyShell 风格双栏设置、8 套终端配色、搜索、实时预览与一键恢复默认
+- FinallyShell 风格双栏设置、220 套内置终端配色、本机 Ghostty 主题加载、搜索、实时预览与一键恢复默认
 - 分层侧栏、工具栏与文件列表，强化面板边界和监控信息卡片
 - 系统资源监控、系统信息预览与可排序进程表
 
@@ -57,7 +57,9 @@ RSSH_LANGUAGE=en cargo run --locked
 
 ## 外观与终端配色 / Appearance & Terminal Colors
 
-点击主机面板右上角的齿轮按钮打开 **Settings**。左侧 **General** 可设置界面语言，并选择 **Follow system**、**Light** 或 **Dark** 外观；跟随系统模式会随桌面外观变化。默认 `rssh` 终端配色固定使用深色背景，避免浅色界面中命令区与文件区混成一片。左侧 **Terminal → Color scheme** 提供 rssh、Ghostty、Modus Operandi Tritanopia、Modus Vivendi 系列和 Molokai 配色，支持搜索、ANSI 实时预览、恢复默认，并立即应用到所有已打开的终端及之后的新连接。
+点击主机面板右上角的齿轮按钮打开 **Settings**。左侧 **General** 可设置界面语言，并选择 **Follow system**、**Light** 或 **Dark** 外观；跟随系统模式会随桌面外观变化。默认 `FinalShell` 终端配色使用深蓝渐变背景和 Tomorrow Night 基础色，并在浅色界面中保持命令区清晰独立。左侧 **Terminal → Color scheme** 提供 220 套内置配色，包含 Ghostty 目录中允许随 GPL-3.0 应用分发的主题，支持搜索、ANSI 实时预览、恢复默认，并立即应用到所有已打开的终端及之后的新连接。
+
+应用还会自动读取本机 Ghostty 主题目录（`~/.config/ghostty/themes`、macOS 的 `~/Library/Application Support/com.mitchellh.ghostty/themes`，以及 Windows 的 `%LOCALAPPDATA%/ghostty/themes`）。把标准 Ghostty 主题文件放入这些目录后，重新打开设置即可在配色列表中搜索并使用；无法确认再分发许可的主题不会内置，但可由用户自行安装。
 
 主机区标题栏只保留 **Settings** 和 **New host** 两个图标。右键“主机”标题，可继续使用新建主机、新建分组、导入 `~/.ssh/config`、共享凭据和设置入口。
 
@@ -66,7 +68,7 @@ RSSH_LANGUAGE=en cargo run --locked
 ```toml
 language = "zh-CN"
 appearance = "dark"
-terminal_scheme = "ghostty"
+terminal_scheme = "finallyshell"
 ```
 
 该文件只保存非敏感界面设置，不保存密码、私钥口令或凭据内容。
@@ -232,5 +234,6 @@ cargo test -p rssh-hosts secrets::tests
 
 - 根应用 `rssh`：GPL-3.0-only
 - `rssh-hosts`、`rssh-ssh`、`rssh-sftp`：MIT
+- 内置 Ghostty 配色数据：各主题保留原始许可与来源，完整清单见 `src/terminal/ghostty_themes.rs`
 
 依赖项遵循各自许可证。

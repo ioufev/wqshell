@@ -125,7 +125,7 @@ mod tests {
     fn combined_settings_round_trip_without_losing_choices() {
         for language in Language::ALL {
             for appearance in [Appearance::System, Appearance::Light, Appearance::Dark] {
-                for scheme in TerminalScheme::ALL {
+                for scheme in TerminalScheme::ALL.iter().copied() {
                     let settings = Settings {
                         language,
                         appearance,

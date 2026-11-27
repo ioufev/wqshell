@@ -581,23 +581,23 @@ impl MonitorPanel {
                         h_flex()
                             .items_center()
                             .gap_1()
-                            .child(Icon::new(IconName::ArrowDown).xsmall())
-                            .child(t!(
-                                "{value}{suffix}",
-                                value = format_bytes(down),
-                                suffix = suffix
-                            )),
+                            .child(
+                                Icon::new(IconName::ArrowDown)
+                                    .xsmall()
+                                    .text_color(visual::cyan_icon(cx)),
+                            )
+                            .child(format!("{}{}", format_bytes(down), suffix)),
                     )
                     .child(
                         h_flex()
                             .items_center()
                             .gap_1()
-                            .child(Icon::new(IconName::ArrowUp).xsmall())
-                            .child(t!(
-                                "{value}{suffix}",
-                                value = format_bytes(up),
-                                suffix = suffix
-                            )),
+                            .child(
+                                Icon::new(IconName::ArrowUp)
+                                    .xsmall()
+                                    .text_color(visual::success_icon(cx)),
+                            )
+                            .child(format!("{}{}", format_bytes(up), suffix)),
                     )
                     .into_any_element(),
             );

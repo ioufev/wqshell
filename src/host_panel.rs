@@ -200,7 +200,7 @@ impl HostPanel {
             .child(
                 Icon::new(IconName::Server)
                     .small()
-                    .text_color(cx.theme().muted_foreground),
+                    .text_color(visual::icon(cx)),
             )
             .child(
                 h_flex()
@@ -317,7 +317,7 @@ impl HostPanel {
                     .child(
                         Icon::new(IconName::Folder)
                             .small()
-                            .text_color(cx.theme().muted_foreground),
+                            .text_color(visual::folder_icon(cx)),
                     )
                     .child(div().flex_1().text_sm().child(group.name.clone()))
                     .child(
@@ -526,8 +526,7 @@ impl Render for HostPanel {
                                     .ghost()
                                     .xsmall()
                                     .icon(
-                                        Icon::new(IconName::Settings)
-                                            .text_color(cx.theme().foreground),
+                                        Icon::new(IconName::Settings).text_color(visual::icon(cx)),
                                     )
                                     .tooltip(t!("Settings"))
                                     .on_click(cx.listener(|_, _, _, cx| {
@@ -554,7 +553,11 @@ impl Render for HostPanel {
                     .id("host-search")
                     .small()
                     .cleanable(true)
-                    .prefix(Icon::new(IconName::Search).small()),
+                    .prefix(
+                        Icon::new(IconName::Search)
+                            .small()
+                            .text_color(visual::icon(cx)),
+                    ),
             )
             .child(
                 div()

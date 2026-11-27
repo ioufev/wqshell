@@ -118,6 +118,17 @@ impl ToolKind {
         }
     }
 
+    fn icon_color(self, cx: &App) -> Hsla {
+        match self {
+            Self::Files => visual::folder_icon(cx),
+            Self::Transfers => visual::icon(cx),
+            Self::Forwarding => visual::purple_icon(cx),
+            Self::Processes => visual::success_icon(cx),
+            Self::Network => visual::cyan_icon(cx),
+            Self::Command => visual::icon(cx),
+        }
+    }
+
     fn label(self) -> std::borrow::Cow<'static, str> {
         match self {
             Self::Files => t!("Files"),
@@ -1201,7 +1212,11 @@ impl Workspace {
                         .px_3()
                         .border_b_1()
                         .border_color(visual::divider(cx))
-                        .child(Icon::new(IconName::Terminal).small())
+                        .child(
+                            Icon::new(IconName::Terminal)
+                                .small()
+                                .text_color(visual::icon(cx)),
+                        )
                         .child(div().text_sm().child(t!("Terminal"))),
                 )
                 .child(
@@ -1334,11 +1349,11 @@ impl Workspace {
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.activate_tool(&tool_host, kind, window, cx);
                     }))
-                    .child(Icon::new(kind.icon()).xsmall().text_color(if selected {
-                        cx.theme().primary
-                    } else {
-                        cx.theme().muted_foreground
-                    }))
+                    .child(
+                        Icon::new(kind.icon())
+                            .xsmall()
+                            .text_color(kind.icon_color(cx)),
+                    )
                     .child(div().text_sm().child(kind.label()))
                     .into_any_element()
             }))
@@ -1504,7 +1519,7 @@ impl Workspace {
                     .child(
                         Icon::new(IconName::ArrowLeftRight)
                             .xsmall()
-                            .text_color(cx.theme().muted_foreground),
+                            .text_color(visual::purple_icon(cx)),
                     )
                     .child(
                         div()
@@ -1917,7 +1932,7 @@ impl Workspace {
             .child(
                 Icon::new(IconName::Server)
                     .large()
-                    .text_color(cx.theme().muted_foreground),
+                    .text_color(visual::icon(cx)),
             )
             .child(
                 v_flex()

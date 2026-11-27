@@ -494,7 +494,7 @@ fn color_scheme_page(
     cx: &mut App,
 ) -> AnyElement {
     let query = search.read(cx).value().to_lowercase();
-    let schemes: Vec<_> = TerminalScheme::ALL
+    let schemes: Vec<_> = TerminalScheme::available()
         .into_iter()
         .filter(|scheme| {
             query.is_empty()
@@ -535,15 +535,15 @@ fn color_scheme_page(
                     Button::new("reset-terminal-scheme")
                         .outline()
                         .small()
-                        .disabled(selected == TerminalScheme::Rssh)
+                        .disabled(selected == TerminalScheme::default())
                         .icon(IconName::RotateCcw)
                         .label(t!("Restore default"))
                         .on_click({
                             let selected_state = selected_state.clone();
                             let change_scheme = change_scheme.clone();
                             move |_, window, cx| {
-                                selected_state.set(TerminalScheme::Rssh);
-                                change_scheme(TerminalScheme::Rssh, window, cx);
+                                selected_state.set(TerminalScheme::default());
+                                change_scheme(TerminalScheme::default(), window, cx);
                             }
                         }),
                 ),
@@ -721,7 +721,7 @@ fn terminal_preview(scheme: TerminalScheme, compact: bool, cx: &mut App) -> AnyE
         .border_color(visual::divider(cx))
         .overflow_x_hidden()
         .overflow_y_scrollbar()
-        .bg(to_hsla(palette.background))
+        .bg(palette.background_fill())
         .text_color(to_hsla(palette.foreground))
         .font(font(cx.theme().mono_font_family.clone()))
         .text_xs()

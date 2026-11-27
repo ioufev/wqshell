@@ -692,7 +692,7 @@ fn settings_switch_interface_language_immediately(cx: &mut TestAppContext) {
     cx.update(|_| Language::SimplifiedChinese.apply());
     let language = Rc::new(Cell::new(Language::System));
     let appearance = Rc::new(Cell::new(Appearance::System));
-    let terminal_scheme = Rc::new(Cell::new(TerminalScheme::Rssh));
+    let terminal_scheme = Rc::new(Cell::new(TerminalScheme::RSSH));
     let handle = cx.open_window(size(px(1100.), px(800.)), |window, cx| {
         let harness = cx.new(|_| SettingsHarness {
             language: language.clone(),
@@ -740,7 +740,7 @@ fn terminal_color_settings_search_preview_and_reset(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let language = Rc::new(Cell::new(Language::System));
     let appearance = Rc::new(Cell::new(Appearance::System));
-    let terminal_scheme = Rc::new(Cell::new(TerminalScheme::Rssh));
+    let terminal_scheme = Rc::new(Cell::new(TerminalScheme::RSSH));
     let handle = cx.open_window(size(px(1100.), px(800.)), |window, cx| {
         let harness = cx.new(|_| SettingsHarness {
             language: language.clone(),
@@ -768,12 +768,18 @@ fn terminal_color_settings_search_preview_and_reset(cx: &mut TestAppContext) {
         assert!(window.try_find("settings-colors-page").is_some());
         assert!(window.try_find("terminal-scheme-list").is_some());
         assert!(window.try_find("terminal-color-preview").is_some());
+        assert!(window.try_find("terminal-scheme-finallyshell").is_some());
         assert!(window.try_find("terminal-scheme-ghostty").is_some());
         assert!(window.try_find("terminal-scheme-molokai").is_some());
+        assert!(window.try_find("terminal-scheme-nord").is_some());
+
+        window.click("terminal-scheme-finallyshell", cx);
+        window.render_frame(cx);
+        assert_eq!(terminal_scheme.get(), TerminalScheme::default());
 
         window.click("terminal-scheme-ghostty", cx);
         window.render_frame(cx);
-        assert_eq!(terminal_scheme.get(), TerminalScheme::Ghostty);
+        assert_eq!(terminal_scheme.get(), TerminalScheme::GHOSTTY);
 
         window.click("terminal-scheme-search", cx);
         window.input("molokai", cx);
@@ -783,10 +789,10 @@ fn terminal_color_settings_search_preview_and_reset(cx: &mut TestAppContext) {
 
         window.click("terminal-scheme-molokai", cx);
         window.render_frame(cx);
-        assert_eq!(terminal_scheme.get(), TerminalScheme::Molokai);
+        assert_eq!(terminal_scheme.get(), TerminalScheme::MOLOKAI);
         window.click("reset-terminal-scheme", cx);
         window.render_frame(cx);
-        assert_eq!(terminal_scheme.get(), TerminalScheme::Rssh);
+        assert_eq!(terminal_scheme.get(), TerminalScheme::default());
 
         window.click("settings-done", cx);
         window.render_frame(cx);
@@ -801,7 +807,7 @@ fn workspace_starts_with_saved_appearance_and_terminal_scheme(cx: &mut TestAppCo
     let settings = Settings {
         language: Language::System,
         appearance: Appearance::Dark,
-        terminal_scheme: TerminalScheme::Molokai,
+        terminal_scheme: TerminalScheme::MOLOKAI,
     };
     let mut workspace_check = None;
     let handle = cx.open_window(size(px(1100.), px(800.)), |window, cx| {
@@ -828,7 +834,7 @@ fn workspace_starts_with_saved_appearance_and_terminal_scheme(cx: &mut TestAppCo
         );
         assert_eq!(
             workspace.read(cx).terminal_scheme_for_layout_test(),
-            TerminalScheme::Molokai
+            TerminalScheme::MOLOKAI
         );
     })
     .unwrap();
@@ -919,20 +925,20 @@ fn terminal_scheme_changes_refresh_every_open_terminal(cx: &mut TestAppContext) 
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
         workspace.update(cx, |workspace, cx| {
-            workspace.apply_terminal_scheme_for_layout_test(TerminalScheme::Ghostty, cx);
+            workspace.apply_terminal_scheme_for_layout_test(TerminalScheme::GHOSTTY, cx);
         });
         assert_eq!(
             workspace.read(cx).terminal_scheme_for_layout_test(),
-            TerminalScheme::Ghostty
+            TerminalScheme::GHOSTTY
         );
-        let expected = TerminalScheme::Ghostty.palette();
+        let expected = TerminalScheme::GHOSTTY.palette();
         assert_eq!(alpha_terminal.read(cx).palette(), expected);
         assert_eq!(beta_terminal.read(cx).palette(), expected);
 
         workspace.update(cx, |workspace, cx| {
-            workspace.apply_terminal_scheme_for_layout_test(TerminalScheme::Rssh, cx);
+            workspace.apply_terminal_scheme_for_layout_test(TerminalScheme::RSSH, cx);
         });
-        let expected = TerminalScheme::Rssh.palette();
+        let expected = TerminalScheme::RSSH.palette();
         assert_eq!(alpha_terminal.read(cx).palette(), expected);
         assert_eq!(beta_terminal.read(cx).palette(), expected);
 

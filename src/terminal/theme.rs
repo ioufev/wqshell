@@ -3,8 +3,16 @@
 use std::borrow::Cow;
 
 use alacritty_terminal::vte::ansi::{NamedColor, Rgb};
+use gpui_kit::{
+    Background, Hsla, linear_color_stop, linear_gradient, rgb as ui_rgb, solid_background,
+};
 
-use crate::i18n::t;
+#[path = "custom_themes.rs"]
+mod custom_themes;
+#[path = "ghostty_themes.rs"]
+mod ghostty_themes;
+
+use ghostty_themes::THEMES;
 
 pub const FOREGROUND: Rgb = Rgb {
     r: 0xd6,
@@ -23,11 +31,18 @@ pub const CURSOR: Rgb = Rgb {
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TerminalGradient {
+    pub top: Rgb,
+    pub bottom: Rgb,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Palette {
     pub foreground: Rgb,
     pub background: Rgb,
     pub cursor: Rgb,
     pub ansi: [Rgb; 16],
+    pub gradient: Option<TerminalGradient>,
 }
 
 impl Palette {
@@ -40,6 +55,17 @@ impl Palette {
             _ => default_color(index),
         }
     }
+
+    pub fn background_fill(&self) -> Background {
+        match self.gradient {
+            Some(gradient) => linear_gradient(
+                135.,
+                linear_color_stop(to_hsla(gradient.top), 0.),
+                linear_color_stop(to_hsla(gradient.bottom), 1.),
+            ),
+            None => solid_background(to_hsla(self.background)),
+        }
+    }
 }
 
 pub fn palette() -> Palette {
@@ -48,6 +74,7 @@ pub fn palette() -> Palette {
         background: BACKGROUND,
         cursor: CURSOR,
         ansi: ANSI_16,
+        gradient: None,
     }
 }
 
@@ -182,146 +209,87 @@ pub fn named_color(color: NamedColor) -> Rgb {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub enum TerminalScheme {
-    #[default]
-    Rssh,
-    Ghostty,
-    ModusOperandiTritanopia,
-    ModusVivendi,
-    ModusVivendiDeuteranopia,
-    ModusVivendiTinted,
-    ModusVivendiTritanopia,
-    Molokai,
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TerminalScheme {
+    id: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TerminalTheme {
+    pub scheme: TerminalScheme,
+    pub label: &'static str,
+    pub palette: Palette,
+    pub license: &'static str,
+    pub source: &'static str,
+}
+
+impl Default for TerminalScheme {
+    fn default() -> Self {
+        Self::FINALLYSHELL
+    }
 }
 
 impl TerminalScheme {
-    pub const ALL: [Self; 8] = [
-        Self::Rssh,
-        Self::Ghostty,
-        Self::ModusOperandiTritanopia,
-        Self::ModusVivendi,
-        Self::ModusVivendiDeuteranopia,
-        Self::ModusVivendiTinted,
-        Self::ModusVivendiTritanopia,
-        Self::Molokai,
-    ];
+    pub const FINALLYSHELL: Self = Self::new("finallyshell");
+    pub const RSSH: Self = Self::new("rssh");
+    pub const GHOSTTY: Self = Self::new("ghostty");
+    pub const MOLOKAI: Self = Self::new("molokai");
+
+    pub const ALL: [Self; ghostty_themes::THEME_COUNT] = ghostty_themes::ALL;
+
+    pub fn available() -> Vec<Self> {
+        Self::ALL
+            .iter()
+            .copied()
+            .chain(custom_themes::schemes())
+            .collect()
+    }
+
+    pub const fn new(id: &'static str) -> Self {
+        Self { id }
+    }
 
     pub fn parse(value: &str) -> Self {
         Self::ALL
-            .into_iter()
-            .find(|scheme| scheme.as_str() == value.trim())
+            .iter()
+            .copied()
+            .find(|scheme| scheme.id.eq_ignore_ascii_case(value.trim()))
+            .or_else(|| custom_themes::find(value.trim()))
             .unwrap_or_default()
     }
 
     pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Rssh => "rssh",
-            Self::Ghostty => "ghostty",
-            Self::ModusOperandiTritanopia => "modus-operandi-tritanopia",
-            Self::ModusVivendi => "modus-vivendi",
-            Self::ModusVivendiDeuteranopia => "modus-vivendi-deuteranopia",
-            Self::ModusVivendiTinted => "modus-vivendi-tinted",
-            Self::ModusVivendiTritanopia => "modus-vivendi-tritanopia",
-            Self::Molokai => "molokai",
-        }
+        self.id
+    }
+
+    pub fn theme(self) -> TerminalTheme {
+        THEMES
+            .iter()
+            .copied()
+            .find(|theme| theme.scheme == self)
+            .or_else(|| custom_themes::theme(self))
+            .expect("every terminal scheme has a theme")
     }
 
     pub fn label(self) -> Cow<'static, str> {
-        match self {
-            Self::Rssh => t!("rssh"),
-            Self::Ghostty => t!("Ghostty"),
-            Self::ModusOperandiTritanopia => t!("Modus Operandi Tritanopia"),
-            Self::ModusVivendi => t!("Modus Vivendi"),
-            Self::ModusVivendiDeuteranopia => t!("Modus Vivendi Deuteranopia"),
-            Self::ModusVivendiTinted => t!("Modus Vivendi Tinted"),
-            Self::ModusVivendiTritanopia => t!("Modus Vivendi Tritanopia"),
-            Self::Molokai => t!("Molokai"),
-        }
+        Cow::Borrowed(self.theme().label)
     }
 
     pub fn palette(self) -> Palette {
-        match self {
-            Self::Rssh => palette(),
-            Self::Ghostty => fixed_palette(
-                0x0d1117,
-                0xc9d1d9,
-                [
-                    0x484f58, 0xff7b72, 0x3fb950, 0xd29922, 0x58a6ff, 0xbc8cff, 0x39c5cf, 0xb1bac4,
-                    0x6e7681, 0xffa198, 0x56d364, 0xe3b341, 0x79c0ff, 0xd2a8ff, 0x56d4dd, 0xf0f6fc,
-                ],
-            ),
-            Self::ModusOperandiTritanopia => fixed_palette(
-                0xffffff,
-                0x000000,
-                [
-                    0x000000, 0xa60000, 0x005f5f, 0x6f5500, 0x0031a9, 0x721045, 0x00538b, 0xf0f0f0,
-                    0x505050, 0xc00000, 0x008000, 0x808000, 0x0000ff, 0xa000a0, 0x008080, 0xffffff,
-                ],
-            ),
-            Self::ModusVivendi => modus_vivendi(0x1e1e1e),
-            Self::ModusVivendiDeuteranopia => fixed_palette(
-                0x1e1e1e,
-                0xffffff,
-                [
-                    0x000000, 0xff5f5f, 0x7fffff, 0xdfdf87, 0x5f87ff, 0xd787ff, 0x5fd7d7, 0xd0d0d0,
-                    0x5f5f5f, 0xff8f8f, 0xafffff, 0xffffaf, 0x8fafff, 0xe7bfff, 0x9fffff, 0xffffff,
-                ],
-            ),
-            Self::ModusVivendiTinted => fixed_palette(
-                0x1e1e1e,
-                0xe0e0e0,
-                [
-                    0x000000, 0xff5f5f, 0x87d787, 0xd7d787, 0x5fafd7, 0xd787d7, 0x87d7d7, 0xd0d0d0,
-                    0x5f5f5f, 0xff8f8f, 0xafffaf, 0xffffaf, 0x8fd7ff, 0xe7bfff, 0xafffff, 0xffffff,
-                ],
-            ),
-            Self::ModusVivendiTritanopia => fixed_palette(
-                0x1e1e1e,
-                0xffffff,
-                [
-                    0x000000, 0xff5f5f, 0x87d787, 0xd7d787, 0x5f87ff, 0xaf87ff, 0x5fafaf, 0xd0d0d0,
-                    0x5f5f5f, 0xff8f8f, 0xafffaf, 0xffffaf, 0x8fafff, 0xc7afff, 0x8fd7d7, 0xffffff,
-                ],
-            ),
-            Self::Molokai => fixed_palette(
-                0x272822,
-                0xf8f8f2,
-                [
-                    0x272822, 0xf92672, 0xa6e22e, 0xf4bf75, 0x66d9ef, 0xae81ff, 0xa1efe4, 0xf8f8f2,
-                    0x75715e, 0xf92672, 0xa6e22e, 0xf4bf75, 0x66d9ef, 0xae81ff, 0xa1efe4, 0xf8f8f2,
-                ],
-            ),
-        }
+        self.theme().palette
     }
 }
 
-fn modus_vivendi(background: u32) -> Palette {
-    fixed_palette(
-        background,
-        0xffffff,
-        [
-            0x000000, 0xff5f5f, 0x87d787, 0xd7d787, 0x5f87ff, 0xd787d7, 0x5fd7d7, 0xd0d0d0,
-            0x5f5f5f, 0xff8f8f, 0xafffaf, 0xffffaf, 0x8fafff, 0xe7bfff, 0x9fffff, 0xffffff,
-        ],
-    )
-}
-
-fn fixed_palette(background: u32, foreground: u32, ansi: [u32; 16]) -> Palette {
-    Palette {
-        foreground: rgb(foreground),
-        background: rgb(background),
-        cursor: rgb(foreground),
-        ansi: ansi.map(rgb),
-    }
-}
-
-fn rgb(value: u32) -> Rgb {
+pub(crate) const fn rgb(value: u32) -> Rgb {
     Rgb {
         r: (value >> 16) as u8,
         g: (value >> 8) as u8,
         b: value as u8,
     }
+}
+
+pub(crate) fn to_hsla(color: Rgb) -> Hsla {
+    ui_rgb((u32::from(color.r) << 16) | (u32::from(color.g) << 8) | u32::from(color.b)).into()
 }
 
 #[cfg(test)]
@@ -344,29 +312,79 @@ mod tests {
 
     #[test]
     fn terminal_scheme_identifiers_round_trip() {
-        for scheme in TerminalScheme::ALL {
+        for scheme in TerminalScheme::ALL.iter().copied() {
             assert_eq!(TerminalScheme::parse(scheme.as_str()), scheme);
         }
-        assert_eq!(TerminalScheme::parse("unknown"), TerminalScheme::Rssh);
+        assert_eq!(TerminalScheme::parse("unknown"), TerminalScheme::default());
     }
 
     #[test]
     fn built_in_schemes_have_complete_palettes() {
-        for scheme in TerminalScheme::ALL {
+        for scheme in TerminalScheme::ALL.iter().copied() {
             let palette = scheme.palette();
             assert_ne!(palette.foreground, palette.background);
             assert_eq!(palette.indexed_color(16), default_color(16));
             assert_eq!(palette.indexed_color(255), default_color(255));
         }
-        assert_eq!(TerminalScheme::Rssh.palette(), palette());
+        assert_eq!(TerminalScheme::RSSH.palette(), palette());
         assert_ne!(
-            TerminalScheme::Ghostty.palette().background,
+            TerminalScheme::GHOSTTY.palette().background,
             palette().background
         );
         assert_ne!(
-            TerminalScheme::ModusOperandiTritanopia.palette().background,
+            TerminalScheme::parse("modus-operandi-tritanopia")
+                .palette()
+                .background,
             palette().background
         );
+    }
+
+    #[test]
+    fn finally_shell_default_uses_tomorrow_night_colors_and_gradient() {
+        let scheme = TerminalScheme::default();
+        let palette = scheme.palette();
+        let tomorrow = TerminalScheme::parse("tomorrow-night").palette();
+        assert_eq!(scheme, TerminalScheme::FINALLYSHELL);
+        assert_eq!(&palette.ansi[..7], &tomorrow.ansi[..7]);
+        assert_ne!(palette.ansi[7], tomorrow.ansi[7]);
+        assert!(palette.gradient.is_some());
+        assert_eq!(
+            palette.background,
+            Rgb {
+                r: 0x0b,
+                g: 0x17,
+                b: 0x29
+            }
+        );
+    }
+
+    #[test]
+    fn redistributable_catalog_is_complete_and_attributed() {
+        assert_eq!(TerminalScheme::ALL.len(), 220);
+        assert_eq!(THEMES.len(), TerminalScheme::ALL.len());
+        for theme in THEMES {
+            assert!(!theme.label.is_empty());
+            assert!(!theme.license.is_empty());
+            assert!(!theme.source.is_empty());
+            assert!(TerminalScheme::ALL.contains(&theme.scheme));
+            assert_ne!(theme.palette.foreground, theme.palette.background);
+        }
+        assert!(THEMES.iter().all(|theme| {
+            matches!(
+                theme.license,
+                "MIT"
+                    | "Apache-2.0"
+                    | "CC0-1.0"
+                    | "ISC"
+                    | "WTFPL"
+                    | "0BSD"
+                    | "Zlib"
+                    | "Unlicense"
+                    | "GPL-2.0-or-later"
+                    | "GPL-3.0-or-later"
+                    | "GPL-3.0-only"
+            )
+        }));
     }
 
     #[test]

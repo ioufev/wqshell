@@ -4,7 +4,7 @@ pub fn canvas(cx: &App) -> Hsla {
     if cx.theme().is_dark() {
         rgb(0x14161b).into()
     } else {
-        rgb(0xf3f5f7).into()
+        rgb(0xf6f8fb).into()
     }
 }
 
@@ -20,7 +20,7 @@ pub fn chrome(cx: &App) -> Hsla {
     if cx.theme().is_dark() {
         rgb(0x292d35).into()
     } else {
-        rgb(0xf7f8fa).into()
+        rgb(0xffffff).into()
     }
 }
 
@@ -28,7 +28,7 @@ pub fn sidebar(cx: &App) -> Hsla {
     if cx.theme().is_dark() {
         rgb(0x1a1d23).into()
     } else {
-        rgb(0xeef1f4).into()
+        rgb(0xffffff).into()
     }
 }
 
@@ -36,7 +36,7 @@ pub fn divider(cx: &App) -> Hsla {
     if cx.theme().is_dark() {
         rgb(0x3b414c).into()
     } else {
-        rgb(0xd3d8df).into()
+        rgb(0xe2e8f0).into()
     }
 }
 
@@ -44,18 +44,62 @@ pub fn subtle_divider(cx: &App) -> Hsla {
     if cx.theme().is_dark() {
         rgb(0x2d323b).into()
     } else {
-        rgb(0xebedf0).into()
+        rgb(0xeef2f6).into()
     }
 }
 
 pub fn hover(cx: &App) -> Hsla {
-    cx.theme()
-        .primary
-        .opacity(if cx.theme().is_dark() { 0.14 } else { 0.08 })
+    if cx.theme().is_dark() {
+        cx.theme().primary.opacity(0.14)
+    } else {
+        rgb(0xf1f5f9).into()
+    }
 }
 
 pub fn selected(cx: &App) -> Hsla {
-    cx.theme()
-        .primary
-        .opacity(if cx.theme().is_dark() { 0.22 } else { 0.12 })
+    if cx.theme().is_dark() {
+        cx.theme().primary.opacity(0.22)
+    } else {
+        rgb(0xeaf2ff).into()
+    }
+}
+
+pub fn icon(cx: &App) -> Hsla {
+    if cx.theme().is_dark() {
+        cx.theme().primary
+    } else {
+        rgb(0x2563eb).into()
+    }
+}
+
+pub fn folder_icon(cx: &App) -> Hsla {
+    if cx.theme().is_dark() {
+        rgb(0xfbbf24).into()
+    } else {
+        rgb(0xf59e0b).into()
+    }
+}
+
+pub fn success_icon(cx: &App) -> Hsla {
+    if cx.theme().is_dark() {
+        rgb(0x34d399).into()
+    } else {
+        rgb(0x059669).into()
+    }
+}
+
+pub fn purple_icon(cx: &App) -> Hsla {
+    if cx.theme().is_dark() {
+        rgb(0xa78bfa).into()
+    } else {
+        rgb(0x7c3aed).into()
+    }
+}
+
+pub fn cyan_icon(cx: &App) -> Hsla {
+    if cx.theme().is_dark() {
+        rgb(0x22d3ee).into()
+    } else {
+        rgb(0x0891b2).into()
+    }
 }
