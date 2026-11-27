@@ -565,11 +565,14 @@ fn connected_workspace_has_monitoring_connections_and_split_tools(cx: &mut TestA
         assert_eq!(tools.bounds().bottom(), px(1000.));
         assert!(window.try_find("copy-monitor-ip").is_some());
         assert!(window.try_find("show-system-info").is_some());
+        assert!(window.try_find("refresh-monitor").is_none());
         assert!(window.try_find("monitor-interface-select").is_some());
         assert!(window.try_find("network-history").is_some());
         assert!(window.try_find("network-traffic-history").is_some());
+        assert!(window.try_find("network-upload-history").is_some());
         assert!(window.try_find("network-latency-history").is_some());
         assert!(window.try_find("disk-meter-0").is_some());
+        assert!(window.try_find("monitor-process-header").is_some());
         assert!(window.try_find("process-cpu-0").is_some());
         assert!(window.try_find("system-info-preview").is_none());
         window.click("copy-monitor-ip", cx);

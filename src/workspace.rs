@@ -1353,6 +1353,8 @@ impl Workspace {
         active: ToolKind,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let selected_color = visual::icon(cx);
+        let selected_foreground = cx.theme().button_primary_foreground;
         h_flex()
             .id("tool-tabs")
             .test_support()
@@ -1378,16 +1380,16 @@ impl Workspace {
                     .border_r_1()
                     .border_color(visual::divider(cx))
                     .when(selected, |this| {
-                        this.bg(visual::selected(cx))
+                        this.bg(selected_color)
                             .border_b_2()
-                            .border_color(cx.theme().primary)
-                            .text_color(cx.theme().primary)
+                            .border_color(selected_color)
+                            .text_color(selected_foreground)
                     })
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.activate_tool(&tool_host, kind, window, cx);
                     }))
                     .child(Icon::new(kind.icon()).xsmall().text_color(if selected {
-                        cx.theme().primary
+                        selected_foreground
                     } else {
                         kind.icon_color(cx)
                     }))

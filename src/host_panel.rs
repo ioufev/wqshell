@@ -525,6 +525,8 @@ impl Render for HostPanel {
                                 Button::new("new-host")
                                     .primary()
                                     .xsmall()
+                                    .bg(visual::icon(cx))
+                                    .border_color(visual::icon(cx))
                                     .icon(
                                         Icon::new(IconName::Plus)
                                             .text_color(cx.theme().button_primary_foreground),
