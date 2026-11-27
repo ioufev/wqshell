@@ -1775,6 +1775,7 @@ impl Workspace {
                     .min_h(px(0.))
                     .overflow_y_scroll()
                     .p_3()
+                    .when(kind == ToolKind::Command, |this| this.pl_5())
                     .font(font(cx.theme().mono_font_family.clone()))
                     .text_xs()
                     .map(|this| match &error {
