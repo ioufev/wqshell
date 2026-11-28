@@ -1,6 +1,6 @@
 use super::{
-    FileEntry, TransferLog, directory_nodes, fallback_tree, flatten_tree, parent_path,
-    valid_remote_name,
+    FileEntry, TransferLog, directory_nodes, fallback_tree, flatten_tree, merge_tree_state,
+    parent_path, reveal_tree_path, valid_remote_name,
 };
 
 fn directory(path: &str) -> FileEntry {
@@ -81,6 +81,120 @@ fn transfer_log_keeps_progress_and_completion_with_the_owning_transfer() {
     assert_eq!(log.history.len(), 1);
     assert_eq!(log.history[0].name, "notes.txt");
     assert_eq!(log.history[0].bytes, 40);
+}
+
+#[test]
+fn selecting_a_tree_directory_reveals_it_without_rebuilding_the_tree() {
+    let entries = vec![
+        directory("/home/deploy/app"),
+        directory("/home/deploy/logs"),
+    ];
+    let mut tree = Some(fallback_tree("/home/deploy", &entries));
+    let app = tree
+        .as_mut()
+        .and_then(|root| super::tree_node_mut(root, "/home/deploy/app"))
+        .unwrap();
+    app.loaded = true;
+    app.expanded = false;
+    reveal_tree_path(&mut tree, "/home/deploy/app");
+    let app = tree
+        .as_mut()
+        .and_then(|root| super::tree_node_mut(root, "/home/deploy/app"))
+        .unwrap();
+    assert!(app.expanded);
+    assert!(app.loaded);
+    assert!(app.children.is_empty());
+}
+
+#[test]
+fn rebuilding_a_tree_keeps_expansion_but_uses_the_fresh_listing() {
+    let mut previous = fallback_tree(
+        "/home/deploy/app",
+        &[
+            directory("/home/deploy/app/old"),
+            directory("/home/deploy/app/keep"),
+        ],
+    );
+    super::tree_node_mut(&mut previous, "/home/deploy/app/keep")
+        .unwrap()
+        .expanded = true;
+    let mut current = fallback_tree("/home/deploy/app", &[directory("/home/deploy/app/new")]);
+    merge_tree_state(&previous, &mut current, "/home/deploy/app");
+    let names: Vec<_> = super::tree_node_mut(&mut current, "/home/deploy/app")
+        .unwrap()
+        .children
+        .iter()
+        .map(|node| node.name.as_str())
+        .collect();
+    assert_eq!(names, ["new", "keep"]);
+    assert!(
+        super::tree_node_mut(&mut current, "/home/deploy/app/keep")
+            .unwrap()
+            .expanded
+    );
+}
+
+#[test]
+fn local_folder_size_counts_nested_files_without_following_symlinks() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::create_dir(root.path().join("nested")).unwrap();
+    std::fs::write(root.path().join("a.txt"), b"abc").unwrap();
+    std::fs::write(root.path().join("nested/b.txt"), b"de").unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    std::fs::write(outside.path().join("outside.txt"), b"ignored").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(
+        outside.path().join("outside.txt"),
+        root.path().join("linked.txt"),
+    )
+    .unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    assert_eq!(
+        runtime
+            .block_on(super::local_folder_size(root.path()))
+            .unwrap(),
+        5
+    );
+}
+
+#[test]
+fn toolbar_matches_finalshell_order_and_leaves_mutations_to_context_menus() {
+    let source = include_str!("sftp.rs");
+    let toolbar = source
+        .split_once("fn render_path_bar")
+        .unwrap()
+        .1
+        .split_once("fn render_tree_row")
+        .unwrap()
+        .0;
+    let actions = [
+        "sftp-up",
+        "sftp-refresh",
+        "sftp-home",
+        "sftp-follow-terminal",
+        "sftp-upload",
+        "sftp-upload-folder",
+        "sftp-download",
+        "sftp-download-list",
+    ];
+    let positions: Vec<_> = actions
+        .iter()
+        .map(|action| {
+            toolbar
+                .find(&format!("Button::new(\"{action}\")"))
+                .unwrap_or_else(|| panic!("missing toolbar action {action}"))
+        })
+        .collect();
+    assert!(positions.windows(2).all(|pair| pair[0] < pair[1]));
+    for removed in ["sftp-new-folder", "sftp-rename", "sftp-delete"] {
+        assert!(!source.contains(&format!("Button::new(\"{removed}\")")));
+    }
+    assert!(source.contains("PopupMenuItem::new(t!(\"New folder\"))"));
+    assert!(source.contains("PopupMenuItem::new(t!(\"Rename\"))"));
+    assert!(source.contains("PopupMenuItem::new(t!(\"Delete…\"))"));
 }
 
 #[test]

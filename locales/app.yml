@@ -656,6 +656,24 @@ _version: 2
 "Local":
   en: Local
   zh-CN: 本地
+"Follow terminal directory":
+  en: Follow terminal directory
+  zh-CN: 跟随终端目录
+"The terminal did not report its working directory.":
+  en: The terminal did not report its working directory. Configure OSC 7 shell integration to enable this action.
+  zh-CN: 终端未上报当前工作目录。请配置 shell 的 OSC 7 集成以启用此功能。
+"Select a local folder to upload":
+  en: Select a local folder to upload
+  zh-CN: 选择要上传的本地文件夹
+"Upload folder":
+  en: Upload folder
+  zh-CN: 上传文件夹
+"Upload folder…":
+  en: Upload folder…
+  zh-CN: 上传文件夹…
+"Download list":
+  en: Download list
+  zh-CN: 下载列表
 "Parent directory":
   en: Parent directory
   zh-CN: 上一级目录

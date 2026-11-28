@@ -66,6 +66,8 @@ pub struct Terminal {
     pub title: Option<String>,
     pending_clipboard: Vec<String>,
     palette: theme::Palette,
+    working_directory: Option<String>,
+    osc7: Osc7Detector,
 }
 
 impl Terminal {
@@ -87,7 +89,13 @@ impl Terminal {
             title: None,
             pending_clipboard: Vec::new(),
             palette: theme::TerminalScheme::default().palette(),
+            working_directory: None,
+            osc7: Osc7Detector::default(),
         }
+    }
+
+    pub fn working_directory(&self) -> Option<String> {
+        self.working_directory.clone()
     }
 
     pub fn palette(&self) -> theme::Palette {
@@ -139,7 +147,11 @@ impl Terminal {
     /// Parse remote output and answer emulator requests in order.
     pub fn feed(&mut self, bytes: &[u8]) {
         let mut term = self.term.lock();
+        self.osc7.observe(bytes);
         self.processor.advance(&mut *term, bytes);
+        if let Some(path) = self.osc7.take_directory() {
+            self.working_directory = Some(path);
+        }
         while let Ok(event) = self.event_rx.try_recv() {
             match event {
                 Event::PtyWrite(text) => {
@@ -222,6 +234,77 @@ impl Terminal {
     }
 }
 
+#[derive(Default)]
+struct Osc7Detector {
+    sequence: Vec<u8>,
+    directory: Option<String>,
+}
+
+impl Osc7Detector {
+    fn observe(&mut self, bytes: &[u8]) {
+        for &byte in bytes {
+            if self.sequence.is_empty() {
+                if byte == b'\x1b' {
+                    self.sequence.push(byte);
+                }
+                continue;
+            }
+            self.sequence.push(byte);
+            if self.sequence == b"\x1b]" {
+                continue;
+            }
+            if self.sequence.len() == 2 {
+                self.sequence.clear();
+                continue;
+            }
+            let complete = byte == b'\x07'
+                || (self.sequence.len() >= 2
+                    && self.sequence[self.sequence.len() - 2..] == *b"\x1b\\");
+            if !complete {
+                if self.sequence.len() > 4096 {
+                    self.sequence.clear();
+                }
+                continue;
+            }
+            let end = if byte == b'\x07' {
+                self.sequence.len() - 1
+            } else {
+                self.sequence.len() - 2
+            };
+            if self.sequence.starts_with(b"\x1b]7;")
+                && let Some(path) = osc7_path(&self.sequence[4..end])
+            {
+                self.directory = Some(path);
+            }
+            self.sequence.clear();
+        }
+    }
+
+    fn take_directory(&mut self) -> Option<String> {
+        self.directory.take()
+    }
+}
+
+fn osc7_path(uri: &[u8]) -> Option<String> {
+    let uri = std::str::from_utf8(uri).ok()?.strip_prefix("file://")?;
+    let path = uri.split_once('/').map(|(_, path)| path)?;
+    let mut decoded = Vec::with_capacity(path.len());
+    let bytes = path.as_bytes();
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' && index + 2 < bytes.len() {
+            let hex = std::str::from_utf8(&bytes[index + 1..index + 3]).ok()?;
+            decoded.push(u8::from_str_radix(hex, 16).ok()?);
+            index += 3;
+        } else {
+            decoded.push(bytes[index]);
+            index += 1;
+        }
+    }
+    let path = format!("/{}", String::from_utf8(decoded).ok()?);
+    (path.starts_with('/') && !path.contains('\0')).then_some(path)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -272,6 +355,35 @@ mod tests {
         let term = terminal.term().lock();
         assert_eq!(term.grid().columns(), 40);
         assert_eq!(term.grid().screen_lines(), 10);
+    }
+
+    #[test]
+    fn tracks_osc7_working_directories_across_output_chunks() {
+        let mut terminal = Terminal::new(20, 5);
+        terminal.feed(b"before\x1b]7;file://server/home/deploy/app");
+        terminal.feed(b"%20logs\x07after");
+        assert_eq!(
+            terminal.working_directory(),
+            Some("/home/deploy/app logs".into())
+        );
+    }
+
+    #[test]
+    fn osc7_paths_reject_other_schemes_and_decode_escapes() {
+        assert_eq!(
+            osc7_path(b"file://localhost/tmp/a%2Fb"),
+            Some("/tmp/a/b".into())
+        );
+        assert_eq!(osc7_path(b"file://localhost/"), Some("/".into()));
+        assert_eq!(osc7_path(b"https://localhost/tmp"), None);
+        assert_eq!(osc7_path(b"file://localhost/tmp/%ZZ"), None);
+    }
+
+    #[test]
+    fn osc7_supports_string_terminators_and_ignores_other_escape_sequences() {
+        let mut terminal = Terminal::new(20, 5);
+        terminal.feed(b"\x1b[31mred\x1b]7;file://server/tmp/project\x1b\\\x1b[0m");
+        assert_eq!(terminal.working_directory(), Some("/tmp/project".into()));
     }
 
     #[test]

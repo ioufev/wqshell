@@ -1042,6 +1042,7 @@ impl Workspace {
         let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == tab_id) else {
             return;
         };
+        let tab_host = tab.host.clone();
         match result {
             Ok(ConnectOutcome::Shell(session, warnings)) => {
                 let terminal = cx.new(|_| {
@@ -1100,11 +1101,68 @@ impl Workspace {
                 }
             }
             Ok(ConnectOutcome::Files(sftp)) => {
-                let host = tab.host.clone();
+                let host = tab_host.clone();
                 let runtime = self.runtime.clone();
                 let transfers = self.transfers.clone();
-                let view = cx.new(|cx| SftpView::new(host, sftp, runtime, transfers, cx));
-                tab.state = TabState::Sftp(view);
+                let view = cx.new(|cx| SftpView::new(host.clone(), sftp, runtime, transfers, cx));
+                if self.tabs.iter().any(|tab| {
+                    tab.host.id == host.id
+                        && tab.kind == TabKind::Terminal
+                        && matches!(tab.state, TabState::Open(_))
+                }) {
+                    let workspace = cx.entity();
+                    let transfers_workspace = workspace.clone();
+                    let follow_host = host.clone();
+                    let transfers_host = host.clone();
+                    let sftp_view = view.downgrade();
+                    view.update(cx, |view, cx| {
+                        view.set_toolbar_callbacks(
+                            Box::new(move |_, cx| {
+                                let Some(path) = workspace.update(cx, |workspace, cx| {
+                                    let tab_id =
+                                        workspace.terminal_tab_for_host(&follow_host.id)?;
+                                    workspace.tool_states.entry(tab_id).or_default().active =
+                                        ToolKind::Files;
+                                    cx.notify();
+                                    let terminal = match workspace.tabs.get(tab_id)?.state {
+                                        TabState::Open(ref view) => view.read(cx).terminal.clone(),
+                                        _ => return None,
+                                    };
+                                    Some(terminal.read(cx).working_directory())
+                                }) else {
+                                    return;
+                                };
+                                if let Some(sftp_view) = sftp_view.upgrade() {
+                                    sftp_view.update(cx, |view, cx| {
+                                        view.follow_terminal_directory(path, cx);
+                                    });
+                                }
+                            }),
+                            Box::new(move |window, cx| {
+                                let Some(terminal_tab_id) =
+                                    transfers_workspace.update(cx, |workspace, _| {
+                                        workspace.terminal_tab_for_host(&transfers_host.id)
+                                    })
+                                else {
+                                    return;
+                                };
+                                transfers_workspace.update(cx, |workspace, cx| {
+                                    workspace.activate_tool(
+                                        &transfers_host,
+                                        terminal_tab_id,
+                                        ToolKind::Transfers,
+                                        window,
+                                        cx,
+                                    );
+                                });
+                            }),
+                            cx,
+                        );
+                    });
+                }
+                if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == tab_id) {
+                    tab.state = TabState::Sftp(view);
+                }
             }
             Err(err) => {
                 tab.state = TabState::Failed(format!("{err:#}"));
