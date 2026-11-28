@@ -316,12 +316,13 @@ impl SftpView {
     fn load_remote(&mut self, path: String, cx: &mut Context<Self>) {
         let sftp = self.sftp.clone();
         let request = self.next_listing_request();
+        let error_path = path.clone();
         self.spawn(
             async move {
                 let entries = list_remote(&sftp, &path).await?;
                 Ok((request, path, entries))
             },
-            Self::set_remote_listing,
+            move |this, result, cx| this.set_remote_listing(request, error_path, result, cx),
             cx,
         );
     }
@@ -337,42 +338,70 @@ impl SftpView {
                     .unwrap_or_else(|_| fallback_tree(&path, &entries));
                 Ok((request, path, entries, tree))
             },
-            Self::set_remote_listing_and_tree,
+            move |this, result, cx| this.set_remote_listing_and_tree(request, result, cx),
             cx,
         );
     }
 
     fn set_remote_listing(
         &mut self,
+        request: u64,
+        error_path: String,
         result: anyhow::Result<(u64, String, Vec<FileEntry>)>,
         cx: &mut Context<Self>,
     ) {
         match result {
-            Ok((request, path, entries)) if request == self.listing_request => {
+            Ok((response, path, entries)) => {
+                if response != self.listing_request {
+                    return;
+                }
                 self.remote.loading = false;
+                if let Some(node) = self
+                    .tree
+                    .as_mut()
+                    .and_then(|root| tree_node_mut(root, &path))
+                    && node.loading
+                {
+                    node.children = directory_nodes(&entries);
+                    node.loaded = true;
+                    node.loading = false;
+                    node.expanded = true;
+                }
                 self.remote.path = path.clone();
                 self.remote.entries = entries;
                 self.remote.selected = None;
                 self.remote.error = None;
                 reveal_tree_path(&mut self.tree, &path);
             }
-            Ok(_) => return,
-            Err(err) if self.remote.loading => {
+            Err(err) => {
+                if request != self.listing_request {
+                    return;
+                }
                 self.remote.loading = false;
                 self.remote.error = Some(format!("{err:#}"));
+                if let Some(node) = self
+                    .tree
+                    .as_mut()
+                    .and_then(|root| tree_node_mut(root, &error_path))
+                {
+                    node.loading = false;
+                }
             }
-            Err(_) => return,
         }
         cx.notify();
     }
 
     fn set_remote_listing_and_tree(
         &mut self,
+        request: u64,
         result: anyhow::Result<(u64, String, Vec<FileEntry>, TreeNode)>,
         cx: &mut Context<Self>,
     ) {
         match result {
-            Ok((request, path, entries, mut tree)) if request == self.listing_request => {
+            Ok((response, path, entries, mut tree)) => {
+                if response != self.listing_request {
+                    return;
+                }
                 self.remote.loading = false;
                 self.remote.path = path.clone();
                 self.remote.entries = entries;
@@ -383,12 +412,13 @@ impl SftpView {
                 }
                 self.tree = Some(tree);
             }
-            Ok(_) => return,
-            Err(err) if self.remote.loading => {
+            Err(err) => {
+                if request != self.listing_request {
+                    return;
+                }
                 self.remote.loading = false;
                 self.remote.error = Some(format!("{err:#}"));
             }
-            Err(_) => return,
         }
         cx.notify();
     }
@@ -445,60 +475,15 @@ impl SftpView {
         self.open_remote(home, cx);
     }
 
-    fn toggle_tree(&mut self, path: String, cx: &mut Context<Self>) {
-        let Some(node) = self
-            .tree
-            .as_mut()
-            .and_then(|root| tree_node_mut(root, &path))
-        else {
-            return;
-        };
-        if node.loading {
+    fn navigate_tree(&mut self, path: String, toggle: bool, cx: &mut Context<Self>) {
+        if self.remote.loading {
             return;
         }
-        if node.loaded {
-            node.expanded = !node.expanded;
-            cx.notify();
-            return;
+        if prepare_tree_navigation(&mut self.tree, &self.remote.path, &path, toggle) {
+            self.remote.loading = true;
+            self.load_remote(path, cx);
         }
-        node.loading = true;
-        node.expanded = true;
         cx.notify();
-        let sftp = self.sftp.clone();
-        let load_path = path.clone();
-        self.spawn(
-            async move {
-                let entries = list_remote(&sftp, &load_path).await?;
-                Ok(entries)
-            },
-            move |this, result, cx| match result {
-                Ok(entries) => {
-                    if let Some(node) = this
-                        .tree
-                        .as_mut()
-                        .and_then(|root| tree_node_mut(root, &path))
-                    {
-                        node.children = directory_nodes(&entries);
-                        node.loaded = true;
-                        node.loading = false;
-                        node.expanded = true;
-                    }
-                    cx.notify();
-                }
-                Err(err) => {
-                    if let Some(node) = this
-                        .tree
-                        .as_mut()
-                        .and_then(|root| tree_node_mut(root, &path))
-                    {
-                        node.loading = false;
-                    }
-                    this.status = Some(format!("{err:#}"));
-                    cx.notify();
-                }
-            },
-            cx,
-        );
     }
 
     fn select_upload(&mut self, cx: &mut Context<Self>) {
@@ -1220,7 +1205,9 @@ impl SftpView {
             .cursor_pointer()
             .when(selected, |this| this.bg(visual::selected(cx)))
             .hover(|this| this.bg(visual::hover(cx)))
-            .on_click(cx.listener(move |this, _, _, cx| this.open_tree_row(open_path.clone(), cx)))
+            .on_click(
+                cx.listener(move |this, _, _, cx| this.navigate_tree(open_path.clone(), false, cx)),
+            )
             .child(if row.has_children {
                 Button::new(ElementId::Name(
                     format!("remote-tree-toggle-{index}").into(),
@@ -1234,7 +1221,7 @@ impl SftpView {
                     IconName::ChevronRight
                 })
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.toggle_tree(toggle_path.clone(), cx);
+                    this.navigate_tree(toggle_path.clone(), true, cx);
                     cx.stop_propagation();
                 }))
                 .into_any_element()
@@ -1269,15 +1256,6 @@ impl SftpView {
                     .into_any_element(),
             )
             .into_any_element()
-    }
-
-    fn open_tree_row(&mut self, path: String, cx: &mut Context<Self>) {
-        if self.remote.loading {
-            return;
-        }
-        self.remote.loading = true;
-        self.load_remote(path, cx);
-        cx.notify();
     }
 
     fn render_tree(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -2038,6 +2016,31 @@ fn merge_tree_state(previous: &TreeNode, current: &mut TreeNode, fresh_path: &st
             current.children.push(old_child.clone());
         }
     }
+}
+
+fn prepare_tree_navigation(
+    tree: &mut Option<TreeNode>,
+    current_path: &str,
+    path: &str,
+    toggle: bool,
+) -> bool {
+    let Some(node) = tree.as_mut().and_then(|root| tree_node_mut(root, path)) else {
+        return false;
+    };
+    if node.loading {
+        return false;
+    }
+    if node.loaded {
+        if toggle {
+            node.expanded = !node.expanded;
+        } else {
+            node.expanded = true;
+        }
+        return path != current_path;
+    }
+    node.loading = true;
+    node.expanded = true;
+    true
 }
 
 fn tree_node_mut<'a>(node: &'a mut TreeNode, path: &str) -> Option<&'a mut TreeNode> {

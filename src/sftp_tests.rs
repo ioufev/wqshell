@@ -1,6 +1,6 @@
 use super::{
     FileEntry, TransferLog, directory_nodes, fallback_tree, flatten_tree, merge_tree_state,
-    parent_path, reveal_tree_path, valid_remote_name,
+    parent_path, prepare_tree_navigation, reveal_tree_path, valid_remote_name,
 };
 
 fn directory(path: &str) -> FileEntry {
@@ -104,6 +104,84 @@ fn selecting_a_tree_directory_reveals_it_without_rebuilding_the_tree() {
     assert!(app.expanded);
     assert!(app.loaded);
     assert!(app.children.is_empty());
+}
+
+#[test]
+fn clicking_an_unloaded_tree_row_or_chevron_opens_its_listing() {
+    for toggle in [false, true] {
+        let mut tree = Some(fallback_tree(
+            "/home/deploy",
+            &[directory("/home/deploy/app")],
+        ));
+        assert!(prepare_tree_navigation(
+            &mut tree,
+            "/home/deploy",
+            "/home/deploy/app",
+            toggle,
+        ));
+        let app = tree
+            .as_mut()
+            .and_then(|root| super::tree_node_mut(root, "/home/deploy/app"))
+            .unwrap();
+        assert!(app.expanded);
+        assert!(app.loading);
+        assert!(!app.loaded);
+    }
+}
+
+#[test]
+fn chevron_collapses_the_selected_directory_without_reloading_it() {
+    let mut tree = Some(fallback_tree("/home/deploy/app", &[]));
+    assert!(!prepare_tree_navigation(
+        &mut tree,
+        "/home/deploy/app",
+        "/home/deploy/app",
+        true,
+    ));
+    let app = tree
+        .as_mut()
+        .and_then(|root| super::tree_node_mut(root, "/home/deploy/app"))
+        .unwrap();
+    assert!(!app.expanded);
+    assert!(app.loaded);
+    assert!(!app.loading);
+}
+
+#[test]
+fn selecting_a_loaded_tree_directory_opens_it_and_its_children() {
+    let mut tree = Some(fallback_tree(
+        "/home/deploy",
+        &[directory("/home/deploy/app")],
+    ));
+    let app = tree
+        .as_mut()
+        .and_then(|root| super::tree_node_mut(root, "/home/deploy/app"))
+        .unwrap();
+    app.loaded = true;
+    app.expanded = false;
+    assert!(prepare_tree_navigation(
+        &mut tree,
+        "/home/deploy",
+        "/home/deploy/app",
+        false,
+    ));
+    let app = tree
+        .as_mut()
+        .and_then(|root| super::tree_node_mut(root, "/home/deploy/app"))
+        .unwrap();
+    assert!(app.expanded);
+    assert!(!app.loading);
+}
+
+#[test]
+fn clicking_a_missing_tree_directory_does_not_start_a_listing() {
+    let mut tree = Some(fallback_tree("/home/deploy", &[]));
+    assert!(!prepare_tree_navigation(
+        &mut tree,
+        "/home/deploy",
+        "/home/deploy/missing",
+        true,
+    ));
 }
 
 #[test]
