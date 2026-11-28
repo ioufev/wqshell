@@ -1266,6 +1266,12 @@ fn shell_tabs_switch_host_scoped_tool_tabs(cx: &mut TestAppContext) {
         assert!(window.try_find("tool-network").is_some());
         assert!(window.try_find("tool-command").is_some());
         assert!(window.try_find("close-tool-1").is_none());
+        let tool_tabs = window.find("tool-tabs");
+        let files_tab = window.find("tool-files");
+        assert_eq!(tool_tabs.bounds().size.height, px(40.));
+        assert_eq!(files_tab.bounds().size.height, px(32.));
+        assert!(files_tab.bounds().size.width >= px(76.));
+        assert_eq!(files_tab.bounds().bottom(), tool_tabs.bounds().bottom());
 
         window.click("tab-0", cx);
         window.render_frame(cx);

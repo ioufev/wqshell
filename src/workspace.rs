@@ -1518,16 +1518,19 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let selected_color = visual::icon(cx);
+        let hover_background = visual::hover(cx);
+        let tab_border = visual::divider(cx);
         h_flex()
             .id("tool-tabs")
             .test_support()
-            .h(px(34.))
+            .h(px(40.))
             .flex_none()
-            .items_center()
+            .items_end()
+            .px_1()
+            .pt_1()
+            .gap_1()
             .overflow_x_scroll()
-            .bg(visual::chrome(cx))
-            .border_b_1()
-            .border_color(visual::divider(cx))
+            .bg(visual::canvas(cx))
             .children(ToolKind::ALL.into_iter().map(|kind| {
                 let selected = active == kind;
                 let tool_host = host.clone();
@@ -1536,21 +1539,47 @@ impl Workspace {
                     .test_support()
                     .flex_none()
                     .items_center()
-                    .h_full()
+                    .justify_center()
+                    .gap_1p5()
+                    .h(px(32.))
+                    .min_w(px(76.))
                     .px_3()
                     .cursor_pointer()
+                    .rounded_t_lg()
+                    .border_t_1()
+                    .border_l_1()
+                    .border_r_1()
+                    .border_color(if selected {
+                        tab_border
+                    } else {
+                        cx.theme().transparent
+                    })
+                    .bg(if selected {
+                        visual::surface(cx)
+                    } else {
+                        cx.theme().transparent
+                    })
                     .text_color(if selected {
-                        selected_color
+                        cx.theme().foreground
                     } else {
                         cx.theme().muted_foreground
                     })
-                    .when(selected, |this| {
-                        this.border_b_2().border_color(selected_color)
+                    .hover(|this| {
+                        this.bg(if selected {
+                            visual::surface(cx)
+                        } else {
+                            hover_background
+                        })
                     })
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.activate_tool(&tool_host, tab_id, kind, window, cx);
                     }))
-                    .child(div().text_sm().child(kind.label()))
+                    .child(Icon::new(kind.icon()).xsmall().text_color(if selected {
+                        selected_color
+                    } else {
+                        cx.theme().muted_foreground
+                    }))
+                    .child(div().text_xs().child(kind.label()))
                     .into_any_element()
             }))
             .into_any_element()

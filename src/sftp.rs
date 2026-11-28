@@ -15,6 +15,7 @@ use gpui_kit::component::{
     input::{Input, InputState},
     menu::{ContextMenuExt as _, PopupMenuItem},
     progress::Progress,
+    scroll::ScrollableElement as _,
     v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -1091,6 +1092,7 @@ impl SftpView {
         h_flex()
             .id(ElementId::Name(format!("remote-tree-row-{index}").into()))
             .test_support()
+            .flex_none()
             .items_center()
             .h(px(28.))
             .px_1()
@@ -1178,6 +1180,8 @@ impl SftpView {
 
         v_flex()
             .w(px(220.))
+            .h_full()
+            .min_h(px(0.))
             .flex_none()
             .overflow_hidden()
             .bg(visual::sidebar(cx))
@@ -1202,8 +1206,9 @@ impl SftpView {
                     .id("remote-tree")
                     .test_support()
                     .flex_1()
-                    .overflow_y_scroll()
-                    .child(v_flex().children(content)),
+                    .min_h(px(0.))
+                    .overflow_y_scrollbar()
+                    .child(v_flex().w_full().children(content)),
             )
             .into_any_element()
     }
@@ -1222,6 +1227,7 @@ impl SftpView {
         h_flex()
             .id(ElementId::Name(format!("remote-row-{index}").into()))
             .test_support()
+            .flex_none()
             .items_center()
             .h(px(28.))
             .gap_2()
@@ -1425,6 +1431,7 @@ impl SftpView {
         v_flex()
             .flex_1()
             .min_w(px(0.))
+            .min_h(px(0.))
             .overflow_hidden()
             .child(
                 h_flex()
@@ -1449,8 +1456,9 @@ impl SftpView {
                     .id("remote-files")
                     .test_support()
                     .flex_1()
-                    .overflow_y_scroll()
-                    .child(v_flex().children(rows))
+                    .min_h(px(0.))
+                    .overflow_y_scrollbar()
+                    .child(v_flex().w_full().children(rows))
                     .child(
                         div()
                             .id("remote-files-blank")
