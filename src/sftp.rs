@@ -1563,11 +1563,11 @@ impl SftpView {
             )
             .child(
                 v_flex()
-                    .id("remote-files")
                     .test_support()
                     .flex_1()
                     .min_h(px(0.))
                     .overflow_y_scrollbar()
+                    .id(remote_list_scroll_id(&self.remote.path))
                     .child(v_flex().w_full().children(rows))
                     .child(
                         div()
@@ -2016,6 +2016,10 @@ fn merge_tree_state(previous: &TreeNode, current: &mut TreeNode, fresh_path: &st
             current.children.push(old_child.clone());
         }
     }
+}
+
+fn remote_list_scroll_id(path: &str) -> ElementId {
+    (ElementId::Name("remote-files".into()), path).into()
 }
 
 fn prepare_tree_navigation(

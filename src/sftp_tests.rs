@@ -1,6 +1,7 @@
 use super::{
     FileEntry, TransferLog, directory_nodes, fallback_tree, flatten_tree, merge_tree_state,
-    parent_path, prepare_tree_navigation, reveal_tree_path, valid_remote_name,
+    parent_path, prepare_tree_navigation, remote_list_scroll_id, reveal_tree_path,
+    valid_remote_name,
 };
 
 fn directory(path: &str) -> FileEntry {
@@ -104,6 +105,18 @@ fn selecting_a_tree_directory_reveals_it_without_rebuilding_the_tree() {
     assert!(app.expanded);
     assert!(app.loaded);
     assert!(app.children.is_empty());
+}
+
+#[test]
+fn remote_list_scroll_state_is_isolated_between_directories() {
+    assert_eq!(
+        remote_list_scroll_id("/home"),
+        remote_list_scroll_id("/home")
+    );
+    assert_ne!(
+        remote_list_scroll_id("/home"),
+        remote_list_scroll_id("/home/deploy")
+    );
 }
 
 #[test]
