@@ -24,6 +24,9 @@ use super::{Terminal, TerminalStatus, theme};
 use crate::i18n::t;
 use crate::settings::Settings;
 
+const TERMINAL_PADDING_X: f32 = 24.;
+const TERMINAL_PADDING_Y: f32 = 12.;
+
 pub struct TerminalView {
     pub host: Host,
     pub terminal: Entity<Terminal>,
@@ -325,7 +328,7 @@ impl Element for TermElement {
         window: &mut Window,
         cx: &mut App,
     ) -> PaintState {
-        let bounds = window.pixel_snap_bounds(bounds);
+        let bounds = terminal_content_bounds(window.pixel_snap_bounds(bounds));
         let text_style = window.text_style();
         let font_size = text_style.font_size.to_pixels(window.rem_size());
         let base_font = text_style.font();
@@ -561,7 +564,7 @@ impl Element for TermElement {
         let ime_bounds = state.ime_bounds;
         view.update(cx, |view, _| view.ime_bounds = ime_bounds);
 
-        let bounds = window.pixel_snap_bounds(bounds);
+        let bounds = terminal_content_bounds(window.pixel_snap_bounds(bounds));
         let row_height = state.row_height;
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
             window.paint_quad(fill(bounds, palette.background_fill()));
@@ -644,6 +647,19 @@ fn resolve_color(color: Color, overrides: &Colors, palette: &theme::Palette) -> 
 fn to_hsla(color: Rgb) -> Hsla {
     let rgba = rgb(((color.r as u32) << 16) | ((color.g as u32) << 8) | color.b as u32);
     rgba.into()
+}
+
+fn terminal_content_bounds(bounds: Bounds<Pixels>) -> Bounds<Pixels> {
+    Bounds::new(
+        point(
+            bounds.left() + px(TERMINAL_PADDING_X),
+            bounds.top() + px(TERMINAL_PADDING_Y),
+        ),
+        size(
+            (bounds.size.width - px(TERMINAL_PADDING_X * 2.)).max(px(1.)),
+            (bounds.size.height - px(TERMINAL_PADDING_Y * 2.)).max(px(1.)),
+        ),
+    )
 }
 
 fn cell_bounds(
@@ -817,5 +833,23 @@ impl InputHandler for RepeatingKeys {
         cx: &mut App,
     ) -> TextInputConfiguration {
         self.0.text_input_configuration(window, cx)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn terminal_content_has_balanced_padding() {
+        let bounds = Bounds::new(point(px(100.), px(50.)), size(px(600.), px(300.)));
+        let content = terminal_content_bounds(bounds);
+
+        assert_eq!(content.origin, point(px(124.), px(62.)));
+        assert_eq!(content.size, size(px(552.), px(276.)));
+        assert_eq!(content.left() - bounds.left(), px(24.));
+        assert_eq!(bounds.right() - content.right(), px(24.));
+        assert_eq!(content.top() - bounds.top(), px(12.));
+        assert_eq!(bounds.bottom() - content.bottom(), px(12.));
     }
 }

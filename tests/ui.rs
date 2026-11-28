@@ -475,7 +475,7 @@ fn terminal_view_fills_the_remaining_tab_space(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let host = Host::new("web-1", "127.0.0.1", "deploy");
 
-    let terminal = cx.new(|_| Terminal::new(80, 24));
+    let terminal = cx.new(|_| Terminal::new(40, 10));
     terminal.update(cx, |terminal, _| {
         terminal.feed(b"rssh terminal ready\r\n");
     });
@@ -503,8 +503,8 @@ fn terminal_view_fills_the_remaining_tab_space(cx: &mut TestAppContext) {
 
     terminal_check.update(cx, |terminal, _| {
         let size = terminal.size();
-        assert!(size.columns > 80, "the grid expands to fill the view");
-        assert!(size.rows > 24, "the grid expands below the tab bar");
+        assert!(size.columns > 40, "the grid expands to fill the view");
+        assert!(size.rows > 10, "the grid expands below the tab bar");
         let term = terminal.term().lock();
         let first_line: String = term
             .renderable_content()
