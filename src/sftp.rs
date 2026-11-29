@@ -586,6 +586,12 @@ impl SftpView {
         cx.notify();
     }
 
+    fn copy_path(&mut self, path: String, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(ClipboardItem::new_string(path));
+        self.status = Some(t!("Path copied.").into_owned());
+        cx.notify();
+    }
+
     fn refresh(&mut self, cx: &mut Context<Self>) {
         if self.remote.path.is_empty() {
             return;
@@ -1377,8 +1383,12 @@ impl SftpView {
 
     fn render_tree_row(&self, index: usize, row: TreeRow, cx: &mut Context<Self>) -> AnyElement {
         let selected = row.path == self.remote.path;
+        let view = cx.entity().clone();
         let toggle_path = row.path.clone();
         let open_path = row.path.clone();
+        let menu_open_path = row.path.clone();
+        let copy_path = row.path.clone();
+        let menu_loading = row.loading;
         h_flex()
             .id(ElementId::Name(format!("remote-tree-row-{index}").into()))
             .test_support()
@@ -1389,9 +1399,34 @@ impl SftpView {
             .cursor_pointer()
             .when(selected, |this| this.bg(visual::selected(cx)))
             .hover(|this| this.bg(visual::hover(cx)))
-            .on_click(
-                cx.listener(move |this, _, _, cx| this.navigate_tree(open_path.clone(), false, cx)),
-            )
+            .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                if event.standard_click() {
+                    this.navigate_tree(open_path.clone(), false, cx);
+                }
+            }))
+            .context_menu(move |menu, _, _cx| {
+                let open_view = view.clone();
+                let open_path = menu_open_path.clone();
+                let copy_view = view.clone();
+                let copy_path = copy_path.clone();
+                menu.item(
+                    PopupMenuItem::new(t!("Open"))
+                        .icon(Icon::new(IconName::FolderOpen))
+                        .disabled(menu_loading)
+                        .on_click(move |_, _, cx| {
+                            open_view.update(cx, |view, cx| {
+                                view.navigate_tree(open_path.clone(), false, cx)
+                            });
+                        }),
+                )
+                .item(
+                    PopupMenuItem::new(t!("Copy path"))
+                        .icon(Icon::new(IconName::Copy))
+                        .on_click(move |_, _, cx| {
+                            copy_view.update(cx, |view, cx| view.copy_path(copy_path.clone(), cx));
+                        }),
+                )
+            })
             .child(if row.has_children {
                 Button::new(ElementId::Name(
                     format!("remote-tree-toggle-{index}").into(),
@@ -1593,7 +1628,9 @@ impl SftpView {
                     )),
             )
             .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
-                this.activate_remote_row(index, event, cx)
+                if event.standard_click() {
+                    this.activate_remote_row(index, event, cx);
+                }
             }))
             .context_menu(move |menu, _, cx| {
                 view.update(cx, |this, cx| {
@@ -1602,6 +1639,8 @@ impl SftpView {
                 });
                 let open_view = view.clone();
                 let open_entry = menu_entry.clone();
+                let copy_view = view.clone();
+                let copy_path = menu_entry.path.clone();
                 let rename_view = view.clone();
                 let rename_entry = menu_entry.clone();
                 let folder_view = view.clone();
@@ -1625,6 +1664,13 @@ impl SftpView {
                     .on_click(move |_, _, cx| {
                         open_view.update(cx, |view, cx| view.open_entry(open_entry.clone(), cx));
                     }),
+                )
+                .item(
+                    PopupMenuItem::new(t!("Copy path"))
+                        .icon(Icon::new(IconName::Copy))
+                        .on_click(move |_, _, cx| {
+                            copy_view.update(cx, |view, cx| view.copy_path(copy_path.clone(), cx));
+                        }),
                 )
                 .item(
                     PopupMenuItem::new(t!("Rename"))
@@ -1747,6 +1793,7 @@ impl SftpView {
             }
         }
         let view = cx.entity().clone();
+        let current_path = self.remote.path.clone();
         let transferring = self.transfers.read(cx).active.is_some();
         let loading =
             self.remote.loading || !self.remote.error.is_none() || self.remote.path.is_empty();
@@ -1820,7 +1867,20 @@ impl SftpView {
                                     let folder_view = view.clone();
                                     let upload_view = view.clone();
                                     let refresh_view = view.clone();
+                                    let copy_view = view.clone();
+                                    let copy_path = current_path.clone();
                                     menu.item(
+                                        PopupMenuItem::new(t!("Copy path"))
+                                            .icon(Icon::new(IconName::Copy))
+                                            .disabled(current_path.is_empty())
+                                            .on_click(move |_, _, cx| {
+                                                copy_view.update(cx, |view, cx| {
+                                                    view.copy_path(copy_path.clone(), cx)
+                                                });
+                                            }),
+                                    )
+                                    .separator()
+                                    .item(
                                         PopupMenuItem::new(t!("New folder"))
                                             .icon(Icon::new(IconName::FolderPlus))
                                             .disabled(transferring || loading)

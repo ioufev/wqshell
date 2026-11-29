@@ -102,6 +102,8 @@ mod tests {
     fn translates_app_strings_and_placeholders() {
         assert_eq!(t!("New host", locale = "zh-CN"), "新建主机");
         assert_eq!(t!("New host", locale = "en"), "New host");
+        assert_eq!(t!("Copy path", locale = "zh-CN"), "复制路径");
+        assert_eq!(t!("Path copied.", locale = "zh-CN"), "已复制路径。");
         assert_eq!(
             t!("Imported {count} host(s).", locale = "zh-CN", count = 2),
             "已导入 2 台主机。"

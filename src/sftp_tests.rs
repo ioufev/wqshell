@@ -282,6 +282,51 @@ fn toolbar_matches_finalshell_order_and_leaves_mutations_to_context_menus() {
 }
 
 #[test]
+fn context_menus_copy_file_and_directory_paths() {
+    let source = include_str!("sftp.rs");
+    let copy_path = source
+        .split_once("fn copy_path")
+        .unwrap()
+        .1
+        .split_once("fn refresh")
+        .unwrap()
+        .0;
+    assert!(copy_path.contains("cx.write_to_clipboard(ClipboardItem::new_string(path))"));
+    assert!(copy_path.contains("t!(\"Path copied.\")"));
+
+    let tree_row = source
+        .split_once("fn render_tree_row")
+        .unwrap()
+        .1
+        .split_once("fn render_tree(")
+        .unwrap()
+        .0;
+    assert!(tree_row.contains(".context_menu("));
+    assert!(tree_row.contains("event.standard_click()"));
+    assert!(tree_row.contains("PopupMenuItem::new(t!(\"Open\"))"));
+    assert!(tree_row.contains("PopupMenuItem::new(t!(\"Copy path\"))"));
+
+    let remote_row = source
+        .split_once("fn render_remote_row")
+        .unwrap()
+        .1
+        .split_once("fn activate_remote_row")
+        .unwrap()
+        .0;
+    assert!(remote_row.contains("PopupMenuItem::new(t!(\"Copy path\"))"));
+
+    let remote_list = source
+        .split_once("fn render_remote_list")
+        .unwrap()
+        .1
+        .split_once("fn render_status")
+        .unwrap()
+        .0;
+    assert!(remote_list.contains("PopupMenuItem::new(t!(\"Copy path\"))"));
+    assert!(remote_list.contains(".disabled(current_path.is_empty())"));
+}
+
+#[test]
 fn parent_paths_stop_at_the_remote_root() {
     assert_eq!(parent_path("/home/deploy").as_deref(), Some("/home"));
     assert_eq!(parent_path("/home").as_deref(), Some("/"));
