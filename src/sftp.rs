@@ -178,6 +178,7 @@ pub struct SftpView {
     transfers: Entity<TransferLog>,
     transfer_id: Option<u64>,
     remote: Pane,
+    remote_scroll: gpui_kit::ScrollHandle,
     tree: Option<TreeNode>,
     home_path: Option<String>,
     status: Option<String>,
@@ -202,6 +203,7 @@ impl SftpView {
             transfers,
             transfer_id: None,
             remote: Pane::new(String::new()),
+            remote_scroll: gpui_kit::ScrollHandle::default(),
             tree: None,
             home_path: None,
             status: None,
@@ -371,6 +373,7 @@ impl SftpView {
                 self.remote.entries = entries;
                 self.remote.selected = None;
                 self.remote.error = None;
+                reset_remote_scroll(&self.remote_scroll);
                 reveal_tree_path(&mut self.tree, &path);
             }
             Err(err) => {
@@ -407,6 +410,7 @@ impl SftpView {
                 self.remote.entries = entries;
                 self.remote.selected = None;
                 self.remote.error = None;
+                reset_remote_scroll(&self.remote_scroll);
                 if let Some(previous) = self.tree.take() {
                     merge_tree_state(&previous, &mut tree, &path);
                 }
@@ -1538,6 +1542,7 @@ impl SftpView {
         let transferring = self.transfers.read(cx).active.is_some();
         let loading =
             self.remote.loading || !self.remote.error.is_none() || self.remote.path.is_empty();
+        let remote_scroll = self.remote_scroll.clone();
         v_flex()
             .flex_1()
             .min_w(px(0.))
@@ -1564,52 +1569,65 @@ impl SftpView {
             .child(
                 v_flex()
                     .test_support()
+                    .id("remote-files")
                     .flex_1()
                     .min_h(px(0.))
-                    .overflow_y_scrollbar()
-                    .id(remote_list_scroll_id(&self.remote.path))
-                    .child(v_flex().w_full().children(rows))
+                    .overflow_y_scroll()
+                    .track_scroll(&remote_scroll)
+                    .vertical_scrollbar(&remote_scroll)
                     .child(
-                        div()
-                            .id("remote-files-blank")
+                        v_flex()
+                            .id("remote-files-content")
+                            .flex_none()
+                            .h_auto()
+                            .min_h_full()
                             .w_full()
-                            .flex_1()
-                            .min_h(px(120.))
-                            .context_menu(move |menu, _, cx| {
-                                view.update(cx, |this, cx| {
-                                    this.remote.selected = None;
-                                    cx.notify();
-                                });
-                                let folder_view = view.clone();
-                                let upload_view = view.clone();
-                                let refresh_view = view.clone();
-                                menu.item(
-                                    PopupMenuItem::new(t!("New folder"))
-                                        .icon(Icon::new(IconName::FolderPlus))
-                                        .disabled(transferring || loading)
-                                        .on_click(move |_, window, cx| {
-                                            folder_view
-                                                .update(cx, |view, cx| view.new_folder(window, cx));
-                                        }),
-                                )
-                                .item(
-                                    PopupMenuItem::new(t!("Upload…"))
-                                        .icon(Icon::new(IconName::FolderInput))
-                                        .disabled(transferring || loading)
-                                        .on_click(move |_, _, cx| {
-                                            upload_view
-                                                .update(cx, |view, cx| view.select_upload(cx));
-                                        }),
-                                )
-                                .item(
-                                    PopupMenuItem::new(t!("Refresh"))
-                                        .icon(Icon::new(IconName::RefreshCw))
-                                        .disabled(transferring || loading)
-                                        .on_click(move |_, _, cx| {
-                                            refresh_view.update(cx, |view, cx| view.refresh(cx));
-                                        }),
-                                )
-                            }),
+                            .children(rows)
+                            .child(
+                                div()
+                                    .id("remote-files-blank")
+                                    .w_full()
+                                    .flex_1()
+                                    .min_h(px(120.))
+                                    .context_menu(move |menu, _, cx| {
+                                        view.update(cx, |this, cx| {
+                                            this.remote.selected = None;
+                                            cx.notify();
+                                        });
+                                        let folder_view = view.clone();
+                                        let upload_view = view.clone();
+                                        let refresh_view = view.clone();
+                                        menu.item(
+                                            PopupMenuItem::new(t!("New folder"))
+                                                .icon(Icon::new(IconName::FolderPlus))
+                                                .disabled(transferring || loading)
+                                                .on_click(move |_, window, cx| {
+                                                    folder_view.update(cx, |view, cx| {
+                                                        view.new_folder(window, cx)
+                                                    });
+                                                }),
+                                        )
+                                        .item(
+                                            PopupMenuItem::new(t!("Upload…"))
+                                                .icon(Icon::new(IconName::FolderInput))
+                                                .disabled(transferring || loading)
+                                                .on_click(move |_, _, cx| {
+                                                    upload_view.update(cx, |view, cx| {
+                                                        view.select_upload(cx)
+                                                    });
+                                                }),
+                                        )
+                                        .item(
+                                            PopupMenuItem::new(t!("Refresh"))
+                                                .icon(Icon::new(IconName::RefreshCw))
+                                                .disabled(transferring || loading)
+                                                .on_click(move |_, _, cx| {
+                                                    refresh_view
+                                                        .update(cx, |view, cx| view.refresh(cx));
+                                                }),
+                                        )
+                                    }),
+                            ),
                     ),
             )
             .into_any_element()
@@ -2018,8 +2036,8 @@ fn merge_tree_state(previous: &TreeNode, current: &mut TreeNode, fresh_path: &st
     }
 }
 
-fn remote_list_scroll_id(path: &str) -> ElementId {
-    (ElementId::Name("remote-files".into()), path).into()
+fn reset_remote_scroll(handle: &gpui_kit::ScrollHandle) {
+    handle.set_offset(point(px(0.), px(0.)));
 }
 
 fn prepare_tree_navigation(

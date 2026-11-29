@@ -1,7 +1,6 @@
 use super::{
     FileEntry, TransferLog, directory_nodes, fallback_tree, flatten_tree, merge_tree_state,
-    parent_path, prepare_tree_navigation, remote_list_scroll_id, reveal_tree_path,
-    valid_remote_name,
+    parent_path, prepare_tree_navigation, reset_remote_scroll, reveal_tree_path, valid_remote_name,
 };
 
 fn directory(path: &str) -> FileEntry {
@@ -108,14 +107,13 @@ fn selecting_a_tree_directory_reveals_it_without_rebuilding_the_tree() {
 }
 
 #[test]
-fn remote_list_scroll_state_is_isolated_between_directories() {
+fn remote_list_scroll_resets_to_the_top() {
+    let scroll = gpui_kit::ScrollHandle::default();
+    scroll.set_offset(gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(-240.)));
+    reset_remote_scroll(&scroll);
     assert_eq!(
-        remote_list_scroll_id("/home"),
-        remote_list_scroll_id("/home")
-    );
-    assert_ne!(
-        remote_list_scroll_id("/home"),
-        remote_list_scroll_id("/home/deploy")
+        scroll.offset(),
+        gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.))
     );
 }
 
