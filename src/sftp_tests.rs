@@ -1,6 +1,7 @@
 use super::{
-    FileEntry, TransferLog, directory_nodes, fallback_tree, flatten_tree, merge_tree_state,
-    parent_path, prepare_tree_navigation, reset_remote_scroll, reveal_tree_path, valid_remote_name,
+    FileEntry, TransferLog, directory_nodes, fallback_tree, flatten_tree, format_owner_group,
+    merge_tree_state, parent_path, prepare_tree_navigation, reset_remote_scroll, reveal_tree_path,
+    valid_remote_name,
 };
 
 fn directory(path: &str) -> FileEntry {
@@ -10,6 +11,9 @@ fn directory(path: &str) -> FileEntry {
         is_dir: true,
         size: 0,
         modified: None,
+        permissions: None,
+        owner: None,
+        group: None,
     }
 }
 
@@ -48,6 +52,9 @@ fn tree_node_children_keep_absolute_paths() {
             is_dir: false,
             size: 12,
             modified: None,
+            permissions: None,
+            owner: None,
+            group: None,
         },
         directory("/src"),
     ];
@@ -291,4 +298,57 @@ fn parent_paths_stop_at_the_remote_root() {
     assert_eq!(parent_path("/home/deploy").as_deref(), Some("/home"));
     assert_eq!(parent_path("/home").as_deref(), Some("/"));
     assert_eq!(parent_path("/"), None);
+}
+
+#[test]
+fn owner_and_group_fall_back_to_available_values() {
+    assert_eq!(
+        format_owner_group(Some("deploy"), Some("www-data")),
+        "deploy/www-data"
+    );
+    assert_eq!(format_owner_group(Some("1000"), None), "1000");
+    assert_eq!(format_owner_group(None, Some("1000")), "/1000");
+    assert_eq!(format_owner_group(None, None), "—");
+}
+
+#[test]
+fn file_layout_keeps_headers_outside_the_scrolling_panes() {
+    let source = include_str!("sftp.rs");
+    let path_bar = source
+        .split_once("fn render_path_bar")
+        .unwrap()
+        .1
+        .split_once("fn render_tree_row")
+        .unwrap()
+        .0;
+    assert!(path_bar.contains(".h(px(44.))"));
+    assert!(path_bar.contains(".h(px(32.))"));
+    assert!(path_bar.contains(".items_center()"));
+
+    let tree = source
+        .split_once("fn render_tree(")
+        .unwrap()
+        .1
+        .split_once("fn render_remote_row")
+        .unwrap()
+        .0;
+    assert!(!tree.contains("t!(\"Directories\")"));
+    assert!(tree.contains(".overflow_y_scrollbar()"));
+
+    let remote = source
+        .split_once("fn render_remote_list")
+        .unwrap()
+        .1
+        .split_once("fn render_status")
+        .unwrap()
+        .0;
+    let header_start = remote.find("remote-files-header").unwrap();
+    let list_start = remote.find("id(\"remote-files\")").unwrap();
+    let header = &remote[header_start..list_start];
+    assert!(header_start < list_start);
+    assert!(header.contains(".bg(visual::surface(cx))"));
+    assert!(header.contains("t!(\"Permissions\")"));
+    assert!(header.contains("t!(\"Owner/group\")"));
+    assert!(remote[list_start..].contains(".overflow_y_scroll()"));
+    assert!(remote[list_start..].contains(".track_scroll(&remote_scroll)"));
 }

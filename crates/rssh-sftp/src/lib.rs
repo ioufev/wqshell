@@ -9,7 +9,7 @@ use rssh_ssh::{ClientHandler, open_handle, open_handle_through};
 use russh::Disconnect;
 use russh::client::Handle;
 use russh_sftp::client::SftpSession;
-use russh_sftp::protocol::OpenFlags;
+use russh_sftp::protocol::{FileType, OpenFlags};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 const CHUNK: usize = 64 * 1024;
@@ -24,6 +24,9 @@ pub struct Entry {
     pub size: u64,
     /// Modification time as seconds since the Unix epoch, when reported.
     pub modified: Option<u64>,
+    pub permissions: Option<String>,
+    pub owner: Option<String>,
+    pub group: Option<String>,
 }
 
 /// A live SFTP session. Dropping it closes the underlying SSH connection.
@@ -147,6 +150,9 @@ impl Sftp {
                     is_symlink: entry.file_type().is_symlink(),
                     size: metadata.len(),
                     modified: metadata.mtime.map(u64::from),
+                    permissions: format_permissions(&metadata, entry.file_type()),
+                    owner: display_id(metadata.user.as_deref(), metadata.uid),
+                    group: display_id(metadata.group.as_deref(), metadata.gid),
                 }
             })
             .collect();
@@ -278,6 +284,26 @@ impl Sftp {
     }
 }
 
+fn display_id(name: Option<&str>, id: Option<u32>) -> Option<String> {
+    name.filter(|name| !name.is_empty())
+        .map(str::to_owned)
+        .or_else(|| id.map(|id| id.to_string()))
+}
+
+fn format_permissions(
+    metadata: &russh_sftp::protocol::FileAttributes,
+    file_type: FileType,
+) -> Option<String> {
+    metadata.permissions?;
+    let type_flag = match file_type {
+        FileType::Dir => 'd',
+        FileType::File => '-',
+        FileType::Symlink => 'l',
+        FileType::Other => '?',
+    };
+    Some(format!("{type_flag}{}", metadata.permissions()))
+}
+
 fn sort_entries(entries: &mut [Entry]) {
     entries.sort_by(|a, b| {
         b.is_dir
@@ -305,6 +331,30 @@ mod tests {
     }
 
     #[test]
+    fn metadata_uses_names_and_falls_back_to_numeric_ids() {
+        assert_eq!(
+            display_id(Some("deploy"), Some(1000)).as_deref(),
+            Some("deploy")
+        );
+        assert_eq!(display_id(None, Some(1000)).as_deref(), Some("1000"));
+        assert_eq!(display_id(Some(""), Some(1000)).as_deref(), Some("1000"));
+        assert_eq!(display_id(None, None), None);
+    }
+
+    #[test]
+    fn permissions_include_the_file_type_and_rwx_bits() {
+        use russh_sftp::protocol::{FileAttributes, FileMode};
+        let metadata = FileAttributes {
+            permissions: Some(FileMode::DIR.bits() | 0o755),
+            ..Default::default()
+        };
+        assert_eq!(
+            format_permissions(&metadata, FileType::Dir).as_deref(),
+            Some("drwxr-xr-x")
+        );
+    }
+
+    #[test]
     fn entries_sort_directories_first_then_case_insensitive() {
         let entry = |name: &str, is_dir: bool| Entry {
             name: name.into(),
@@ -313,6 +363,9 @@ mod tests {
             is_symlink: false,
             size: 0,
             modified: None,
+            permissions: None,
+            owner: None,
+            group: None,
         };
         let mut entries = vec![
             entry("zeta.txt", false),

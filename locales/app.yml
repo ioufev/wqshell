@@ -599,6 +599,12 @@ _version: 2
 "Modified":
   en: Modified
   zh-CN: 修改时间
+"Permissions":
+  en: Permissions
+  zh-CN: 权限
+"Owner/group":
+  en: Owner/group
+  zh-CN: 用户组
 "Folder":
   en: Folder
   zh-CN: 文件夹

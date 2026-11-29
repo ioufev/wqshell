@@ -42,6 +42,9 @@ struct FileEntry {
     is_dir: bool,
     size: u64,
     modified: Option<u64>,
+    permissions: Option<String>,
+    owner: Option<String>,
+    group: Option<String>,
 }
 
 struct Pane {
@@ -1073,7 +1076,7 @@ impl SftpView {
         h_flex()
             .items_center()
             .gap_1()
-            .h(px(36.))
+            .h(px(44.))
             .flex_none()
             .px_2()
             .bg(visual::chrome(cx))
@@ -1085,8 +1088,10 @@ impl SftpView {
                     .test_support()
                     .flex_1()
                     .min_w(px(0.))
-                    .h(px(26.))
-                    .px_2()
+                    .h(px(32.))
+                    .flex_none()
+                    .items_center()
+                    .px_3()
                     .rounded_md()
                     .border_1()
                     .border_color(visual::divider(cx))
@@ -1094,8 +1099,8 @@ impl SftpView {
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .text_ellipsis()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
+                    .text_sm()
+                    .text_color(cx.theme().foreground)
                     .child(if self.remote.path.is_empty() {
                         t!("Remote").into_owned()
                     } else {
@@ -1291,22 +1296,6 @@ impl SftpView {
             .overflow_hidden()
             .bg(visual::sidebar(cx))
             .child(
-                h_flex()
-                    .h(px(28.))
-                    .flex_none()
-                    .items_center()
-                    .px_3()
-                    .bg(visual::chrome(cx))
-                    .border_b_1()
-                    .border_color(visual::divider(cx))
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(t!("Directories")),
-                    ),
-            )
-            .child(
                 div()
                     .id("remote-tree")
                     .test_support()
@@ -1399,6 +1388,32 @@ impl SftpView {
                             .map(format_modified)
                             .unwrap_or_else(|| "—".into()),
                     ),
+            )
+            .child(
+                div()
+                    .w(px(100.))
+                    .flex_none()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .font_family("monospace")
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(entry.permissions.clone().unwrap_or_else(|| "—".into())),
+            )
+            .child(
+                div()
+                    .w(px(120.))
+                    .flex_none()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(format_owner_group(
+                        entry.owner.as_deref(),
+                        entry.group.as_deref(),
+                    )),
             )
             .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                 this.activate_remote_row(index, event, cx)
@@ -1550,12 +1565,14 @@ impl SftpView {
             .overflow_hidden()
             .child(
                 h_flex()
-                    .h(px(28.))
+                    .id("remote-files-header")
+                    .test_support()
+                    .h(px(32.))
                     .flex_none()
                     .items_center()
                     .gap_2()
                     .px_2()
-                    .bg(visual::chrome(cx))
+                    .bg(visual::surface(cx))
                     .border_b_1()
                     .border_color(visual::divider(cx))
                     .text_xs()
@@ -1564,7 +1581,25 @@ impl SftpView {
                     .child(div().flex_1().child(t!("Name")))
                     .child(div().w(px(72.)).flex_none().child(t!("Size")))
                     .child(div().w(px(56.)).flex_none().child(t!("Type")))
-                    .child(div().w(px(132.)).flex_none().child(t!("Modified"))),
+                    .child(div().w(px(132.)).flex_none().child(t!("Modified")))
+                    .child(
+                        div()
+                            .w(px(100.))
+                            .flex_none()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .child(t!("Permissions")),
+                    )
+                    .child(
+                        div()
+                            .w(px(120.))
+                            .flex_none()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .child(t!("Owner/group")),
+                    ),
             )
             .child(
                 v_flex()
@@ -1937,6 +1972,9 @@ async fn list_remote(sftp: &rssh_sftp::Sftp, path: &str) -> anyhow::Result<Vec<F
             is_dir: entry.is_dir,
             size: entry.size,
             modified: entry.modified,
+            permissions: entry.permissions,
+            owner: entry.owner,
+            group: entry.group,
         })
         .collect())
 }
@@ -2139,6 +2177,15 @@ fn format_modified(seconds: u64) -> String {
                 .to_string()
         })
         .unwrap_or_else(|| "—".into())
+}
+
+fn format_owner_group(owner: Option<&str>, group: Option<&str>) -> String {
+    match (owner, group) {
+        (Some(owner), Some(group)) => format!("{owner}/{group}"),
+        (Some(owner), None) => owner.into(),
+        (None, Some(group)) => format!("/{group}"),
+        (None, None) => "—".into(),
+    }
 }
 
 fn format_size(bytes: u64) -> String {
