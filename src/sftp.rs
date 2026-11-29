@@ -13,7 +13,7 @@ use gpui_kit::component::{
     button::{Button, ButtonVariant, ButtonVariants as _},
     dialog::{DialogAction, DialogButtonProps, DialogClose, DialogFooter},
     h_flex,
-    input::{Input, InputState},
+    input::{Input, InputEvent, InputState},
     menu::{ContextMenuExt as _, PopupMenuItem},
     progress::Progress,
     scroll::ScrollableElement as _,
@@ -173,7 +173,8 @@ impl TransferLog {
     }
 }
 
-pub type FollowTerminal = Box<dyn Fn(&mut Window, &mut App) + Send>;
+pub type FollowTerminal = Arc<dyn Fn(&mut Window, &mut App) -> Option<String> + Send + Sync>;
+pub type ShowTransfers = Arc<dyn Fn(&mut Window, &mut App) + Send + Sync>;
 
 pub struct SftpView {
     host: Host,
@@ -181,13 +182,18 @@ pub struct SftpView {
     runtime: Arc<tokio::runtime::Runtime>,
     transfers: Entity<TransferLog>,
     transfer_id: Option<u64>,
+    path_input: Option<Entity<InputState>>,
+    path_input_path: String,
+    _path_subscription: Option<Subscription>,
     remote: Pane,
+    remote_scroll: gpui::ScrollHandle,
     tree: Option<TreeNode>,
     home_path: Option<String>,
     status: Option<String>,
     listing_request: u64,
+    tree_request: u64,
     follow_terminal: Option<FollowTerminal>,
-    show_transfers: Option<FollowTerminal>,
+    show_transfers: Option<ShowTransfers>,
 }
 
 impl SftpView {
@@ -205,22 +211,31 @@ impl SftpView {
             runtime,
             transfers,
             transfer_id: None,
+            path_input: None,
+            path_input_path: String::new(),
+            _path_subscription: None,
             remote: Pane::new(String::new()),
+            remote_scroll: gpui::ScrollHandle::default(),
             tree: None,
             home_path: None,
             status: None,
             listing_request: 0,
+            tree_request: 0,
             follow_terminal: None,
             show_transfers: None,
         };
+        crate::logging::info(
+            "sftp",
+            format!(
+                "opened session for {}@{}:{}; loading initial directory",
+                view.host.username, view.host.address, view.host.port
+            ),
+        );
         view.spawn(
             async move {
                 let home = sftp.canonicalize(".").await?;
                 let entries = list_remote(&sftp, &home).await?;
-                let tree = build_remote_tree(&sftp, &home, &entries)
-                    .await
-                    .unwrap_or_else(|_| fallback_tree(&home, &entries));
-                Ok((home, entries, tree))
+                Ok((home, entries))
             },
             Self::set_initial_listing,
             cx,
@@ -269,28 +284,159 @@ impl SftpView {
 
     fn set_initial_listing(
         &mut self,
-        result: anyhow::Result<(String, Vec<FileEntry>, TreeNode)>,
+        result: anyhow::Result<(String, Vec<FileEntry>)>,
         cx: &mut Context<Self>,
     ) {
         self.remote.loading = false;
         match result {
-            Ok((path, entries, tree)) => {
+            Ok((path, entries)) => {
+                crate::logging::info(
+                    "sftp",
+                    format!(
+                        "{} initial listing ready: path={path:?} entries={}",
+                        self.log_target(),
+                        entries.len()
+                    ),
+                );
                 self.remote.path = path.clone();
-                self.remote.entries = entries;
+                self.remote.entries = entries.clone();
                 self.remote.selected = None;
                 self.remote.error = None;
-                self.tree = Some(tree);
-                self.home_path = Some(path);
+                self.remote_scroll.scroll_to_top_of_item(0);
+                self.tree = Some(fallback_tree(&path, &entries));
+                self.home_path = Some(path.clone());
+                self.rebuild_remote_tree(path, entries, cx);
             }
-            Err(err) => self.remote.error = Some(format!("{err:#}")),
+            Err(err) => {
+                crate::logging::error(
+                    "sftp",
+                    format!("{} initial listing failed: {err:#}", self.log_target()),
+                );
+                self.remote.error = Some(format!("{err:#}"));
+            }
         }
         cx.notify();
+    }
+
+    fn log_target(&self) -> String {
+        format!(
+            "{}@{}:{}",
+            self.host.username, self.host.address, self.host.port
+        )
+    }
+
+    fn rebuild_remote_tree(
+        &mut self,
+        path: String,
+        entries: Vec<FileEntry>,
+        cx: &mut Context<Self>,
+    ) {
+        let request = self.tree_request.wrapping_add(1);
+        self.tree_request = request;
+        let sftp = self.sftp.clone();
+        let error_path = path.clone();
+        crate::logging::debug(
+            "sftp",
+            format!("{} tree request={request} path={path:?}", self.log_target()),
+        );
+        self.spawn(
+            async move { build_remote_tree(&sftp, &path, &entries).await },
+            move |this, result, cx| {
+                if request != this.tree_request {
+                    crate::logging::debug(
+                        "sftp",
+                        format!(
+                            "{} stale tree response={request} current={} path={error_path:?}",
+                            this.log_target(),
+                            this.tree_request
+                        ),
+                    );
+                    return;
+                }
+                match result {
+                    Ok(mut tree) => {
+                        if let Some(previous) = this.tree.take() {
+                            merge_tree_state(&previous, &mut tree, &error_path);
+                        }
+                        this.tree = Some(tree);
+                        crate::logging::debug(
+                            "sftp",
+                            format!(
+                                "{} tree ready: request={request} path={error_path:?}",
+                                this.log_target()
+                            ),
+                        );
+                    }
+                    Err(err) => crate::logging::warn(
+                        "sftp",
+                        format!(
+                            "{} tree fallback retained: request={request} path={error_path:?} error={err:#}",
+                            this.log_target()
+                        ),
+                    ),
+                }
+                cx.notify();
+            },
+            cx,
+        );
+    }
+
+    fn ensure_path_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.path_input.is_some() {
+            return;
+        }
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(t!("Remote path")));
+        let subscription = cx.subscribe(&input, move |this, input, event, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                let path = input.read(cx).value().to_string();
+                this.submit_path(path, cx);
+            }
+        });
+        self.path_input = Some(input);
+        self._path_subscription = Some(subscription);
+        crate::logging::debug(
+            "sftp",
+            format!("{} path input initialized", self.log_target()),
+        );
+    }
+
+    fn sync_path_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.path_input_path == self.remote.path {
+            return;
+        }
+        let path = self.remote.path.clone();
+        if let Some(input) = &self.path_input {
+            input.update(cx, |input, cx| input.set_value(path.clone(), window, cx));
+        }
+        self.path_input_path = path;
+    }
+
+    fn submit_path(&mut self, path: String, cx: &mut Context<Self>) {
+        let path = path.trim().to_string();
+        crate::logging::info(
+            "sftp",
+            format!("{} path submitted: {path:?}", self.log_target()),
+        );
+        if path.is_empty() {
+            crate::logging::warn("sftp", format!("{} empty path ignored", self.log_target()));
+            return;
+        }
+        if self.remote.loading || self.transfers.read(cx).active.is_some() {
+            crate::logging::debug(
+                "sftp",
+                format!("{} path submission ignored while busy", self.log_target()),
+            );
+            return;
+        }
+        self.remote.loading = true;
+        self.remote.error = None;
+        self.open_remote(path, cx);
     }
 
     pub fn set_toolbar_callbacks(
         &mut self,
         follow_terminal: FollowTerminal,
-        show_transfers: FollowTerminal,
+        show_transfers: ShowTransfers,
         cx: &mut Context<Self>,
     ) {
         self.follow_terminal = Some(follow_terminal);
@@ -300,15 +446,34 @@ impl SftpView {
 
     pub fn follow_terminal_directory(&mut self, path: Option<String>, cx: &mut Context<Self>) {
         let Some(path) = path else {
+            crate::logging::warn(
+                "sftp",
+                format!(
+                    "{} terminal follow has no working directory",
+                    self.log_target()
+                ),
+            );
             self.status =
                 Some(t!("The terminal did not report its working directory.").into_owned());
             cx.notify();
             return;
         };
+        crate::logging::info(
+            "sftp",
+            format!(
+                "{} following terminal directory: {path:?}",
+                self.log_target()
+            ),
+        );
         if self.remote.loading || self.transfers.read(cx).active.is_some() {
+            crate::logging::debug(
+                "sftp",
+                format!("{} terminal follow ignored while busy", self.log_target()),
+            );
             return;
         }
         self.remote.loading = true;
+        self.remote.error = None;
         self.open_remote(path, cx);
     }
 
@@ -321,6 +486,13 @@ impl SftpView {
         let sftp = self.sftp.clone();
         let request = self.next_listing_request();
         let error_path = path.clone();
+        crate::logging::debug(
+            "sftp",
+            format!(
+                "{} listing request={request} path={path:?}",
+                self.log_target()
+            ),
+        );
         self.spawn(
             async move {
                 let entries = list_remote(&sftp, &path).await?;
@@ -332,19 +504,7 @@ impl SftpView {
     }
 
     fn open_remote(&mut self, path: String, cx: &mut Context<Self>) {
-        let sftp = self.sftp.clone();
-        let request = self.next_listing_request();
-        self.spawn(
-            async move {
-                let entries = list_remote(&sftp, &path).await?;
-                let tree = build_remote_tree(&sftp, &path, &entries)
-                    .await
-                    .unwrap_or_else(|_| fallback_tree(&path, &entries));
-                Ok((request, path, entries, tree))
-            },
-            move |this, result, cx| this.set_remote_listing_and_tree(request, result, cx),
-            cx,
-        );
+        self.load_remote(path, cx);
     }
 
     fn set_remote_listing(
@@ -357,8 +517,24 @@ impl SftpView {
         match result {
             Ok((response, path, entries)) => {
                 if response != self.listing_request {
+                    crate::logging::debug(
+                        "sftp",
+                        format!(
+                            "{} stale listing response={response} current={} path={path:?}",
+                            self.log_target(),
+                            self.listing_request
+                        ),
+                    );
                     return;
                 }
+                crate::logging::info(
+                    "sftp",
+                    format!(
+                        "{} listing ready: request={response} path={path:?} entries={}",
+                        self.log_target(),
+                        entries.len()
+                    ),
+                );
                 self.remote.loading = false;
                 if let Some(node) = self
                     .tree
@@ -372,15 +548,34 @@ impl SftpView {
                     node.expanded = true;
                 }
                 self.remote.path = path.clone();
+                let tree_path = path.clone();
+                let tree_entries = entries.clone();
                 self.remote.entries = entries;
                 self.remote.selected = None;
                 self.remote.error = None;
+                self.remote_scroll.scroll_to_top_of_item(0);
                 reveal_tree_path(&mut self.tree, &path);
+                self.rebuild_remote_tree(tree_path, tree_entries, cx);
             }
             Err(err) => {
                 if request != self.listing_request {
+                    crate::logging::debug(
+                        "sftp",
+                        format!(
+                            "{} stale listing error request={request} current={} path={error_path:?}",
+                            self.log_target(),
+                            self.listing_request
+                        ),
+                    );
                     return;
                 }
+                crate::logging::error(
+                    "sftp",
+                    format!(
+                        "{} listing failed: request={request} path={error_path:?} error={err:#}",
+                        self.log_target()
+                    ),
+                );
                 self.remote.loading = false;
                 self.remote.error = Some(format!("{err:#}"));
                 if let Some(node) = self
@@ -390,38 +585,6 @@ impl SftpView {
                 {
                     node.loading = false;
                 }
-            }
-        }
-        cx.notify();
-    }
-
-    fn set_remote_listing_and_tree(
-        &mut self,
-        request: u64,
-        result: anyhow::Result<(u64, String, Vec<FileEntry>, TreeNode)>,
-        cx: &mut Context<Self>,
-    ) {
-        match result {
-            Ok((response, path, entries, mut tree)) => {
-                if response != self.listing_request {
-                    return;
-                }
-                self.remote.loading = false;
-                self.remote.path = path.clone();
-                self.remote.entries = entries;
-                self.remote.selected = None;
-                self.remote.error = None;
-                if let Some(previous) = self.tree.take() {
-                    merge_tree_state(&previous, &mut tree, &path);
-                }
-                self.tree = Some(tree);
-            }
-            Err(err) => {
-                if request != self.listing_request {
-                    return;
-                }
-                self.remote.loading = false;
-                self.remote.error = Some(format!("{err:#}"));
             }
         }
         cx.notify();
@@ -480,7 +643,19 @@ impl SftpView {
     }
 
     fn navigate_tree(&mut self, path: String, toggle: bool, cx: &mut Context<Self>) {
+        crate::logging::debug(
+            "sftp",
+            format!(
+                "{} tree click: current={:?} target={path:?} toggle={toggle}",
+                self.log_target(),
+                self.remote.path
+            ),
+        );
         if self.remote.loading {
+            crate::logging::debug(
+                "sftp",
+                format!("{} tree click ignored while loading", self.log_target()),
+            );
             return;
         }
         if prepare_tree_navigation(&mut self.tree, &self.remote.path, &path, toggle) {
@@ -1081,9 +1256,9 @@ impl SftpView {
             .border_b_1()
             .border_color(visual::subtle_divider(cx))
             .child(
-                div()
-                    .id("sftp-path-display")
-                    .test_support()
+                Input::new(self.path_input.as_ref().expect("path input is initialized"))
+                    .id("sftp-path-input")
+                    .appearance(false)
                     .flex_1()
                     .min_w(px(0.))
                     .h(px(32.))
@@ -1094,15 +1269,8 @@ impl SftpView {
                     .border_color(visual::divider(cx))
                     .bg(visual::surface(cx))
                     .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
                     .text_sm()
-                    .text_color(cx.theme().foreground)
-                    .child(if self.remote.path.is_empty() {
-                        t!("Remote").into_owned()
-                    } else {
-                        self.remote.path.clone()
-                    }),
+                    .text_color(cx.theme().foreground),
             )
             .child(
                 h_flex()
@@ -1144,11 +1312,23 @@ impl SftpView {
                             .tooltip(t!("Follow terminal directory"))
                             .disabled(!idle || self.follow_terminal.is_none())
                             .on_click(cx.listener(|this, _, window, cx| {
-                                if let Some(callback) = &this.follow_terminal {
-                                    callback(window, cx);
+                                if let Some(callback) = this.follow_terminal.clone() {
+                                    crate::logging::debug(
+                                        "sftp",
+                                        format!("{} follow button clicked", this.log_target()),
+                                    );
+                                    let path = callback(window, cx);
+                                    this.follow_terminal_directory(path, cx);
                                 }
                             })),
                     )
+                    .when(self.remote.loading, |bar| {
+                        bar.child(
+                            Icon::new(IconName::LoaderCircle)
+                                .small()
+                                .text_color(cx.theme().muted_foreground),
+                        )
+                    })
                     .child(div().w(px(1.)).h(px(16.)).mx_1().bg(visual::divider(cx)))
                     .child(
                         Button::new("sftp-upload")
@@ -1188,8 +1368,10 @@ impl SftpView {
                             .tooltip(t!("Download list"))
                             .disabled(self.show_transfers.is_none())
                             .on_click(cx.listener(|this, _, window, cx| {
-                                if let Some(callback) = &this.show_transfers {
-                                    callback(window, cx);
+                                if let Some(callback) = this.show_transfers.clone() {
+                                    cx.defer_in(window, move |_, window, cx| {
+                                        callback(window, cx);
+                                    });
                                 }
                             })),
                     ),
@@ -1319,6 +1501,7 @@ impl SftpView {
         h_flex()
             .id(ElementId::Name(format!("remote-row-{index}").into()))
             .test_support()
+            .w_full()
             .flex_none()
             .items_center()
             .h(px(28.))
@@ -1514,49 +1697,66 @@ impl SftpView {
     }
 
     fn render_remote_list(&self, cx: &mut Context<Self>) -> AnyElement {
-        let rows: Vec<AnyElement> = if self.remote.loading {
-            vec![
-                h_flex()
-                    .justify_center()
-                    .py_6()
-                    .child(
-                        Icon::new(IconName::LoaderCircle).text_color(cx.theme().muted_foreground),
-                    )
-                    .into_any_element(),
-            ]
-        } else if let Some(error) = &self.remote.error {
-            vec![
+        let mut rows = Vec::new();
+        if let Some(error) = &self.remote.error {
+            rows.push(
                 div()
                     .p_3()
                     .text_sm()
                     .text_color(cx.theme().danger)
                     .child(error.clone())
                     .into_any_element(),
-            ]
-        } else if self.remote.entries.is_empty() {
-            vec![
-                div()
-                    .p_3()
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(t!("(empty)"))
-                    .into_any_element(),
-            ]
+            );
+        }
+        if self.remote.entries.is_empty() {
+            if self.remote.error.is_none() {
+                rows.push(if self.remote.loading {
+                    h_flex()
+                        .justify_center()
+                        .py_6()
+                        .child(
+                            Icon::new(IconName::LoaderCircle)
+                                .text_color(cx.theme().muted_foreground),
+                        )
+                        .into_any_element()
+                } else {
+                    div()
+                        .p_3()
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(t!("(empty)"))
+                        .into_any_element()
+                });
+            }
         } else {
-            self.remote
-                .entries
-                .iter()
-                .enumerate()
-                .map(|(index, entry)| self.render_remote_row(index, entry, cx))
-                .collect()
-        };
-
+            rows.extend(
+                self.remote
+                    .entries
+                    .iter()
+                    .enumerate()
+                    .map(|(index, entry)| self.render_remote_row(index, entry, cx)),
+            );
+            if self.remote.loading {
+                rows.push(
+                    h_flex()
+                        .items_center()
+                        .gap_2()
+                        .px_3()
+                        .py_2()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(Icon::new(IconName::LoaderCircle).xsmall())
+                        .into_any_element(),
+                );
+            }
+        }
         let view = cx.entity().clone();
         let transferring = self.transfers.read(cx).active.is_some();
         let loading =
             self.remote.loading || !self.remote.error.is_none() || self.remote.path.is_empty();
         v_flex()
             .flex_1()
+            .w_full()
             .min_w(px(0.))
             .min_h(px(0.))
             .overflow_hidden()
@@ -1604,65 +1804,54 @@ impl SftpView {
                 v_flex()
                     .test_support()
                     .id("remote-files")
+                    .w_full()
                     .flex_1()
                     .min_h(px(0.))
-                    .overflow_y_scrollbar()
-                    .id(ElementId::Name(
-                        format!("remote-files-scroll-{}", self.listing_request).into(),
-                    ))
+                    .overflow_y_scroll()
+                    .track_scroll(&self.remote_scroll)
+                    .vertical_scrollbar(&self.remote_scroll)
+                    .children(rows)
                     .child(
-                        v_flex()
-                            .id("remote-files-content")
-                            .flex_none()
-                            .h_auto()
-                            .min_h_full()
+                        div()
+                            .id("remote-files-blank")
                             .w_full()
-                            .children(rows)
-                            .child(
-                                div()
-                                    .id("remote-files-blank")
-                                    .w_full()
-                                    .flex_1()
-                                    .min_h(px(120.))
-                                    .context_menu(move |menu, _, cx| {
-                                        view.update(cx, |this, cx| {
-                                            this.remote.selected = None;
-                                            cx.notify();
-                                        });
-                                        let folder_view = view.clone();
-                                        let upload_view = view.clone();
-                                        let refresh_view = view.clone();
-                                        menu.item(
-                                            PopupMenuItem::new(t!("New folder"))
-                                                .icon(Icon::new(IconName::FolderPlus))
-                                                .disabled(transferring || loading)
-                                                .on_click(move |_, window, cx| {
-                                                    folder_view.update(cx, |view, cx| {
-                                                        view.new_folder(window, cx)
-                                                    });
-                                                }),
-                                        )
-                                        .item(
-                                            PopupMenuItem::new(t!("Upload…"))
-                                                .icon(Icon::new(IconName::FolderInput))
-                                                .disabled(transferring || loading)
-                                                .on_click(move |_, _, cx| {
-                                                    upload_view.update(cx, |view, cx| {
-                                                        view.select_upload(cx)
-                                                    });
-                                                }),
-                                        )
-                                        .item(
-                                            PopupMenuItem::new(t!("Refresh"))
-                                                .icon(Icon::new(IconName::RefreshCw))
-                                                .disabled(transferring || loading)
-                                                .on_click(move |_, _, cx| {
-                                                    refresh_view
-                                                        .update(cx, |view, cx| view.refresh(cx));
-                                                }),
-                                        )
-                                    }),
-                            ),
+                            .flex_1()
+                            .min_h(px(120.))
+                            .context_menu(move |menu, _, cx| {
+                                view.update(cx, |this, cx| {
+                                    this.remote.selected = None;
+                                    cx.notify();
+                                });
+                                let folder_view = view.clone();
+                                let upload_view = view.clone();
+                                let refresh_view = view.clone();
+                                menu.item(
+                                    PopupMenuItem::new(t!("New folder"))
+                                        .icon(Icon::new(IconName::FolderPlus))
+                                        .disabled(transferring || loading)
+                                        .on_click(move |_, window, cx| {
+                                            folder_view
+                                                .update(cx, |view, cx| view.new_folder(window, cx));
+                                        }),
+                                )
+                                .item(
+                                    PopupMenuItem::new(t!("Upload…"))
+                                        .icon(Icon::new(IconName::FolderInput))
+                                        .disabled(transferring || loading)
+                                        .on_click(move |_, _, cx| {
+                                            upload_view
+                                                .update(cx, |view, cx| view.select_upload(cx));
+                                        }),
+                                )
+                                .item(
+                                    PopupMenuItem::new(t!("Refresh"))
+                                        .icon(Icon::new(IconName::RefreshCw))
+                                        .disabled(transferring || loading)
+                                        .on_click(move |_, _, cx| {
+                                            refresh_view.update(cx, |view, cx| view.refresh(cx));
+                                        }),
+                                )
+                            }),
                     ),
             )
             .into_any_element()
@@ -1717,7 +1906,9 @@ impl SftpView {
 }
 
 impl Render for SftpView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.ensure_path_input(window, cx);
+        self.sync_path_input(window, cx);
         v_flex()
             .size_full()
             .bg(visual::surface(cx))

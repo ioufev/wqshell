@@ -8,6 +8,7 @@ pub mod host_panel;
 pub mod i18n;
 pub mod import_dialog;
 pub mod key_fields;
+pub mod logging;
 pub mod monitor;
 pub mod settings;
 pub mod settings_dialog;

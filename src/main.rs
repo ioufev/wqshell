@@ -34,6 +34,7 @@ fn main() {
     let data_dir = dirs::data_dir()
         .expect("cannot resolve the user data directory")
         .join("rssh");
+    rssh::logging::init(&data_dir.join("logs"));
     let store = Store::open(&data_dir.join("hosts.db")).expect("cannot open the hosts database");
     let secrets = Arc::new(
         EncryptedSecretStore::open(&data_dir.join("vault.key"), &data_dir.join("secrets.vault"))

@@ -311,17 +311,30 @@ fn file_layout_keeps_headers_outside_the_scrolling_panes() {
         .0;
     assert!(path_bar.contains(".h(px(44.))"));
     assert!(path_bar.contains(".w_full()"));
-    let path_field = path_bar
-        .split_once(".id(\"sftp-path-display\")")
-        .unwrap()
-        .1
-        .split_once(".child(if")
+    let path_input_position = path_bar.find(".id(\"sftp-path-input\")").unwrap();
+    assert!(path_bar[..path_input_position].contains("Input::new("));
+    let path_field = &path_bar[path_input_position..]
+        .split_once(".child(\n                h_flex()")
         .unwrap()
         .0;
     assert!(path_field.contains(".h(px(32.))"));
     assert!(path_field.contains(".items_center()"));
     assert!(path_field.contains(".flex_1()"));
     assert!(!path_field.contains(".flex_none()"));
+    assert!(!path_bar.contains("sftp-path-display"));
+
+    let render = source
+        .split_once("impl Render for SftpView")
+        .unwrap()
+        .1
+        .split_once("impl Render for TransferLog")
+        .unwrap()
+        .0;
+    assert!(render.contains("self.ensure_path_input(window, cx);"));
+    assert!(render.contains("self.sync_path_input(window, cx);"));
+    assert!(render.find("ensure_path_input").unwrap() < render.find("render_path_bar").unwrap());
+    assert!(source.contains("InputEvent::PressEnter"));
+    assert!(source.contains("this.submit_path(path, cx);"));
 
     let tree = source
         .split_once("fn render_tree(")
@@ -350,6 +363,28 @@ fn file_layout_keeps_headers_outside_the_scrolling_panes() {
     assert!(header.contains(".text_color(cx.theme().foreground)"));
     assert!(header.contains("t!(\"Permissions\")"));
     assert!(header.contains("t!(\"Owner/group\")"));
-    assert!(remote[list_start..].contains(".overflow_y_scrollbar()"));
-    assert!(remote[list_start..].contains("remote-files-scroll-{}"));
+    assert!(remote[list_start..].contains(".overflow_y_scroll()"));
+    assert!(remote[list_start..].contains(".track_scroll(&self.remote_scroll)"));
+    assert!(remote[list_start..].contains(".vertical_scrollbar(&self.remote_scroll)"));
+    assert!(remote.contains("self.remote.entries.is_empty()"));
+    let entries_branch = remote.find("self.remote.entries.is_empty()").unwrap();
+    let rows_branch = remote
+        .find(".map(|(index, entry)| self.render_remote_row(index, entry, cx))")
+        .unwrap();
+    assert!(entries_branch < rows_branch);
+    assert!(remote[entries_branch..rows_branch].contains("if self.remote.loading {"));
+
+    let initial = source
+        .split_once("pub fn new(")
+        .unwrap()
+        .1
+        .split_once("fn rebuild_remote_tree")
+        .unwrap()
+        .0;
+    assert!(
+        initial.find("let entries = list_remote").unwrap()
+            < initial.find("Ok((home, entries))").unwrap()
+    );
+    assert!(!initial.contains("build_remote_tree(&sftp, &home, &entries)"));
+    assert!(initial.contains("self.remote_scroll.scroll_to_top_of_item(0);"));
 }

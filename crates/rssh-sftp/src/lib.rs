@@ -127,18 +127,17 @@ async fn open_sftp(
 impl Sftp {
     /// Resolve a path (including `~` and `.`) to an absolute remote path.
     pub async fn canonicalize(&self, path: &str) -> anyhow::Result<String> {
-        self.session
-            .canonicalize(path)
+        tokio::time::timeout(Duration::from_secs(30), self.session.canonicalize(path))
             .await
+            .map_err(|_| anyhow!("resolving {path} timed out"))?
             .map_err(|err| anyhow!("cannot resolve {path}: {err}"))
     }
 
     /// List a directory, directories first then names, case-insensitively.
     pub async fn list_dir(&self, path: &str) -> anyhow::Result<Vec<Entry>> {
-        let read_dir = self
-            .session
-            .read_dir(path)
+        let read_dir = tokio::time::timeout(Duration::from_secs(30), self.session.read_dir(path))
             .await
+            .map_err(|_| anyhow!("listing {path} timed out"))?
             .map_err(|err| anyhow!("cannot list {path}: {err}"))?;
         let mut entries: Vec<Entry> = read_dir
             .map(|entry| {

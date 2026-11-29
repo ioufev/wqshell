@@ -59,7 +59,7 @@ struct Tab {
     state: TabState,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum TabKind {
     Terminal,
     Sftp,
@@ -952,6 +952,13 @@ impl Workspace {
         };
         let host = self.tabs[index].host.clone();
         let kind = self.tabs[index].kind;
+        crate::logging::info(
+            "workspace",
+            format!(
+                "connecting tab={tab_id} kind={kind:?} target={}@{}:{}",
+                host.username, host.address, host.port
+            ),
+        );
         self.tabs[index].state = TabState::Connecting;
         // Resolve secrets, the jump chain and forward rules up front so local
         // errors fail the tab immediately instead of after a network round trip.
@@ -959,6 +966,13 @@ impl Workspace {
         let (auth, jumps, rules) = match prepared {
             Ok(prepared) => prepared,
             Err(err) => {
+                crate::logging::error(
+                    "workspace",
+                    format!(
+                        "connection preparation failed tab={tab_id} kind={kind:?} target={}@{}:{} error={err:#}",
+                        host.username, host.address, host.port
+                    ),
+                );
                 self.tabs[index].state = TabState::Failed(format!("{err:#}"));
                 cx.notify();
                 return;
@@ -966,7 +980,25 @@ impl Workspace {
         };
         let (tx, rx) = tokio::sync::oneshot::channel();
         self.runtime.spawn(async move {
+            let started = std::time::Instant::now();
+            crate::logging::debug("workspace", format!("connection task started tab={tab_id}"));
             let result = connect_host(&host, auth, &jumps, kind, rules).await;
+            match &result {
+                Ok(_) => crate::logging::info(
+                    "workspace",
+                    format!(
+                        "connection task succeeded tab={tab_id} elapsed_ms={}",
+                        started.elapsed().as_millis()
+                    ),
+                ),
+                Err(err) => crate::logging::error(
+                    "workspace",
+                    format!(
+                        "connection task failed tab={tab_id} elapsed_ms={} error={err:#}",
+                        started.elapsed().as_millis()
+                    ),
+                ),
+            }
             let _ = tx.send(result);
         });
         cx.spawn(async move |this, cx| {
@@ -1043,6 +1075,13 @@ impl Workspace {
             return;
         };
         let tab_host = tab.host.clone();
+        crate::logging::debug(
+            "workspace",
+            format!(
+                "applying connection result tab={tab_id} success={}",
+                result.is_ok()
+            ),
+        );
         match result {
             Ok(ConnectOutcome::Shell(session, warnings)) => {
                 let terminal = cx.new(|_| {
@@ -1114,31 +1153,32 @@ impl Workspace {
                     let transfers_workspace = workspace.clone();
                     let follow_host = host.clone();
                     let transfers_host = host.clone();
-                    let sftp_view = view.downgrade();
                     view.update(cx, |view, cx| {
                         view.set_toolbar_callbacks(
-                            Box::new(move |_, cx| {
-                                let Some(path) = workspace.update(cx, |workspace, cx| {
-                                    let tab_id =
-                                        workspace.terminal_tab_for_host(&follow_host.id)?;
-                                    workspace.tool_states.entry(tab_id).or_default().active =
-                                        ToolKind::Files;
-                                    cx.notify();
-                                    let terminal = match workspace.tabs.get(tab_id)?.state {
-                                        TabState::Open(ref view) => view.read(cx).terminal.clone(),
-                                        _ => return None,
-                                    };
-                                    Some(terminal.read(cx).working_directory())
-                                }) else {
-                                    return;
-                                };
-                                if let Some(sftp_view) = sftp_view.upgrade() {
-                                    sftp_view.update(cx, |view, cx| {
-                                        view.follow_terminal_directory(path, cx);
-                                    });
-                                }
+                            Arc::new(move |_, cx| {
+                                let tab_id = workspace.update(cx, |workspace, _| {
+                                    workspace.terminal_tab_for_host(&follow_host.id)
+                                })?;
+                                workspace
+                                    .update(cx, |workspace, cx| {
+                                        workspace.tool_states.entry(tab_id).or_default().active =
+                                            ToolKind::Files;
+                                        cx.notify();
+                                        let terminal = match workspace
+                                            .tabs
+                                            .get(tab_id)
+                                            .map(|tab| &tab.state)
+                                        {
+                                            Some(TabState::Open(view)) => {
+                                                view.read(cx).terminal.clone()
+                                            }
+                                            _ => return None,
+                                        };
+                                        Some(terminal.read(cx).working_directory())
+                                    })
+                                    .unwrap_or(None)
                             }),
-                            Box::new(move |window, cx| {
+                            Arc::new(move |window, cx| {
                                 let Some(terminal_tab_id) =
                                     transfers_workspace.update(cx, |workspace, _| {
                                         workspace.terminal_tab_for_host(&transfers_host.id)
@@ -1165,6 +1205,13 @@ impl Workspace {
                 }
             }
             Err(err) => {
+                crate::logging::error(
+                    "workspace",
+                    format!(
+                        "connection failed tab={tab_id} target={}@{}:{} error={err:#}",
+                        tab_host.username, tab_host.address, tab_host.port
+                    ),
+                );
                 tab.state = TabState::Failed(format!("{err:#}"));
             }
         }
