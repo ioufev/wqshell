@@ -1,7 +1,6 @@
 use super::{
     FileEntry, TransferLog, directory_nodes, fallback_tree, flatten_tree, format_owner_group,
-    merge_tree_state, parent_path, prepare_tree_navigation, reset_remote_scroll, reveal_tree_path,
-    valid_remote_name,
+    merge_tree_state, parent_path, prepare_tree_navigation, reveal_tree_path, valid_remote_name,
 };
 
 fn directory(path: &str) -> FileEntry {
@@ -111,17 +110,6 @@ fn selecting_a_tree_directory_reveals_it_without_rebuilding_the_tree() {
     assert!(app.expanded);
     assert!(app.loaded);
     assert!(app.children.is_empty());
-}
-
-#[test]
-fn remote_list_scroll_resets_to_the_top() {
-    let scroll = gpui_kit::ScrollHandle::default();
-    scroll.set_offset(gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(-240.)));
-    reset_remote_scroll(&scroll);
-    assert_eq!(
-        scroll.offset(),
-        gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.))
-    );
 }
 
 #[test]
@@ -322,8 +310,18 @@ fn file_layout_keeps_headers_outside_the_scrolling_panes() {
         .unwrap()
         .0;
     assert!(path_bar.contains(".h(px(44.))"));
-    assert!(path_bar.contains(".h(px(32.))"));
-    assert!(path_bar.contains(".items_center()"));
+    assert!(path_bar.contains(".w_full()"));
+    let path_field = path_bar
+        .split_once(".id(\"sftp-path-display\")")
+        .unwrap()
+        .1
+        .split_once(".child(if")
+        .unwrap()
+        .0;
+    assert!(path_field.contains(".h(px(32.))"));
+    assert!(path_field.contains(".items_center()"));
+    assert!(path_field.contains(".flex_1()"));
+    assert!(!path_field.contains(".flex_none()"));
 
     let tree = source
         .split_once("fn render_tree(")
@@ -334,6 +332,7 @@ fn file_layout_keeps_headers_outside_the_scrolling_panes() {
         .0;
     assert!(!tree.contains("t!(\"Directories\")"));
     assert!(tree.contains(".overflow_y_scrollbar()"));
+    assert!(tree.contains(".id(\"remote-tree-scroll\")"));
 
     let remote = source
         .split_once("fn render_remote_list")
@@ -346,9 +345,11 @@ fn file_layout_keeps_headers_outside_the_scrolling_panes() {
     let list_start = remote.find("id(\"remote-files\")").unwrap();
     let header = &remote[header_start..list_start];
     assert!(header_start < list_start);
-    assert!(header.contains(".bg(visual::surface(cx))"));
+    assert!(header.contains(".w_full()"));
+    assert!(header.contains(".bg(visual::chrome(cx))"));
+    assert!(header.contains(".text_color(cx.theme().foreground)"));
     assert!(header.contains("t!(\"Permissions\")"));
     assert!(header.contains("t!(\"Owner/group\")"));
-    assert!(remote[list_start..].contains(".overflow_y_scroll()"));
-    assert!(remote[list_start..].contains(".track_scroll(&remote_scroll)"));
+    assert!(remote[list_start..].contains(".overflow_y_scrollbar()"));
+    assert!(remote[list_start..].contains("remote-files-scroll-{}"));
 }

@@ -7,6 +7,7 @@ use chrono::{DateTime, Local, Utc};
 use gpui_kit::PathPromptOptions;
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::assets::IconName;
+use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
     ActiveTheme, Disableable, Icon, Sizable, WindowExt,
     button::{Button, ButtonVariant, ButtonVariants as _},
@@ -181,7 +182,6 @@ pub struct SftpView {
     transfers: Entity<TransferLog>,
     transfer_id: Option<u64>,
     remote: Pane,
-    remote_scroll: gpui_kit::ScrollHandle,
     tree: Option<TreeNode>,
     home_path: Option<String>,
     status: Option<String>,
@@ -206,7 +206,6 @@ impl SftpView {
             transfers,
             transfer_id: None,
             remote: Pane::new(String::new()),
-            remote_scroll: gpui_kit::ScrollHandle::default(),
             tree: None,
             home_path: None,
             status: None,
@@ -376,7 +375,6 @@ impl SftpView {
                 self.remote.entries = entries;
                 self.remote.selected = None;
                 self.remote.error = None;
-                reset_remote_scroll(&self.remote_scroll);
                 reveal_tree_path(&mut self.tree, &path);
             }
             Err(err) => {
@@ -413,7 +411,6 @@ impl SftpView {
                 self.remote.entries = entries;
                 self.remote.selected = None;
                 self.remote.error = None;
-                reset_remote_scroll(&self.remote_scroll);
                 if let Some(previous) = self.tree.take() {
                     merge_tree_state(&previous, &mut tree, &path);
                 }
@@ -1074,6 +1071,7 @@ impl SftpView {
                 .is_some_and(|entry| !entry.is_dir);
 
         h_flex()
+            .w_full()
             .items_center()
             .gap_1()
             .h(px(44.))
@@ -1089,7 +1087,6 @@ impl SftpView {
                     .flex_1()
                     .min_w(px(0.))
                     .h(px(32.))
-                    .flex_none()
                     .items_center()
                     .px_3()
                     .rounded_md()
@@ -1302,6 +1299,7 @@ impl SftpView {
                     .flex_1()
                     .min_h(px(0.))
                     .overflow_y_scrollbar()
+                    .id("remote-tree-scroll")
                     .child(v_flex().w_full().children(content)),
             )
             .into_any_element()
@@ -1557,7 +1555,6 @@ impl SftpView {
         let transferring = self.transfers.read(cx).active.is_some();
         let loading =
             self.remote.loading || !self.remote.error.is_none() || self.remote.path.is_empty();
-        let remote_scroll = self.remote_scroll.clone();
         v_flex()
             .flex_1()
             .min_w(px(0.))
@@ -1567,16 +1564,18 @@ impl SftpView {
                 h_flex()
                     .id("remote-files-header")
                     .test_support()
+                    .w_full()
                     .h(px(32.))
                     .flex_none()
                     .items_center()
                     .gap_2()
                     .px_2()
-                    .bg(visual::surface(cx))
+                    .bg(visual::chrome(cx))
                     .border_b_1()
                     .border_color(visual::divider(cx))
                     .text_xs()
-                    .text_color(cx.theme().muted_foreground)
+                    .font_semibold()
+                    .text_color(cx.theme().foreground)
                     .child(Icon::new(IconName::File).xsmall())
                     .child(div().flex_1().child(t!("Name")))
                     .child(div().w(px(72.)).flex_none().child(t!("Size")))
@@ -1607,9 +1606,10 @@ impl SftpView {
                     .id("remote-files")
                     .flex_1()
                     .min_h(px(0.))
-                    .overflow_y_scroll()
-                    .track_scroll(&remote_scroll)
-                    .vertical_scrollbar(&remote_scroll)
+                    .overflow_y_scrollbar()
+                    .id(ElementId::Name(
+                        format!("remote-files-scroll-{}", self.listing_request).into(),
+                    ))
                     .child(
                         v_flex()
                             .id("remote-files-content")
@@ -2072,10 +2072,6 @@ fn merge_tree_state(previous: &TreeNode, current: &mut TreeNode, fresh_path: &st
             current.children.push(old_child.clone());
         }
     }
-}
-
-fn reset_remote_scroll(handle: &gpui_kit::ScrollHandle) {
-    handle.set_offset(point(px(0.), px(0.)));
 }
 
 fn prepare_tree_navigation(

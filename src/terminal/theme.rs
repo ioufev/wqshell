@@ -340,7 +340,7 @@ mod tests {
     }
 
     #[test]
-    fn finally_shell_default_uses_tomorrow_night_colors_and_gradient() {
+    fn finally_shell_default_uses_white_text_and_blue_gradient() {
         let scheme = TerminalScheme::default();
         let palette = scheme.palette();
         let tomorrow = TerminalScheme::parse("tomorrow-night").palette();
@@ -352,10 +352,17 @@ mod tests {
         assert_eq!(
             palette.background,
             Rgb {
-                r: 0x0b,
-                g: 0x17,
-                b: 0x29
+                r: 0x2a,
+                g: 0x4c,
+                b: 0x61
             }
+        );
+        assert_eq!(
+            palette.gradient,
+            Some(TerminalGradient {
+                top: rgb(0x24465c),
+                bottom: rgb(0x31586d),
+            })
         );
     }
 

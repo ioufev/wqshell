@@ -233,7 +233,7 @@ pub static THEMES: &[TerminalTheme] = &[
         label: "FinalShell",
         palette: Palette {
             foreground: rgb(0xffffff),
-            background: rgb(0x0b1729),
+            background: rgb(0x2a4c61),
             cursor: rgb(0x7dd3fc),
             ansi: [
                 rgb(0x000000),
@@ -254,8 +254,8 @@ pub static THEMES: &[TerminalTheme] = &[
                 rgb(0xffffff),
             ],
             gradient: Some(TerminalGradient {
-                top: rgb(0x142c4c),
-                bottom: rgb(0x07111f),
+                top: rgb(0x24465c),
+                bottom: rgb(0x31586d),
             }),
         },
         license: "GPL-3.0-only",
