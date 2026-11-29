@@ -471,6 +471,66 @@ fn host_row_context_menu_keeps_host_actions(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn terminal_clipboard_shortcuts_select_and_copy(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let host = Host::new("web-1", "127.0.0.1", "deploy");
+    let terminal = cx.new(|_| Terminal::new(40, 10));
+    terminal.update(cx, |terminal, _| {
+        terminal.feed(b"hello terminal\r\nsecond line");
+    });
+    let terminal_check = terminal.clone();
+    let handle = cx.open_window(size(px(960.), px(640.)), |window, cx| {
+        let view = cx.new(|cx| TerminalView::new(host, terminal.clone(), cx));
+        let harness = cx.new(|_| TerminalLayoutHarness { view });
+        Root::new(harness, window, cx)
+    });
+    cx.update(|cx| {
+        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string("pasted text".into()));
+        assert_eq!(
+            cx.read_from_clipboard()
+                .and_then(|item| item.text())
+                .as_deref(),
+            Some("pasted text")
+        );
+    });
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("terminal-view", cx);
+        window.press("cmd-v", cx);
+        window.press("cmd-a", cx);
+        window.press("cmd-c", cx);
+        assert_eq!(
+            cx.read_from_clipboard()
+                .and_then(|item| item.text())
+                .as_deref(),
+            Some("hello terminal\nsecond line")
+        );
+
+        let bounds = window.find("terminal-view").bounds();
+        window.drag(
+            point(bounds.left() + px(25.), bounds.top() + px(13.)),
+            point(bounds.right() - px(25.), bounds.top() + px(13.)),
+            cx,
+        );
+        window.press("cmd-c", cx);
+        assert_eq!(
+            cx.read_from_clipboard()
+                .and_then(|item| item.text())
+                .as_deref(),
+            Some("hello terminal")
+        );
+    })
+    .unwrap();
+
+    terminal_check.update(cx, |terminal, _| {
+        terminal.clear_screen();
+        let (start, end) = terminal.select_all_range();
+        assert!(terminal.selected_text(start, end).is_none());
+    });
+}
+
+#[gpui_kit::test]
 fn terminal_view_fills_the_remaining_tab_space(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let host = Host::new("web-1", "127.0.0.1", "deploy");

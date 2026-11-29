@@ -4,23 +4,28 @@
 use std::ops::Range;
 use std::panic::Location;
 
+use alacritty_terminal::grid::Dimensions as _;
+use alacritty_terminal::index::{Column, Point as GridPoint};
 use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::term::color::Colors;
 use alacritty_terminal::vte::ansi::{Color, CursorShape, NamedColor, Rgb};
-use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
+use gpui_kit::component::{
+    ActiveTheme as _, Icon, h_flex, menu::ContextMenuExt as _, menu::PopupMenuItem, v_flex,
+};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, Bounds, ClipboardItem, ContentMask, Context, Element, ElementId, Entity,
     EntityInputHandler, FocusHandle, Font, FontStyle, FontWeight, GlobalElementId, Hsla,
-    InputHandler, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Pixels,
-    Point, Render, ScrollDelta, ScrollWheelEvent, ShapedLine, StrikethroughStyle, Style,
-    Styled as _, Subscription, TestSupportExt as _, TextAlign, TextInputConfiguration, TextRun,
-    UTF16Selection, UnderlineStyle, Window, fill, font, point, px, relative, rgb, size,
+    InputHandler, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Point, Render, ScrollDelta,
+    ScrollWheelEvent, ShapedLine, StrikethroughStyle, Style, Styled as _, Subscription,
+    TestSupportExt as _, TextAlign, TextInputConfiguration, TextRun, UTF16Selection,
+    UnderlineStyle, Window, fill, font, point, px, relative, rgb, size,
 };
 use rssh_hosts::Host;
 
 use super::input::{encode_key, encode_paste};
-use super::{Terminal, TerminalStatus, theme};
+use super::{Terminal, TerminalStatus, normalize_selection, theme};
 use crate::i18n::t;
 use crate::settings::Settings;
 
@@ -37,6 +42,8 @@ pub struct TerminalView {
     marked_text: String,
     marked_selection: Range<usize>,
     ime_bounds: Option<Bounds<Pixels>>,
+    selection: Option<(GridPoint, GridPoint)>,
+    paint_metrics: Option<(Bounds<Pixels>, Pixels, Pixels)>,
     _subscription: Subscription,
 }
 
@@ -53,6 +60,8 @@ impl TerminalView {
             marked_text: String::new(),
             marked_selection: 0..0,
             ime_bounds: None,
+            selection: None,
+            paint_metrics: None,
             _subscription: cx.observe(&terminal, |_, _, cx| cx.notify()),
         }
     }
@@ -90,14 +99,121 @@ impl TerminalView {
 
     fn send_text(&mut self, text: &str, cx: &mut Context<Self>) {
         if !text.is_empty() {
+            self.selection = None;
             let bytes = text.as_bytes().to_vec();
             self.terminal
                 .update(cx, |terminal, _| terminal.send_input(bytes));
         }
     }
 
+    fn selected_text(&self, cx: &App) -> Option<String> {
+        let (start, end) = self.selection?;
+        self.terminal.read(cx).selected_text(start, end)
+    }
+
+    fn copy(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(text) = self.selected_text(cx) {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+        }
+        self.focus(window, cx);
+    }
+
+    fn select_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let range = self.terminal.read(cx).select_all_range();
+        self.selection = Some(range);
+        self.focus(window, cx);
+        cx.notify();
+    }
+
+    fn clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.terminal
+            .update(cx, |terminal, _| terminal.clear_screen());
+        self.selection = None;
+        self.focus(window, cx);
+        cx.notify();
+    }
+
+    fn grid_point(&self, position: Point<Pixels>, cx: &App) -> Option<GridPoint> {
+        let (bounds, cell_width, row_height) = self.paint_metrics?;
+        if !bounds.contains(&position) {
+            return None;
+        }
+        let terminal = self.terminal.read(cx);
+        let term = terminal.term().lock();
+        let column = (((position.x - bounds.left()) / cell_width).floor() as usize)
+            .min(term.columns().saturating_sub(1));
+        let row = (((position.y - bounds.top()) / row_height).floor() as usize)
+            .min(term.screen_lines().saturating_sub(1));
+        Some(GridPoint::new(
+            alacritty_terminal::index::Line(row as i32),
+            Column(column),
+        ))
+    }
+
+    fn on_mouse_down(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if event.button != MouseButton::Left {
+            return;
+        }
+        self.focus(window, cx);
+        let Some(mut point) = self.grid_point(event.position, cx) else {
+            return;
+        };
+        point.line -= self
+            .terminal
+            .read(cx)
+            .term()
+            .lock()
+            .renderable_content()
+            .display_offset as i32;
+        self.selection = Some((point, point));
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    fn on_mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if event.pressed_button != Some(MouseButton::Left) {
+            return;
+        }
+        let Some(mut point) = self.grid_point(event.position, cx) else {
+            return;
+        };
+        point.line -= self
+            .terminal
+            .read(cx)
+            .term()
+            .lock()
+            .renderable_content()
+            .display_offset as i32;
+        if let Some((_, head)) = &mut self.selection {
+            *head = point;
+        } else {
+            self.selection = Some((point, point));
+        }
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    fn on_mouse_up(&mut self, event: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if event.button == MouseButton::Left && self.selection.is_some() {
+            cx.stop_propagation();
+        }
+    }
+
     fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let keystroke = &event.keystroke;
+        if keystroke.modifiers.platform && keystroke.key == "c" {
+            self.copy(window, cx);
+            return;
+        }
+        if keystroke.modifiers.platform && keystroke.key == "a" {
+            self.select_all(window, cx);
+            return;
+        }
         if keystroke.modifiers.platform && keystroke.key == "v" {
             if let Some(item) = cx.read_from_clipboard() {
                 self.paste(item, window, cx);
@@ -106,6 +222,7 @@ impl TerminalView {
         }
         let mode = self.mode(cx);
         if let Some(bytes) = encode_key(keystroke, mode) {
+            self.selection = None;
             self.terminal
                 .update(cx, |terminal, _| terminal.send_input(bytes));
             cx.stop_propagation();
@@ -150,7 +267,60 @@ impl Render for TerminalView {
             .bg(terminal_background)
             .text_color(to_hsla(palette.foreground))
             .on_key_down(cx.listener(Self::on_key_down))
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
+            .on_mouse_move(cx.listener(Self::on_mouse_move))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_scroll_wheel(cx.listener(Self::on_scroll_wheel))
+            .context_menu({
+                let view = cx.entity();
+                move |menu, _, cx| {
+                    let (selected_text, has_clipboard) = view.update(cx, |view, cx| {
+                        let has_clipboard = cx
+                            .read_from_clipboard()
+                            .and_then(|item| item.text())
+                            .is_some_and(|text| !text.is_empty());
+                        (view.selected_text(cx), has_clipboard)
+                    });
+                    let copy_view = view.clone();
+                    let paste_view = view.clone();
+                    let select_view = view.clone();
+                    let clear_view = view.clone();
+                    menu.item(
+                        PopupMenuItem::new(t!("Copy"))
+                            .icon(Icon::new(gpui_kit::assets::IconName::Copy))
+                            .disabled(selected_text.is_none())
+                            .on_click(move |_, window, cx| {
+                                copy_view.update(cx, |view, cx| view.copy(window, cx));
+                            }),
+                    )
+                    .item(
+                        PopupMenuItem::new(t!("Paste"))
+                            .icon(Icon::new(gpui_kit::assets::IconName::ClipboardPaste))
+                            .disabled(!has_clipboard)
+                            .on_click(move |_, window, cx| {
+                                if let Some(item) = cx.read_from_clipboard() {
+                                    paste_view.update(cx, |view, cx| view.paste(item, window, cx));
+                                }
+                                paste_view.update(cx, |view, cx| view.focus(window, cx));
+                            }),
+                    )
+                    .item(
+                        PopupMenuItem::new(t!("Select all"))
+                            .icon(Icon::new(gpui_kit::assets::IconName::ListChecks))
+                            .on_click(move |_, window, cx| {
+                                select_view.update(cx, |view, cx| view.select_all(window, cx));
+                            }),
+                    )
+                    .separator()
+                    .item(
+                        PopupMenuItem::new(t!("Clear"))
+                            .icon(Icon::new(gpui_kit::assets::IconName::Eraser))
+                            .on_click(move |_, window, cx| {
+                                clear_view.update(cx, |view, cx| view.clear(window, cx));
+                            }),
+                    )
+                }
+            })
             .child(
                 TermElement {
                     view: cx.entity(),
@@ -218,6 +388,7 @@ impl EntityInputHandler for TerminalView {
 
     fn paste(&mut self, item: ClipboardItem, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(text) = item.text() {
+            self.selection = None;
             let bytes = encode_paste(&text, self.mode(cx));
             self.terminal
                 .update(cx, |terminal, _| terminal.send_input(bytes));
@@ -281,8 +452,10 @@ struct PaintState {
     backgrounds: Vec<gpui_kit::PaintQuad>,
     lines: Vec<ShapedLine>,
     cursor: Option<gpui_kit::PaintQuad>,
+    selection: Vec<gpui_kit::PaintQuad>,
     preedit: Option<(ShapedLine, Point<Pixels>)>,
     row_height: Pixels,
+    cell_width: Pixels,
     ime_bounds: Option<Bounds<Pixels>>,
 }
 
@@ -403,6 +576,34 @@ impl Element for TermElement {
         let cursor_row = content.cursor.point.line.0 + display_offset as i32;
         let cursor_column = content.cursor.point.column.0;
         let cursor_shape = content.cursor.shape;
+        let mut selection = Vec::new();
+        if let Some((start, end)) = view
+            .selection
+            .and_then(|(start, end)| normalize_selection(start, end))
+        {
+            for row in 0..rows {
+                let line = row as i32 - display_offset as i32;
+                if line < start.line.0 || line > end.line.0 {
+                    continue;
+                }
+                let first = if line == start.line.0 {
+                    start.column.0
+                } else {
+                    0
+                };
+                let last = if line == end.line.0 {
+                    end.column.0.min(columns)
+                } else {
+                    columns
+                };
+                if first < last {
+                    selection.push(fill(
+                        cell_bounds(bounds, first, row, last - first, cell_width, row_height),
+                        to_hsla(palette.cursor).opacity(0.35),
+                    ));
+                }
+            }
+        }
         drop(term);
 
         let mut backgrounds = Vec::new();
@@ -534,8 +735,10 @@ impl Element for TermElement {
             backgrounds,
             lines,
             cursor,
+            selection,
             preedit,
             row_height,
+            cell_width,
             ime_bounds,
         }
     }
@@ -562,14 +765,20 @@ impl Element for TermElement {
         let view = self.view.clone();
         let palette = self.terminal.read(cx).palette();
         let ime_bounds = state.ime_bounds;
-        view.update(cx, |view, _| view.ime_bounds = ime_bounds);
-
         let bounds = terminal_content_bounds(window.pixel_snap_bounds(bounds));
+        view.update(cx, |view, _| {
+            view.ime_bounds = ime_bounds;
+            view.paint_metrics = Some((bounds, state.cell_width, state.row_height));
+        });
+
         let row_height = state.row_height;
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
             window.paint_quad(fill(bounds, palette.background_fill()));
             for background in state.backgrounds.drain(..) {
                 window.paint_quad(background);
+            }
+            for selection in state.selection.drain(..) {
+                window.paint_quad(selection);
             }
             for (row, line) in state.lines.iter().enumerate() {
                 let _ = line.paint(
@@ -839,6 +1048,14 @@ impl InputHandler for RepeatingKeys {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn context_menu_exposes_all_terminal_actions() {
+        let source = include_str!("view.rs");
+        for label in ["Copy", "Paste", "Select all", "Clear"] {
+            assert!(source.contains(&format!("PopupMenuItem::new(t!(\"{label}\"))")));
+        }
+    }
 
     #[test]
     fn terminal_content_has_balanced_padding() {

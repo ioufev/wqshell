@@ -527,6 +527,15 @@ _version: 2
 "Copy":
   en: Copy
   zh-CN: 复制
+"Paste":
+  en: Paste
+  zh-CN: 粘贴
+"Select all":
+  en: Select all
+  zh-CN: 全选
+"Clear":
+  en: Clear
+  zh-CN: 清除
 "Top processes":
   en: Top processes
   zh-CN: 进程资源占用

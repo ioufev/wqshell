@@ -12,6 +12,7 @@ use std::sync::Arc;
 use alacritty_terminal::Term;
 use alacritty_terminal::event::{Event, EventListener, WindowSize};
 use alacritty_terminal::grid::{Dimensions, Scroll};
+use alacritty_terminal::index::{Column, Line, Point};
 use alacritty_terminal::sync::FairMutex;
 use alacritty_terminal::term::Config;
 use alacritty_terminal::vte::ansi::Processor;
@@ -191,6 +192,64 @@ impl Terminal {
         }
     }
 
+    pub fn select_all_range(&self) -> (Point, Point) {
+        let term = self.term.lock();
+        (
+            Point::new(term.topmost_line(), Column(0)),
+            Point::new(term.bottommost_line(), Column(term.columns())),
+        )
+    }
+
+    pub fn selected_text(&self, start: Point, end: Point) -> Option<String> {
+        let (start, end) = normalize_selection(start, end)?;
+        let term = self.term.lock();
+        let first_line = start.line.0.max(term.topmost_line().0);
+        let last_line = end.line.0.min(term.bottommost_line().0);
+        if first_line > last_line {
+            return None;
+        }
+        let mut text = String::new();
+        for line in first_line..=last_line {
+            let first = if line == start.line.0 {
+                start.column.0.min(term.columns())
+            } else {
+                0
+            };
+            let last = if line == end.line.0 {
+                end.column.0.clamp(0, term.columns())
+            } else {
+                term.columns()
+            };
+            let row = &term.grid()[Line(line)];
+            let mut row_text = String::new();
+            for column in first..last {
+                let cell = &row[Column(column)];
+                if !cell.flags.intersects(
+                    alacritty_terminal::term::cell::Flags::WIDE_CHAR_SPACER
+                        | alacritty_terminal::term::cell::Flags::HIDDEN,
+                ) {
+                    row_text.push(cell.c);
+                    if let Some(zerowidth) = cell.zerowidth() {
+                        row_text.extend(zerowidth);
+                    }
+                }
+            }
+            text.push_str(row_text.trim_end_matches(' '));
+            if line != end.line.0 {
+                text.push('\n');
+            }
+        }
+        while text.ends_with('\n') {
+            text.pop();
+        }
+        (!text.is_empty()).then_some(text)
+    }
+
+    pub fn clear_screen(&mut self) {
+        let mut term = self.term.lock();
+        self.processor.advance(&mut *term, b"\x1b[H\x1b[2J\x1b[3J");
+    }
+
     /// Send user input (keystrokes, paste) to the remote shell.
     pub fn send_input(&mut self, bytes: Vec<u8>) {
         if bytes.is_empty() || !self.is_connected() {
@@ -232,6 +291,15 @@ impl Terminal {
         }
         self.status = TerminalStatus::Disconnected { reason: None };
     }
+}
+
+pub fn normalize_selection(start: Point, end: Point) -> Option<(Point, Point)> {
+    let (start, end) = if start <= end {
+        (start, end)
+    } else {
+        (end, start)
+    };
+    (start != end).then_some((start, end))
 }
 
 #[derive(Default)]
@@ -384,6 +452,49 @@ mod tests {
         let mut terminal = Terminal::new(20, 5);
         terminal.feed(b"\x1b[31mred\x1b]7;file://server/tmp/project\x1b\\\x1b[0m");
         assert_eq!(terminal.working_directory(), Some("/tmp/project".into()));
+    }
+
+    #[test]
+    fn copies_selection_in_either_direction() {
+        let mut terminal = Terminal::new(20, 3);
+        terminal.feed(b"hello world\r\nsecond line");
+        let start = Point::new(Line(0), Column(6));
+        let end = Point::new(Line(1), Column(2));
+        assert_eq!(terminal.selected_text(start, end), Some("world\nse".into()));
+        assert_eq!(
+            terminal.selected_text(end, start),
+            terminal.selected_text(start, end)
+        );
+        assert_eq!(
+            terminal.selected_text(start, Point::new(Line(0), Column(5))),
+            None
+        );
+    }
+
+    #[test]
+    fn select_all_includes_scrollback_and_the_visible_screen() {
+        let mut terminal = Terminal::new(8, 2);
+        for index in 0..6 {
+            terminal.feed(format!("line {index}\r\n").as_bytes());
+        }
+        let (start, end) = terminal.select_all_range();
+        let text = terminal.selected_text(start, end).unwrap();
+        assert_eq!(text, "line 0\nline 1\nline 2\nline 3\nline 4\nline 5");
+    }
+
+    #[test]
+    fn clear_erases_the_screen_and_scrollback() {
+        let mut terminal = Terminal::new(20, 3);
+        for index in 0..8 {
+            terminal.feed(format!("line {index}\r\n").as_bytes());
+        }
+        terminal.clear_screen();
+        let term = terminal.term().lock();
+        assert_eq!(term.history_size(), 0);
+        assert_eq!(term.grid().cursor.point, Point::new(Line(0), Column(0)));
+        drop(term);
+        let (start, end) = terminal.select_all_range();
+        assert!(terminal.selected_text(start, end).is_none());
     }
 
     #[test]
