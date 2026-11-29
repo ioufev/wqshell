@@ -255,13 +255,15 @@ impl Render for TerminalView {
         let palette = self.terminal.read(cx).palette();
         let terminal_background = palette.background_fill();
         let status = self.terminal.read(cx).status.clone();
+        let mut terminal_font = font(self.font_family.clone());
+        terminal_font.weight = FontWeight::MEDIUM;
         v_flex()
             .id("terminal-view")
             .flex_1()
             .test_support()
             .key_context("Terminal")
             .track_focus(&self.focus_handle)
-            .font(font(self.font_family.clone()))
+            .font(terminal_font)
             .text_size(px(self.font_size as f32))
             .line_height(px(self.font_size as f32 * self.line_height as f32 / 100.))
             .bg(terminal_background)
@@ -1068,5 +1070,12 @@ mod tests {
         assert_eq!(bounds.right() - content.right(), px(24.));
         assert_eq!(content.top() - bounds.top(), px(12.));
         assert_eq!(bounds.bottom() - content.bottom(), px(12.));
+    }
+
+    #[test]
+    fn terminal_uses_medium_weight_for_brighter_text() {
+        let source = include_str!("view.rs");
+        assert!(source.contains("terminal_font.weight = FontWeight::MEDIUM;"));
+        assert!(source.contains(".font(terminal_font)"));
     }
 }

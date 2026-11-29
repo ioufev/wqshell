@@ -355,7 +355,9 @@ fn file_layout_keeps_headers_outside_the_scrolling_panes() {
         .unwrap()
         .0;
     let header_start = remote.find("remote-files-header").unwrap();
-    let list_start = remote.find("id(\"remote-files\")").unwrap();
+    let list_start = remote
+        .find(".id((\"remote-files\", self.listing_request))")
+        .unwrap();
     let header = &remote[header_start..list_start];
     assert!(header_start < list_start);
     assert!(header.contains(".w_full()"));
@@ -363,9 +365,10 @@ fn file_layout_keeps_headers_outside_the_scrolling_panes() {
     assert!(header.contains(".text_color(cx.theme().foreground)"));
     assert!(header.contains("t!(\"Permissions\")"));
     assert!(header.contains("t!(\"Owner/group\")"));
-    assert!(remote[list_start..].contains(".overflow_y_scroll()"));
-    assert!(remote[list_start..].contains(".track_scroll(&self.remote_scroll)"));
-    assert!(remote[list_start..].contains(".vertical_scrollbar(&self.remote_scroll)"));
+    assert!(remote[..header_start].contains(".h_full()"));
+    assert!(remote[list_start..].contains(".overflow_y_scrollbar()"));
+    assert!(remote[list_start..].contains("self.listing_request"));
+    assert!(!remote.contains("remote_scroll"));
     assert!(remote.contains("self.remote.entries.is_empty()"));
     let entries_branch = remote.find("self.remote.entries.is_empty()").unwrap();
     let rows_branch = remote
@@ -386,5 +389,4 @@ fn file_layout_keeps_headers_outside_the_scrolling_panes() {
             < initial.find("Ok((home, entries))").unwrap()
     );
     assert!(!initial.contains("build_remote_tree(&sftp, &home, &entries)"));
-    assert!(initial.contains("self.remote_scroll.scroll_to_top_of_item(0);"));
 }
