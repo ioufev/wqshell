@@ -1817,7 +1817,7 @@ impl SftpView {
                         Button::new("sftp-up")
                             .ghost()
                             .small()
-                            .icon(Icon::new(IconName::FolderUp).text_color(visual::icon(cx)))
+                            .icon(Icon::new(IconName::ArrowUp).text_color(visual::icon(cx)))
                             .tooltip(t!("Parent directory"))
                             .disabled(self.remote.loading || self.remote.path == "/")
                             .on_click(cx.listener(|this, _, _, cx| this.go_up(cx))),

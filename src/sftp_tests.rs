@@ -293,7 +293,7 @@ fn toolbar_matches_finalshell_order_and_leaves_mutations_to_context_menus() {
     assert!(!toolbar.contains("sftp-follow-terminal"));
     assert!(!source.contains("FollowTerminal"));
     for icon in [
-        "IconName::FolderUp",
+        "IconName::ArrowUp",
         "IconName::RefreshCw",
         "IconName::House",
         "IconName::Upload",
