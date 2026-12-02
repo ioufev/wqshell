@@ -879,6 +879,9 @@ _version: 2
 "Appearance":
   en: Appearance
   zh-CN: 外观
+"System":
+  en: System
+  zh-CN: 系统
 "Follow system":
   en: Follow system
   zh-CN: 跟随系统

@@ -5,11 +5,12 @@ use alacritty_terminal::vte::ansi::Rgb;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{
-    ActiveTheme, Disableable, FocusableExt as _, Icon, IndexPath, Sizable, WindowExt,
-    button::{Button, ButtonVariants as _},
+    ActiveTheme, Disableable, FocusableExt as _, Icon, IndexPath, Selectable as _, Sizable,
+    WindowExt,
+    button::{Button, ButtonGroup, ButtonVariants as _},
     h_flex,
     input::{Input, InputEvent, InputState},
-    select::{Select, SelectEvent, SelectState},
+    select::{Select, SelectEvent, SelectItem, SelectState},
     v_flex,
 };
 use gpui_kit::prelude::{FluentBuilder as _, Styled as _};
@@ -62,7 +63,18 @@ pub fn open(window: &mut Window, cx: &mut App, settings: Settings, callbacks: Se
     } = callbacks;
     let section = Rc::new(Cell::new(SettingsSection::General));
     let terminal_expanded = Rc::new(Cell::new(true));
-    let selected_language = Rc::new(Cell::new(settings.language));
+    let language_index = Language::ALL
+        .iter()
+        .position(|language| *language == settings.language);
+    let language_select = cx.new(|cx| {
+        SelectState::new(
+            Language::ALL.into_iter().map(LanguageOption).collect(),
+            language_index.map(IndexPath::new),
+            window,
+            cx,
+        )
+        .searchable(Language::ALL.len() > 6)
+    });
     let selected_appearance = Rc::new(Cell::new(settings.appearance));
     let selected_scheme = Rc::new(Cell::new(settings.terminal_scheme));
     let search = cx.new(|cx| InputState::new(window, cx).placeholder(t!("Search color schemes…")));
@@ -140,12 +152,22 @@ pub fn open(window: &mut Window, cx: &mut App, settings: Settings, callbacks: Se
                 });
             }
         }));
-    let change_language: Rc<LanguageCallback> = Rc::new(
-        move |language: Language, window: &mut Window, cx: &mut App| {
-            change_language_inner(language, &mut *window, &mut *cx);
-            rebuild_search(window, cx);
-        },
-    );
+    {
+        let state = extended_settings.clone();
+        subscriptions
+            .borrow_mut()
+            .push(cx.subscribe(&language_select, move |_, event, cx| {
+                let SelectEvent::Confirm(Some(language)) = *event else {
+                    return;
+                };
+                state.borrow_mut().language = language;
+                let _ = cx.update_window(dialog_window, |_, window, cx| {
+                    change_language_inner(language, window, cx);
+                    rebuild_search(window, cx);
+                    cx.refresh_windows();
+                });
+            }));
+    }
     let scheme_settings = extended_settings.clone();
     let change_scheme = Rc::new(
         move |scheme: TerminalScheme, window: &mut Window, cx: &mut App| {
@@ -267,7 +289,7 @@ pub fn open(window: &mut Window, cx: &mut App, settings: Settings, callbacks: Se
         let compact = width < 760.;
         let section = section.clone();
         let terminal_expanded = terminal_expanded.clone();
-        let selected_language = selected_language.clone();
+        let language_select = language_select.clone();
         let selected_appearance = selected_appearance.clone();
         let selected_scheme = selected_scheme.clone();
         let font_select = font_select.clone();
@@ -282,7 +304,6 @@ pub fn open(window: &mut Window, cx: &mut App, settings: Settings, callbacks: Se
         let background_editor = background_editor.clone();
         let shortcut_editor = shortcut_editor.clone();
         let download_directory = download_directory.clone();
-        let change_language = change_language.clone();
         let change_appearance = change_appearance.clone();
         let change_scheme = change_scheme.clone();
         dialog.title(t!("Settings")).width(px(width)).content({
@@ -320,9 +341,7 @@ pub fn open(window: &mut Window, cx: &mut App, settings: Settings, callbacks: Se
                                         .gap_4()
                                         .child(match section.get() {
                                             SettingsSection::General => general_page(
-                                                selected_language.get(),
-                                                selected_language.clone(),
-                                                change_language.clone(),
+                                                &language_select,
                                                 selected_appearance.get(),
                                                 selected_appearance.clone(),
                                                 change_appearance.clone(),
@@ -534,124 +553,92 @@ fn navigation_button(
         )
 }
 
+#[derive(Clone, Copy)]
+struct LanguageOption(Language);
+
+impl SelectItem for LanguageOption {
+    type Value = Language;
+
+    fn title(&self) -> SharedString {
+        match self.0 {
+            Language::System => t!("Follow system").into_owned().into(),
+            Language::English => "English".into(),
+            Language::SimplifiedChinese => "简体中文".into(),
+        }
+    }
+
+    fn value(&self) -> &Language {
+        &self.0
+    }
+}
+
 fn general_page(
-    selected_language: Language,
-    selected_language_state: Rc<Cell<Language>>,
-    change_language: Rc<LanguageCallback>,
+    language_select: &Entity<SelectState<Vec<LanguageOption>>>,
     selected: Appearance,
     selected_state: Rc<Cell<Appearance>>,
     change_appearance: Rc<AppearanceCallback>,
     accent_controls: AnyElement,
     cx: &mut App,
 ) -> AnyElement {
+    let appearance = ButtonGroup::new("settings-appearance-options")
+        .small()
+        .outline()
+        .w(px(228.))
+        .children(
+            [
+                (Appearance::Light, t!("Light")),
+                (Appearance::System, t!("System")),
+                (Appearance::Dark, t!("Dark")),
+            ]
+            .into_iter()
+            .map(|(appearance, label)| {
+                let state = selected_state.clone();
+                let change = change_appearance.clone();
+                preference_segment(
+                    format!("appearance-{}", appearance.as_str()),
+                    selected == appearance,
+                    cx,
+                )
+                .label(label)
+                .on_click(move |_, window, cx| {
+                    state.set(appearance);
+                    change(appearance, window, cx);
+                })
+            }),
+        );
     v_flex()
         .id("settings-general-page")
         .test_support()
-        .gap_4()
+        .gap_3()
         .child(
             div()
                 .text_lg()
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(t!("General")),
         )
-        .child(
-            v_flex()
-                .id("settings-language-section")
-                .test_support()
-                .gap_2()
-                .child(
-                    div()
-                        .text_sm()
-                        .font_weight(FontWeight::MEDIUM)
-                        .child(t!("Interface language")),
-                )
-                .child(h_flex().gap_2().children([
-                    language_option(
-                        Language::System,
-                        t!("Follow system"),
-                        IconName::SunMoon,
-                        selected_language,
-                        selected_language_state.clone(),
-                        change_language.clone(),
-                        cx,
-                    ),
-                    language_option(
-                        Language::English,
-                        t!("English"),
-                        IconName::Globe,
-                        selected_language,
-                        selected_language_state.clone(),
-                        change_language.clone(),
-                        cx,
-                    ),
-                    language_option(
-                        Language::SimplifiedChinese,
-                        t!("Simplified Chinese"),
-                        IconName::Languages,
-                        selected_language,
-                        selected_language_state,
-                        change_language,
-                        cx,
-                    ),
-                ])),
-        )
-        .child(
-            v_flex()
-                .gap_2()
-                .child(
-                    div()
-                        .text_sm()
-                        .font_weight(FontWeight::MEDIUM)
-                        .child(t!("Appearance")),
-                )
-                .child(h_flex().gap_2().children([
-                    appearance_option(
-                        Appearance::System,
-                        t!("Follow system"),
-                        IconName::SunMoon,
-                        selected,
-                        selected_state.clone(),
-                        change_appearance.clone(),
-                        cx,
-                    ),
-                    appearance_option(
-                        Appearance::Light,
-                        t!("Light"),
-                        IconName::Sun,
-                        selected,
-                        selected_state.clone(),
-                        change_appearance.clone(),
-                        cx,
-                    ),
-                    appearance_option(
-                        Appearance::Dark,
-                        t!("Dark"),
-                        IconName::Moon,
-                        selected,
-                        selected_state.clone(),
-                        change_appearance,
-                        cx,
-                    ),
-                ]))
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(t!("Follow system switches with your desktop appearance.")),
-                ),
-        )
+        .child(preference_row(
+            t!("Interface language"),
+            div().w(px(228.)).h(px(28.)).flex_none().child(
+                Select::new(language_select)
+                    .id("settings-language-select")
+                    .accessibility_label(t!("Interface language"))
+                    .small()
+                    .w_full()
+                    .focus_ring(false),
+            ),
+        ))
+        .child(preference_row(t!("Appearance"), appearance))
         .child(accent_controls)
-        .child(
-            div()
-                .id("settings-local-note")
-                .test_support()
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .child(t!(
-                    "Appearance and terminal settings are saved automatically on this device."
-                )),
-        )
         .into_any_element()
+}
+
+fn preference_row(label: impl Into<SharedString>, control: impl IntoElement) -> impl IntoElement {
+    h_flex()
+        .items_center()
+        .gap_3()
+        .min_h(px(36.))
+        .child(div().w(px(132.)).flex_none().text_sm().child(label.into()))
+        .child(control)
 }
 
 fn accent_controls(
@@ -660,150 +647,57 @@ fn accent_controls(
     cx: &App,
 ) -> AnyElement {
     let selected = settings.borrow().accent_color;
-    v_flex()
-        .gap_2()
-        .child(
-            div()
-                .text_sm()
-                .font_weight(FontWeight::MEDIUM)
-                .child(t!("Accent color")),
-        )
-        .child(
-            h_flex().gap_2().children(
-                [
-                    (AccentColor::Blue, t!("Blue")),
-                    (AccentColor::Green, t!("Green")),
-                ]
-                .into_iter()
-                .map(|(accent, label)| {
-                    let settings = settings.clone();
-                    let apply = apply.clone();
-                    preference_option(
-                        format!("accent-{}", accent.as_str()),
-                        label,
-                        div()
-                            .size(px(12.))
-                            .rounded_full()
-                            .bg(visual::accent_swatch(accent, cx)),
-                        selected == accent,
-                        cx,
-                    )
-                    .on_click(move |_, window, cx| {
-                        let mut next = settings.borrow().clone();
-                        next.accent_color = accent;
-                        apply(next, window, cx);
-                    })
-                }),
-            ),
-        )
-        .into_any_element()
-}
-
-fn language_option(
-    language: Language,
-    label: std::borrow::Cow<'static, str>,
-    icon: IconName,
-    selected: Language,
-    selected_state: Rc<Cell<Language>>,
-    change_language: Rc<LanguageCallback>,
-    cx: &mut App,
-) -> AnyElement {
-    preference_option(
-        format!("language-{}", language.as_str().to_ascii_lowercase()),
-        label,
-        preference_icon(icon, selected == language, cx),
-        selected == language,
-        cx,
-    )
-    .on_click(move |_, window, cx| {
-        selected_state.set(language);
-        change_language(language, window, cx);
-    })
-    .into_any_element()
-}
-
-fn appearance_option(
-    appearance: Appearance,
-    label: std::borrow::Cow<'static, str>,
-    icon: IconName,
-    selected: Appearance,
-    selected_state: Rc<Cell<Appearance>>,
-    change_appearance: Rc<AppearanceCallback>,
-    cx: &mut App,
-) -> AnyElement {
-    preference_option(
-        format!("appearance-{}", appearance.as_str()),
-        label,
-        preference_icon(icon, selected == appearance, cx),
-        selected == appearance,
-        cx,
-    )
-    .on_click(move |_, window, cx| {
-        selected_state.set(appearance);
-        change_appearance(appearance, window, cx);
-    })
-    .into_any_element()
-}
-
-fn preference_icon(icon: IconName, selected: bool, cx: &App) -> Icon {
-    Icon::new(icon).size(px(16.)).text_color(if selected {
-        visual::icon(cx)
-    } else {
-        cx.theme().muted_foreground
-    })
-}
-
-fn preference_option(
-    id: String,
-    label: std::borrow::Cow<'static, str>,
-    leading: impl IntoElement,
-    selected: bool,
-    cx: &App,
-) -> Button {
-    Button::new(ElementId::Name(id.into()))
-        .h(px(48.))
-        .flex_1()
-        .min_w_0()
-        .px_3()
+    let colors = ButtonGroup::new("settings-accent-options")
+        .small()
         .outline()
-        .toggled(selected)
+        .w(px(152.))
+        .children(
+            [
+                (AccentColor::Blue, t!("Blue")),
+                (AccentColor::Green, t!("Green")),
+            ]
+            .into_iter()
+            .map(|(accent, label)| {
+                let settings = settings.clone();
+                let apply = apply.clone();
+                preference_segment(
+                    format!("accent-{}", accent.as_str()),
+                    selected == accent,
+                    cx,
+                )
+                .accessibility_label(label.clone())
+                .child(
+                    h_flex()
+                        .items_center()
+                        .gap_1p5()
+                        .child(
+                            div()
+                                .size(px(9.))
+                                .rounded_full()
+                                .bg(visual::accent_swatch(accent, cx)),
+                        )
+                        .child(label),
+                )
+                .on_click(move |_, window, cx| {
+                    let mut next = settings.borrow().clone();
+                    next.accent_color = accent;
+                    apply(next, window, cx);
+                })
+            }),
+        );
+    preference_row(t!("Accent color"), colors).into_any_element()
+}
+
+fn preference_segment(id: String, selected: bool, cx: &App) -> Button {
+    Button::new(ElementId::Name(id.into()))
+        .flex_1()
+        .px_2()
+        .selected(selected)
         .when(selected, |button| {
             button
                 .bg(visual::selected(cx))
-                .border_color(cx.theme().primary.opacity(0.45))
                 .text_color(cx.theme().foreground)
         })
-        .accessibility_label(label.clone())
-        .child(
-            h_flex()
-                .w_full()
-                .items_center()
-                .gap_2()
-                .child(
-                    h_flex()
-                        .size(px(16.))
-                        .flex_none()
-                        .items_center()
-                        .justify_center()
-                        .child(leading),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .text_sm()
-                        .font_weight(FontWeight::MEDIUM)
-                        .truncate()
-                        .child(label),
-                )
-                .child(h_flex().size(px(14.)).flex_none().when(selected, |mark| {
-                    mark.child(
-                        Icon::new(IconName::Check)
-                            .size(px(14.))
-                            .text_color(visual::icon(cx)),
-                    )
-                })),
-        )
 }
 
 fn apply_font_settings(

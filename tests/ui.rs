@@ -1079,9 +1079,7 @@ fn settings_switch_interface_language_immediately(cx: &mut TestAppContext) {
 
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
-        assert!(window.try_find("language-system").is_some());
-        assert!(window.try_find("language-en").is_some());
-        assert!(window.try_find("language-zh-cn").is_some());
+        assert!(window.try_find("settings-language-select").is_some());
         assert_eq!(window.find("settings-general").label(), Some("常规"));
 
         window.click("settings-terminal-interaction", cx);
@@ -1094,9 +1092,21 @@ fn settings_switch_interface_language_immediately(cx: &mut TestAppContext) {
 
         window.click("settings-general", cx);
         window.render_frame(cx);
-        window.click("language-en", cx);
+        window.click("settings-language-select", cx);
+        window.press("down", cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
-        assert_eq!(language.get(), Language::English);
+        assert_eq!(
+            language.get(),
+            Language::English,
+            "picker value {:?}",
+            window.find("settings-language-select").value()
+        );
         assert_eq!(&*rust_i18n::locale(), "en");
         assert_eq!(window.find("settings-general").label(), Some("General"));
 
@@ -1107,7 +1117,14 @@ fn settings_switch_interface_language_immediately(cx: &mut TestAppContext) {
         assert_eq!(window.find("cursor-Beam").label(), Some("Beam"));
         window.click("settings-general", cx);
         window.render_frame(cx);
-        window.click("language-zh-cn", cx);
+        window.click("settings-language-select", cx);
+        window.press("down", cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
         assert_eq!(language.get(), Language::SimplifiedChinese);
         assert_eq!(&*rust_i18n::locale(), "zh-CN");
@@ -1288,6 +1305,11 @@ fn terminal_font_settings_apply_and_clamp_immediately(cx: &mut TestAppContext) {
         })
         .unwrap();
     }
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.within("dialog-close").click("close", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
 }
 
 #[gpui_kit::test]
@@ -1412,9 +1434,7 @@ fn settings_scroll_and_fit_at_the_minimum_window_size(cx: &mut TestAppContext) {
         let content = window.try_find("settings-content").unwrap();
         assert!(content.visible(), "content bounds: {:?}", content.bounds());
         for id in [
-            "language-system",
-            "language-en",
-            "language-zh-cn",
+            "settings-language-select",
             "appearance-system",
             "appearance-light",
             "appearance-dark",
@@ -1422,32 +1442,20 @@ fn settings_scroll_and_fit_at_the_minimum_window_size(cx: &mut TestAppContext) {
             "accent-green",
         ] {
             let option = window.find(id);
-            assert!(
-                option.visible(),
-                "{id} bounds {:?}, viewport {:?}",
-                option.bounds(),
-                content.bounds()
-            );
-            assert_eq!(option.bounds().size.height, px(48.), "{id}");
+            assert!(option.visible(), "{id}");
+            assert!(option.bounds().size.height <= px(32.), "{id}");
             assert!(
                 option.bounds().right() <= content.bounds().right() + px(1.),
                 "{id}"
             );
         }
-        if window.find("settings-local-note").bounds().bottom() > content.bounds().bottom() {
-            window.scroll(
-                "settings-general-page",
-                ScrollDelta::Lines(point(0., -400.)),
-                cx,
-            );
-        }
-        let note = window.find("settings-local-note");
-        assert!(
-            note.bounds().bottom() <= content.bounds().bottom() + px(1.),
-            "note bottom {:?}, viewport bottom {:?}",
-            note.bounds().bottom(),
-            content.bounds().bottom()
-        );
+        let language_picker = window.find("settings-language-select").bounds();
+        let light = window.find("appearance-light").bounds();
+        let blue = window.find("accent-blue").bounds();
+        assert_eq!(language_picker.left(), light.left());
+        assert_eq!(light.left(), blue.left());
+        assert!(language_picker.bottom() <= light.top());
+        assert!(light.bottom() <= blue.top());
 
         window.click("settings-shortcuts", cx);
         window.render_frame(cx);
