@@ -73,3 +73,53 @@ async fn remote_text_round_trip_and_conflict_detection() -> anyhow::Result<()> {
     sftp.close().await;
     result
 }
+
+#[tokio::test]
+#[ignore = "requires an isolated OpenSSH SFTP server configured through RSSH_TEST_* variables"]
+async fn staged_upload_preserves_existing_target_until_confirmed_replacement() -> anyhow::Result<()>
+{
+    let host = std::env::var("RSSH_TEST_HOST")?;
+    let port = std::env::var("RSSH_TEST_PORT")?.parse()?;
+    let user = std::env::var("RSSH_TEST_USER")?;
+    let key = PathBuf::from(std::env::var("RSSH_TEST_KEY")?);
+    let directory = std::env::var("RSSH_TEST_DIR")?;
+    let unique = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+    let target = format!("{directory}/rssh-upload-{}-{unique}", std::process::id());
+    let staged = format!("{target}.part");
+    let local = std::env::temp_dir().join(format!("rssh-upload-{}-{unique}", std::process::id()));
+    let sftp = connect(
+        &host,
+        port,
+        &user,
+        Auth::Key {
+            path: key,
+            passphrase: None,
+        },
+    )
+    .await?;
+    let result = async {
+        tokio::fs::write(&local, b"original").await?;
+        sftp.upload_new(&local, &target, |_| {}).await?;
+        let expected = sftp.upload_target(&target).await?.unwrap();
+        tokio::fs::write(&local, b"replacement").await?;
+        sftp.upload_new(&local, &staged, |_| {}).await?;
+
+        assert!(sftp.publish_new_upload(&staged, &target).await.is_err());
+        assert_eq!(sftp.read_text(&target).await?.text, "original");
+        let mut stale = expected.clone();
+        stale.stamp.as_mut().unwrap().size += 1;
+        assert!(!sftp.replace_uploaded_file(&staged, &target, &stale).await?);
+        assert!(
+            sftp.replace_uploaded_file(&staged, &target, &expected)
+                .await?
+        );
+        assert_eq!(sftp.read_text(&target).await?.text, "replacement");
+        Ok::<_, anyhow::Error>(())
+    }
+    .await;
+    let _ = sftp.remove_file(&staged).await;
+    let _ = sftp.remove_file(&target).await;
+    let _ = tokio::fs::remove_file(&local).await;
+    sftp.close().await;
+    result
+}

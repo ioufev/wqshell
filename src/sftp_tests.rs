@@ -847,3 +847,71 @@ fn file_panes_restore_independent_offsets_when_remounted(cx: &mut gpui_kit::Test
     })
     .unwrap();
 }
+
+#[tokio::test]
+async fn dropped_files_are_direct_or_packed_with_unique_top_level_names() {
+    let staging = tempfile::tempdir().unwrap();
+    let folder = staging.path().join("logs");
+    let file = staging.path().join("-config.yaml");
+    std::fs::create_dir_all(folder.join("empty")).unwrap();
+    std::fs::write(&file, b"config").unwrap();
+
+    let direct = [file.clone()];
+    assert_eq!(
+        super::inspect_dropped_paths(&direct).await.unwrap(),
+        (false, 6)
+    );
+    assert_eq!(
+        super::dropped_upload_name(&direct, false).unwrap(),
+        "-config.yaml"
+    );
+    let directory = [folder.clone()];
+    assert_eq!(
+        super::inspect_dropped_paths(&directory).await.unwrap(),
+        (true, 0)
+    );
+    assert_eq!(
+        super::dropped_upload_name(&directory, true).unwrap(),
+        "logs.tar.gz"
+    );
+
+    let batch = [file.clone(), folder.clone()];
+    assert_eq!(
+        super::inspect_dropped_paths(&batch).await.unwrap(),
+        (true, 0)
+    );
+    assert!(
+        super::dropped_upload_name(&batch, true)
+            .unwrap()
+            .starts_with("upload-")
+    );
+    let archive = staging.path().join("upload.tar.gz");
+    super::pack_paths(&batch, &archive).await.unwrap();
+    let listing = std::process::Command::new("tar")
+        .arg("-tzf")
+        .arg(&archive)
+        .output()
+        .unwrap();
+    assert!(listing.status.success());
+    let listing = String::from_utf8(listing.stdout).unwrap();
+    assert!(
+        listing
+            .lines()
+            .any(|name| name.trim_start_matches("./") == "-config.yaml")
+    );
+    assert!(
+        listing
+            .lines()
+            .any(|name| name.trim_start_matches("./") == "logs/empty/")
+    );
+
+    let duplicate = folder.join("-config.yaml");
+    std::fs::write(&duplicate, b"duplicate").unwrap();
+    assert!(
+        super::inspect_dropped_paths(&[file, duplicate])
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("duplicate name")
+    );
+}

@@ -1459,3 +1459,35 @@ _version: 2
 "Move":
   en: "Move"
   zh-CN: "移动"
+
+"Upload destination already exists":
+  en: "Upload destination already exists"
+  zh-CN: "上传目标已存在"
+
+"Upload target on {host}: {path}":
+  en: "Upload target on %{host}: %{path}"
+  zh-CN: "主机 %{host} 上的上传目标：%{path}"
+
+"The upload destination changed.":
+  en: "The upload destination changed."
+  zh-CN: "上传目标已发生变化。"
+
+"Upload to {path}":
+  en: "Upload to %{path}"
+  zh-CN: "上传到 %{path}"
+
+"Save as…":
+  en: "Save as…"
+  zh-CN: "另存为…"
+
+"Overwrite":
+  en: "Overwrite"
+  zh-CN: "覆盖"
+
+"Please wait for the current operation to finish.":
+  en: "Please wait for the current operation to finish."
+  zh-CN: "请等待当前操作完成。"
+
+"Pack and upload {count} items to {path}":
+  en: "Pack and upload %{count} items to %{path}"
+  zh-CN: "将 %{count} 个项目打包上传到 %{path}"

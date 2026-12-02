@@ -8,8 +8,8 @@ pub use rssh_ssh::Auth;
 use rssh_ssh::{ClientHandler, open_handle, open_handle_through};
 use russh::Disconnect;
 use russh::client::Handle;
-use russh_sftp::client::SftpSession;
-use russh_sftp::protocol::{FileAttributes, FileType, OpenFlags};
+use russh_sftp::client::{RawSftpSession, SftpSession, error::Error as SftpError};
+use russh_sftp::protocol::{FileAttributes, FileType, OpenFlags, Packet, StatusCode};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 const CHUNK: usize = 64 * 1024;
@@ -45,6 +45,12 @@ pub struct Entry {
     pub permissions: Option<String>,
     pub owner: Option<String>,
     pub group: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UploadTarget {
+    pub regular: bool,
+    pub stamp: Option<FileStamp>,
 }
 
 /// A live SFTP session. Dropping it closes the underlying SSH connection.
@@ -349,6 +355,74 @@ impl Sftp {
             .map_err(|err| anyhow!("cannot rename {from} to {to}: {err}"))
     }
 
+    pub async fn upload_target(&self, path: &str) -> anyhow::Result<Option<UploadTarget>> {
+        match self.session.symlink_metadata(path).await {
+            Ok(attributes) => Ok(Some(UploadTarget {
+                regular: attributes.file_type().is_file(),
+                stamp: file_stamp(&attributes),
+            })),
+            Err(SftpError::Status(status)) if status.status_code == StatusCode::NoSuchFile => {
+                Ok(None)
+            }
+            Err(error) => Err(anyhow!("cannot inspect {path}: {error}")),
+        }
+    }
+
+    /// Publish a staged upload at an unoccupied name.
+    pub async fn publish_new_upload(&self, from: &str, to: &str) -> anyhow::Result<()> {
+        if self.session.hardlink(from, to).await? {
+            return Ok(());
+        }
+        // SFTP v3 rename fails when the destination already exists.
+        self.rename(from, to).await
+    }
+
+    /// Atomically replace an existing regular file on servers supporting OpenSSH rename.
+    /// Returns false if the destination changed after confirmation.
+    pub async fn replace_uploaded_file(
+        &self,
+        from: &str,
+        to: &str,
+        expected: &UploadTarget,
+    ) -> anyhow::Result<bool> {
+        anyhow::ensure!(
+            expected.regular && expected.stamp.is_some(),
+            "cannot replace a non-regular or unknown file"
+        );
+        let channel = self.handle.channel_open_session().await?;
+        channel.request_subsystem(true, "sftp").await?;
+        let session = RawSftpSession::new(channel.into_stream());
+        let result = async {
+            let version = session.init().await?;
+            anyhow::ensure!(
+                version
+                    .extensions
+                    .get("posix-rename@openssh.com")
+                    .is_some_and(|value| value == "1"),
+                "the SFTP server does not support atomic replacement; choose another name"
+            );
+            let mut payload = Vec::new();
+            for path in [from, to] {
+                payload.extend_from_slice(&u32::try_from(path.len())?.to_be_bytes());
+                payload.extend_from_slice(path.as_bytes());
+            }
+            if self.upload_target(to).await?.as_ref() != Some(expected) {
+                return Ok(false);
+            }
+            match session
+                .extended("posix-rename@openssh.com", payload)
+                .await?
+            {
+                Packet::Status(status) if status.status_code == StatusCode::Ok => Ok(true),
+                Packet::Status(status) => bail!("cannot replace {to}: {}", status.error_message),
+                _ => bail!("unexpected response while replacing {to}"),
+            }
+        }
+        .await;
+        let _ = session.close_session();
+        result
+    }
+
     /// Download a remote file, reporting transferred bytes through `progress`.
     pub async fn download(
         &self,
@@ -393,6 +467,27 @@ impl Sftp {
         &self,
         local: &Path,
         remote: &str,
+        progress: impl FnMut(u64),
+    ) -> anyhow::Result<u64> {
+        self.upload_with_flags(local, remote, OpenFlags::TRUNCATE, progress)
+            .await
+    }
+
+    pub async fn upload_new(
+        &self,
+        local: &Path,
+        remote: &str,
+        progress: impl FnMut(u64),
+    ) -> anyhow::Result<u64> {
+        self.upload_with_flags(local, remote, OpenFlags::EXCLUDE, progress)
+            .await
+    }
+
+    async fn upload_with_flags(
+        &self,
+        local: &Path,
+        remote: &str,
+        flags: OpenFlags,
         mut progress: impl FnMut(u64),
     ) -> anyhow::Result<u64> {
         let mut local_file = tokio::fs::File::open(local)
@@ -400,10 +495,7 @@ impl Sftp {
             .with_context(|| format!("cannot open {}", local.display()))?;
         let mut remote_file = self
             .session
-            .open_with_flags(
-                remote,
-                OpenFlags::CREATE | OpenFlags::TRUNCATE | OpenFlags::WRITE,
-            )
+            .open_with_flags(remote, OpenFlags::CREATE | flags | OpenFlags::WRITE)
             .await
             .map_err(|err| anyhow!("cannot create {remote}: {err}"))?;
         let mut buffer = vec![0u8; CHUNK];
@@ -427,6 +519,10 @@ impl Sftp {
             .flush()
             .await
             .map_err(|err| anyhow!("cannot flush {remote}: {err}"))?;
+        remote_file
+            .close()
+            .await
+            .map_err(|err| anyhow!("cannot close {remote}: {err}"))?;
         Ok(transferred)
     }
 
