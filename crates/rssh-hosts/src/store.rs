@@ -164,6 +164,28 @@ impl Store {
         Ok(())
     }
 
+    pub fn move_group(&self, id: &str, parent_id: Option<&str>) -> Result<()> {
+        let conn = self.conn();
+        let current: Option<String> =
+            conn.query_row("SELECT parent_id FROM groups WHERE id = ?1", [id], |row| {
+                row.get(0)
+            })?;
+        if current.as_deref() != parent_id {
+            if let Some(parent) = parent_id {
+                anyhow::ensure!(
+                    !self.is_descendant(&conn, parent, id)?,
+                    "cannot move a group into itself or its descendant"
+                );
+            }
+            let order = next_sort_order(&conn, "groups", parent_id, "parent_id")?;
+            conn.execute(
+                "UPDATE groups SET parent_id = ?1, sort_order = ?2 WHERE id = ?3",
+                rusqlite::params![parent_id, order, id],
+            )?;
+        }
+        Ok(())
+    }
+
     /// Whether `candidate` sits below `ancestor` in the group tree.
     fn is_descendant(&self, conn: &Connection, candidate: &str, ancestor: &str) -> Result<bool> {
         let mut current = Some(candidate.to_string());
@@ -697,6 +719,40 @@ mod tests {
         assert!(store.update_group(&moved).is_err());
         moved.parent_id = Some(a.id.clone());
         assert!(store.update_group(&moved).is_err());
+    }
+
+    #[test]
+    fn moving_group_preserves_subtree_and_appends_to_destination() {
+        let store = store();
+        let source = store.create_group("Source", None).unwrap();
+        let nested = store.create_group("Nested", Some(&source.id)).unwrap();
+        let destination = store.create_group("Destination", None).unwrap();
+        let sibling = store
+            .create_group("Sibling", Some(&destination.id))
+            .unwrap();
+        let mut host = Host::new("web", "example.test", "user");
+        host.group_id = Some(nested.id.clone());
+        store.save_host(&host).unwrap();
+
+        assert!(store.move_group(&source.id, Some(&source.id)).is_err());
+        assert!(store.move_group(&source.id, Some(&nested.id)).is_err());
+        store.move_group(&source.id, Some(&destination.id)).unwrap();
+        let groups = store.groups().unwrap();
+        let moved = groups.iter().find(|group| group.id == source.id).unwrap();
+        assert_eq!(moved.parent_id.as_deref(), Some(destination.id.as_str()));
+        assert!(moved.sort_order > sibling.sort_order);
+        assert!(groups.contains(&nested));
+        assert_eq!(
+            store.host(&host.id).unwrap().unwrap().group_id,
+            Some(nested.id)
+        );
+        store.move_group(&source.id, None).unwrap();
+        let groups = store.groups().unwrap();
+        assert!(
+            groups
+                .iter()
+                .any(|group| group.id == source.id && group.parent_id.is_none())
+        );
     }
 
     #[test]

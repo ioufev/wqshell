@@ -1524,3 +1524,9 @@ _version: 2
 "Uploading with SFTP…":
   en: "Uploading with SFTP…"
   zh-CN: "正在通过 SFTP 上传…"
+"Could not move {name}: {error}":
+  en: "Could not move {name}: {error}"
+  zh-CN: "无法移动 {name}：{error}"
+"Drop here to move to the top level":
+  en: "Drop here to move to the top level"
+  zh-CN: "拖到这里移至根目录"

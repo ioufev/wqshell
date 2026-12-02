@@ -40,6 +40,41 @@ enum PanelPage {
     Credentials,
 }
 
+#[derive(Clone)]
+enum ConnectionNode {
+    Host(String),
+    Group(String),
+}
+
+#[derive(Clone)]
+struct ConnectionDrag {
+    node: ConnectionNode,
+    name: String,
+}
+
+impl Render for ConnectionDrag {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        h_flex()
+            .gap_2()
+            .px_2()
+            .py_1()
+            .rounded_md()
+            .border_1()
+            .border_color(visual::divider(cx))
+            .bg(cx.theme().popover)
+            .text_color(cx.theme().popover_foreground)
+            .text_sm()
+            .child(
+                Icon::new(match self.node {
+                    ConnectionNode::Host(_) => IconName::Server,
+                    ConnectionNode::Group(_) => IconName::Folder,
+                })
+                .small(),
+            )
+            .child(self.name.clone())
+    }
+}
+
 pub struct HostPanel {
     pub(crate) store: Store,
     pub(crate) secrets: Arc<dyn SecretStore>,
@@ -209,6 +244,81 @@ impl HostPanel {
             .collect()
     }
 
+    fn can_move(&self, node: &ConnectionNode, destination: Option<&str>) -> bool {
+        match node {
+            ConnectionNode::Host(id) => self
+                .hosts
+                .iter()
+                .any(|host| host.id == *id && host.group_id.as_deref() != destination),
+            ConnectionNode::Group(id) => {
+                let Some(group) = self.groups.iter().find(|group| group.id == *id) else {
+                    return false;
+                };
+                if group.parent_id.as_deref() == destination {
+                    return false;
+                }
+                let mut parent = destination;
+                while let Some(candidate) = parent {
+                    if candidate == id {
+                        return false;
+                    }
+                    parent = self
+                        .groups
+                        .iter()
+                        .find(|group| group.id == candidate)
+                        .and_then(|group| group.parent_id.as_deref());
+                }
+                true
+            }
+        }
+    }
+
+    fn connection_drop_target<E: InteractiveElement>(
+        row: E,
+        destination: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> E {
+        let panel = cx.entity();
+        let hover_destination = destination.clone();
+        row.drag_over::<ConnectionDrag>(move |style, drag, _, cx| {
+            if panel
+                .read(cx)
+                .can_move(&drag.node, hover_destination.as_deref())
+            {
+                style.bg(visual::selected(cx))
+            } else {
+                style
+            }
+        })
+        .on_drop(cx.listener(move |this, drag: &ConnectionDrag, window, cx| {
+            cx.stop_propagation();
+            let target = destination.as_deref();
+            if !this.can_move(&drag.node, target) {
+                return;
+            }
+            let result = match &drag.node {
+                ConnectionNode::Host(id) => this.store.move_host(id, target),
+                ConnectionNode::Group(id) => this.store.move_group(id, target),
+            };
+            match result {
+                Ok(()) => {
+                    let mut expanded = this.expanded.clone();
+                    expanded.extend(destination.iter().cloned());
+                    this.reload(cx);
+                    this.expanded = expanded;
+                }
+                Err(error) => window.push_notification(
+                    t!(
+                        "Could not move {name}: {error}",
+                        name = &drag.name,
+                        error = error
+                    ),
+                    cx,
+                ),
+            }
+        }))
+    }
+
     fn toggle_group(&mut self, id: &str, cx: &mut Context<Self>) {
         if !self.expanded.remove(id) {
             self.expanded.insert(id.to_string());
@@ -280,7 +390,13 @@ impl HostPanel {
         });
     }
 
-    fn render_host_row(&self, host: &Host, depth: usize, cx: &mut Context<Self>) -> AnyElement {
+    fn render_host_row(
+        &self,
+        host: &Host,
+        depth: usize,
+        draggable: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let selected = self.selected_id.as_deref() == Some(&host.id);
         let host_row = host.clone();
         let host_menu = host.clone();
@@ -324,6 +440,12 @@ impl HostPanel {
                             .child(host.address.clone()),
                     ),
             )
+            .when(draggable, |row| {
+                row.on_drag(ConnectionDrag {
+                    node: ConnectionNode::Host(host.id.clone()),
+                    name: host.name.clone(),
+                }, |drag, _, _, cx| cx.new(|_| drag.clone()))
+            })
             .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                 this.selected_id = Some(host_row.id.clone());
                 cx.emit(HostPanelEvent::Activate(host_row.clone()));
@@ -415,7 +537,7 @@ impl HostPanel {
                 children.push(self.render_group(child, depth + 1, cx));
             }
             for host in hosts {
-                children.push(self.render_host_row(host, depth + 1, cx));
+                children.push(self.render_host_row(host, depth + 1, true, cx));
             }
         }
 
@@ -457,9 +579,17 @@ impl HostPanel {
                             .text_color(cx.theme().muted_foreground)
                             .child(count.to_string()),
                     )
+                    .on_drag(
+                        ConnectionDrag {
+                            node: ConnectionNode::Group(group.id.clone()),
+                            name: group.name.clone(),
+                        },
+                        |drag, _, _, cx| cx.new(|_| drag.clone()),
+                    )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.toggle_group(&group_toggle.id, cx);
                     }))
+                    .map(|row| Self::connection_drop_target(row, Some(group.id.clone()), cx))
                     .context_menu(move |menu, _, _| {
                         let subgroup = group_subgroup.clone();
                         let rename = group_rename.clone();
@@ -695,7 +825,11 @@ impl HostPanel {
             }
             return v_flex()
                 .w_full()
-                .children(matches.into_iter().map(|h| self.render_host_row(h, 0, cx)))
+                .children(
+                    matches
+                        .into_iter()
+                        .map(|h| self.render_host_row(h, 0, false, cx)),
+                )
                 .into_any_element();
         }
 
@@ -704,7 +838,7 @@ impl HostPanel {
             rows.push(self.render_group(group, 0, cx));
         }
         for host in self.hosts_in(None) {
-            rows.push(self.render_host_row(host, 0, cx));
+            rows.push(self.render_host_row(host, 0, true, cx));
         }
         if rows.is_empty() {
             return div()
@@ -967,6 +1101,17 @@ impl Render for HostPanel {
                                     .w_full()
                                     .flex_1()
                                     .min_h(px(24.))
+                                    .when(self.query(cx).is_empty(), |blank| {
+                                        let hint = cx.has_active_drag().then(|| {
+                                            div()
+                                                .px_2()
+                                                .py_1()
+                                                .text_xs()
+                                                .text_color(cx.theme().muted_foreground)
+                                                .child(t!("Drop here to move to the top level"))
+                                        });
+                                        Self::connection_drop_target(blank.children(hint), None, cx)
+                                    })
                                     .context_menu(move |menu, _, _| {
                                         host_creation_items(menu, blank_panel.clone())
                                             .separator()
@@ -984,6 +1129,70 @@ impl Render for HostPanel {
 #[cfg(test)]
 mod tests {
     use rssh_hosts::{AuthMethod, Credential, CredentialKind, Host, Store};
+
+    #[gpui_kit::test]
+    fn drag_moves_connections_and_groups_between_tree_levels(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::component::Root;
+        use gpui_kit::test::TestWindowExt as _;
+        use gpui_kit::{AppContext as _, ElementId, px, size};
+        use rssh_hosts::MemorySecretStore;
+        use std::sync::Arc;
+
+        cx.update(gpui_kit::init);
+        let store = Store::open_in_memory().unwrap();
+        let source = store.create_group("Source", None).unwrap();
+        let child = store.create_group("Child", Some(&source.id)).unwrap();
+        let destination = store.create_group("Destination", None).unwrap();
+        let host = Host::new("web", "example.test", "user");
+        store.save_host(&host).unwrap();
+
+        let handle = cx.open_window(size(px(420.), px(540.)), |window, cx| {
+            let panel = cx.new(|cx| {
+                super::HostPanel::new(
+                    store.clone(),
+                    Arc::new(MemorySecretStore::default()),
+                    window,
+                    cx,
+                )
+            });
+            Root::new(panel, window, cx)
+        });
+        let row_id = |kind: &str, id: &str| ElementId::Name(format!("{kind}-{id}").into());
+        let host_id = row_id("host", &host.id);
+        let source_id = row_id("group", &source.id);
+        let destination_id = row_id("group", &destination.id);
+        let child_id = row_id("group", &child.id);
+
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.click(destination_id.clone(), cx); // Drop still works on a collapsed group.
+            window.drag_to(host_id.clone(), destination_id.clone(), cx);
+            assert_eq!(
+                store.host(&host.id).unwrap().unwrap().group_id.as_deref(),
+                Some(destination.id.as_str())
+            );
+
+            window.drag_to(source_id.clone(), child_id.clone(), cx);
+            assert!(store.groups().unwrap().contains(&source));
+            window.drag_to(source_id.clone(), destination_id.clone(), cx);
+            let groups = store.groups().unwrap();
+            assert!(groups.contains(&child));
+            assert!(groups.iter().any(|group| group.id == source.id
+                && group.parent_id.as_deref() == Some(destination.id.as_str())));
+
+            window.drag_to(source_id, "host-tree-blank", cx);
+            window.drag_to(host_id, "host-tree-blank", cx);
+            assert!(
+                store
+                    .groups()
+                    .unwrap()
+                    .iter()
+                    .any(|group| group.id == source.id && group.parent_id.is_none())
+            );
+            assert!(store.host(&host.id).unwrap().unwrap().group_id.is_none());
+        })
+        .unwrap();
+    }
 
     #[test]
     fn connection_toml_round_trips_without_key_references() {
