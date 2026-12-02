@@ -904,22 +904,22 @@ fn connected_workspace_has_monitoring_connections_and_split_tools(cx: &mut TestA
             cx,
         );
         window.render_frame(cx);
-        window.click("terminal-selection-command", cx);
+        window.click("terminal-selection-paste", cx);
     });
     cx.update(|window, cx| {
         window.render_frame(cx);
         let draft = workspace.update(cx, |workspace, cx| {
             workspace.command_input_for_layout_test(cx)
         });
-        assert_eq!(draft, "rssh split terminal ready");
+        assert!(draft.is_empty());
+        assert!(window.try_find("command-panel").is_none());
+        assert!(terminal_view.read(cx).focus_handle().is_focused(window));
     });
     cx.update(|window, cx| {
+        window.click("tool-command", cx);
+        window.render_frame(cx);
         window.click("remote-command-input", cx);
-        window.press("cmd-a", cx);
         window.input("echo [测试]", cx);
-        for _ in 0..3 {
-            window.press("left", cx);
-        }
         let bounds = window.find("terminal-view").bounds();
         window.drag(
             point(bounds.left() + px(25.), bounds.top() + px(13.)),
@@ -927,15 +927,15 @@ fn connected_workspace_has_monitoring_connections_and_split_tools(cx: &mut TestA
             cx,
         );
         window.render_frame(cx);
-        window.click("terminal-selection-command", cx);
+        window.click("terminal-selection-paste", cx);
     });
     cx.update(|window, cx| {
         window.render_frame(cx);
-        window.input("!", cx);
         let draft = workspace.update(cx, |workspace, cx| {
             workspace.command_input_for_layout_test(cx)
         });
-        assert_eq!(draft, "echo [rssh split terminal ready!测试]");
+        assert_eq!(draft, "echo [测试]");
+        assert!(terminal_view.read(cx).focus_handle().is_focused(window));
     });
 }
 

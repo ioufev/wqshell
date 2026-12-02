@@ -14,7 +14,7 @@ use alacritty_terminal::term::color::Colors;
 use alacritty_terminal::vte::ansi::{Color, CursorShape, NamedColor, Rgb};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, Sizable as _, WindowExt as _,
+    ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _,
     button::{Button, ButtonVariants as _},
     h_flex,
     menu::ContextMenuExt as _,
@@ -36,15 +36,13 @@ use unicode_script::{Script, UnicodeScript};
 
 use super::background;
 use super::highlight::{HighlightSet, NotificationHistory};
-use super::input::{encode_key, encode_paste};
+use super::input::{encode_command_paste, encode_key, encode_paste};
 use super::{Terminal, TerminalStatus, normalize_selection, theme};
 use crate::i18n::t;
 use crate::settings::{CursorStyle, Settings, TerminalVisuals};
 
 const TERMINAL_PADDING_X: f32 = 24.;
 const TERMINAL_PADDING_Y: f32 = 12.;
-
-type SelectionToCommand = dyn Fn(String, &mut Window, &mut App);
 
 pub struct TerminalView {
     pub host: Host,
@@ -59,7 +57,6 @@ pub struct TerminalView {
     ime_bounds: Option<Bounds<Pixels>>,
     selection: Option<(GridPoint, GridPoint)>,
     selection_toolbar: Option<Point<Pixels>>,
-    selection_to_command: Option<Rc<SelectionToCommand>>,
     paint_metrics: Option<(Bounds<Pixels>, Pixels, Pixels)>,
     visuals: TerminalVisuals,
     background_image: Option<std::sync::Arc<gpui_kit::RenderImage>>,
@@ -88,7 +85,6 @@ impl TerminalView {
             ime_bounds: None,
             selection: None,
             selection_toolbar: None,
-            selection_to_command: None,
             paint_metrics: None,
             visuals: settings.terminal_visuals,
             background_image: None,
@@ -100,13 +96,6 @@ impl TerminalView {
             notification_history: NotificationHistory::default(),
             _subscription: cx.observe(&terminal, |_, _, cx| cx.notify()),
         }
-    }
-
-    pub fn on_selection_to_command(
-        &mut self,
-        callback: impl Fn(String, &mut Window, &mut App) + 'static,
-    ) {
-        self.selection_to_command = Some(Rc::new(callback));
     }
 
     pub fn set_terminal_font(
@@ -498,27 +487,25 @@ impl Render for TerminalView {
                                     cx.notify();
                                 })),
                         )
-                        .when(self.selection_to_command.is_some(), |toolbar| {
-                            toolbar.child(
-                                Button::new("terminal-selection-command")
-                                    .ghost()
-                                    .xsmall()
-                                    .icon(IconName::ClipboardPaste)
-                                    .tooltip(t!("Copy to current command"))
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.selection_toolbar = None;
-                                        if let Some(text) = this.selected_text(cx)
-                                            && let Some(callback) =
-                                                this.selection_to_command.clone()
-                                        {
-                                            window.defer(cx, move |window, cx| {
-                                                callback(text, window, cx)
-                                            });
-                                        }
-                                        cx.notify();
-                                    })),
-                            )
-                        }),
+                        .child(
+                            Button::new("terminal-selection-paste")
+                                .ghost()
+                                .xsmall()
+                                .icon(IconName::ClipboardPaste)
+                                .tooltip(t!("Paste into terminal"))
+                                .disabled(!self.terminal.read(cx).is_connected())
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    if let Some(text) = this.selected_text(cx) {
+                                        let bytes = encode_command_paste(&text, this.mode(cx));
+                                        this.terminal
+                                            .update(cx, |terminal, _| terminal.send_input(bytes));
+                                    }
+                                    this.selection = None;
+                                    this.selection_toolbar = None;
+                                    this.focus(window, cx);
+                                    cx.notify();
+                                })),
+                        ),
                 )
             })
             .when(

@@ -802,7 +802,6 @@ impl Workspace {
         });
         let id = self.next_tab_id;
         self.next_tab_id += 1;
-        Self::bind_selection_to_command(&view, id, cx);
         let state = self.tool_states.entry(id).or_default();
         if state.terminal.as_ref().map(Entity::entity_id) != Some(terminal.entity_id()) {
             *state = ToolState::default();
@@ -1205,37 +1204,6 @@ impl Workspace {
             .and_then(|state| state.command_input.as_ref())
             .map(|input| input.read(cx).value().to_string())
             .unwrap_or_default()
-    }
-
-    fn bind_selection_to_command(
-        view: &Entity<TerminalView>,
-        tab_id: usize,
-        cx: &mut Context<Self>,
-    ) {
-        let workspace = cx.entity().downgrade();
-        view.update(cx, |view, _| {
-            view.on_selection_to_command(move |text, window, cx| {
-                let _ = workspace.update(cx, |this, cx| {
-                    if !this.tool_states.contains_key(&tab_id) {
-                        return;
-                    }
-                    this.activate_tool(tab_id, ToolKind::Command, window, cx);
-                    this.command_history_positions.remove(&tab_id);
-                    this.command_drafts.remove(&tab_id);
-                    if let Some(input) = this
-                        .tool_states
-                        .get(&tab_id)
-                        .and_then(|state| state.command_input.clone())
-                    {
-                        input.update(cx, |input, cx| {
-                            input.replace_text_in_range(None, &text, window, cx);
-                            input.focus(window, cx);
-                        });
-                    }
-                    cx.notify();
-                });
-            });
-        });
     }
 
     fn set_command_input(
@@ -1664,7 +1632,6 @@ impl Workspace {
                     };
                 }
                 let view = cx.new(|cx| TerminalView::new(host.clone(), terminal, cx));
-                Self::bind_selection_to_command(&view, terminal_tab_id, cx);
                 view.update(cx, |view, cx| {
                     view.set_terminal_font(
                         terminal_font.0.clone(),

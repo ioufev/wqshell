@@ -1209,9 +1209,9 @@ _version: 2
   en: "Could not import connections: %{error}"
   zh-CN: "无法导入连接：%{error}"
 
-"Copy to current command":
-  en: "Copy to current command"
-  zh-CN: "复制到当前命令"
+"Paste into terminal":
+  en: "Paste into terminal"
+  zh-CN: "粘贴到终端"
 
 "Copy file path":
   en: "Copy file path"
