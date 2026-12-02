@@ -3114,7 +3114,13 @@ fn extended_settings_pages_apply_and_persist_changes(cx: &mut TestAppContext) {
 
         window.click("settings-shortcuts", cx);
         window.render_frame(cx);
-        assert!(window.try_find("shortcut-row-0").is_some());
+        {
+            let row = window.within("shortcut-row-0");
+            let modifier = row.find(("shortcut-key", 0usize)).bounds();
+            let key = row.find(("shortcut-key", 1usize)).bounds();
+            assert!(modifier.right() < key.left());
+            assert!(row.try_find(("shortcut-key", 2usize)).is_none());
+        }
         window.click("shortcut-search", cx);
         window.input("cmd-s", cx);
     })
@@ -3134,6 +3140,14 @@ fn extended_settings_pages_apply_and_persist_changes(cx: &mut TestAppContext) {
         window.render_frame(cx);
         window.click("shortcut-edit-0", cx);
         window.press("cmd-alt-shift-k", cx);
+        window.render_frame(cx);
+        {
+            let row = window.within("shortcut-row-0");
+            for index in 0..4usize {
+                assert!(row.find(("shortcut-key", index)).visible());
+            }
+            assert!(row.try_find(("shortcut-key", 4usize)).is_none());
+        }
         window.click("shortcut-apply-0", cx);
         assert!(settings.borrow().shortcut_overrides["open-settings"].is_some());
         let custom = settings.borrow().shortcut_overrides["open-settings"].clone();

@@ -1071,7 +1071,7 @@ impl Render for ShortcutsEditor {
                     this.capture = None;
                     this.draft.clear();
                 } else {
-                    this.draft = format!("{}", event.keystroke);
+                    this.draft = event.keystroke.unparse();
                 }
                 this.error = None;
                 window.prevent_default();
@@ -1187,6 +1187,39 @@ fn shortcut_groups(
         .collect()
 }
 
+fn shortcut_keycaps(stroke: &Keystroke, cx: &App) -> Div {
+    let modifiers = stroke.modifiers;
+    let keys = [
+        (modifiers.function, "fn"),
+        (modifiers.control, "ctrl"),
+        (modifiers.alt, "alt"),
+        (modifiers.shift, "shift"),
+        (modifiers.platform, "cmd"),
+        (true, stroke.key.as_str()),
+    ];
+    let mut row = h_flex().items_center().gap_1();
+    for (index, (_, key)) in keys.into_iter().filter(|(pressed, _)| *pressed).enumerate() {
+        if index > 0 {
+            row = row.child(
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child("+"),
+            );
+        }
+        row = row.child(
+            div().id(("shortcut-key", index)).test_support().child(
+                Kbd::new(Keystroke {
+                    key: key.into(),
+                    ..Keystroke::default()
+                })
+                .outline(),
+            ),
+        );
+    }
+    row
+}
+
 fn shortcut_row(
     settings: &Settings,
     editing: bool,
@@ -1205,8 +1238,7 @@ fn shortcut_row(
         stroke
     };
     let key_display = if let Some(stroke) = visible_stroke {
-        Kbd::new(stroke)
-            .outline()
+        shortcut_keycaps(&stroke, cx)
             .opacity(if enabled || editing { 1. } else { 0.55 })
             .into_any_element()
     } else {
