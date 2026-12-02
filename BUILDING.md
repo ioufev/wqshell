@@ -1,0 +1,89 @@
+# 编译、打包与平台支持
+
+## 平台状态
+
+| 平台 | Rust 目标 | 当前验证范围 | 发布产物 |
+| --- | --- | --- | --- |
+| macOS Apple Silicon | `aarch64-apple-darwin` | 已验证发布构建、打包和签名 | `dist/rssh.app` |
+| macOS Intel | `x86_64-apple-darwin` | 原生构建流程，待在 Intel Mac 上验证 | `dist/rssh.app` |
+| Windows x64 | `x86_64-pc-windows-msvc` | 依赖解析通过，原生编译和运行待验证 | `rssh.exe`，可制成 ZIP |
+| Linux ARM64 | `aarch64-unknown-linux-gnu` | Debian 13 ARM64 容器中 `cargo check` 通过，发布链接和桌面运行待验证 | ELF 可执行文件，可制成 `.tar.gz` |
+| Linux x64 | `x86_64-unknown-linux-gnu` | 依赖解析通过，原生编译和运行待验证 | ELF 可执行文件，可制成 `.tar.gz` |
+
+在目标操作系统及目标架构上执行下面的命令。示例以仓库根目录为起点，保留 `Cargo.lock`，使用 `--locked` 构建。Apple Silicon 验证使用 Rust 1.99.1，可用 `rustc -Vv` 检查当前工具链与目标。
+
+rssh 当前自带 macOS 应用包脚本。Windows 和 Linux 的步骤生成便携压缩包。Linux ARM64 验证命令为 `cargo check --locked --bin rssh`，使用 Debian 13 ARM64 和 Rust 1.99.1。
+
+## macOS
+
+在 macOS 15 或更新版本的构建机上准备 Xcode Command Line Tools，并安装 Rust。GPUI Kit 的构建机要求见下方上游指南。当前包的 plist 和 Apple Silicon 二进制均声明 macOS 11.0 为最低版本，旧版本上的实际运行仍需验证。 [GPUI Kit 0.6.6 安装指南](https://gpui-kit.com/versions/v0.6.6/docs/installation/)
+
+```sh
+xcode-select --install
+xcode-select -p
+cargo build --release --locked --bin rssh
+./scripts/package-macos.sh
+codesign --verify --deep --strict dist/rssh.app
+open dist/rssh.app
+```
+
+原始可执行文件在 `target/release/rssh`。打包脚本按当前 Rust 工具链架构生成 `.app`，添加应用图标，并执行 ad-hoc 签名和签名检查。分别在 Intel 和 Apple Silicon 构建时，请将两份产物分开保存。
+
+可用 `RSSH_BUNDLE_ID=com.example.rssh ./scripts/package-macos.sh` 指定 Bundle ID。需要便携 ZIP 时，在 macOS 上执行：
+
+```sh
+ditto -c -k --keepParent dist/rssh.app "dist/rssh-macos-$(uname -m).zip"
+```
+
+公开分发需另行完成 Developer ID 签名与 Apple 公证。
+
+## Windows x64
+
+使用 Windows 10 或更新版本。安装 Visual Studio 2022 Build Tools，选择「使用 C++ 的桌面开发」工作负载，包含 MSVC 和 Windows SDK。安装 CMake 并将其加入 `PATH`。在 Visual Studio Developer PowerShell 中确认 `where.exe link` 和 `cmake --version` 可用。 [GPUI Kit 0.6.6 Windows 工具链脚本](https://github.com/longbridge/gpui-kit/blob/v0.6.6/script/install-window.ps1)
+
+```powershell
+rustup toolchain install stable-x86_64-pc-windows-msvc
+cargo +stable-x86_64-pc-windows-msvc build --release --locked --bin rssh
+.\target\release\rssh.exe
+```
+
+启动检查完成并关闭程序后，生成 ZIP：
+
+```powershell
+New-Item -ItemType Directory -Force dist | Out-Null
+Compress-Archive -Path .\target\release\rssh.exe -DestinationPath .\dist\rssh-windows-x64.zip -Force
+```
+
+分发前在干净 Windows 环境中解压并启动，检查 VC++ 运行库等系统依赖。使用 SSH Agent 时需要运行 Windows OpenSSH Authentication Agent 服务。打包上传和打包下载需要 `Get-Command tar.exe` 能找到本机的 `tar.exe`。
+
+## Linux
+
+以下依赖列表面向 Ubuntu 24.04，并参考锁定版本的上游构建脚本。其他发行版请安装对应开发包。运行 GUI 需要 Wayland 或 X11 桌面会话及可用的 Vulkan 驱动。 [GPUI Kit 0.6.6 Linux 依赖脚本](https://github.com/longbridge/gpui-kit/blob/v0.6.6/script/install-linux.sh)
+
+```sh
+sudo apt update
+sudo apt install build-essential clang pkg-config libfontconfig-dev libwayland-dev \
+  libwebkit2gtk-4.1-dev libxkbcommon-x11-dev libx11-xcb-dev \
+  libssl-dev libzstd-dev vulkan-validationlayers libvulkan1 tar
+cargo build --release --locked --bin rssh
+./target/release/rssh
+```
+
+启动检查完成并关闭程序后，按当前架构生成便携包：
+
+```sh
+arch=$(uname -m)
+package="rssh-linux-${arch}"
+install -Dm755 target/release/rssh "dist/${package}/rssh"
+(cd dist && tar -czf "${package}.tar.gz" "${package}")
+ldd "dist/${package}/rssh"
+```
+
+请在计划支持的发行版上检查动态库和 GUI。Linux 包仍依赖目标系统的 glibc、桌面库及 GPU 驱动，选择构建系统时应考虑目标发行版的库版本。
+
+## 验证清单
+
+- 在各目标系统运行 `cargo test --workspace --locked`，记录跳过的用例。
+- 从最终产物启动并检查窗口、字体、键盘快捷键、剪贴板和文件选择器。
+- 使用测试服务器验证 SSH 登录、SFTP 上传下载、端口转发及打包上传下载。系统监控还取决于远端操作系统和可用命令。
+- 按目标系统和架构分别保存产物。主机数据和本地凭据由 rssh 在用户数据目录管理。
