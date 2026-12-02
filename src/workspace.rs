@@ -2085,16 +2085,14 @@ impl Workspace {
                     .overflow_hidden()
                     .bg(visual::canvas(cx))
                     .child(
-                        v_flex().flex_1().min_h_0().p(px(4.)).child(
-                            v_flex()
-                                .id("terminal-screen")
-                                .test_support()
-                                .flex_1()
-                                .min_h_0()
-                                .overflow_hidden()
-                                .p(px(8.))
-                                .child(view.clone()),
-                        ),
+                        v_flex()
+                            .id("terminal-screen")
+                            .test_support()
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_hidden()
+                            .pr(px(8.))
+                            .child(view.clone()),
                     )
                     .when(show_command_bar, |this| {
                         this.child(self.render_command_bar(tab.id, cx))
