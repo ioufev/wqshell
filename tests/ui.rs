@@ -1817,6 +1817,11 @@ fn credentials_are_managed_through_the_dialog(cx: &mut TestAppContext) {
             Some("alpha"),
             "the form is filled for editing"
         );
+        let cancel = window.find("cancel-edit").bounds();
+        let save = window.find("save-credential").bounds();
+        assert!(cancel.right() <= save.left());
+        assert_eq!(cancel.top(), save.top());
+        assert_eq!(cancel.size, save.size);
         window.click("cred-name", cx);
         window.press("cmd-a", cx);
         window.input("alpha-2", cx);

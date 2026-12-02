@@ -11,6 +11,7 @@ use gpui_kit::component::{
     select::{Select, SelectState},
     v_flex,
 };
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use rssh_hosts::{
     Credential, CredentialKind, SecretStore, Store, credential_passphrase_key,
@@ -335,12 +336,12 @@ pub fn open(store: Store, secrets: Arc<dyn SecretStore>, window: &mut Window, cx
                 let cancel_secret = cancel_secret.clone();
                 let cancel_kind = cancel_kind.clone();
 
-                let mut buttons = h_flex().gap_2().child(
+                let save_button =
                     Button::new("save-credential")
                         .primary()
-                        .icon(IconName::Plus)
+                        .when(!editing, |button| button.icon(IconName::Plus))
                         .label(if editing {
-                            t!("Save changes")
+                            t!("Save")
                         } else {
                             t!("Add credential")
                         })
@@ -462,26 +463,30 @@ pub fn open(store: Store, secrets: Arc<dyn SecretStore>, window: &mut Window, cx
                                 m.credentials.sort_by(|a, b| a.name.cmp(&b.name));
                                 cx.notify();
                             });
-                        }),
-                );
-                if editing {
-                    buttons = buttons.child(
-                        Button::new("cancel-edit")
-                            .outline()
-                            .label(t!("Cancel edit"))
-                            .on_click(move |_, window, cx| {
-                                reset_form(
-                                    &cancel_name,
-                                    &cancel_key_path,
-                                    &cancel_secret,
-                                    &cancel_kind,
-                                    &cancel_model,
-                                    window,
-                                    cx,
-                                );
-                            }),
-                    );
-                }
+                        });
+                let buttons = if editing {
+                    let cancel_button = Button::new("cancel-edit")
+                        .outline()
+                        .label(t!("Cancel"))
+                        .on_click(move |_, window, cx| {
+                            reset_form(
+                                &cancel_name,
+                                &cancel_key_path,
+                                &cancel_secret,
+                                &cancel_kind,
+                                &cancel_model,
+                                window,
+                                cx,
+                            );
+                        });
+                    DialogFooter::new()
+                        .mt_3()
+                        .child(div().flex_1().min_w_0().child(cancel_button.w_full()))
+                        .child(div().flex_1().min_w_0().child(save_button.w_full()))
+                        .into_any_element()
+                } else {
+                    h_flex().child(save_button).into_any_element()
+                };
 
                 content.child(
                     div()
@@ -490,13 +495,13 @@ pub fn open(store: Store, secrets: Arc<dyn SecretStore>, window: &mut Window, cx
                         .overflow_y_scroll()
                         .child(list)
                         .child(form)
-                        .child(buttons)
                         .child(
                             div()
                                 .text_sm()
                                 .text_color(cx.theme().muted_foreground)
                                 .child(t!("Leave the secret blank to keep the stored value.")),
-                        ),
+                        )
+                        .child(buttons),
                 )
             })
             .footer(
