@@ -913,6 +913,30 @@ fn connected_workspace_has_monitoring_connections_and_split_tools(cx: &mut TestA
         });
         assert_eq!(draft, "rssh split terminal ready");
     });
+    cx.update(|window, cx| {
+        window.click("remote-command-input", cx);
+        window.press("cmd-a", cx);
+        window.input("echo [测试]", cx);
+        for _ in 0..3 {
+            window.press("left", cx);
+        }
+        let bounds = window.find("terminal-view").bounds();
+        window.drag(
+            point(bounds.left() + px(25.), bounds.top() + px(13.)),
+            point(bounds.left() + px(260.), bounds.top() + px(13.)),
+            cx,
+        );
+        window.render_frame(cx);
+        window.click("terminal-selection-command", cx);
+    });
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.input("!", cx);
+        let draft = workspace.update(cx, |workspace, cx| {
+            workspace.command_input_for_layout_test(cx)
+        });
+        assert_eq!(draft, "echo [rssh split terminal ready!测试]");
+    });
 }
 
 #[gpui_kit::test]

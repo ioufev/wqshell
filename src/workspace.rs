@@ -1222,13 +1222,15 @@ impl Workspace {
                     this.activate_tool(tab_id, ToolKind::Command, window, cx);
                     this.command_history_positions.remove(&tab_id);
                     this.command_drafts.remove(&tab_id);
-                    this.set_command_input(tab_id, text, window, cx);
                     if let Some(input) = this
                         .tool_states
                         .get(&tab_id)
                         .and_then(|state| state.command_input.clone())
                     {
-                        input.update(cx, |input, cx| input.focus(window, cx));
+                        input.update(cx, |input, cx| {
+                            input.replace_text_in_range(None, &text, window, cx);
+                            input.focus(window, cx);
+                        });
                     }
                     cx.notify();
                 });
