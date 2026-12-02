@@ -53,12 +53,7 @@ pub fn key_path_input(
     h_flex()
         .w_full()
         .gap_2()
-        .child(
-            form_input(key_path, window, cx)
-                .id(input_id)
-                .small()
-                .flex_1(),
-        )
+        .child(form_input(key_path, window, cx, |input| input.id(input_id).small()).flex_1())
         .child(
             Button::new(choose_id)
                 .label(t!("Choose…"))

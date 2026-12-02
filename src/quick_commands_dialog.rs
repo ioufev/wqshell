@@ -7,13 +7,14 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     dialog::{DialogClose, DialogFooter},
     h_flex,
-    input::{Input, InputEvent, InputState},
+    input::{InputEvent, InputState},
     v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::command_store::CommandLibrary;
+use crate::dialog_input::form_input;
 use crate::i18n::t;
 
 pub struct QuickCommandsModel {
@@ -47,7 +48,7 @@ pub fn open(library: Rc<RefCell<CommandLibrary>>, window: &mut Window, cx: &mut 
             .width(px(620.))
             .content({
                 let content_model = content_model.clone();
-                move |content, _, cx| {
+                move |content, window, cx| {
                     let state = content_model.read(cx);
                     let name = state.name.clone();
                     let command = state.command.clone();
@@ -158,14 +159,18 @@ pub fn open(library: Rc<RefCell<CommandLibrary>>, window: &mut Window, cx: &mut 
                                             .flex_1()
                                             .gap_1()
                                             .child(div().text_xs().child(t!("Name")))
-                                            .child(Input::new(&name).id("quick-command-name")),
+                                            .child(form_input(&name, window, cx, |input| {
+                                                input.id("quick-command-name")
+                                            })),
                                     )
                                     .child(
                                         v_flex()
                                             .flex_1()
                                             .gap_1()
                                             .child(div().text_xs().child(t!("Command")))
-                                            .child(Input::new(&command).id("quick-command-value")),
+                                            .child(form_input(&command, window, cx, |input| {
+                                                input.id("quick-command-value")
+                                            })),
                                     ),
                             )
                             .when(!content_model.read(cx).error.is_empty(), |this| {

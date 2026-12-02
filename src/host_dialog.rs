@@ -384,23 +384,23 @@ fn open(
                         field()
                             .label(t!("Name").into_owned())
                             .col_span(2)
-                            .child(form_input(&content_name, window, cx).id("host-name")),
+                            .child(form_input(&content_name, window, cx, |input| input.id("host-name"))),
                     )
                     .child(
                         field()
                             .label(t!("Address").into_owned())
                             .col_span(2)
-                            .child(form_input(&content_address, window, cx).id("host-address")),
+                            .child(form_input(&content_address, window, cx, |input| input.id("host-address"))),
                     )
                     .child(
                         field()
                             .label(t!("Port").into_owned())
-                            .child(form_input(&content_port, window, cx).id("host-port")),
+                            .child(form_input(&content_port, window, cx, |input| input.id("host-port"))),
                     )
                     .child(
                         field()
                             .label(t!("Username").into_owned())
-                            .child(form_input(&content_username, window, cx).id("host-username")),
+                            .child(form_input(&content_username, window, cx, |input| input.id("host-username"))),
                     )
                     .child(
                         field()
@@ -432,10 +432,9 @@ fn open(
                                 .into_owned(),
                             )
                             .child(
-                            form_input(&content_password, window, cx)
-                                .id("host-password")
+                            form_input(&content_password, window, cx, |input| input.id("host-password")
                                 .content_type(InputContentType::Password)
-                                .mask_toggle(),
+                                .mask_toggle()),
                         ),
                     );
                 } else if selected_auth == 2 {
@@ -465,10 +464,9 @@ fn open(
                                     .into_owned(),
                                 )
                                 .child(
-                                form_input(&content_passphrase, window, cx)
-                                    .id("host-passphrase")
+                                form_input(&content_passphrase, window, cx, |input| input.id("host-passphrase")
                                     .content_type(InputContentType::Password)
-                                    .mask_toggle(),
+                                    .mask_toggle()),
                             ),
                         );
                 } else if selected_auth == 3 {

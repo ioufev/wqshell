@@ -2800,7 +2800,7 @@ fn open_remote_name_dialog(
             .title(title.clone())
             .width(px(360.))
             .content(move |content, window, cx| {
-                content.child(form_input(&content_input, window, cx).id(id))
+                content.child(form_input(&content_input, window, cx, |input| input.id(id)))
             })
             .footer(
                 DialogFooter::new()

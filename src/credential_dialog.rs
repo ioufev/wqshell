@@ -362,7 +362,7 @@ fn open_impl(
                     .child(
                         field()
                             .label(t!("Name").into_owned())
-                            .child(form_input(&content_name, window, cx).id("cred-name")),
+                            .child(form_input(&content_name, window, cx, |input| input.id("cred-name"))),
                     )
                     .child(
                         field()
@@ -400,10 +400,9 @@ fn open_impl(
                                 .into_owned(),
                             )
                             .child(
-                                form_input(&content_secret, window, cx)
-                                    .id("cred-secret")
+                                form_input(&content_secret, window, cx, |input| input.id("cred-secret")
                                     .content_type(InputContentType::Password)
-                                    .mask_toggle(),
+                                    .mask_toggle()),
                             ),
                     );
                 }

@@ -3010,6 +3010,9 @@ fn extended_settings_pages_apply_and_persist_changes(cx: &mut TestAppContext) {
         let input = window.find("download-directory").bounds();
         let choose = window.find("download-directory-choose").bounds();
         let default = window.find("download-directory-default").bounds();
+        let label = window.find("download-directory-label").bounds();
+        assert!(label.bottom() <= input.top());
+        assert_eq!(label.left(), input.left());
         assert!(input.right() <= choose.left() && choose.right() <= default.left());
         assert!((input.center().y - choose.center().y).abs() <= px(1.));
         assert!((choose.center().y - default.center().y).abs() <= px(1.));
@@ -3024,7 +3027,9 @@ fn extended_settings_pages_apply_and_persist_changes(cx: &mut TestAppContext) {
         window.render_frame(cx);
         window.press("cmd-a", cx);
         window.input("/tmp/rssh-test-downloads", cx);
-        window.press("tab", cx);
+        assert_eq!(window.find("download-directory").focused(), Some(true));
+        window.click("download-directory-label", cx);
+        assert_eq!(window.find("download-directory").focused(), Some(false));
     })
     .unwrap();
     cx.run_until_parked();
@@ -3065,6 +3070,10 @@ fn extended_settings_pages_apply_and_persist_changes(cx: &mut TestAppContext) {
         window.render_frame(cx);
         window.click("settings-terminal-interaction", cx);
         window.render_frame(cx);
+        let style = window.find("cursor-Block").bounds();
+        let blink = window.find("cursor-blinking-switch").bounds();
+        assert!(style.bottom() < blink.top());
+        assert!((style.left() - blink.left()).abs() <= px(2.));
         window.click("cursor-Beam", cx);
         window.click("cursor-blinking-switch", cx);
         assert_eq!(

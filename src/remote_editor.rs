@@ -8,14 +8,14 @@ use gpui_kit::component::{
     button::{Button, ButtonVariant, ButtonVariants as _},
     dialog::{DialogAction, DialogButtonProps, DialogClose, DialogFooter},
     h_flex,
-    input::{Editor, EditorState, Input, InputEvent, InputState, Position, Redo, Undo},
+    input::{Editor, EditorState, InputEvent, InputState, Position, Redo, Undo},
     v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use rssh_sftp::{FileStamp, Sftp, TextFile};
 
-use crate::{i18n::t, logging, visual};
+use crate::{dialog_input::form_input, i18n::t, logging, visual};
 
 pub type RefreshFiles = Arc<dyn Fn(&mut App)>;
 const CONTEXT: &str = "RemoteEditor";
@@ -194,8 +194,10 @@ impl RemoteTextEditor {
             dialog
                 .title(t!("Go to line"))
                 .width(px(360.))
-                .content(move |content, _, _| {
-                    content.child(Input::new(&content_input).id("editor-line-number"))
+                .content(move |content, window, cx| {
+                    content.child(form_input(&content_input, window, cx, |input| {
+                        input.id("editor-line-number")
+                    }))
                 })
                 .footer(
                     DialogFooter::new()

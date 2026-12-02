@@ -63,13 +63,11 @@ fn open(
             .title(title.clone())
             .width(px(400.))
             .content(move |content, window, cx| {
-                content.child(
-                    v_form().child(
-                        field()
-                            .label(t!("Name").into_owned())
-                            .child(form_input(&name_for_content, window, cx).id("group-name")),
-                    ),
-                )
+                content.child(v_form().child(field().label(t!("Name").into_owned()).child(
+                    form_input(&name_for_content, window, cx, |input| {
+                        input.id("group-name")
+                    }),
+                )))
             })
             .footer(
                 DialogFooter::new()

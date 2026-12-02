@@ -384,6 +384,7 @@ pub fn open(window: &mut Window, cx: &mut App, settings: Settings, callbacks: Se
                                                     download_directory.clone(),
                                                     extended_settings.clone(),
                                                     on_extended_change_for_content.clone(),
+                                                    window,
                                                     cx,
                                                 )
                                             }

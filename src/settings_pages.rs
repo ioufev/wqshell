@@ -17,6 +17,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::{FluentBuilder as _, Styled as _};
 use gpui_kit::*;
 
+use crate::dialog_input::form_input;
 use crate::i18n::t;
 use crate::settings::{
     BackgroundFit, CursorStyle, HighlightRule, Settings, TerminalVisuals, default_highlight_rules,
@@ -360,6 +361,7 @@ pub fn transfer_page(
     directory: Entity<InputState>,
     settings: Rc<RefCell<Settings>>,
     change: Change,
+    window: &Window,
     cx: &App,
 ) -> AnyElement {
     let defaults = Settings::default().effective_download_directory();
@@ -397,17 +399,26 @@ pub fn transfer_page(
         .child(
             v_flex()
                 .gap_2()
-                .child(label(t!("Download")))
+                .child(
+                    div()
+                        .id("download-directory-label")
+                        .test_support()
+                        .text_sm()
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(t!("Download directory")),
+                )
                 .child(
                     h_flex()
                         .items_center()
                         .gap_2()
-                        .child(div().flex_none().text_sm().child(t!("Download directory")))
                         .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .child(Input::new(&directory).id("download-directory").small()),
+                            form_input(&directory, window, cx, |input| {
+                                input
+                                    .id("download-directory")
+                                    .small()
+                                    .prefix(Icon::new(IconName::Folder).small())
+                            })
+                            .flex_1(),
                         )
                         .child(
                             Button::new("download-directory-choose")
@@ -444,7 +455,7 @@ pub fn transfer_page(
                         )
                         .child(
                             Button::new("download-directory-default")
-                                .outline()
+                                .ghost()
                                 .small()
                                 .flex_none()
                                 .label(t!("Use default"))
@@ -517,21 +528,18 @@ pub fn interaction_page(settings: Settings, change: Change, cx: &mut App) -> Any
                         })),
                 ),
         )
-        .child(setting_row(
-            "cursor-blinking",
-            t!("Blink the cursor"),
-            String::new(),
-            settings.cursor_blinking,
-            {
-                let change = change.clone();
-                move |enabled, window, cx| {
-                    let mut next = settings.clone();
-                    next.cursor_blinking = enabled;
-                    change(next, window, cx);
-                }
-            },
-            cx,
-        ))
+        .child(
+            h_flex().child(
+                Switch::new("cursor-blinking-switch")
+                    .label(t!("Blink the cursor").into_owned())
+                    .checked(settings.cursor_blinking)
+                    .on_click(move |enabled, window, cx| {
+                        let mut next = settings.clone();
+                        next.cursor_blinking = *enabled;
+                        change(next, window, cx);
+                    }),
+            ),
+        )
         .into_any_element()
 }
 

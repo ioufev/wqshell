@@ -5,16 +5,32 @@ use gpui_kit::component::{
     input::{Input, InputState},
 };
 use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::{App, Entity, Focusable as _, Styled as _, Window};
+use gpui_kit::{
+    App, Div, Entity, Focusable as _, InteractiveElement as _, ParentElement as _, Styled as _,
+    Window, div,
+};
 
-pub(crate) fn form_input(state: &Entity<InputState>, window: &Window, cx: &App) -> Input {
-    Input::new(state).focus_bordered(false).when(
-        state.read(cx).focus_handle(cx).is_focused(window),
-        |input| {
+pub(crate) fn form_input(
+    state: &Entity<InputState>,
+    window: &Window,
+    cx: &App,
+    configure: impl FnOnce(Input) -> Input,
+) -> Div {
+    let focus = state.read(cx).focus_handle(cx);
+    let input = Input::new(state)
+        .focus_bordered(false)
+        .when(focus.is_focused(window), |input| {
             let theme = cx.theme();
             input.border_color(theme.input.blend(theme.ring.opacity(0.68)))
-        },
-    )
+        });
+    div()
+        .min_w_0()
+        .on_mouse_down_out(move |_, window, cx| {
+            if focus.is_focused(window) {
+                window.blur(cx);
+            }
+        })
+        .child(configure(input))
 }
 
 pub(crate) fn focus_name(

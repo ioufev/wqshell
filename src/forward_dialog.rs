@@ -4,13 +4,14 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     form::{field, v_form},
     h_flex,
-    input::{Input, InputState},
+    input::InputState,
     select::{Select, SelectState},
     v_flex,
 };
 use gpui_kit::*;
 use rssh_hosts::{ForwardDirection, ForwardRule, Host, Store};
 
+use crate::dialog_input::form_input;
 use crate::i18n::t;
 
 fn directions() -> Vec<String> {
@@ -75,7 +76,7 @@ pub fn open(host: &Host, store: Store, window: &mut Window, cx: &mut App) {
         dialog
             .title(title.clone())
             .width(px(560.))
-            .content(move |content, _, cx| {
+            .content(move |content, window, cx| {
                 let rules = content_model.read(cx).rules.clone();
                 let selected_direction = content_direction
                     .read(cx)
@@ -131,24 +132,32 @@ pub fn open(host: &Host, store: Store, window: &mut Window, cx: &mut App) {
                     form = form.child(
                         field()
                             .label(t!("Listen host (on the server)").into_owned())
-                            .child(Input::new(&content_listen_host).id("rule-listen-host")),
+                            .child(form_input(&content_listen_host, window, cx, |input| {
+                                input.id("rule-listen-host")
+                            })),
                     );
                 }
                 form = form
                     .child(
                         field()
                             .label(t!("Listen port").into_owned())
-                            .child(Input::new(&content_listen_port).id("rule-listen-port")),
+                            .child(form_input(&content_listen_port, window, cx, |input| {
+                                input.id("rule-listen-port")
+                            })),
                     )
                     .child(
                         field()
                             .label(t!("Target host").into_owned())
-                            .child(Input::new(&content_target_host).id("rule-target-host")),
+                            .child(form_input(&content_target_host, window, cx, |input| {
+                                input.id("rule-target-host")
+                            })),
                     )
                     .child(
                         field()
                             .label(t!("Target port").into_owned())
-                            .child(Input::new(&content_target_port).id("rule-target-port")),
+                            .child(form_input(&content_target_port, window, cx, |input| {
+                                input.id("rule-target-port")
+                            })),
                     );
 
                 let add_model = add_model.clone();
