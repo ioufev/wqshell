@@ -129,29 +129,6 @@ pub fn open(window: &mut Window, cx: &mut App, settings: Settings, callbacks: Se
         cx,
     );
     let dialog_window = window.window_handle();
-    let download_directory = cx.new(|cx| {
-        InputState::new(window, cx).default_value(
-            settings
-                .effective_download_directory()
-                .display()
-                .to_string(),
-        )
-    });
-    let download_for_subscription = download_directory.clone();
-    let download_settings = extended_settings.clone();
-    let download_callback = on_extended_change.clone();
-    subscriptions
-        .borrow_mut()
-        .push(cx.subscribe(&download_directory, move |_, event, cx| {
-            if matches!(event, InputEvent::Change) {
-                let path = download_for_subscription.read(cx).value().to_string();
-                let mut next = download_settings.borrow().clone();
-                next.download_directory = path.into();
-                let _ = cx.update_window(dialog_window, |_, window, cx| {
-                    download_callback(next, window, cx);
-                });
-            }
-        }));
     {
         let state = extended_settings.clone();
         subscriptions
@@ -303,7 +280,6 @@ pub fn open(window: &mut Window, cx: &mut App, settings: Settings, callbacks: Se
         let highlight_editor = highlight_editor.clone();
         let background_editor = background_editor.clone();
         let shortcut_editor = shortcut_editor.clone();
-        let download_directory = download_directory.clone();
         let change_appearance = change_appearance.clone();
         let change_scheme = change_scheme.clone();
         dialog.title(t!("Settings")).width(px(width)).content({
@@ -381,10 +357,8 @@ pub fn open(window: &mut Window, cx: &mut App, settings: Settings, callbacks: Se
                                             }
                                             SettingsSection::Transfers => {
                                                 settings_pages::transfer_page(
-                                                    download_directory.clone(),
                                                     extended_settings.clone(),
                                                     on_extended_change_for_content.clone(),
-                                                    window,
                                                     cx,
                                                 )
                                             }

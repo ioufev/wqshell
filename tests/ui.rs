@@ -3007,15 +3007,16 @@ fn extended_settings_pages_apply_and_persist_changes(cx: &mut TestAppContext) {
         window.click("settings-transfers", cx);
         window.render_frame(cx);
         assert!(window.try_find("settings-transfers-page").is_some());
-        let input = window.find("download-directory").bounds();
-        let choose = window.find("download-directory-choose").bounds();
-        let default = window.find("download-directory-default").bounds();
+        assert!(window.try_find("download-directory-input").is_none());
+        let path = window.find("download-directory-path").bounds();
+        let change = window.find("download-directory-change").bounds();
         let label = window.find("download-directory-label").bounds();
-        assert!(label.bottom() <= input.top());
-        assert_eq!(label.left(), input.left());
-        assert!(input.right() <= choose.left() && choose.right() <= default.left());
-        assert!((input.center().y - choose.center().y).abs() <= px(1.));
-        assert!((choose.center().y - default.center().y).abs() <= px(1.));
+        assert!(label.right() <= path.left() && path.right() <= change.left());
+        assert!((path.center().y - change.center().y).abs() <= px(2.));
+        assert_eq!(
+            path.left(),
+            window.find("ask-download-destination").bounds().left()
+        );
         window.click("ask-download-destination", cx);
         assert!(settings.borrow().ask_download_destination);
     })
@@ -3023,13 +3024,24 @@ fn extended_settings_pages_apply_and_persist_changes(cx: &mut TestAppContext) {
     cx.run_until_parked();
 
     cx.update_window(handle.into(), |_, window, cx| {
-        window.click("download-directory", cx);
+        window.click("download-directory-change", cx);
+        window.press("down", cx);
+        window.press("down", cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
+        window.click("download-directory-input", cx);
         window.press("cmd-a", cx);
         window.input("/tmp/rssh-test-downloads", cx);
-        assert_eq!(window.find("download-directory").focused(), Some(true));
-        window.click("download-directory-label", cx);
-        assert_eq!(window.find("download-directory").focused(), Some(false));
+        assert_ne!(
+            settings.borrow().download_directory,
+            std::path::PathBuf::from("/tmp/rssh-test-downloads")
+        );
+        window.click("save-download-directory", cx);
     })
     .unwrap();
     cx.run_until_parked();
@@ -3039,7 +3051,9 @@ fn extended_settings_pages_apply_and_persist_changes(cx: &mut TestAppContext) {
             settings.borrow().download_directory,
             std::path::PathBuf::from("/tmp/rssh-test-downloads")
         );
-        window.click("download-directory-choose", cx);
+        window.click("download-directory-change", cx);
+        window.press("down", cx);
+        window.press("enter", cx);
     })
     .unwrap();
     cx.run_until_parked();
@@ -3057,7 +3071,16 @@ fn extended_settings_pages_apply_and_persist_changes(cx: &mut TestAppContext) {
             settings.borrow().download_directory,
             selected_directory.path()
         );
-        window.click("download-directory-default", cx);
+        window.click("download-directory-change", cx);
+        for _ in 0..3 {
+            window.press("down", cx);
+        }
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    cx.update_window(handle.into(), |_, window, cx| {
         assert_eq!(
             settings.borrow().download_directory,
             Settings::default().effective_download_directory()
