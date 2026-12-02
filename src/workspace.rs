@@ -2081,12 +2081,23 @@ impl Workspace {
                     .id("terminal-panel")
                     .test_support()
                     .size_full()
-                    .bg(terminal_background)
-                    .border_1()
-                    .border_color(terminal_border)
-                    .min_h(px(0.))
+                    .min_h_0()
                     .overflow_hidden()
-                    .child(view.clone())
+                    .bg(visual::canvas(cx))
+                    .child(
+                        v_flex().flex_1().min_h_0().p(px(4.)).child(
+                            v_flex()
+                                .id("terminal-screen")
+                                .test_support()
+                                .flex_1()
+                                .min_h_0()
+                                .overflow_hidden()
+                                .rounded(px(4.))
+                                .border_1()
+                                .border_color(visual::divider(cx))
+                                .child(view.clone()),
+                        ),
+                    )
                     .when(show_command_bar, |this| {
                         this.child(self.render_command_bar(tab.id, cx))
                     })
