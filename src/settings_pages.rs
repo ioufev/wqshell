@@ -10,6 +10,7 @@ use gpui_kit::component::{
     h_flex,
     input::{Input, InputEvent, InputState},
     kbd::Kbd,
+    menu::{DropdownMenu as _, PopupMenuItem},
     scroll::ScrollableElement as _,
     slider::{Slider, SliderEvent, SliderState, SliderValue},
     switch::Switch,
@@ -485,34 +486,27 @@ pub fn transfer_page(settings: Rc<RefCell<Settings>>, change: Change, cx: &App) 
                         .child(t!("File icon theme")),
                 )
                 .child(
-                    h_flex().gap_2().children(
-                        [
-                            (
-                                FileIconTheme::Monochrome,
-                                "file-icons-monochrome",
-                                t!("Monochrome"),
-                            ),
-                            (FileIconTheme::Color, "file-icons-color", t!("Colorful")),
-                        ]
-                        .into_iter()
-                        .map(|(theme, id, label)| {
-                            let settings = icon_settings.clone();
-                            let apply = change_icons.clone();
-                            Button::new(id)
-                                .small()
-                                .outline()
-                                .label(label)
-                                .toggled(theme == icon_theme)
-                                .when(theme == icon_theme, |button| {
-                                    button.bg(visual::selected(cx))
-                                })
-                                .on_click(move |_, window, cx| {
-                                    let mut next = settings.borrow().clone();
-                                    next.file_icon_theme = theme;
-                                    apply(next, window, cx);
-                                })
+                    Button::new("file-icon-theme")
+                        .small()
+                        .outline()
+                        .icon(IconName::ChevronDown)
+                        .label(icon_theme.label())
+                        .accessibility_label(t!("File icon theme"))
+                        .dropdown_menu(move |menu, _, _| {
+                            FileIconTheme::ALL.into_iter().fold(menu, |menu, theme| {
+                                let settings = icon_settings.clone();
+                                let apply = change_icons.clone();
+                                menu.item(
+                                    PopupMenuItem::new(theme.label())
+                                        .checked(theme == icon_theme)
+                                        .on_click(move |_, window, cx| {
+                                            let mut next = settings.borrow().clone();
+                                            next.file_icon_theme = theme;
+                                            apply(next, window, cx);
+                                        }),
+                                )
+                            })
                         }),
-                    ),
                 ),
         )
         .into_any_element()

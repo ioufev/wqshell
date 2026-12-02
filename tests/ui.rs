@@ -3007,16 +3007,31 @@ fn extended_settings_pages_apply_and_persist_changes(cx: &mut TestAppContext) {
         window.click("settings-transfers", cx);
         window.render_frame(cx);
         assert!(window.try_find("settings-transfers-page").is_some());
-        window.click("file-icons-monochrome", cx);
+        window.click("file-icon-theme", cx);
+        for _ in 0..3 {
+            window.press("down", cx);
+        }
+        window.press("enter", cx);
         assert_eq!(
             settings.borrow().file_icon_theme,
-            rssh::file_icons::FileIconTheme::Monochrome
+            rssh::file_icons::FileIconTheme::Engineering
         );
-        window.click("file-icons-color", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("file-icon-theme", cx);
+        for _ in 0..4 {
+            window.press("down", cx);
+        }
+        window.press("enter", cx);
         assert_eq!(
             settings.borrow().file_icon_theme,
-            rssh::file_icons::FileIconTheme::Color
+            rssh::file_icons::FileIconTheme::Warm
         );
+        window.render_frame(cx);
         assert!(window.try_find("download-directory-input").is_none());
         let path = window.find("download-directory-path").bounds();
         let change = window.find("download-directory-choose").bounds();

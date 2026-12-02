@@ -476,6 +476,12 @@ _version: 2
 "Link":
   en: Link
   zh-CN: 链接
+"Engineering":
+  en: Engineering
+  zh-CN: 工程
+"Warm tones":
+  en: Warm tones
+  zh-CN: 暖色
 "File icon theme":
   en: File icon theme
   zh-CN: 文件图标主题
