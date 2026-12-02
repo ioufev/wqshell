@@ -914,18 +914,14 @@ fn connected_workspace_has_monitoring_connections_and_split_tools(cx: &mut TestA
     });
     cx.update(|window, cx| {
         window.render_frame(cx);
-        let draft = workspace.update(cx, |workspace, cx| {
-            workspace.command_input_for_layout_test(cx)
-        });
-        assert!(draft.is_empty());
         assert!(window.try_find("command-panel").is_none());
         assert!(terminal_view.read(cx).focus_handle().is_focused(window));
     });
     cx.update(|window, cx| {
         window.click("tool-command", cx);
         window.render_frame(cx);
-        window.click("remote-command-input", cx);
-        window.input("echo [测试]", cx);
+        assert!(window.try_find("command-history-search").is_some());
+        assert!(window.try_find("remote-command-bar").is_none());
         let bounds = window.find("terminal-view").bounds();
         window.drag(
             point(bounds.left() + px(25.), bounds.top() + px(13.)),
@@ -937,10 +933,6 @@ fn connected_workspace_has_monitoring_connections_and_split_tools(cx: &mut TestA
     });
     cx.update(|window, cx| {
         window.render_frame(cx);
-        let draft = workspace.update(cx, |workspace, cx| {
-            workspace.command_input_for_layout_test(cx)
-        });
-        assert_eq!(draft, "echo [测试]");
         assert!(terminal_view.read(cx).focus_handle().is_focused(window));
     });
 }
@@ -1467,10 +1459,11 @@ fn settings_scroll_and_fit_at_the_minimum_window_size(cx: &mut TestAppContext) {
         window.render_frame(cx);
         let search = window.find("shortcut-search").bounds();
         let list = window.find("shortcut-list").bounds();
-        let last_before = window.find("shortcut-row-7").bounds();
-        assert!(last_before.bottom() > list.bottom());
-        window.scroll("shortcut-list", ScrollDelta::Lines(point(0., -400.)), cx);
-        let last_row = window.find("shortcut-row-7");
+        let last_before = window.find("shortcut-row-5").bounds();
+        if last_before.bottom() > list.bottom() {
+            window.scroll("shortcut-list", ScrollDelta::Lines(point(0., -400.)), cx);
+        }
+        let last_row = window.find("shortcut-row-5");
         let last_after = last_row.bounds();
         let list_after = window.find("shortcut-list").bounds();
         assert!(last_row.visible());
@@ -1687,7 +1680,7 @@ fn shell_tabs_switch_host_scoped_tool_tabs(cx: &mut TestAppContext) {
                 window,
                 cx,
             );
-            workspace.insert_terminal_for_layout_test(alpha.clone(), alpha_view, cx);
+            workspace.insert_terminal_for_layout_test(alpha.clone(), alpha_view.clone(), cx);
             workspace.insert_tool_tab_for_layout_test(alpha.clone(), cx);
             workspace.insert_terminal_for_layout_test(beta.clone(), beta_view, cx);
             workspace.insert_tool_tab_for_layout_test(beta.clone(), cx);
@@ -1813,32 +1806,11 @@ fn shell_tabs_switch_host_scoped_tool_tabs(cx: &mut TestAppContext) {
         window.click("tool-command", cx);
         window.render_frame(cx);
         assert!(window.try_find("command-panel").is_some());
-        assert!(window.try_find("remote-command-bar").is_some());
-        assert!(window.try_find("remote-command-input").is_some());
-        let command_bar = window.find("remote-command-bar").bounds();
-        let terminal_panel = window.find("terminal-panel").bounds();
-        assert!(command_bar.bottom() <= terminal_panel.bottom());
-        assert!(terminal_panel.bottom() - command_bar.bottom() <= px(2.));
-        assert!(
-            window.find("remote-command-bar").bounds().bottom()
-                < window.find("tool-tabs").bounds().origin.y
-        );
-        assert_eq!(
-            window.find("tool-tabs").bounds().bottom(),
-            window.find("command-output-toolbar").bounds().origin.y
-        );
-        assert!(window.try_find("command-history-previous").is_some());
-        assert!(window.try_find("command-history-next").is_some());
-        assert!(window.try_find("command-history-open").is_some());
-        assert!(window.try_find("copy-remote-command-output").is_some());
-        assert!(window.try_find("clear-remote-command-output").is_some());
-        window.click("manage-quick-commands", cx);
-        window.render_frame(cx);
-        assert!(window.try_find("quick-command-name").is_some());
-        assert!(window.try_find("quick-command-value").is_some());
-        window.click("close-quick-commands", cx);
-        window.render_frame(cx);
-        assert!(window.try_find("quick-command-name").is_none());
+        assert!(window.try_find("remote-command-bar").is_none());
+        assert!(window.try_find("remote-command-input").is_none());
+        assert!(window.try_find("command-history-search").is_some());
+        assert!(window.try_find("command-history-refresh").is_some());
+        assert!(window.try_find("manage-quick-commands").is_none());
 
         workspace_check.update(cx, |workspace, cx| {
             workspace.replace_command_history_for_layout_test(
@@ -1847,7 +1819,7 @@ fn shell_tabs_switch_host_scoped_tool_tabs(cx: &mut TestAppContext) {
                 cx,
             );
         });
-        window.click("command-history-open", cx);
+        window.click("command-history-search", cx);
         window.render_frame(cx);
         assert!(window.try_find("command-history-search").is_some());
         assert!(window.try_find("command-history-item-0").is_some());
@@ -1857,7 +1829,7 @@ fn shell_tabs_switch_host_scoped_tool_tabs(cx: &mut TestAppContext) {
     })
     .unwrap();
 
-    cx.simulate_keystrokes(handle.into(), "docker");
+    cx.simulate_input(handle.into(), "docker");
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
         assert!(window.try_find("command-history-item-0").is_some());
@@ -1866,11 +1838,8 @@ fn shell_tabs_switch_host_scoped_tool_tabs(cx: &mut TestAppContext) {
 
         window.click("command-history-item-0", cx);
         window.render_frame(cx);
-        assert!(window.try_find("command-history-search").is_none());
-        let command = workspace_check.update(cx, |workspace, cx| {
-            workspace.command_input_for_layout_test(cx)
-        });
-        assert_eq!(command, "docker logs -f api");
+        assert!(alpha_view.read(cx).focus_handle().is_focused(window));
+        assert!(window.try_find("command-history-search").is_some());
     })
     .unwrap();
 }
@@ -3255,7 +3224,7 @@ fn extended_settings_pages_apply_and_persist_changes(cx: &mut TestAppContext) {
             Some("cmd-s")
         );
         assert!(window.try_find("shortcut-row-0").is_none());
-        assert!(window.try_find("shortcut-row-7").is_some());
+        assert!(window.try_find("shortcut-row-5").is_some());
         window.press("cmd-a", cx);
         window.press("backspace", cx);
         window.render_frame(cx);

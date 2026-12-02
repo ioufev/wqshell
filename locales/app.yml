@@ -788,7 +788,7 @@ _version: 2
   zh-CN: 历史
 "Command history":
   en: Command history
-  zh-CN: 命令历史
+  zh-CN: 历史命令
 "Search commands":
   en: Search commands
   zh-CN: 搜索命令
@@ -1530,3 +1530,21 @@ _version: 2
 "Drop here to move to the top level":
   en: "Drop here to move to the top level"
   zh-CN: "拖到这里移至根目录"
+"Search command history…":
+  en: "Search command history…"
+  zh-CN: "搜索历史命令…"
+"Could not read remote Bash history.":
+  en: "Could not read remote Bash history."
+  zh-CN: "无法读取远端 Bash 历史。"
+"Bash history may update when the remote shell exits.":
+  en: "Bash history may update when the remote shell exits."
+  zh-CN: "Bash 可能在远端 Shell 退出时才写入历史。"
+"Run in terminal":
+  en: "Run in terminal"
+  zh-CN: "在终端执行"
+"Exit the full-screen terminal program before using history.":
+  en: "Exit the full-screen terminal program before using history."
+  zh-CN: "请退出终端里的全屏程序后再使用历史命令。"
+"This command cannot be safely inserted in the current terminal mode.":
+  en: "This command cannot be safely inserted in the current terminal mode."
+  zh-CN: "当前终端模式无法安全填入这条命令。"

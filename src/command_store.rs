@@ -109,6 +109,60 @@ impl CommandLibrary {
     }
 }
 
+pub(crate) fn merge_history(local: Vec<String>, remote: &str, query: &str) -> Vec<String> {
+    let query = query.trim().to_lowercase();
+    let mut seen = std::collections::HashSet::new();
+    local
+        .into_iter()
+        .chain(parse_bash_history(remote).into_iter().rev())
+        .filter(|command| {
+            !command.trim().is_empty()
+                && !command
+                    .chars()
+                    .any(|ch| ch.is_control() && ch != '\n' && ch != '\t')
+                && (query.is_empty() || command.to_lowercase().contains(&query))
+                && seen.insert(command.clone())
+        })
+        .collect()
+}
+
+fn parse_bash_history(output: &str) -> Vec<String> {
+    let Some((header, mut body)) = output.split_once('\n') else {
+        return Vec::new();
+    };
+    let timestamp = |line: &str| {
+        line.strip_prefix('#').is_some_and(|digits| {
+            !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit())
+        })
+    };
+    if header == "truncated" {
+        body = body.split_once('\n').map_or("", |(_, tail)| tail);
+        if let Some(index) = body.split_terminator('\n').position(timestamp) {
+            body = body.splitn(index + 1, '\n').last().unwrap_or("");
+        }
+    } else if header != "full" {
+        return Vec::new();
+    }
+    let mut commands: Vec<String> = Vec::new();
+    let mut timed = false;
+    let mut start = false;
+    for line in body.split_terminator('\n') {
+        if timestamp(line) {
+            timed = true;
+            start = true;
+        } else if !timed || start {
+            if !line.trim().is_empty() || timed {
+                commands.push(line.to_owned());
+                start = false;
+            }
+        } else if let Some(command) = commands.last_mut() {
+            command.push('\n');
+            command.push_str(line);
+        }
+    }
+    commands
+}
+
 fn library_path() -> Option<PathBuf> {
     dirs::data_dir().map(|path| path.join("rssh").join("commands.toml"))
 }
@@ -116,6 +170,23 @@ fn library_path() -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn merges_host_history_without_duplicates_and_keeps_multiline_entries() {
+        let remote = "full\nls\n#1700000000\nprintf '%s' \\\n  example\n#1700000001\nwhoami\n";
+        assert_eq!(
+            merge_history(vec!["whoami".into()], remote, ""),
+            ["whoami", "printf '%s' \\\n  example", "ls"]
+        );
+        assert_eq!(
+            merge_history(
+                vec![],
+                "truncated\npartial\nold tail\n#1700000001\nnew\n",
+                "NEW"
+            ),
+            ["new"]
+        );
+    }
 
     #[test]
     fn history_is_recent_unique_and_host_specific() {

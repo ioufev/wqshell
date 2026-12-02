@@ -132,6 +132,33 @@ pub(super) fn encode_command_paste(text: &str, mode: TermMode) -> Vec<u8> {
     encode_paste(&command, mode)
 }
 
+pub(super) fn encode_history_command(
+    text: &str,
+    run: bool,
+    mode: TermMode,
+) -> Option<(Vec<u8>, bool)> {
+    if mode.contains(TermMode::ALT_SCREEN)
+        || text.trim().is_empty()
+        || text
+            .chars()
+            .any(|ch| ch.is_control() && ch != '\n' && ch != '\t')
+        || (text.contains(['\n', '\t']) && !mode.contains(TermMode::BRACKETED_PASTE))
+    {
+        return None;
+    }
+    let run = run && !text.contains('\n');
+    let mut bytes = Vec::new();
+    if run {
+        // Readline-style end-of-line followed by kill-line replaces the draft.
+        bytes.extend_from_slice(b"\x05\x15");
+    }
+    bytes.extend(encode_paste(text, mode));
+    if run {
+        bytes.push(b'\r');
+    }
+    Some((bytes, run))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -153,6 +180,25 @@ mod tests {
             key_char: Some(key.to_string()),
             modifiers,
         }
+    }
+
+    #[test]
+    fn history_paste_only_submits_an_explicit_single_line_run() {
+        let mode = TermMode::BRACKETED_PASTE;
+        assert_eq!(
+            encode_history_command("pwd", false, mode),
+            Some((b"\x1b[200~pwd\x1b[201~".to_vec(), false))
+        );
+        assert_eq!(
+            encode_history_command("pwd", true, mode),
+            Some((b"\x05\x15\x1b[200~pwd\x1b[201~\r".to_vec(), true))
+        );
+        assert_eq!(
+            encode_history_command("pwd\nls", true, mode),
+            Some((b"\x1b[200~pwd\nls\x1b[201~".to_vec(), false))
+        );
+        assert!(encode_history_command("pwd\nls", false, TermMode::empty()).is_none());
+        assert!(encode_history_command("pwd", true, TermMode::ALT_SCREEN).is_none());
     }
 
     #[test]

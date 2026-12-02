@@ -1,5 +1,4 @@
 use std::{
-    cell::RefCell,
     cmp::Ordering,
     collections::{BTreeMap, BTreeSet, HashMap},
     rc::Rc,
@@ -27,20 +26,17 @@ use rssh_hosts::{
 };
 use rssh_ssh::Auth;
 
-use crate::command_history_dialog;
 use crate::command_store::CommandLibrary;
 use crate::host_panel::{HostPanel, HostPanelEvent};
 use crate::i18n::{Language, t};
 use crate::monitor::{MonitorPanel, format_bytes};
-use crate::quick_commands_dialog;
 use crate::settings::{
     AccentColor, Appearance, CursorStyle, HighlightSettings, Settings, TerminalVisuals,
 };
 use crate::settings_dialog;
 use crate::sftp::{SftpView, TransferLog};
 use crate::shortcuts::{
-    CloseTab, CommandHistory, NextCommand, NextTab, OpenSettings, PreviousCommand, PreviousTab,
-    WORKSPACE_CONTEXT,
+    CloseTab, CommandHistory, NextTab, OpenSettings, PreviousTab, WORKSPACE_CONTEXT,
 };
 use crate::terminal::theme::{TerminalScheme, to_hsla};
 use crate::terminal::{Terminal, TerminalView};
@@ -57,9 +53,7 @@ pub struct Workspace {
     tabs: Vec<Tab>,
     active_tab: Option<usize>,
     tool_states: HashMap<usize, ToolState>,
-    command_library: Rc<RefCell<CommandLibrary>>,
-    command_history_positions: HashMap<usize, usize>,
-    command_drafts: HashMap<usize, String>,
+    command_library: CommandLibrary,
     next_tab_id: usize,
     pending_focus: Option<usize>,
     language: Language,
@@ -159,7 +153,7 @@ impl ToolKind {
             Self::Forwarding => t!("Forwarding"),
             Self::Processes => t!("Processes"),
             Self::Network => t!("Network"),
-            Self::Command => t!("Command"),
+            Self::Command => t!("Command history"),
         }
     }
 
@@ -305,8 +299,8 @@ struct ToolState {
     processes: RemoteToolOutput,
     network: RemoteToolOutput,
     command: RemoteToolOutput,
-    command_input: Option<Entity<InputState>>,
-    command_subscription: Option<Subscription>,
+    history_filter: Option<Entity<InputState>>,
+    history_subscription: Option<Subscription>,
     process_rows: Vec<ProcessInfo>,
     process_sort: ProcessSortState,
     process_filter: Option<Entity<InputState>>,
@@ -406,9 +400,7 @@ impl Workspace {
             tabs: Vec::new(),
             active_tab: None,
             tool_states: HashMap::new(),
-            command_library: Rc::new(RefCell::new(CommandLibrary::load())),
-            command_history_positions: HashMap::new(),
-            command_drafts: HashMap::new(),
+            command_library: CommandLibrary::load(),
             next_tab_id: 0,
             pending_focus: None,
             language: settings.language,
@@ -850,27 +842,17 @@ impl Workspace {
 
     #[cfg(debug_assertions)]
     #[doc(hidden)]
-    pub fn command_input_for_layout_test(&self, cx: &Context<Self>) -> String {
-        self.active_tab
-            .and_then(|index| self.tabs.get(index))
-            .map(|tab| self.command_input_value(tab.id, cx))
-            .unwrap_or_default()
-    }
-
-    #[cfg(debug_assertions)]
-    #[doc(hidden)]
     pub fn replace_command_history_for_layout_test(
         &mut self,
         host_id: &str,
         commands: &[&str],
         cx: &mut Context<Self>,
     ) {
-        let mut library = self.command_library.borrow_mut();
+        let library = &mut self.command_library;
         library.history.clear();
         for command in commands {
             library.record(host_id, command);
         }
-        drop(library);
         cx.notify();
     }
 
@@ -988,7 +970,6 @@ impl Workspace {
             state.processes = RemoteToolOutput::default();
             state.network = RemoteToolOutput::default();
             state.command = RemoteToolOutput::default();
-            state.command_input = None;
             state.process_rows.clear();
         }
         self.sync_monitor(cx);
@@ -1035,8 +1016,6 @@ impl Workspace {
                 state.processes = RemoteToolOutput::default();
                 state.network = RemoteToolOutput::default();
                 state.command = RemoteToolOutput::default();
-                state.command_input = None;
-                state.command_subscription = None;
                 state.process_rows.clear();
             }
             if kind == ToolKind::Processes && state.process_filter.is_none() {
@@ -1060,20 +1039,20 @@ impl Workspace {
                     );
                 state.network_filter = Some(input);
             }
-            if kind == ToolKind::Command && state.command_input.is_none() {
+            if kind == ToolKind::Command && state.history_filter.is_none() {
                 let input = cx.new(|cx| {
-                    InputState::new(window, cx).placeholder(t!("Enter a remote command"))
+                    InputState::new(window, cx).placeholder(t!("Search command history…"))
                 });
-                state.command_subscription = Some(cx.subscribe_in(
-                    &input,
-                    window,
-                    move |this, _, event: &InputEvent, window, cx| {
-                        this.handle_command_input_event(tab_id, event, window, cx);
-                    },
-                ));
-                state.command_input = Some(input);
+                state.history_subscription =
+                    Some(
+                        cx.subscribe_in(&input, window, |_, _, _: &InputEvent, _, cx| cx.notify()),
+                    );
+                state.history_filter = Some(input);
             }
-            matches!(kind, ToolKind::Processes | ToolKind::Network) && !kind.output(state).started
+            matches!(
+                kind,
+                ToolKind::Processes | ToolKind::Network | ToolKind::Command
+            ) && !kind.output(state).started
         };
         if refresh {
             self.refresh_remote_tool(tab_id, kind, cx);
@@ -1112,131 +1091,7 @@ impl Workspace {
     }
 
     fn refresh_remote_tool(&mut self, tab_id: usize, kind: ToolKind, cx: &mut Context<Self>) {
-        self.start_remote_command(tab_id, kind, remote_tool_command(kind), false, cx);
-    }
-
-    fn run_remote_command(&mut self, tab_id: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let command = self
-            .tool_states
-            .get(&tab_id)
-            .and_then(|state| state.command_input.as_ref())
-            .map(|input| input.read(cx).value().trim().to_string())
-            .unwrap_or_default();
-        self.execute_remote_command(tab_id, command, window, cx);
-    }
-
-    fn execute_remote_command(
-        &mut self,
-        tab_id: usize,
-        command: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let command = command.trim().to_string();
-        if command.is_empty() {
-            return;
-        }
-        let Some(state) = self.tool_states.get_mut(&tab_id) else {
-            return;
-        };
-        let host_id = self
-            .tabs
-            .iter()
-            .find(|tab| tab.id == tab_id)
-            .map(|tab| tab.host.id.clone())
-            .unwrap_or_default();
-        let mut library = self.command_library.borrow_mut();
-        library.record(&host_id, &command);
-        if let Err(err) = library.save() {
-            crate::logging::warn("commands", format!("cannot save history: {err:#}"));
-        }
-        self.command_history_positions.remove(&tab_id);
-        self.command_drafts.remove(&tab_id);
-        if let Some(input) = &state.command_input {
-            input.update(cx, |input, cx| input.set_value(String::new(), window, cx));
-        }
-        drop(library);
-        self.start_remote_command(tab_id, ToolKind::Command, command, true, cx);
-    }
-
-    fn handle_command_input_event(
-        &mut self,
-        tab_id: usize,
-        event: &InputEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if matches!(event, InputEvent::PressEnter { .. }) {
-            self.run_remote_command(tab_id, window, cx);
-        }
-    }
-
-    fn navigate_command_history(
-        &mut self,
-        tab_id: usize,
-        previous: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let host_id = self
-            .tabs
-            .iter()
-            .find(|tab| tab.id == tab_id)
-            .map(|tab| tab.host.id.clone())
-            .unwrap_or_default();
-        let history = self.command_library.borrow().history_for(&host_id);
-        if history.is_empty() {
-            return;
-        }
-        let current = *self
-            .command_history_positions
-            .get(&tab_id)
-            .unwrap_or(&usize::MAX);
-        let next = if previous {
-            current.saturating_add(1).min(history.len() - 1)
-        } else if current == usize::MAX || current == 0 {
-            self.command_drafts.remove(&tab_id);
-            self.clear_command_input(tab_id, window, cx);
-            return;
-        } else {
-            current - 1
-        };
-        if current == usize::MAX {
-            self.command_drafts
-                .insert(tab_id, self.command_input_value(tab_id, cx));
-        }
-        self.command_history_positions.insert(tab_id, next);
-        self.set_command_input(tab_id, history[next].clone(), window, cx);
-    }
-
-    fn command_input_value(&self, tab_id: usize, cx: &Context<Self>) -> String {
-        self.tool_states
-            .get(&tab_id)
-            .and_then(|state| state.command_input.as_ref())
-            .map(|input| input.read(cx).value().to_string())
-            .unwrap_or_default()
-    }
-
-    fn set_command_input(
-        &mut self,
-        tab_id: usize,
-        value: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(input) = self
-            .tool_states
-            .get(&tab_id)
-            .and_then(|state| state.command_input.clone())
-        {
-            input.update(cx, |input, cx| input.set_value(value, window, cx));
-        }
-    }
-
-    fn clear_command_input(&mut self, tab_id: usize, window: &mut Window, cx: &mut Context<Self>) {
-        self.command_history_positions.remove(&tab_id);
-        self.command_drafts.remove(&tab_id);
-        self.set_command_input(tab_id, String::new(), window, cx);
+        self.start_remote_command(tab_id, kind, remote_tool_command(kind), cx);
     }
 
     fn show_command_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1248,33 +1103,48 @@ impl Workspace {
             return;
         };
         let tab_id = tab.id;
-        let host_id = tab.host.id.clone();
-        let workspace = cx.entity();
-        command_history_dialog::open(
-            self.command_library.clone(),
-            host_id,
-            move |command, window, cx| {
-                workspace.update(cx, |workspace, cx| {
-                    workspace.command_history_positions.remove(&tab_id);
-                    workspace.command_drafts.remove(&tab_id);
-                    workspace.set_command_input(tab_id, command, window, cx);
-                    if let Some(input) = workspace
-                        .tool_states
-                        .get(&tab_id)
-                        .and_then(|state| state.command_input.clone())
-                    {
-                        input.update(cx, |input, cx| input.focus(window, cx));
-                    }
-                    cx.notify();
-                });
-            },
-            window,
-            cx,
-        );
+        self.activate_tool(tab_id, ToolKind::Command, window, cx);
+        if let Some(input) = self
+            .tool_states
+            .get(&tab_id)
+            .and_then(|state| state.history_filter.clone())
+        {
+            input.update(cx, |input, cx| input.focus(window, cx));
+        }
     }
 
-    fn manage_quick_commands(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        quick_commands_dialog::open(self.command_library.clone(), window, cx);
+    fn use_history_command(
+        &mut self,
+        tab_id: usize,
+        command: &str,
+        run: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tab) = self
+            .active_tab
+            .and_then(|index| self.tabs.get(index))
+            .filter(|tab| tab.id == tab_id)
+        else {
+            return;
+        };
+        let TabState::Open(view) = &tab.state else {
+            return;
+        };
+        let result = view.update(cx, |view, cx| {
+            view.enter_history_command(command, run, window, cx)
+        });
+        match result {
+            Ok(true) => {
+                self.command_library.record(&tab.host.id, command);
+                if let Err(err) = self.command_library.save() {
+                    crate::logging::warn("commands", format!("cannot save history: {err:#}"));
+                }
+                cx.notify();
+            }
+            Ok(false) => {}
+            Err(message) => window.push_notification(message, cx),
+        }
     }
 
     fn sort_processes(&mut self, tab_id: usize, column: ProcessSort, cx: &mut Context<Self>) {
@@ -1295,7 +1165,6 @@ impl Workspace {
         tab_id: usize,
         kind: ToolKind,
         command: String,
-        echo: bool,
         cx: &mut Context<Self>,
     ) {
         let Some(state) = self.tool_states.get_mut(&tab_id) else {
@@ -1308,9 +1177,7 @@ impl Workspace {
         output.loading = true;
         output.error = None;
         output.started = true;
-        if echo {
-            output.text.push_str(&format!("$ {command}\n"));
-        } else {
+        if kind != ToolKind::Command {
             output.text.clear();
         }
         let Some(terminal) = terminal else {
@@ -1331,6 +1198,7 @@ impl Workspace {
             cx.notify();
             return;
         };
+        let terminal_id = terminal.entity_id();
         cx.notify();
         let timer = cx.background_executor().timer(Duration::from_secs(12));
         cx.spawn(async move |this, cx| {
@@ -1338,6 +1206,7 @@ impl Workspace {
             let _ = this.update(cx, |this, cx| {
                 if let Some(state) = this.tool_states.get_mut(&tab_id)
                     && kind.output(state).request == request
+                    && state.terminal.as_ref().map(Entity::entity_id) == Some(terminal_id)
                 {
                     let process_rows = match &result {
                         Ok(text) if kind == ToolKind::Processes => Some(parse_processes(text)),
@@ -1354,9 +1223,7 @@ impl Workspace {
                     output.loading = false;
                     match result {
                         Ok(text) => {
-                            output
-                                .text
-                                .push_str(&text.chars().take(131_072).collect::<String>());
+                            output.text = text.chars().take(131_072).collect();
                             output.error = None;
                         }
                         Err(err) => output.error = Some(format!("{err:#}")),
@@ -1639,6 +1506,8 @@ impl Workspace {
                         terminal: Some(terminal_for_tools),
                         active: state.active,
                         transfers: state.transfers.take(),
+                        history_filter: state.history_filter.take(),
+                        history_subscription: state.history_subscription.take(),
                         ..ToolState::default()
                     };
                 }
@@ -1664,6 +1533,9 @@ impl Workspace {
                     );
                 });
                 tab.state = TabState::Open(view);
+                if state.active == ToolKind::Command {
+                    self.refresh_remote_tool(terminal_tab_id, ToolKind::Command, cx);
+                }
                 if activate {
                     self.pending_focus = Some(terminal_tab_id);
                 }
@@ -1798,8 +1670,6 @@ impl Workspace {
         };
         if closing_terminal {
             self.tool_states.remove(&tab_id);
-            self.command_history_positions.remove(&tab_id);
-            self.command_drafts.remove(&tab_id);
         }
         if self.active_tab.is_none() {
             self.pending_focus = None;
@@ -2014,10 +1884,6 @@ impl Workspace {
                 .into_any_element();
         };
         let tab = &self.tabs[index];
-        let show_command_bar = self
-            .tool_states
-            .get(&tab.id)
-            .is_some_and(|state| state.active == ToolKind::Command);
         match &tab.state {
             TabState::Connecting => v_flex()
                 .id("connecting")
@@ -2094,9 +1960,6 @@ impl Workspace {
                             .pr(px(8.))
                             .child(view.clone()),
                     )
-                    .when(show_command_bar, |this| {
-                        this.child(self.render_command_bar(tab.id, cx))
-                    })
                     .into_any_element()
             }
             TabState::Sftp(_) => div().into_any_element(),
@@ -2245,7 +2108,8 @@ impl Workspace {
                 .and_then(|state| state.transfers.clone())
                 .map_or_else(|| div().into_any_element(), IntoElement::into_any_element),
             ToolKind::Forwarding => self.render_forwarding_panel(host, tab_id, cx),
-            ToolKind::Processes | ToolKind::Network | ToolKind::Command => {
+            ToolKind::Command => self.render_command_history(tab_id, host, cx),
+            ToolKind::Processes | ToolKind::Network => {
                 self.render_remote_tool_panel(tab_id, active, cx)
             }
         };
@@ -2630,79 +2494,137 @@ impl Workspace {
             .into_any_element()
     }
 
-    fn render_command_bar(&self, tab_id: usize, cx: &mut Context<Self>) -> AnyElement {
+    fn render_command_history(
+        &self,
+        tab_id: usize,
+        host: &Host,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let state = self.tool_states.get(&tab_id);
+        let filter = state.and_then(|state| state.history_filter.as_ref());
+        let query = filter
+            .map(|input| input.read(cx).value().to_string())
+            .unwrap_or_default();
+        let output = state.map(|state| &state.command);
+        let loading = output.is_some_and(|output| output.loading);
         let connected = state
             .and_then(|state| state.terminal.as_ref())
             .is_some_and(|terminal| terminal.read(cx).is_connected());
-        let loading = state.is_some_and(|state| state.command.loading);
-        let input = state.and_then(|state| state.command_input.clone());
-        h_flex()
-            .id("remote-command-bar")
+        let commands = crate::command_store::merge_history(
+            self.command_library.history_for(&host.id),
+            output.map_or("", |output| output.text.as_str()),
+            &query,
+        );
+        let empty = if query.trim().is_empty() {
+            t!("No command history yet.")
+        } else {
+            t!("No matching commands.")
+        };
+        v_flex()
+            .id("command-panel")
             .test_support()
-            .h(px(42.))
-            .flex_none()
-            .items_center()
-            .gap_2()
-            .px_3()
-            .bg(visual::chrome(cx))
-            .border_t_1()
-            .border_color(visual::divider(cx))
+            .size_full()
+            .min_h_0()
             .child(
-                Icon::new(IconName::ChevronRight)
-                    .small()
-                    .text_color(cx.theme().muted_foreground),
+                h_flex()
+                    .px_2()
+                    .py_1()
+                    .gap_2()
+                    .items_center()
+                    .children(filter.map(|input| {
+                        Input::new(input)
+                            .id("command-history-search")
+                            .small()
+                            .flex_1()
+                    }))
+                    .child(
+                        Button::new("command-history-refresh")
+                            .ghost()
+                            .small()
+                            .icon(IconName::RefreshCw)
+                            .tooltip(t!("Refresh"))
+                            .disabled(!connected || loading)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.refresh_remote_tool(tab_id, ToolKind::Command, cx);
+                            })),
+                    ),
             )
             .child(
-                div().flex_1().min_w(px(0.)).child(
-                    input
-                        .as_ref()
-                        .map(|input| {
-                            Input::new(input)
-                                .id("remote-command-input")
-                                .into_any_element()
-                        })
-                        .unwrap_or_else(|| div().into_any_element()),
-                ),
+                div()
+                    .px_2()
+                    .py_1()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(if loading {
+                        t!("Refreshing…")
+                    } else if !connected {
+                        t!("Connect a terminal to use this tool.")
+                    } else if output.is_some_and(|output| output.error.is_some()) {
+                        t!("Could not read remote Bash history.")
+                    } else {
+                        t!("Bash history may update when the remote shell exits.")
+                    }),
             )
             .child(
-                Button::new("command-history-open")
-                    .ghost()
-                    .small()
-                    .icon(IconName::List)
-                    .label(t!("History"))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.show_command_history(window, cx);
-                    })),
-            )
-            .child(
-                Button::new("command-history-previous")
-                    .ghost()
-                    .small()
-                    .icon(IconName::ChevronUp)
-                    .tooltip(t!("Previous command"))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.navigate_command_history(tab_id, true, window, cx);
-                    })),
-            )
-            .child(
-                Button::new("command-history-next")
-                    .ghost()
-                    .small()
-                    .icon(IconName::ChevronDown)
-                    .tooltip(t!("Next command"))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.navigate_command_history(tab_id, false, window, cx);
-                    })),
-            )
-            .child(
-                Button::new("run-remote-command")
-                    .primary()
-                    .small()
-                    .icon(IconName::Play)
-                    .disabled(!connected || loading)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.run_remote_command(tab_id, window, cx);
+                div()
+                    .id("command-history-list")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .when(commands.is_empty() && !loading, |list| {
+                        list.child(
+                            div()
+                                .px_2()
+                                .py_1()
+                                .text_sm()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(empty),
+                        )
+                    })
+                    .children(commands.into_iter().enumerate().map(|(index, command)| {
+                        let to_insert = command.clone();
+                        let single_line = !command.contains(['\n', '\r']);
+                        h_flex()
+                            .px_2()
+                            .gap_1()
+                            .items_center()
+                            .child(
+                                div()
+                                    .id(ElementId::Name(
+                                        format!("command-history-item-{index}").into(),
+                                    ))
+                                    .test_support()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .px_1()
+                                    .py_1()
+                                    .text_xs()
+                                    .font(font(cx.theme().mono_font_family.clone()))
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .cursor_pointer()
+                                    .hover(|row| row.bg(visual::hover(cx)))
+                                    .child(command.replace('\n', " ↵ "))
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.use_history_command(
+                                            tab_id, &to_insert, false, window, cx,
+                                        );
+                                    })),
+                            )
+                            .child(
+                                Button::new(("command-history-run", index))
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(IconName::Play)
+                                    .tooltip(t!("Run in terminal"))
+                                    .accessibility_label(t!("Run in terminal"))
+                                    .disabled(!connected || !single_line)
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.use_history_command(
+                                            tab_id, &command, true, window, cx,
+                                        );
+                                    })),
+                            )
                     })),
             )
             .into_any_element()
@@ -2716,7 +2638,6 @@ impl Workspace {
     ) -> AnyElement {
         let state = self.tool_states.get(&tab_id);
         let output = state.map(|state| kind.output(state));
-        let text = output.map(|output| output.text.clone()).unwrap_or_default();
         let loading = output.is_some_and(|output| output.loading);
         let error = output.and_then(|output| output.error.clone());
         let connected = state
@@ -2727,165 +2648,61 @@ impl Workspace {
             .test_support()
             .size_full()
             .min_h(px(0.));
-        if kind == ToolKind::Command {
-            let quick_commands = self.command_library.borrow().quick_commands.clone();
-            panel = panel
-                .child(
-                    h_flex()
-                        .id("command-output-toolbar")
-                        .test_support()
-                        .h(px(32.))
-                        .flex_none()
-                        .items_center()
-                        .gap_1()
-                        .px_2()
-                        .bg(visual::chrome(cx))
-                        .border_b_1()
-                        .border_color(visual::divider(cx))
-                        .children(quick_commands.iter().enumerate().map(|(index, quick)| {
-                            let command = quick.command.clone();
-                            Button::new(("quick-command", index))
-                                .ghost()
-                                .xsmall()
-                                .label(quick.name.clone())
-                                .disabled(!connected || loading)
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.execute_remote_command(
-                                        tab_id,
-                                        command.clone(),
-                                        window,
-                                        cx,
-                                    );
-                                }))
-                                .into_any_element()
-                        }))
-                        .child(div().flex_1())
-                        .child(
-                            Button::new("manage-quick-commands")
-                                .ghost()
-                                .xsmall()
-                                .icon(IconName::Star)
-                                .label(t!("Quick commands"))
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.manage_quick_commands(window, cx);
-                                })),
-                        )
-                        .child(
-                            Button::new("copy-remote-command-output")
-                                .ghost()
-                                .xsmall()
-                                .icon(IconName::Copy)
-                                .disabled(text.is_empty())
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if let Some(output) = this
-                                        .tool_states
-                                        .get(&tab_id)
-                                        .map(|state| state.command.text.clone())
-                                    {
-                                        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(
-                                            output,
-                                        ));
-                                    }
-                                })),
-                        )
-                        .child(
-                            Button::new("clear-remote-command-output")
-                                .ghost()
-                                .xsmall()
-                                .icon(IconName::Trash)
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if let Some(output) = this
-                                        .tool_states
-                                        .get_mut(&tab_id)
-                                        .map(|state| &mut state.command)
-                                    {
-                                        output.text.clear();
-                                        output.error = None;
-                                    }
-                                    cx.notify();
-                                })),
-                        ),
-                )
-                .child(
-                    div()
-                        .id("command-output")
-                        .test_support()
-                        .flex_1()
-                        .min_h(px(0.))
-                        .overflow_y_scroll()
-                        .p_3()
-                        .pl_5()
-                        .font(font(cx.theme().mono_font_family.clone()))
-                        .text_xs()
-                        .map(|this| match &error {
-                            Some(error) => this.text_color(cx.theme().danger).child(error.clone()),
-                            None if text.is_empty() => this
-                                .text_color(cx.theme().muted_foreground)
-                                .child(if loading {
-                                    t!("Updating…")
-                                } else {
-                                    t!("No output.")
-                                }),
-                            None => this.child(text),
-                        }),
-                );
+        let filter = if kind == ToolKind::Processes {
+            state.and_then(|state| state.process_filter.clone())
         } else {
-            let filter = if kind == ToolKind::Processes {
-                state.and_then(|state| state.process_filter.clone())
+            state.and_then(|state| state.network_filter.clone())
+        };
+        panel = panel
+            .child(
+                h_flex()
+                    .id("remote-tool-toolbar")
+                    .test_support()
+                    .h(px(40.))
+                    .flex_none()
+                    .items_center()
+                    .gap_2()
+                    .px_2()
+                    .bg(visual::chrome(cx))
+                    .border_b_1()
+                    .border_color(visual::divider(cx))
+                    .child(
+                        filter
+                            .as_ref()
+                            .map(|input| {
+                                Input::new(input)
+                                    .id(if kind == ToolKind::Processes {
+                                        "process-search"
+                                    } else {
+                                        "network-search"
+                                    })
+                                    .w(px(if kind == ToolKind::Processes {
+                                        300.
+                                    } else {
+                                        360.
+                                    }))
+                                    .into_any_element()
+                            })
+                            .unwrap_or_else(|| div().into_any_element()),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        Button::new("refresh-remote-tool")
+                            .ghost()
+                            .small()
+                            .icon(IconName::RefreshCw)
+                            .label(t!("Refresh"))
+                            .disabled(!connected || loading)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.refresh_remote_tool(tab_id, kind, cx);
+                            })),
+                    ),
+            )
+            .child(if kind == ToolKind::Processes {
+                self.render_process_table(tab_id, loading, error, cx)
             } else {
-                state.and_then(|state| state.network_filter.clone())
-            };
-            panel = panel
-                .child(
-                    h_flex()
-                        .id("remote-tool-toolbar")
-                        .test_support()
-                        .h(px(40.))
-                        .flex_none()
-                        .items_center()
-                        .gap_2()
-                        .px_2()
-                        .bg(visual::chrome(cx))
-                        .border_b_1()
-                        .border_color(visual::divider(cx))
-                        .child(
-                            filter
-                                .as_ref()
-                                .map(|input| {
-                                    Input::new(input)
-                                        .id(if kind == ToolKind::Processes {
-                                            "process-search"
-                                        } else {
-                                            "network-search"
-                                        })
-                                        .w(px(if kind == ToolKind::Processes {
-                                            300.
-                                        } else {
-                                            360.
-                                        }))
-                                        .into_any_element()
-                                })
-                                .unwrap_or_else(|| div().into_any_element()),
-                        )
-                        .child(div().flex_1())
-                        .child(
-                            Button::new("refresh-remote-tool")
-                                .ghost()
-                                .small()
-                                .icon(IconName::RefreshCw)
-                                .label(t!("Refresh"))
-                                .disabled(!connected || loading)
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.refresh_remote_tool(tab_id, kind, cx);
-                                })),
-                        ),
-                )
-                .child(if kind == ToolKind::Processes {
-                    self.render_process_table(tab_id, loading, error, cx)
-                } else {
-                    self.render_network_table(tab_id, loading, error, cx)
-                });
-        }
+                self.render_network_table(tab_id, loading, error, cx)
+            });
         panel.into_any_element()
     }
 
@@ -2924,7 +2741,6 @@ impl Workspace {
                                     tab_id,
                                     ToolKind::Processes,
                                     command.clone(),
-                                    false,
                                     cx,
                                 );
                             });
@@ -3734,6 +3550,7 @@ fn compare_processes(left: &ProcessInfo, right: &ProcessInfo, sort: ProcessSort)
 
 fn remote_tool_command(kind: ToolKind) -> String {
     match kind {
+        ToolKind::Command => r#"sh -c 'f=$HOME/.bash_history; if test -f "$f" && test -r "$f"; then n=$(wc -c < "$f") || exit 1; if test "$n" -gt 65536; then printf "truncated\n"; else printf "full\n"; fi; tail -c 65536 "$f"; else printf "full\n"; fi'"#.into(),
         ToolKind::Processes => r#"export LC_ALL=C
 if [ -r /proc/meminfo ]; then
   mem=$(awk '/MemTotal/ { printf "%.0f", $2 * 1024 }' /proc/meminfo 2>/dev/null)
@@ -4204,23 +4021,6 @@ impl Render for Workspace {
         let on_previous = cx.listener(|this, _: &PreviousTab, _, cx| this.cycle_tab(-1, cx));
         let on_history = cx
             .listener(|this, _: &CommandHistory, window, cx| this.show_command_history(window, cx));
-        let on_previous_command = cx.listener(|this, _: &PreviousCommand, window, cx| {
-            if let Some(tab) = this.active_tab.and_then(|index| this.tabs.get(index))
-                && tab.kind == TabKind::Terminal
-            {
-                let tab_id = tab.id;
-                this.navigate_command_history(tab_id, true, window, cx);
-            }
-        });
-        let on_next_command = cx.listener(|this, _: &NextCommand, window, cx| {
-            if let Some(tab) = this.active_tab.and_then(|index| this.tabs.get(index))
-                && tab.kind == TabKind::Terminal
-            {
-                let tab_id = tab.id;
-                this.navigate_command_history(tab_id, false, window, cx);
-            }
-        });
-
         h_flex()
             .size_full()
             .key_context(WORKSPACE_CONTEXT)
@@ -4229,8 +4029,6 @@ impl Render for Workspace {
             .on_action(on_next)
             .on_action(on_previous)
             .on_action(on_history)
-            .on_action(on_previous_command)
-            .on_action(on_next_command)
             .items_stretch()
             .bg(visual::canvas(cx))
             .text_color(cx.theme().foreground)

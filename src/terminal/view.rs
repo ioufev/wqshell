@@ -36,7 +36,7 @@ use unicode_script::{Script, UnicodeScript};
 
 use super::background;
 use super::highlight::{HighlightSet, NotificationHistory};
-use super::input::{encode_command_paste, encode_key, encode_paste};
+use super::input::{encode_command_paste, encode_history_command, encode_key, encode_paste};
 use super::{Terminal, TerminalStatus, normalize_selection, theme};
 use crate::i18n::t;
 use crate::settings::{CursorStyle, Settings, TerminalVisuals};
@@ -170,6 +170,34 @@ impl TerminalView {
     #[doc(hidden)]
     pub fn terminal_font_for_layout_test(&self) -> (&str, u32, u32) {
         (&self.font_family, self.font_size, self.line_height)
+    }
+
+    pub(crate) fn enter_history_command(
+        &mut self,
+        command: &str,
+        run: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<bool, String> {
+        if !self.terminal.read(cx).is_connected() {
+            return Err(t!("The terminal session is not connected.").into_owned());
+        }
+        let mode = self.mode(cx);
+        if mode.contains(alacritty_terminal::term::TermMode::ALT_SCREEN) {
+            return Err(
+                t!("Exit the full-screen terminal program before using history.").into_owned(),
+            );
+        }
+        let (bytes, executed) = encode_history_command(command, run, mode).ok_or_else(|| {
+            t!("This command cannot be safely inserted in the current terminal mode.").into_owned()
+        })?;
+        self.terminal
+            .update(cx, |terminal, _| terminal.send_input(bytes));
+        self.selection = None;
+        self.selection_toolbar = None;
+        self.focus(window, cx);
+        cx.notify();
+        Ok(executed)
     }
 
     pub fn focus(&self, window: &mut Window, cx: &mut App) {

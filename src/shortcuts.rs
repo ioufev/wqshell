@@ -10,15 +10,7 @@ pub const WORKSPACE_CONTEXT: &str = "Workspace";
 
 actions!(
     rssh,
-    [
-        OpenSettings,
-        CloseTab,
-        NextTab,
-        PreviousTab,
-        CommandHistory,
-        PreviousCommand,
-        NextCommand
-    ]
+    [OpenSettings, CloseTab, NextTab, PreviousTab, CommandHistory]
 );
 
 pub struct ShortcutSpec {
@@ -31,7 +23,7 @@ pub struct ShortcutSpec {
     pub action: fn() -> Box<dyn Action>,
 }
 
-pub const SHORTCUTS: [ShortcutSpec; 8] = [
+pub const SHORTCUTS: [ShortcutSpec; 6] = [
     ShortcutSpec {
         id: "open-settings",
         label: "Open settings",
@@ -76,24 +68,6 @@ pub const SHORTCUTS: [ShortcutSpec; 8] = [
         mac: "cmd-shift-h",
         other: "ctrl-shift-h",
         action: || Box::new(CommandHistory),
-    },
-    ShortcutSpec {
-        id: "previous-command",
-        label: "Previous command",
-        group: "Terminal",
-        context: Some("Terminal"),
-        mac: "cmd-up",
-        other: "ctrl-up",
-        action: || Box::new(PreviousCommand),
-    },
-    ShortcutSpec {
-        id: "next-command",
-        label: "Next command",
-        group: "Terminal",
-        context: Some("Terminal"),
-        mac: "cmd-down",
-        other: "ctrl-down",
-        action: || Box::new(NextCommand),
     },
     ShortcutSpec {
         id: "save-file",
