@@ -8,7 +8,7 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     checkbox::Checkbox,
     h_flex,
-    input::{Input, InputEvent, InputState},
+    input::{Input, InputEvent, InputState, Textarea, TextareaState},
     kbd::Kbd,
     menu::{DropdownMenu as _, PopupMenuItem},
     scroll::ScrollableElement as _,
@@ -20,10 +20,11 @@ use gpui_kit::component::{
 use gpui_kit::prelude::{FluentBuilder as _, Styled as _};
 use gpui_kit::*;
 
+use crate::dialog_input::focus_name_on_open;
 use crate::file_icons::FileIconTheme;
 use crate::i18n::t;
 use crate::settings::{
-    BackgroundFit, CursorStyle, HighlightRule, Settings, TerminalVisuals, default_highlight_rules,
+    BackgroundFit, CursorStyle, HighlightPreset, HighlightRule, Settings, TerminalVisuals,
     parse_hex_color,
 };
 use crate::shortcuts;
@@ -635,6 +636,13 @@ pub struct HighlightRulesEditor {
     change: Change,
     rules: Vec<RuleInputs>,
     builtins_expanded: bool,
+    sample: Entity<TextareaState>,
+    show_sample: bool,
+    test_rule: Option<usize>,
+    scroll: ScrollHandle,
+    rule_anchor: ScrollAnchor,
+    anchor_index: Option<usize>,
+    _sample_subscription: Subscription,
     subscriptions: Vec<Subscription>,
     revision: Rc<Cell<usize>>,
     error: Option<String>,
@@ -648,7 +656,24 @@ impl HighlightRulesEditor {
         window: &mut Window,
         cx: &mut App,
     ) -> Entity<Self> {
-        let editor = cx.new(|_| Self {
+        let sample = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .auto_grow(2, 4)
+                .placeholder(t!("Paste a few lines of terminal output"))
+        });
+        let scroll = ScrollHandle::new();
+        let editor = cx.new(|cx| Self {
+            _sample_subscription: cx.subscribe(&sample, |_, _, event, cx| {
+                if matches!(event, InputEvent::Change) {
+                    cx.notify();
+                }
+            }),
+            sample,
+            show_sample: false,
+            test_rule: None,
+            rule_anchor: ScrollAnchor::for_handle(scroll.clone()),
+            scroll,
+            anchor_index: None,
             settings,
             change,
             rules: Vec::new(),
@@ -664,6 +689,8 @@ impl HighlightRulesEditor {
 
     fn sync_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.revision.set(self.revision.get() + 1);
+        self.test_rule = None;
+        self.anchor_index = None;
         self.subscriptions.clear();
         self.rules = self
             .settings
@@ -746,6 +773,21 @@ impl HighlightRulesEditor {
         cx.notify();
     }
 
+    fn add_rule(&mut self, mut rule: HighlightRule, window: &mut Window, cx: &mut Context<Self>) {
+        rule.notify = false;
+        let mut next = self.settings.borrow().clone();
+        let index = next.highlights.rules.len();
+        next.highlights.rules.push(rule);
+        self.commit(next, window, cx);
+        self.sync_inputs(window, cx);
+        self.builtins_expanded = false;
+        self.anchor_index = Some(index);
+        let anchor = self.rule_anchor.clone();
+        window.on_next_frame(move |window, cx| anchor.scroll_to(window, cx));
+        focus_name_on_open(&self.rules[index].pattern, None, window, cx);
+        cx.notify();
+    }
+
     fn commit(&self, next: Settings, window: &mut Window, cx: &mut App) {
         *self.settings.borrow_mut() = next.clone();
         (self.change)(next, window, cx);
@@ -760,7 +802,10 @@ impl Render for HighlightRulesEditor {
         let rules = settings.highlights.rules.clone();
         let change = self.change.clone();
         let count = rules.len();
-        v_flex()
+        let sample = self.sample.read(cx).value();
+        let samples = preview_lines(if self.show_sample { &sample } else { "" });
+        let content = v_flex()
+            .flex_none()
             .id("highlight-rules-editor")
             .test_support()
             .w_full()
@@ -783,7 +828,7 @@ impl Render for HighlightRulesEditor {
                 cx,
             ))
             .child(self.render_builtins(&settings, cx))
-            .child(render_preview(&settings, cx))
+            .child(self.render_preview(&settings, &samples, cx))
             .child(
                 div()
                     .text_xs()
@@ -805,17 +850,25 @@ impl Render for HighlightRulesEditor {
                                 Button::new("highlight-add")
                                     .small()
                                     .icon(IconName::Plus)
-                                    .label(t!("Add rule"))
+                                    .label(t!("New blank rule"))
                                     .on_click(cx.listener(|this, _, window, cx| {
-                                        let mut next = this.settings.borrow().clone();
-                                        next.highlights.rules.push(HighlightRule::new(""));
-                                        this.commit(next, window, cx);
-                                        this.sync_inputs(window, cx);
+                                        this.add_rule(HighlightRule::new(""), window, cx);
                                     })),
                             ),
                     )
                     .when(count == 0, |table| {
-                        table.child(div().px_3().pb_3().text_sm().text_color(cx.theme().muted_foreground).child(t!("No custom rules yet.")))
+                        table.child(
+                            Button::new("highlight-browse-presets")
+                                .ghost()
+                                .small()
+                                .icon(IconName::Copy)
+                                .label(t!("Copy from a preset"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.builtins_expanded = true;
+                                    this.scroll.set_offset(point(px(0.), px(0.)));
+                                    cx.notify();
+                                })),
+                        )
                     })
                     .when(count > 0, |table| {
                         let heading = |text| div().truncate().child(text).into_any_element();
@@ -833,20 +886,41 @@ impl Render for HighlightRulesEditor {
                             .bg(cx.theme().muted.opacity(0.35)),
                         )
                         .children(rules.iter().enumerate().map(|(index, rule)| {
-                            self.render_rule(index, rule, index + 1 == count, cx)
+                            v_flex()
+                                .child(self.render_rule(index, rule, index + 1 == count, cx))
+                                .when(self.test_rule == Some(index), |row| {
+                                    row.child(self.render_rule_test(index, rule, &settings, &samples, cx))
+                                })
                         }))
                     }),
             )
             .when_some(self.error.clone(), |page, error| {
                 page.child(div().text_xs().text_color(cx.theme().danger).child(error))
-            })
+            });
+        div()
+            .id("highlight-settings-scroll")
+            .test_support()
+            .size_full()
+            .min_h_0()
+            .relative()
+            .overflow_hidden()
+            .child(
+                v_flex()
+                    .id("highlight-scroll-area")
+                    .size_full()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
+                    .child(content),
+            )
+            .vertical_scrollbar(&self.scroll)
     }
 }
 
 impl HighlightRulesEditor {
     fn render_builtins(&self, settings: &Settings, cx: &mut Context<Self>) -> impl IntoElement {
         let language = crate::i18n::Language::parse(&rust_i18n::locale());
-        let rules = default_highlight_rules(language);
+        let rules: Vec<_> = settings.highlights.preset.rules(language).collect();
+        let preset = settings.highlights.preset;
         v_flex()
             .rounded_md()
             .border_1()
@@ -863,12 +937,42 @@ impl HighlightRulesEditor {
                             .gap_1()
                             .child(label(t!("Built-in rules ({count})", count = rules.len())))
                             .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(t!(
-                                        "Errors, warnings, IP addresses, timestamps, and more."
-                                    )),
+                                Button::new("highlight-preset")
+                                    .small()
+                                    .outline()
+                                    .icon(IconName::ChevronDown)
+                                    .label(preset.label())
+                                    .dropdown_menu({
+                                        let editor = cx.entity().downgrade();
+                                        move |menu, _, _| {
+                                            HighlightPreset::ALL.into_iter().fold(
+                                                menu,
+                                                |menu, choice| {
+                                                    let editor = editor.clone();
+                                                    menu.item(
+                                                        PopupMenuItem::new(choice.label())
+                                                            .checked(choice == preset)
+                                                            .on_click(move |_, window, cx| {
+                                                                let _ = editor.update(
+                                                                    cx,
+                                                                    |editor, cx| {
+                                                                        let mut next = editor
+                                                                            .settings
+                                                                            .borrow()
+                                                                            .clone();
+                                                                        next.highlights.preset =
+                                                                            choice;
+                                                                        editor.commit(
+                                                                            next, window, cx,
+                                                                        );
+                                                                    },
+                                                                );
+                                                            }),
+                                                    )
+                                                },
+                                            )
+                                        }
+                                    }),
                             ),
                     )
                     .child(
@@ -910,37 +1014,50 @@ impl HighlightRulesEditor {
                         .border_color(visual::divider(cx))
                         .px_3()
                         .py_1()
-                        .children(rules.into_iter().map(|rule| {
-                            h_flex()
-                                .items_center()
-                                .gap_2()
-                                .py_1()
-                                .child(
-                                    div()
-                                        .size(px(10.))
-                                        .rounded_full()
-                                        .flex_none()
-                                        .bg(rgb(parse_hex_color(&rule.color).unwrap_or_default())),
-                                )
-                                .child(
-                                    div()
-                                        .w(px(128.))
-                                        .flex_none()
-                                        .truncate()
-                                        .text_xs()
-                                        .child(rule.note),
-                                )
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .truncate()
-                                        .font_family(settings.terminal_font.clone())
-                                        .text_xs()
-                                        .text_color(cx.theme().muted_foreground)
-                                        .child(rule.pattern),
-                                )
-                        })),
+                        .children(
+                            rules
+                                .into_iter()
+                                .enumerate()
+                                .map(|(index, (rule, example))| {
+                                    h_flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .py_1()
+                                        .child(div().size(px(10.)).rounded_full().flex_none().bg(
+                                            rgb(parse_hex_color(&rule.color).unwrap_or_default()),
+                                        ))
+                                        .child(
+                                            div()
+                                                .w(px(128.))
+                                                .flex_none()
+                                                .truncate()
+                                                .text_xs()
+                                                .child(rule.note.clone()),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .truncate()
+                                                .font_family(settings.terminal_font.clone())
+                                                .text_xs()
+                                                .text_color(cx.theme().muted_foreground)
+                                                .child(example),
+                                        )
+                                        .child(
+                                            Button::new(("highlight-copy-rule", index))
+                                                .ghost()
+                                                .xsmall()
+                                                .icon(IconName::Copy)
+                                                .label(t!("Copy as custom rule"))
+                                                .on_click(cx.listener(
+                                                    move |this, _, window, cx| {
+                                                        this.add_rule(rule.clone(), window, cx);
+                                                    },
+                                                )),
+                                        )
+                                }),
+                        ),
                 )
             })
     }
@@ -958,6 +1075,22 @@ impl HighlightRulesEditor {
         let color = inputs.color.clone();
         let enabled = rule.enabled;
         let actions = h_flex()
+            .child(
+                Button::new(("highlight-test-rule", index))
+                    .ghost()
+                    .xsmall()
+                    .icon(IconName::FlaskConical)
+                    .tooltip(t!("Test this rule"))
+                    .toggled(self.test_rule == Some(index))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.test_rule = if this.test_rule == Some(index) {
+                            None
+                        } else {
+                            Some(index)
+                        };
+                        cx.notify();
+                    })),
+            )
             .child(
                 Button::new(ElementId::Name(format!("highlight-rule-up-{index}").into()))
                     .ghost()
@@ -1052,6 +1185,7 @@ impl HighlightRulesEditor {
             actions.into_any_element(),
         ])
         .id(ElementId::Name(format!("highlight-rule-{index}").into()))
+        .anchor_scroll((self.anchor_index == Some(index)).then(|| self.rule_anchor.clone()))
         .test_support()
         .border_t_1()
         .border_color(visual::divider(cx))
@@ -1079,89 +1213,183 @@ fn highlight_rule_columns(
         )
         .child(div().w(px(88.)).flex_none().child(color))
         .child(div().w(px(39.)).flex_none().child(notify))
-        .child(div().w(px(72.)).flex_none().child(actions))
+        .child(div().w(px(96.)).flex_none().child(actions))
 }
 
-fn render_preview(settings: &Settings, cx: &App) -> AnyElement {
-    let samples = [
-        "09:12:03 INFO  service READY at 192.0.2.10:8080",
-        "09:12:41 WARN  request slow (2.3s)",
-        "09:13:07 ERROR connection refused",
-        "09:13:08 INFO  retrying (attempt 2/5)",
-    ];
-    let active = HighlightSet::from_settings(&settings.highlights, settings.language);
-    let status = if !settings.highlights.enabled {
-        Some(t!("Highlighting is off"))
-    } else if active.is_empty() {
-        Some(t!("No active rules"))
+fn preview_lines(sample: &str) -> Vec<String> {
+    let sample = if sample.trim().is_empty() {
+        "09:12:03 INFO  service READY at 192.0.2.10:8080\n09:12:41 WARN  request slow (12 MiB)\n09:13:07 ERROR connection refused\n09:13:08 INFO  link UP 00:1a:2b:3c:4d:5e"
     } else {
-        None
+        sample
     };
-    let colors = active.rows(&samples.map(str::to_string));
+    sample
+        .lines()
+        .take(12)
+        .map(|line| line.chars().take(512).collect())
+        .collect()
+}
+
+impl HighlightRulesEditor {
+    fn render_preview(
+        &self,
+        settings: &Settings,
+        samples: &[String],
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let active = HighlightSet::from_settings(&settings.highlights, settings.language);
+        let status = if !settings.highlights.enabled {
+            Some(t!("Highlighting is off"))
+        } else if active.is_empty() {
+            Some(t!("No active rules"))
+        } else {
+            None
+        };
+        v_flex()
+            .gap_2()
+            .child(
+                h_flex()
+                    .items_center()
+                    .justify_between()
+                    .child(label(t!("Live preview")))
+                    .child(
+                        Button::new("highlight-sample-toggle")
+                            .ghost()
+                            .xsmall()
+                            .label(if self.show_sample {
+                                t!("Use example output")
+                            } else {
+                                t!("Use my output")
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.show_sample = !this.show_sample;
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .when(self.show_sample, |preview| {
+                preview.child(
+                    div()
+                        .id("highlight-sample")
+                        .test_support()
+                        .child(Textarea::new(&self.sample)),
+                )
+            })
+            .when_some(status, |preview, status| {
+                preview.child(
+                    div()
+                        .id("highlight-preview-status")
+                        .test_support()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(status),
+                )
+            })
+            .child(highlight_preview_output(
+                "highlight-live-preview",
+                settings,
+                samples,
+                &active,
+            ))
+            .into_any_element()
+    }
+
+    fn render_rule_test(
+        &self,
+        index: usize,
+        rule: &HighlightRule,
+        settings: &Settings,
+        samples: &[String],
+        cx: &App,
+    ) -> impl IntoElement {
+        let inputs = &self.rules[index];
+        let draft = HighlightRule {
+            enabled: true,
+            notify: false,
+            pattern: inputs.pattern.read(cx).value().to_string(),
+            color: inputs.color.read(cx).value().to_string(),
+            ..rule.clone()
+        };
+        let active = HighlightSet::new(&[draft]);
+        let status = if active.is_empty() {
+            Some(t!("Enter a valid expression and color to test this rule."))
+        } else if !active.rows(samples).iter().flatten().any(Option::is_some) {
+            Some(t!("This rule did not match the sample."))
+        } else {
+            None
+        };
+        v_flex()
+            .p_3()
+            .gap_2()
+            .child(label(t!("Testing this rule only")))
+            .when_some(status, |preview, status| {
+                preview.child(
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(status),
+                )
+            })
+            .child(highlight_preview_output(
+                "highlight-single-rule-preview",
+                settings,
+                samples,
+                &active,
+            ))
+    }
+}
+
+fn highlight_preview_output(
+    id: &'static str,
+    settings: &Settings,
+    samples: &[String],
+    active: &HighlightSet,
+) -> AnyElement {
+    let colors = active.rows(samples);
     let palette = settings.terminal_scheme.palette();
     v_flex()
-        .gap_2()
-        .child(
-            h_flex()
-                .items_center()
-                .justify_between()
-                .child(label(t!("Live preview")))
-                .when_some(status, |heading, status| {
-                    heading.child(
-                        div()
-                            .id("highlight-preview-status")
-                            .test_support()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(status),
-                    )
-                }),
-        )
-        .child(
-            v_flex()
-                .id("highlight-live-preview")
-                .test_support()
-                .p_3()
-                .rounded_lg()
-                .bg(palette.background_fill())
-                .font_family(settings.terminal_font.clone())
-                .text_xs()
-                .gap_1()
-                .children(samples.iter().enumerate().map(|(row, text)| {
-                    let characters = text.chars().collect::<Vec<_>>();
-                    let mut runs = Vec::new();
-                    let mut start = 0;
-                    while start < characters.len() {
-                        let color = colors
-                            .get(row)
-                            .and_then(|columns| columns.get(start))
-                            .copied()
-                            .flatten();
-                        let mut end = start + 1;
-                        while end < characters.len()
-                            && colors
-                                .get(row)
-                                .and_then(|columns| columns.get(end))
-                                .copied()
-                                .flatten()
-                                == color
-                        {
-                            end += 1;
-                        }
-                        runs.push(
-                            div()
-                                .text_color(
-                                    color
-                                        .map(to_hsla)
-                                        .unwrap_or_else(|| to_hsla(palette.foreground)),
-                                )
-                                .child(characters[start..end].iter().collect::<String>()),
-                        );
-                        start = end;
-                    }
-                    h_flex().children(runs)
-                })),
-        )
+        .id(id)
+        .test_support()
+        .p_3()
+        .rounded_lg()
+        .overflow_hidden()
+        .bg(palette.background_fill())
+        .font_family(settings.terminal_font.clone())
+        .text_xs()
+        .gap_1()
+        .children(samples.iter().enumerate().map(|(row, text)| {
+            let characters = text.chars().collect::<Vec<_>>();
+            let mut runs = Vec::new();
+            let mut start = 0;
+            while start < characters.len() {
+                let color = colors
+                    .get(row)
+                    .and_then(|columns| columns.get(start))
+                    .copied()
+                    .flatten();
+                let mut end = start + 1;
+                while end < characters.len()
+                    && colors
+                        .get(row)
+                        .and_then(|columns| columns.get(end))
+                        .copied()
+                        .flatten()
+                        == color
+                {
+                    end += 1;
+                }
+                runs.push(
+                    div()
+                        .text_color(
+                            color
+                                .map(to_hsla)
+                                .unwrap_or_else(|| to_hsla(palette.foreground)),
+                        )
+                        .child(characters[start..end].iter().collect::<String>()),
+                );
+                start = end;
+            }
+            h_flex().children(runs)
+        }))
         .into_any_element()
 }
 

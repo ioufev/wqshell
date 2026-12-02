@@ -376,14 +376,9 @@ pub fn open(window: &mut Window, cx: &mut App, settings: Settings, callbacks: Se
                                                 section.get(),
                                                 SettingsSection::TerminalColors
                                                     | SettingsSection::KeyboardShortcuts
+                                                    | SettingsSection::KeywordHighlighting
                                             ) {
                                                 page.overflow_hidden().into_any_element()
-                                            } else if section.get()
-                                                == SettingsSection::KeywordHighlighting
-                                            {
-                                                page.overflow_y_scrollbar()
-                                                    .id("highlight-settings-scroll")
-                                                    .into_any_element()
                                             } else {
                                                 page.overflow_y_scrollbar().into_any_element()
                                             }

@@ -560,6 +560,45 @@ _version: 2
 "No custom rules yet.":
   en: No custom rules yet.
   zh-CN: 暂无自定义规则。
+"Simple logs":
+  en: "Simple logs"
+  zh-CN: "简洁日志"
+"General operations":
+  en: "General operations"
+  zh-CN: "通用运维"
+"Network diagnostics":
+  en: "Network diagnostics"
+  zh-CN: "网络诊断"
+"New blank rule":
+  en: "New blank rule"
+  zh-CN: "新建空白规则"
+"Copy from a preset":
+  en: "Copy from a preset"
+  zh-CN: "从内置规则复制"
+"Copy as custom rule":
+  en: "Copy as custom rule"
+  zh-CN: "复制为自定义"
+"Paste a few lines of terminal output":
+  en: "Paste a few lines of terminal output"
+  zh-CN: "粘贴几行终端输出"
+"Use example output":
+  en: "Use example output"
+  zh-CN: "使用示例输出"
+"Use my output":
+  en: "Use my output"
+  zh-CN: "使用我的输出"
+"Test this rule":
+  en: "Test this rule"
+  zh-CN: "测试此规则"
+"Testing this rule only":
+  en: "Testing this rule only"
+  zh-CN: "仅测试当前规则"
+"Enter a valid expression and color to test this rule.":
+  en: "Enter a valid expression and color to test this rule."
+  zh-CN: "请输入有效的正则表达式和颜色来测试规则。"
+"This rule did not match the sample.":
+  en: "This rule did not match the sample."
+  zh-CN: "这条规则未匹配样本内容。"
 "Live preview":
   en: Live preview
   zh-CN: 实时预览

@@ -212,10 +212,63 @@ pub fn parse_hex_color(value: &str) -> Option<u32> {
     u32::from_str_radix(value, 16).ok()
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HighlightPreset {
+    Log,
+    #[default]
+    Operations,
+    Network,
+}
+
+impl HighlightPreset {
+    pub(crate) const ALL: [Self; 3] = [Self::Log, Self::Operations, Self::Network];
+
+    pub(crate) fn label(self) -> std::borrow::Cow<'static, str> {
+        match self {
+            Self::Log => crate::i18n::t!("Simple logs"),
+            Self::Operations => crate::i18n::t!("General operations"),
+            Self::Network => crate::i18n::t!("Network diagnostics"),
+        }
+    }
+
+    pub(crate) fn rules(
+        self,
+        language: Language,
+    ) -> impl Iterator<Item = (HighlightRule, &'static str)> {
+        let examples = [
+            "ERROR, FAILED",
+            "READY, UP",
+            "WARN, TIMEOUT",
+            "192.0.2.10",
+            "2001:db8::1",
+            "00:1a:2b:3c:4d:5e",
+            "unspec",
+            "(12 MiB)",
+            "2026-12-02",
+            "09:12:03",
+            "8080",
+        ];
+        default_highlight_rules(language)
+            .into_iter()
+            .zip(examples)
+            .enumerate()
+            .filter_map(move |(index, entry)| {
+                match self {
+                    Self::Log => index < 3,
+                    Self::Operations => true,
+                    Self::Network => index < 6,
+                }
+                .then_some(entry)
+            })
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct HighlightSettings {
     pub enabled: bool,
     pub builtins_enabled: bool,
+    pub preset: HighlightPreset,
     pub rules: Vec<HighlightRule>,
 }
 
@@ -224,6 +277,7 @@ impl Default for HighlightSettings {
         Self {
             enabled: false,
             builtins_enabled: true,
+            preset: HighlightPreset::default(),
             rules: Vec::new(),
         }
     }
@@ -282,6 +336,8 @@ pub struct SettingsExtras {
     pub highlight_presets_initialized: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub highlight_builtins_enabled: Option<bool>,
+    #[serde(default)]
+    pub highlight_preset: HighlightPreset,
     #[serde(default)]
     pub shortcut_overrides: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -416,6 +472,7 @@ impl Settings {
         settings.highlights = HighlightSettings {
             enabled: extras.highlight_enabled,
             builtins_enabled,
+            preset: extras.highlight_preset,
             rules,
         };
         settings.shortcut_overrides = extras
@@ -478,6 +535,7 @@ impl Settings {
             highlight_rules: self.highlights.rules,
             highlight_presets_initialized: true,
             highlight_builtins_enabled: Some(self.highlights.builtins_enabled),
+            highlight_preset: self.highlights.preset,
             shortcut_overrides: self
                 .shortcut_overrides
                 .iter()
@@ -690,6 +748,7 @@ mod tests {
             highlights: HighlightSettings {
                 enabled: true,
                 builtins_enabled: false,
+                preset: HighlightPreset::Network,
                 rules: vec![HighlightRule {
                     pattern: "ERROR|WARN".into(),
                     note: "Needs attention".into(),

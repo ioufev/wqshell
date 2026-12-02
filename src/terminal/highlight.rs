@@ -4,7 +4,7 @@ use alacritty_terminal::vte::ansi::Rgb;
 use regex::Regex;
 
 use crate::i18n::Language;
-use crate::settings::{HighlightRule, HighlightSettings, default_highlight_rules, parse_hex_color};
+use crate::settings::{HighlightRule, HighlightSettings, parse_hex_color};
 
 #[derive(Clone, Debug)]
 pub struct CompiledRule {
@@ -26,9 +26,12 @@ impl HighlightSet {
         }
         let mut active = Self::new(&settings.rules);
         if settings.builtins_enabled {
-            active
-                .rules
-                .extend(Self::new(&default_highlight_rules(language)).rules);
+            let builtins: Vec<_> = settings
+                .preset
+                .rules(language)
+                .map(|(rule, _)| rule)
+                .collect();
+            active.rules.extend(Self::new(&builtins).rules);
         }
         active
     }
@@ -55,8 +58,10 @@ impl HighlightSet {
     }
 
     pub fn rows(&self, lines: &[String]) -> Vec<Vec<Option<Rgb>>> {
-        let mut colors =
-            vec![vec![None; lines.iter().map(|line| line.chars().count()).sum()]; lines.len()];
+        let mut colors: Vec<_> = lines
+            .iter()
+            .map(|line| vec![None; line.chars().count()])
+            .collect();
         if self.rules.is_empty() {
             return colors;
         }
@@ -195,6 +200,26 @@ mod tests {
         assert_eq!(active(&settings).rows(&lines)[0][6], None);
         settings.enabled = false;
         assert!(active(&settings).is_empty());
+    }
+
+    #[test]
+    fn presets_change_matching_without_changing_custom_rules() {
+        use crate::settings::HighlightPreset;
+        let mut settings = HighlightSettings {
+            enabled: true,
+            ..HighlightSettings::default()
+        };
+        let lines = ["ERROR 192.0.2.10 8080".into()];
+        let marks = |settings: &HighlightSettings| {
+            HighlightSet::from_settings(settings, Language::English).rows(&lines)
+        };
+        assert!(marks(&settings)[0][17].is_some());
+        settings.preset = HighlightPreset::Log;
+        assert!(marks(&settings)[0][0].is_some());
+        assert!(marks(&settings)[0][6].is_none());
+        settings.preset = HighlightPreset::Network;
+        assert!(marks(&settings)[0][6].is_some());
+        assert!(marks(&settings)[0][17].is_none());
     }
 
     #[test]

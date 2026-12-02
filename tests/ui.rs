@@ -2965,6 +2965,7 @@ fn extended_settings_pages_apply_and_persist_changes(cx: &mut TestAppContext) {
         highlights: rssh::settings::HighlightSettings {
             enabled: true,
             builtins_enabled: true,
+            preset: Default::default(),
             rules: Vec::new(),
         },
         ..Settings::default()
@@ -3137,6 +3138,21 @@ fn extended_settings_pages_apply_and_persist_changes(cx: &mut TestAppContext) {
         assert!(window.try_find("highlight-pattern-0").is_none());
         assert!(window.try_find("highlight-builtins-list").is_none());
         assert!(window.try_find("highlight-preview-status").is_none());
+        window.click("highlight-preset", cx);
+        for _ in 0..3 {
+            window.press("down", cx);
+        }
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            settings.borrow().highlights.preset,
+            rssh::settings::HighlightPreset::Network
+        );
         window.hover("highlight-builtins-details", cx);
         window.click("highlight-builtins-details", cx);
         window.render_frame(cx);
@@ -3149,9 +3165,35 @@ fn extended_settings_pages_apply_and_persist_changes(cx: &mut TestAppContext) {
         assert!(!settings.borrow().highlights.builtins_enabled);
         assert!(window.try_find("highlight-preview-status").is_some());
         window.click("highlight-builtins-switch", cx);
-        window.click("highlight-add", cx);
+        window.click("highlight-sample-toggle", cx);
+        assert!(window.try_find("highlight-sample").is_some());
+        window.click("highlight-sample", cx);
+        window.input("ERROR custom output", cx);
+        window.click("highlight-sample-toggle", cx);
+        window.click("highlight-builtins-details", cx);
+        window.click(("highlight-copy-rule", 0usize), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
-        assert!(window.try_find("highlight-pattern-0").is_some());
+        assert!(window.try_find("highlight-builtins-list").is_none());
+        assert_eq!(window.find("highlight-pattern-0").focused(), Some(true));
+        assert!(
+            settings.borrow().highlights.rules[0]
+                .pattern
+                .contains("ERROR")
+        );
+        assert!(!settings.borrow().highlights.rules[0].notify);
+        window.scroll(
+            "highlight-settings-scroll",
+            ScrollDelta::Lines(point(0., -400.)),
+            cx,
+        );
+        window.click(("highlight-test-rule", 0usize), cx);
+        assert!(window.try_find("highlight-single-rule-preview").is_some());
+        window.click(("highlight-test-rule", 0usize), cx);
         let preview = window.find("highlight-live-preview").bounds();
         let row = window.find("highlight-rule-0").bounds();
         assert!(preview.bottom() < row.top());
@@ -3160,11 +3202,21 @@ fn extended_settings_pages_apply_and_persist_changes(cx: &mut TestAppContext) {
             window.find("highlight-pattern-0").bounds().top(),
             window.find("highlight-note-0").bounds().top()
         );
+        window.scroll(
+            "highlight-settings-scroll",
+            ScrollDelta::Lines(point(0., 400.)),
+            cx,
+        );
         window.click("highlight-enabled-switch", cx);
         assert!(!settings.borrow().highlights.enabled);
         window.click("highlight-add", cx);
         window.render_frame(cx);
         assert_eq!(settings.borrow().highlights.rules.len(), 2);
+        window.scroll(
+            "highlight-settings-scroll",
+            ScrollDelta::Lines(point(0., -400.)),
+            cx,
+        );
         window.click("highlight-pattern-1", cx);
         window.press("cmd-a", cx);
         window.input("WARN", cx);
