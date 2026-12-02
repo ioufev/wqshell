@@ -3,7 +3,8 @@ use std::collections::VecDeque;
 use alacritty_terminal::vte::ansi::Rgb;
 use regex::Regex;
 
-use crate::settings::{HighlightRule, parse_hex_color};
+use crate::i18n::Language;
+use crate::settings::{HighlightRule, HighlightSettings, default_highlight_rules, parse_hex_color};
 
 #[derive(Clone, Debug)]
 pub struct CompiledRule {
@@ -19,6 +20,19 @@ pub struct HighlightSet {
 }
 
 impl HighlightSet {
+    pub fn from_settings(settings: &HighlightSettings, language: Language) -> Self {
+        if !settings.enabled {
+            return Self::default();
+        }
+        let mut active = Self::new(&settings.rules);
+        if settings.builtins_enabled {
+            active
+                .rules
+                .extend(Self::new(&default_highlight_rules(language)).rules);
+        }
+        active
+    }
+
     pub fn new(rules: &[HighlightRule]) -> Self {
         Self {
             rules: rules
@@ -153,6 +167,34 @@ mod tests {
         let colors = set.rows(&["ERROR connection".into()]);
         assert_eq!(colors[0][0], Some(rgb(0xe14646)));
         assert_eq!(colors[0][6], Some(rgb(0x00ff00)));
+    }
+
+    #[test]
+    fn builtins_color_output_without_custom_rules_and_yield_to_custom_rules() {
+        let mut settings = HighlightSettings {
+            enabled: true,
+            ..HighlightSettings::default()
+        };
+        let lines = ["ERROR WARN".to_owned()];
+        let active =
+            |settings: &HighlightSettings| HighlightSet::from_settings(settings, Language::English);
+        let colors = active(&settings).rows(&lines);
+        assert_eq!(colors[0][0], Some(rgb(0xe14646)));
+        assert_eq!(colors[0][6], Some(rgb(0x7b8312)));
+        assert!(active(&settings).notification(&lines).is_none());
+
+        settings.rules.push(HighlightRule {
+            color: "#00ff00".into(),
+            ..HighlightRule::new("ERROR")
+        });
+        let colors = active(&settings).rows(&lines);
+        assert_eq!(colors[0][0], Some(rgb(0x00ff00)));
+        assert_eq!(colors[0][6], Some(rgb(0x7b8312)));
+
+        settings.builtins_enabled = false;
+        assert_eq!(active(&settings).rows(&lines)[0][6], None);
+        settings.enabled = false;
+        assert!(active(&settings).is_empty());
     }
 
     #[test]

@@ -515,12 +515,33 @@ _version: 2
 "Enable keyword highlighting":
   en: Enable keyword highlighting
   zh-CN: 启用关键字高亮
-"Full-screen applications such as vim, less, and tmux are not highlighted. Rules run from top to bottom; earlier rules win.":
-  en: Full-screen applications such as vim, less, and tmux are not highlighted. Rules run from top to bottom; earlier rules win.
-  zh-CN: vim、less、tmux 等全屏应用不会高亮。规则从上到下应用，优先匹配前面的规则。
-"No highlight rules yet.":
-  en: No highlight rules yet.
-  zh-CN: 暂无高亮规则。
+"Custom rules run from top to bottom and take priority over built-in rules. Full-screen apps such as vim, less, and tmux are excluded.":
+  en: "Custom rules run from top to bottom and take priority over built-in rules. Full-screen apps such as vim, less, and tmux are excluded."
+  zh-CN: "自定义规则从上到下应用，优先于内置规则。vim、less、tmux 等全屏应用不高亮。"
+"Built-in rules ({count})":
+  en: "Built-in rules (%{count})"
+  zh-CN: "内置规则（%{count}）"
+"Errors, warnings, IP addresses, timestamps, and more.":
+  en: "Errors, warnings, IP addresses, timestamps, and more."
+  zh-CN: "涵盖错误、警告、IP 地址和时间等。"
+"View rules":
+  en: View rules
+  zh-CN: 查看规则
+"Hide rules":
+  en: Hide rules
+  zh-CN: 收起规则
+"Enable built-in highlighting rules":
+  en: Enable built-in highlighting rules
+  zh-CN: 启用内置高亮规则
+"Highlighting is off":
+  en: Highlighting is off
+  zh-CN: 高亮已关闭
+"No active rules":
+  en: No active rules
+  zh-CN: 当前没有生效的规则
+"No custom rules yet.":
+  en: No custom rules yet.
+  zh-CN: 暂无自定义规则。
 "Live preview":
   en: Live preview
   zh-CN: 实时预览
@@ -1158,9 +1179,9 @@ _version: 2
   en: Numbers
   zh-CN: 数字
 
-"Rules ({count})":
-  en: "Rules (%{count})"
-  zh-CN: "规则（%{count}）"
+"Custom rules ({count})":
+  en: "Custom rules (%{count})"
+  zh-CN: "自定义规则（%{count}）"
 
 "Rule note":
   en: "Rule note"

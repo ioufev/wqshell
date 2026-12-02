@@ -2956,7 +2956,8 @@ fn extended_settings_pages_apply_and_persist_changes(cx: &mut TestAppContext) {
     let settings = Rc::new(RefCell::new(Settings {
         highlights: rssh::settings::HighlightSettings {
             enabled: true,
-            rules: vec![rssh::settings::HighlightRule::new("ERROR")],
+            builtins_enabled: true,
+            rules: Vec::new(),
         },
         ..Settings::default()
     }));
@@ -3087,6 +3088,27 @@ fn extended_settings_pages_apply_and_persist_changes(cx: &mut TestAppContext) {
         assert_eq!(settings.borrow().terminal_visuals.brightness, 100);
 
         window.click("settings-keyword-highlighting", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("highlight-pattern-0").is_none());
+        assert!(window.try_find("highlight-builtins-list").is_none());
+        assert!(window.try_find("highlight-preview-status").is_none());
+        window.click("highlight-builtins-details", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("highlight-builtins-list").is_some());
+        window.click("highlight-builtins-details", cx);
+        window.render_frame(cx);
+
+        window.click("highlight-builtins-switch", cx);
+        window.render_frame(cx);
+        assert!(!settings.borrow().highlights.builtins_enabled);
+        assert!(window.try_find("highlight-preview-status").is_some());
+        window.click("highlight-builtins-switch", cx);
+        window.click("highlight-add", cx);
         window.render_frame(cx);
         assert!(window.try_find("highlight-pattern-0").is_some());
         let preview = window.find("highlight-live-preview").bounds();

@@ -19,7 +19,8 @@ use gpui_kit::*;
 
 use crate::i18n::t;
 use crate::settings::{
-    BackgroundFit, CursorStyle, HighlightRule, Settings, TerminalVisuals, parse_hex_color,
+    BackgroundFit, CursorStyle, HighlightRule, Settings, TerminalVisuals, default_highlight_rules,
+    parse_hex_color,
 };
 use crate::shortcuts;
 use crate::terminal::{background, highlight::HighlightSet};
@@ -572,6 +573,7 @@ pub struct HighlightRulesEditor {
     settings: Rc<RefCell<Settings>>,
     change: Change,
     rules: Vec<RuleInputs>,
+    builtins_expanded: bool,
     subscriptions: Vec<Subscription>,
     revision: Rc<Cell<usize>>,
     error: Option<String>,
@@ -589,6 +591,7 @@ impl HighlightRulesEditor {
             settings,
             change,
             rules: Vec::new(),
+            builtins_expanded: false,
             subscriptions: Vec::new(),
             revision: Rc::new(Cell::new(0)),
             error: None,
@@ -718,13 +721,14 @@ impl Render for HighlightRulesEditor {
                 },
                 cx,
             ))
+            .child(self.render_builtins(&settings, cx))
+            .child(render_preview(&settings, cx))
             .child(
                 div()
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
-                    .child(t!("Full-screen applications such as vim, less, and tmux are not highlighted. Rules run from top to bottom; earlier rules win.")),
+                    .child(t!("Custom rules run from top to bottom and take priority over built-in rules. Full-screen apps such as vim, less, and tmux are excluded.")),
             )
-            .child(render_preview(&settings, cx))
             .child(
                 v_flex()
                     .rounded_lg()
@@ -735,7 +739,7 @@ impl Render for HighlightRulesEditor {
                             .justify_between()
                             .px_3()
                             .py_2()
-                            .child(label(t!("Rules ({count})", count = count)))
+                            .child(label(t!("Custom rules ({count})", count = count)))
                             .child(
                                 Button::new("highlight-add")
                                     .small()
@@ -750,7 +754,7 @@ impl Render for HighlightRulesEditor {
                             ),
                     )
                     .when(count == 0, |table| {
-                        table.child(div().px_3().pb_3().text_sm().text_color(cx.theme().muted_foreground).child(t!("No highlight rules yet.")))
+                        table.child(div().px_3().pb_3().text_sm().text_color(cx.theme().muted_foreground).child(t!("No custom rules yet.")))
                     })
                     .when(count > 0, |table| {
                         let heading = |text| div().truncate().child(text).into_any_element();
@@ -779,6 +783,107 @@ impl Render for HighlightRulesEditor {
 }
 
 impl HighlightRulesEditor {
+    fn render_builtins(&self, settings: &Settings, cx: &mut Context<Self>) -> impl IntoElement {
+        let language = crate::i18n::Language::parse(&rust_i18n::locale());
+        let rules = default_highlight_rules(language);
+        v_flex()
+            .rounded_md()
+            .border_1()
+            .border_color(visual::divider(cx))
+            .child(
+                h_flex()
+                    .items_center()
+                    .gap_2()
+                    .px_3()
+                    .py_2()
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .gap_1()
+                            .child(label(t!("Built-in rules ({count})", count = rules.len())))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(t!(
+                                        "Errors, warnings, IP addresses, timestamps, and more."
+                                    )),
+                            ),
+                    )
+                    .child(
+                        Button::new("highlight-builtins-details")
+                            .xsmall()
+                            .ghost()
+                            .icon(if self.builtins_expanded {
+                                IconName::ChevronDown
+                            } else {
+                                IconName::ChevronRight
+                            })
+                            .label(if self.builtins_expanded {
+                                t!("Hide rules")
+                            } else {
+                                t!("View rules")
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.builtins_expanded = !this.builtins_expanded;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Switch::new("highlight-builtins-switch")
+                            .checked(settings.highlights.builtins_enabled)
+                            .accessibility_label(t!("Enable built-in highlighting rules"))
+                            .on_click(cx.listener(|this, enabled: &bool, window, cx| {
+                                let mut next = this.settings.borrow().clone();
+                                next.highlights.builtins_enabled = *enabled;
+                                this.commit(next, window, cx);
+                            })),
+                    ),
+            )
+            .when(self.builtins_expanded, |panel| {
+                panel.child(
+                    v_flex()
+                        .id("highlight-builtins-list")
+                        .test_support()
+                        .border_t_1()
+                        .border_color(visual::divider(cx))
+                        .px_3()
+                        .py_1()
+                        .children(rules.into_iter().map(|rule| {
+                            h_flex()
+                                .items_center()
+                                .gap_2()
+                                .py_1()
+                                .child(
+                                    div()
+                                        .size(px(10.))
+                                        .rounded_full()
+                                        .flex_none()
+                                        .bg(rgb(parse_hex_color(&rule.color).unwrap_or_default())),
+                                )
+                                .child(
+                                    div()
+                                        .w(px(128.))
+                                        .flex_none()
+                                        .truncate()
+                                        .text_xs()
+                                        .child(rule.note),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .font_family(settings.terminal_font.clone())
+                                        .text_xs()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child(rule.pattern),
+                                )
+                        })),
+                )
+            })
+    }
+
     fn render_rule(
         &self,
         index: usize,
@@ -916,22 +1021,41 @@ fn highlight_rule_columns(
         .child(div().w(px(72.)).flex_none().child(actions))
 }
 
-fn render_preview(settings: &Settings, _cx: &mut Context<HighlightRulesEditor>) -> AnyElement {
+fn render_preview(settings: &Settings, cx: &App) -> AnyElement {
     let samples = [
         "09:12:03 INFO  service READY at 192.0.2.10:8080",
         "09:12:41 WARN  request slow (2.3s)",
         "09:13:07 ERROR connection refused",
         "09:13:08 INFO  retrying (attempt 2/5)",
     ];
-    let colors = if settings.highlights.enabled {
-        HighlightSet::new(&settings.highlights.rules).rows(&samples.map(str::to_string))
+    let active = HighlightSet::from_settings(&settings.highlights, settings.language);
+    let status = if !settings.highlights.enabled {
+        Some(t!("Highlighting is off"))
+    } else if active.is_empty() {
+        Some(t!("No active rules"))
     } else {
-        Vec::new()
+        None
     };
+    let colors = active.rows(&samples.map(str::to_string));
     let palette = settings.terminal_scheme.palette();
     v_flex()
         .gap_2()
-        .child(label(t!("Live preview")))
+        .child(
+            h_flex()
+                .items_center()
+                .justify_between()
+                .child(label(t!("Live preview")))
+                .when_some(status, |heading, status| {
+                    heading.child(
+                        div()
+                            .id("highlight-preview-status")
+                            .test_support()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(status),
+                    )
+                }),
+        )
         .child(
             v_flex()
                 .id("highlight-live-preview")
@@ -939,7 +1063,7 @@ fn render_preview(settings: &Settings, _cx: &mut Context<HighlightRulesEditor>) 
                 .p_3()
                 .rounded_lg()
                 .bg(palette.background_fill())
-                .font_family("Menlo")
+                .font_family(settings.terminal_font.clone())
                 .text_xs()
                 .gap_1()
                 .children(samples.iter().enumerate().map(|(row, text)| {

@@ -428,7 +428,10 @@ impl Workspace {
             ask_download_destination: settings.ask_download_destination,
             cursor_style: settings.cursor_style,
             cursor_blinking: settings.cursor_blinking,
-            terminal_highlights: Rc::new(HighlightSet::new(&settings.highlights.rules)),
+            terminal_highlights: Rc::new(HighlightSet::from_settings(
+                &settings.highlights,
+                settings.language,
+            )),
             highlights: settings.highlights,
             shortcut_overrides: settings.shortcut_overrides,
             disabled_shortcut_keys: settings.disabled_shortcut_keys,
@@ -614,11 +617,8 @@ impl Workspace {
         self.cursor_style = next.cursor_style;
         self.cursor_blinking = next.cursor_blinking;
         self.highlights = next.highlights;
-        self.terminal_highlights = Rc::new(if self.highlights.enabled {
-            HighlightSet::new(&self.highlights.rules)
-        } else {
-            HighlightSet::default()
-        });
+        self.terminal_highlights =
+            Rc::new(HighlightSet::from_settings(&self.highlights, self.language));
         self.shortcut_overrides = next.shortcut_overrides;
         self.disabled_shortcut_keys = next.disabled_shortcut_keys;
         self.refresh_terminal_interaction(cx);

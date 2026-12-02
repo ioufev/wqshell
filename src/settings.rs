@@ -180,7 +180,7 @@ impl HighlightRule {
 }
 
 // Preset patterns, order, and colors from ShellRS (GPL-3.0).
-fn default_highlight_rules(language: Language) -> Vec<HighlightRule> {
+pub(crate) fn default_highlight_rules(language: Language) -> Vec<HighlightRule> {
     let locale = language.resolved_locale();
     [
         (r"\b(?:ERROR|FAILED|FAIL|FATAL|PANIC|DENIED|DENY|DOWN|CONFLICT|UNRECOGNIZED|INVALID|DROP|ALARM|errors)\b", "terminal.highlight.preset.error", "#e14646"),
@@ -212,10 +212,21 @@ pub fn parse_hex_color(value: &str) -> Option<u32> {
     u32::from_str_radix(value, 16).ok()
 }
 
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct HighlightSettings {
     pub enabled: bool,
+    pub builtins_enabled: bool,
     pub rules: Vec<HighlightRule>,
+}
+
+impl Default for HighlightSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            builtins_enabled: true,
+            rules: Vec::new(),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
@@ -267,6 +278,8 @@ pub struct SettingsExtras {
     pub highlight_rules: Vec<HighlightRule>,
     #[serde(default)]
     pub highlight_presets_initialized: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub highlight_builtins_enabled: Option<bool>,
     #[serde(default)]
     pub shortcut_overrides: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -309,10 +322,7 @@ impl Default for Settings {
             ask_download_destination: false,
             cursor_style: CursorStyle::default(),
             cursor_blinking: true,
-            highlights: HighlightSettings {
-                enabled: false,
-                rules: default_highlight_rules(Language::System),
-            },
+            highlights: HighlightSettings::default(),
             shortcut_overrides: BTreeMap::new(),
             disabled_shortcut_keys: BTreeMap::new(),
         }
@@ -385,9 +395,23 @@ impl Settings {
         settings.ask_download_destination = extras.ask_download_destination;
         settings.cursor_style = extras.cursor_style;
         settings.cursor_blinking = extras.cursor_blinking;
+        let mut rules = extras.highlight_rules;
+        let builtins_enabled = match extras.highlight_builtins_enabled {
+            Some(enabled) => enabled,
+            None if rules.is_empty() => !extras.highlight_presets_initialized,
+            None if [Language::English, Language::SimplifiedChinese]
+                .into_iter()
+                .any(|language| rules == default_highlight_rules(language)) =>
+            {
+                rules.clear();
+                true
+            }
+            None => false,
+        };
         settings.highlights = HighlightSettings {
             enabled: extras.highlight_enabled,
-            rules: extras.highlight_rules,
+            builtins_enabled,
+            rules,
         };
         settings.shortcut_overrides = extras
             .shortcut_overrides
@@ -423,9 +447,6 @@ impl Settings {
                 _ => {}
             }
         }
-        if !extras.highlight_presets_initialized && settings.highlights.rules.is_empty() {
-            settings.highlights.rules = default_highlight_rules(settings.language);
-        }
         settings
     }
 
@@ -450,6 +471,7 @@ impl Settings {
             highlight_enabled: self.highlights.enabled,
             highlight_rules: self.highlights.rules,
             highlight_presets_initialized: true,
+            highlight_builtins_enabled: Some(self.highlights.builtins_enabled),
             shortcut_overrides: self
                 .shortcut_overrides
                 .iter()
@@ -660,6 +682,7 @@ mod tests {
             cursor_blinking: false,
             highlights: HighlightSettings {
                 enabled: true,
+                builtins_enabled: false,
                 rules: vec![HighlightRule {
                     pattern: "ERROR|WARN".into(),
                     note: "Needs attention".into(),
@@ -686,26 +709,41 @@ mod tests {
         assert_eq!(settings.cursor_style, CursorStyle::Block);
         assert!(settings.cursor_blinking);
         assert!(!settings.highlights.enabled);
-        assert_eq!(settings.highlights.rules.len(), 11);
+        assert!(settings.highlights.rules.is_empty());
+        assert!(settings.highlights.builtins_enabled);
         assert!(settings.shortcut_overrides.is_empty());
     }
 
     #[test]
-    fn highlight_presets_upgrade_empty_legacy_settings_and_preserve_user_edits() {
-        assert_eq!(Settings::default().highlights.rules.len(), 11);
-        let mut upgraded = Settings::parse("highlight_rules = []");
-        assert_eq!(upgraded.highlights.rules.len(), 11);
-        assert!(upgraded.highlights.rules.iter().all(|rule| {
-            rule.enabled && !rule.notify && rule.valid_color() && rule.valid_pattern()
-        }));
+    fn untouched_legacy_presets_move_out_of_custom_rules() {
+        let legacy = SettingsExtras {
+            highlight_enabled: true,
+            highlight_rules: default_highlight_rules(Language::English),
+            highlight_presets_initialized: true,
+            ..SettingsExtras::default()
+        };
+        let upgraded = Settings::parse(&toml::to_string(&legacy).unwrap());
+        assert!(upgraded.highlights.enabled);
+        assert!(upgraded.highlights.rules.is_empty());
+        assert!(upgraded.highlights.builtins_enabled);
+        assert_eq!(Settings::parse(&upgraded.clone().serialize()), upgraded);
+    }
 
-        upgraded.highlights.rules.clear();
-        assert!(
-            Settings::parse(&upgraded.serialize())
-                .highlights
-                .rules
-                .is_empty()
-        );
+    #[test]
+    fn older_customized_rules_and_saved_empty_lists_are_preserved() {
+        let mut edited = default_highlight_rules(Language::SimplifiedChinese);
+        edited[0].note = "My errors".into();
+        for rules in [edited, Vec::new()] {
+            let legacy = SettingsExtras {
+                highlight_enabled: true,
+                highlight_rules: rules.clone(),
+                highlight_presets_initialized: true,
+                ..SettingsExtras::default()
+            };
+            let upgraded = Settings::parse(&toml::to_string(&legacy).unwrap());
+            assert_eq!(upgraded.highlights.rules, rules);
+            assert!(!upgraded.highlights.builtins_enabled);
+        }
     }
 
     #[test]
