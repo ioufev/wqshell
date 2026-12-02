@@ -19,6 +19,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::{FluentBuilder as _, Styled as _};
 use gpui_kit::*;
 
+use crate::file_icons::FileIconTheme;
 use crate::i18n::t;
 use crate::settings::{
     BackgroundFit, CursorStyle, HighlightRule, Settings, TerminalVisuals, default_highlight_rules,
@@ -360,11 +361,12 @@ fn visual_slider(
 
 pub fn transfer_page(settings: Rc<RefCell<Settings>>, change: Change, cx: &App) -> AnyElement {
     let defaults = Settings::default().effective_download_directory();
-    let (path, ask) = {
+    let (path, ask, icon_theme) = {
         let current = settings.borrow();
         (
             current.effective_download_directory(),
             current.ask_download_destination,
+            current.file_icon_theme,
         )
     };
     let path_display = path.display().to_string();
@@ -380,6 +382,8 @@ pub fn transfer_page(settings: Rc<RefCell<Settings>>, change: Change, cx: &App) 
         }
     };
 
+    let icon_settings = settings.clone();
+    let change_icons = change.clone();
     v_flex()
         .id("settings-transfers-page")
         .test_support()
@@ -466,6 +470,49 @@ pub fn transfer_page(settings: Rc<RefCell<Settings>>, change: Change, cx: &App) 
                             next.ask_download_destination = *enabled;
                             change(next, window, cx);
                         }),
+                ),
+        )
+        .child(
+            h_flex()
+                .min_h(px(36.))
+                .items_center()
+                .gap_3()
+                .child(
+                    div()
+                        .w(px(148.))
+                        .flex_none()
+                        .text_sm()
+                        .child(t!("File icon theme")),
+                )
+                .child(
+                    h_flex().gap_2().children(
+                        [
+                            (
+                                FileIconTheme::Monochrome,
+                                "file-icons-monochrome",
+                                t!("Monochrome"),
+                            ),
+                            (FileIconTheme::Color, "file-icons-color", t!("Colorful")),
+                        ]
+                        .into_iter()
+                        .map(|(theme, id, label)| {
+                            let settings = icon_settings.clone();
+                            let apply = change_icons.clone();
+                            Button::new(id)
+                                .small()
+                                .outline()
+                                .label(label)
+                                .toggled(theme == icon_theme)
+                                .when(theme == icon_theme, |button| {
+                                    button.bg(visual::selected(cx))
+                                })
+                                .on_click(move |_, window, cx| {
+                                    let mut next = settings.borrow().clone();
+                                    next.file_icon_theme = theme;
+                                    apply(next, window, cx);
+                                })
+                        }),
+                    ),
                 ),
         )
         .into_any_element()

@@ -52,6 +52,7 @@ struct FileEntry {
     name: String,
     path: String,
     is_dir: bool,
+    is_symlink: bool,
     size: u64,
     modified: Option<u64>,
     permissions: Option<String>,
@@ -231,6 +232,7 @@ pub struct SftpView {
     show_transfers: Option<ShowTransfers>,
     download_directory: std::path::PathBuf,
     ask_download_destination: bool,
+    file_icon_theme: crate::file_icons::FileIconTheme,
 }
 
 impl SftpView {
@@ -262,6 +264,7 @@ impl SftpView {
             show_transfers: None,
             download_directory: crate::settings::Settings::default().download_directory,
             ask_download_destination: false,
+            file_icon_theme: Default::default(),
         };
         crate::logging::info(
             "sftp",
@@ -845,14 +848,16 @@ impl SftpView {
         );
     }
 
-    pub fn set_download_settings(
+    pub fn set_file_preferences(
         &mut self,
         directory: std::path::PathBuf,
         ask: bool,
+        icon_theme: crate::file_icons::FileIconTheme,
         cx: &mut Context<Self>,
     ) {
         self.download_directory = directory;
         self.ask_download_destination = ask;
+        self.file_icon_theme = icon_theme;
         cx.notify();
     }
 
@@ -1531,15 +1536,14 @@ impl SftpView {
                     .items_center()
                     .gap_1()
                     .ml(px(12. * row.depth as f32))
-                    .child(
-                        Icon::new(if row.expanded {
-                            IconName::FolderOpen
-                        } else {
-                            IconName::Folder
-                        })
-                        .xsmall()
-                        .text_color(cx.theme().muted_foreground),
-                    )
+                    .child(crate::file_icons::entry_icon(
+                        self.file_icon_theme,
+                        &row.name,
+                        true,
+                        row.expanded,
+                        false,
+                        cx,
+                    ))
                     .child(
                         div()
                             .flex_1()
@@ -1613,19 +1617,14 @@ impl SftpView {
             .border_color(visual::subtle_divider(cx))
             .when(selected, |this| this.bg(visual::selected(cx)))
             .hover(|this| this.bg(visual::hover(cx)))
-            .child(
-                Icon::new(if entry.is_dir {
-                    IconName::Folder
-                } else {
-                    IconName::File
-                })
-                .small()
-                .text_color(if entry.is_dir {
-                    visual::folder_icon(cx)
-                } else {
-                    visual::icon(cx)
-                }),
-            )
+            .child(crate::file_icons::entry_icon(
+                self.file_icon_theme,
+                &entry.name,
+                entry.is_dir,
+                false,
+                entry.is_symlink,
+                cx,
+            ))
             .child(
                 div()
                     .flex_1()
@@ -1652,7 +1651,9 @@ impl SftpView {
                     .flex_none()
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
-                    .child(if entry.is_dir {
+                    .child(if entry.is_symlink {
+                        t!("Link")
+                    } else if entry.is_dir {
                         t!("Folder")
                     } else {
                         t!("File")
@@ -2543,6 +2544,7 @@ async fn list_remote(sftp: &rssh_sftp::Sftp, path: &str) -> anyhow::Result<Vec<F
             name: entry.name,
             path: entry.path,
             is_dir: entry.is_dir,
+            is_symlink: entry.is_symlink,
             size: entry.size,
             modified: entry.modified,
             permissions: entry.permissions,

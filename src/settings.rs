@@ -269,6 +269,8 @@ pub struct SettingsExtras {
     #[serde(default)]
     pub ask_download_destination: bool,
     #[serde(default)]
+    pub file_icon_theme: crate::file_icons::FileIconTheme,
+    #[serde(default)]
     pub cursor_style: CursorStyle,
     #[serde(default = "default_true")]
     pub cursor_blinking: bool,
@@ -299,6 +301,7 @@ pub struct Settings {
     pub terminal_visuals: TerminalVisuals,
     pub download_directory: PathBuf,
     pub ask_download_destination: bool,
+    pub file_icon_theme: crate::file_icons::FileIconTheme,
     pub cursor_style: CursorStyle,
     pub cursor_blinking: bool,
     pub highlights: HighlightSettings,
@@ -320,6 +323,7 @@ impl Default for Settings {
             terminal_visuals: TerminalVisuals::default(),
             download_directory: default_download_directory(),
             ask_download_destination: false,
+            file_icon_theme: Default::default(),
             cursor_style: CursorStyle::default(),
             cursor_blinking: true,
             highlights: HighlightSettings::default(),
@@ -393,6 +397,7 @@ impl Settings {
         settings.terminal_visuals.opacity = settings.terminal_visuals.opacity.min(100);
         settings.terminal_visuals.brightness = settings.terminal_visuals.brightness.clamp(50, 150);
         settings.ask_download_destination = extras.ask_download_destination;
+        settings.file_icon_theme = extras.file_icon_theme;
         settings.cursor_style = extras.cursor_style;
         settings.cursor_blinking = extras.cursor_blinking;
         let mut rules = extras.highlight_rules;
@@ -466,6 +471,7 @@ impl Settings {
             terminal_visuals: self.terminal_visuals,
             download_directory: self.download_directory,
             ask_download_destination: self.ask_download_destination,
+            file_icon_theme: self.file_icon_theme,
             cursor_style: self.cursor_style,
             cursor_blinking: self.cursor_blinking,
             highlight_enabled: self.highlights.enabled,
@@ -678,6 +684,7 @@ mod tests {
         let settings = Settings {
             download_directory: "/tmp/rssh-downloads".into(),
             ask_download_destination: true,
+            file_icon_theme: crate::file_icons::FileIconTheme::Monochrome,
             cursor_style: CursorStyle::Beam,
             cursor_blinking: false,
             highlights: HighlightSettings {

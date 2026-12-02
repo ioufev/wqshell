@@ -473,6 +473,18 @@ _version: 2
 "Choose where downloaded files are saved.":
   en: Choose where downloaded files are saved.
   zh-CN: 选择下载文件的保存位置。
+"Link":
+  en: Link
+  zh-CN: 链接
+"File icon theme":
+  en: File icon theme
+  zh-CN: 文件图标主题
+"Monochrome":
+  en: Monochrome
+  zh-CN: 简洁
+"Colorful":
+  en: Colorful
+  zh-CN: 彩色
 "Download directory":
   en: Download directory
   zh-CN: 下载目录

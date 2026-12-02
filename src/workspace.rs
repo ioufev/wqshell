@@ -74,6 +74,7 @@ pub struct Workspace {
     terminal_background_image: Option<Arc<RenderImage>>,
     download_directory: std::path::PathBuf,
     ask_download_destination: bool,
+    file_icon_theme: crate::file_icons::FileIconTheme,
     cursor_style: CursorStyle,
     cursor_blinking: bool,
     highlights: HighlightSettings,
@@ -426,6 +427,7 @@ impl Workspace {
             terminal_visuals: settings.terminal_visuals,
             download_directory,
             ask_download_destination: settings.ask_download_destination,
+            file_icon_theme: settings.file_icon_theme,
             cursor_style: settings.cursor_style,
             cursor_blinking: settings.cursor_blinking,
             terminal_highlights: Rc::new(HighlightSet::from_settings(
@@ -456,6 +458,7 @@ impl Workspace {
             terminal_visuals: self.terminal_visuals.clone(),
             download_directory: self.download_directory.clone(),
             ask_download_destination: self.ask_download_destination,
+            file_icon_theme: self.file_icon_theme,
             cursor_style: self.cursor_style,
             cursor_blinking: self.cursor_blinking,
             highlights: self.highlights.clone(),
@@ -614,6 +617,7 @@ impl Workspace {
             next.download_directory
         };
         self.ask_download_destination = next.ask_download_destination;
+        self.file_icon_theme = next.file_icon_theme;
         self.cursor_style = next.cursor_style;
         self.cursor_blinking = next.cursor_blinking;
         self.highlights = next.highlights;
@@ -625,9 +629,10 @@ impl Workspace {
         for tab in &self.tabs {
             if let TabState::Sftp(view) = &tab.state {
                 view.update(cx, |view, cx| {
-                    view.set_download_settings(
+                    view.set_file_preferences(
                         self.download_directory.clone(),
                         self.ask_download_destination,
+                        self.file_icon_theme,
                         cx,
                     );
                 });
@@ -662,6 +667,7 @@ impl Workspace {
                 terminal_visuals: self.terminal_visuals.clone(),
                 download_directory: self.download_directory.clone(),
                 ask_download_destination: self.ask_download_destination,
+                file_icon_theme: self.file_icon_theme,
                 cursor_style: self.cursor_style,
                 cursor_blinking: self.cursor_blinking,
                 highlights: self.highlights.clone(),
@@ -1688,9 +1694,10 @@ impl Workspace {
                     .clone();
                 let view = cx.new(|cx| SftpView::new(host.clone(), sftp, runtime, transfers, cx));
                 view.update(cx, |view, cx| {
-                    view.set_download_settings(
+                    view.set_file_preferences(
                         self.download_directory.clone(),
                         self.ask_download_destination,
+                        self.file_icon_theme,
                         cx,
                     );
                 });
