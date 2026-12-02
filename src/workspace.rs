@@ -13,7 +13,7 @@ use gpui_kit::component::{
     ActiveTheme, Disableable, Icon, Root, Sizable, WindowExt,
     button::{Button, ButtonVariants as _},
     dialog::DialogButtonProps,
-    h_flex,
+    h_flex, h_resizable,
     input::{Input, InputEvent, InputState},
     menu::{ContextMenuExt as _, PopupMenuItem},
     resizable_panel, v_flex, v_resizable,
@@ -4235,38 +4235,47 @@ impl Render for Workspace {
             .bg(visual::canvas(cx))
             .text_color(cx.theme().foreground)
             .child(
-                v_flex()
-                    .id("connection-sidebar")
-                    .test_support()
-                    .w(px(280.))
-                    .h_full()
-                    .flex_none()
-                    .bg(visual::sidebar(cx))
-                    .border_r_1()
-                    .border_color(visual::divider(cx))
+                h_resizable("workspace-horizontal-split")
                     .child(
-                        v_resizable("connection-sidebar-split")
+                        resizable_panel()
+                            .flex_none()
+                            .size(px(280.))
+                            .size_range(px(220.)..px(540.))
                             .child(
-                                resizable_panel()
-                                    .size(px(440.))
-                                    .size_range(px(240.)..px(640.))
-                                    .child(self.monitor.clone()),
-                            )
-                            .child(
-                                resizable_panel()
-                                    .size(px(360.))
-                                    .size_range(px(140.)..px(1000.))
+                                v_flex()
+                                    .id("connection-sidebar")
+                                    .test_support()
+                                    .size_full()
+                                    .bg(visual::sidebar(cx))
                                     .child(
-                                        div()
-                                            .id("connections-panel")
-                                            .test_support()
-                                            .size_full()
-                                            .child(self.host_panel.clone()),
+                                        v_resizable("connection-sidebar-split")
+                                            .child(
+                                                resizable_panel()
+                                                    .size(px(440.))
+                                                    .size_range(px(240.)..px(640.))
+                                                    .child(self.monitor.clone()),
+                                            )
+                                            .child(
+                                                resizable_panel()
+                                                    .size(px(360.))
+                                                    .size_range(px(140.)..px(1000.))
+                                                    .child(
+                                                        div()
+                                                            .id("connections-panel")
+                                                            .test_support()
+                                                            .size_full()
+                                                            .child(self.host_panel.clone()),
+                                                    ),
+                                            ),
                                     ),
                             ),
+                    )
+                    .child(
+                        resizable_panel()
+                            .size_range(px(360.)..Pixels::MAX)
+                            .child(main),
                     ),
             )
-            .child(main)
             .children(Root::render_dialog_layer(window, cx))
             .children(Root::render_sheet_layer(window, cx))
             .children(Root::render_notification_layer(window, cx))
@@ -4429,6 +4438,46 @@ mod tests {
         assert_eq!(snapshot.sockets.len(), 3);
         assert_eq!(snapshot.sockets[0].local, "127.0.0.1:8080");
         assert_eq!(snapshot.sockets[2].state, "UNCONN");
+    }
+
+    #[gpui_kit::test]
+    fn workspace_divider_resizes_connection_sidebar(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::component::Root;
+        use gpui_kit::test::TestWindowExt as _;
+        use gpui_kit::{AppContext as _, point, px, size};
+        use rssh_hosts::{MemorySecretStore, Store};
+        use std::sync::Arc;
+
+        cx.update(gpui_kit::init);
+        let handle = cx.open_window(size(px(1000.), px(720.)), |window, cx| {
+            let workspace = cx.new(|cx| {
+                super::Workspace::new(
+                    Store::open_in_memory().unwrap(),
+                    Arc::new(MemorySecretStore::default()),
+                    window,
+                    cx,
+                )
+            });
+            Root::new(workspace, window, cx)
+        });
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            let sidebar = window.find("connection-sidebar").bounds();
+            assert_eq!(sidebar.size.width, px(280.));
+            let divider = point(sidebar.right(), sidebar.top() + px(100.));
+            window.drag(divider, divider + point(px(100.), px(0.)), cx);
+            window.render_frame(cx);
+            let wider = window.find("connection-sidebar").bounds();
+            assert_eq!(wider.size.width, px(380.));
+            let divider = point(wider.right(), wider.top() + px(100.));
+            window.drag(divider, divider - point(px(240.), px(0.)), cx);
+            window.render_frame(cx);
+            assert_eq!(
+                window.find("connection-sidebar").bounds().size.width,
+                px(220.)
+            );
+        })
+        .unwrap();
     }
 
     #[gpui_kit::test]
