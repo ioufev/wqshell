@@ -775,9 +775,9 @@ fn connected_workspace_has_monitoring_connections_and_split_tools(cx: &mut TestA
         assert_eq!(screen.origin - terminal.bounds().origin, point(px(4.), px(4.)));
         assert_eq!(terminal.bounds().bottom() - screen.bottom(), px(4.));
         assert_eq!(terminal.bounds().right() - screen.right(), px(4.));
-        assert_eq!(viewport.origin - screen.origin, point(px(2.), px(2.)));
-        assert_eq!(screen.right() - viewport.right(), px(2.));
-        assert_eq!(screen.bottom() - viewport.bottom(), px(2.));
+        assert_eq!(viewport.origin - screen.origin, point(px(4.), px(4.)));
+        assert_eq!(screen.right() - viewport.right(), px(4.));
+        assert_eq!(screen.bottom() - viewport.bottom(), px(4.));
         assert!(tools.visible());
         assert_eq!(window.find("tab-0").label(), Some("web-1"));
         assert_eq!(monitor.bounds().origin.y, px(0.));
