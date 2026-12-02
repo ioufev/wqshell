@@ -1,0 +1,75 @@
+use std::path::PathBuf;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use rssh_sftp::{Auth, connect};
+
+#[tokio::test]
+#[ignore = "requires an isolated SSH server configured through RSSH_TEST_* variables"]
+async fn remote_text_round_trip_and_conflict_detection() -> anyhow::Result<()> {
+    let host = std::env::var("RSSH_TEST_HOST")?;
+    let port = std::env::var("RSSH_TEST_PORT")?.parse::<u16>()?;
+    let username = std::env::var("RSSH_TEST_USER")?;
+    let key = PathBuf::from(std::env::var("RSSH_TEST_KEY")?);
+    let directory = PathBuf::from(std::env::var("RSSH_TEST_DIR")?);
+    let unique = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+    let local = directory.join(format!("rssh-text-{}-{unique}.txt", std::process::id()));
+    let remote = local.to_string_lossy().into_owned();
+    let empty_remote = format!("{remote}.new");
+    let sftp = connect(
+        &host,
+        port,
+        &username,
+        Auth::Key {
+            path: key,
+            passphrase: None,
+        },
+    )
+    .await?;
+
+    let result = async {
+        let original = b"\xef\xbb\xbffirst\r\nsecond\r\n";
+        tokio::fs::write(&local, original).await?;
+        let loaded = sftp.read_text(&remote).await?;
+        assert_eq!(loaded.text, "first\nsecond\n");
+        assert!(loaded.bom);
+        assert!(loaded.crlf);
+        assert_eq!(loaded.stamp.size, original.len() as u64);
+
+        let saved = sftp
+            .write_text(&remote, "first\nthird\r\n", &loaded.stamp, true, true)
+            .await?;
+        assert_eq!(
+            tokio::fs::read(&local).await?,
+            b"\xef\xbb\xbffirst\r\nthird\r\n"
+        );
+        let reloaded = sftp.read_text(&remote).await?;
+        assert_eq!(reloaded.text, "first\nthird\n");
+        assert_eq!(reloaded.stamp, saved);
+
+        tokio::fs::write(&local, b"external edit").await?;
+        let conflict = sftp
+            .write_text(&remote, "must not overwrite", &saved, true, true)
+            .await
+            .expect_err("a changed remote file must reject the stale save");
+        assert!(conflict.to_string().contains("remote file changed"));
+        assert_eq!(tokio::fs::read(&local).await?, b"external edit");
+
+        let latest = sftp.read_text(&remote).await?;
+        assert_eq!(latest.text, "external edit");
+        sftp.write_text(&remote, "after reload", &latest.stamp, true, true)
+            .await?;
+        assert_eq!(tokio::fs::read(&local).await?, b"\xef\xbb\xbfafter reload");
+
+        sftp.create_file(&empty_remote).await?;
+        let empty = sftp.read_text(&empty_remote).await?;
+        assert!(empty.text.is_empty());
+        assert!(sftp.create_file(&empty_remote).await.is_err());
+        Ok::<_, anyhow::Error>(())
+    }
+    .await;
+
+    let _ = tokio::fs::remove_file(&local).await;
+    let _ = sftp.remove_file(&empty_remote).await;
+    sftp.close().await;
+    result
+}

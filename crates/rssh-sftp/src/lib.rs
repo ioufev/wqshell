@@ -3,16 +3,34 @@
 use std::path::Path;
 use std::time::Duration;
 
-use anyhow::{Context as _, anyhow};
+use anyhow::{Context as _, anyhow, bail};
 pub use rssh_ssh::Auth;
 use rssh_ssh::{ClientHandler, open_handle, open_handle_through};
 use russh::Disconnect;
 use russh::client::Handle;
 use russh_sftp::client::SftpSession;
-use russh_sftp::protocol::{FileType, OpenFlags};
+use russh_sftp::protocol::{FileAttributes, FileType, OpenFlags};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 const CHUNK: usize = 64 * 1024;
+const MAX_TEXT_SIZE: u64 = 5 * 1024 * 1024;
+const REMOTE_FILE_CHANGED: &str = "remote file changed; reload before saving";
+
+/// The size and modification time of a remote file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileStamp {
+    pub size: u64,
+    pub modified: Option<u64>,
+}
+
+/// A decoded remote text file and its on-disk format.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TextFile {
+    pub text: String,
+    pub stamp: FileStamp,
+    pub bom: bool,
+    pub crlf: bool,
+}
 
 /// One remote directory entry, ready for display.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -159,11 +177,155 @@ impl Sftp {
         Ok(entries)
     }
 
+    /// Read a UTF-8 text file, following symlinks and normalizing uniform CRLF.
+    pub async fn read_text(&self, path: &str) -> anyhow::Result<TextFile> {
+        tokio::time::timeout(Duration::from_secs(30), self.read_text_inner(path))
+            .await
+            .map_err(|_| anyhow!("reading text from {path} timed out"))?
+    }
+
+    async fn read_text_inner(&self, path: &str) -> anyhow::Result<TextFile> {
+        // SFTP STAT follows symlinks, unlike LSTAT.
+        let metadata = self
+            .session
+            .metadata(path)
+            .await
+            .map_err(|err| anyhow!("cannot stat {path}: {err}"))?;
+        if metadata.is_dir() {
+            bail!("cannot read {path}: path is a directory");
+        }
+        if metadata.size.is_some_and(|size| size > MAX_TEXT_SIZE) {
+            bail!("cannot read {path}: file exceeds the maximum text size of 5 MiB");
+        }
+
+        let mut remote_file = self
+            .session
+            .open(path)
+            .await
+            .map_err(|err| anyhow!("cannot open {path} for reading: {err}"))?;
+        let mut bytes = Vec::new();
+        if let Some(size) = metadata.size {
+            bytes.reserve(size.min(MAX_TEXT_SIZE) as usize);
+        }
+        let mut buffer = vec![0u8; CHUNK];
+        loop {
+            let read = remote_file
+                .read(&mut buffer)
+                .await
+                .map_err(|err| anyhow!("cannot read {path}: {err}"))?;
+            if read == 0 {
+                break;
+            }
+            if bytes.len() as u64 + read as u64 > MAX_TEXT_SIZE {
+                bail!("cannot read {path}: file exceeds the maximum text size of 5 MiB");
+            }
+            bytes.extend_from_slice(&buffer[..read]);
+        }
+        remote_file
+            .close()
+            .await
+            .map_err(|err| anyhow!("cannot close {path} after reading: {err}"))?;
+
+        let (text, bom, crlf) =
+            decode_text(&bytes).with_context(|| format!("cannot decode {path}"))?;
+        Ok(TextFile {
+            text,
+            stamp: FileStamp {
+                size: bytes.len() as u64,
+                modified: metadata.mtime.map(u64::from),
+            },
+            bom,
+            crlf,
+        })
+    }
+
+    /// Save text in place after checking that the remote file has not changed.
+    pub async fn write_text(
+        &self,
+        path: &str,
+        text: &str,
+        expected: &FileStamp,
+        bom: bool,
+        crlf: bool,
+    ) -> anyhow::Result<FileStamp> {
+        tokio::time::timeout(
+            Duration::from_secs(30),
+            self.write_text_inner(path, text, expected, bom, crlf),
+        )
+        .await
+        .map_err(|_| anyhow!("writing text to {path} timed out"))?
+    }
+
+    async fn write_text_inner(
+        &self,
+        path: &str,
+        text: &str,
+        expected: &FileStamp,
+        bom: bool,
+        crlf: bool,
+    ) -> anyhow::Result<FileStamp> {
+        let metadata = self
+            .session
+            .metadata(path)
+            .await
+            .map_err(|err| anyhow!("cannot stat {path} before saving: {err}"))?;
+        anyhow::ensure!(
+            stamp_matches(file_stamp(&metadata), expected),
+            "{REMOTE_FILE_CHANGED}"
+        );
+        let bytes = encode_text(text, bom, crlf)?;
+
+        // In-place save is not atomic; the metadata check and open can race another writer.
+        let mut remote_file = self
+            .session
+            .open_with_flags(
+                path,
+                OpenFlags::CREATE | OpenFlags::TRUNCATE | OpenFlags::WRITE,
+            )
+            .await
+            .map_err(|err| anyhow!("cannot open {path} for writing: {err}"))?;
+        remote_file
+            .write_all(&bytes)
+            .await
+            .map_err(|err| anyhow!("cannot write {path}: {err}"))?;
+        remote_file
+            .flush()
+            .await
+            .map_err(|err| anyhow!("cannot flush {path}: {err}"))?;
+        remote_file
+            .close()
+            .await
+            .map_err(|err| anyhow!("cannot close {path} after writing: {err}"))?;
+
+        let metadata = self
+            .session
+            .metadata(path)
+            .await
+            .map_err(|err| anyhow!("cannot stat {path} after saving: {err}"))?;
+        file_stamp(&metadata)
+            .with_context(|| format!("cannot obtain complete metadata for saved file {path}"))
+    }
+
     pub async fn create_dir(&self, path: &str) -> anyhow::Result<()> {
         self.session
             .create_dir(path)
             .await
             .map_err(|err| anyhow!("cannot create directory {path}: {err}"))
+    }
+
+    pub async fn create_file(&self, path: &str) -> anyhow::Result<()> {
+        let remote_file = self
+            .session
+            .open_with_flags(
+                path,
+                OpenFlags::CREATE | OpenFlags::WRITE | OpenFlags::EXCLUDE,
+            )
+            .await
+            .map_err(|err| anyhow!("cannot create file {path}: {err}"))?;
+        remote_file
+            .close()
+            .await
+            .map_err(|err| anyhow!("cannot close {path} after creating it: {err}"))
     }
 
     pub async fn remove_file(&self, path: &str) -> anyhow::Result<()> {
@@ -311,9 +473,227 @@ fn sort_entries(entries: &mut [Entry]) {
     });
 }
 
+fn file_stamp(metadata: &FileAttributes) -> Option<FileStamp> {
+    Some(FileStamp {
+        size: metadata.size?,
+        modified: metadata.mtime.map(u64::from),
+    })
+}
+
+fn stamp_matches(actual: Option<FileStamp>, expected: &FileStamp) -> bool {
+    actual.is_some_and(|stamp| stamp == *expected)
+}
+
+fn decode_text(bytes: &[u8]) -> anyhow::Result<(String, bool, bool)> {
+    anyhow::ensure!(!bytes.contains(&0), "file contains NUL bytes");
+    let decoded = std::str::from_utf8(bytes).context("file is not valid UTF-8")?;
+    let bom = decoded.starts_with('\u{feff}');
+    let text = if bom {
+        &decoded['\u{feff}'.len_utf8()..]
+    } else {
+        decoded
+    };
+    let (text, crlf) = normalize_crlf(text);
+    Ok((text, bom, crlf))
+}
+
+fn normalize_crlf(text: &str) -> (String, bool) {
+    let bytes = text.as_bytes();
+    let mut index = 0;
+    let mut saw_crlf = false;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'\r' if bytes.get(index + 1) == Some(&b'\n') => {
+                saw_crlf = true;
+                index += 2;
+            }
+            b'\r' | b'\n' => return (text.to_owned(), false),
+            _ => index += 1,
+        }
+    }
+    if saw_crlf {
+        (text.replace("\r\n", "\n"), true)
+    } else {
+        (text.to_owned(), false)
+    }
+}
+
+fn encode_text(text: &str, bom: bool, crlf: bool) -> anyhow::Result<Vec<u8>> {
+    anyhow::ensure!(!text.contains('\0'), "text contains NUL bytes");
+    let added_bytes = if crlf {
+        text.as_bytes()
+            .iter()
+            .enumerate()
+            .filter(|(index, byte)| {
+                **byte == b'\n' && text.as_bytes().get(index.wrapping_sub(1)) != Some(&b'\r')
+            })
+            .count()
+    } else {
+        0
+    };
+    let bom_bytes = if bom { 3 } else { 0 };
+    let capacity = text
+        .len()
+        .checked_add(added_bytes)
+        .and_then(|size| size.checked_add(bom_bytes))
+        .ok_or_else(|| anyhow!("text exceeds the maximum text size of 5 MiB"))?;
+    anyhow::ensure!(
+        capacity <= MAX_TEXT_SIZE as usize,
+        "text exceeds the maximum text size of 5 MiB"
+    );
+
+    let mut bytes = Vec::with_capacity(capacity);
+    if bom {
+        bytes.extend_from_slice(&[0xef, 0xbb, 0xbf]);
+    }
+    if crlf {
+        let mut index = 0;
+        while index < text.len() {
+            if text.as_bytes()[index] == b'\n'
+                && text.as_bytes().get(index.wrapping_sub(1)) != Some(&b'\r')
+            {
+                bytes.push(b'\r');
+            }
+            bytes.push(text.as_bytes()[index]);
+            index += 1;
+        }
+    } else {
+        bytes.extend_from_slice(text.as_bytes());
+    }
+    Ok(bytes)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn encoding_applies_bom_and_crlf_without_changing_other_text() {
+        assert_eq!(
+            encode_text("plain\nλ\r", false, false).unwrap(),
+            "plain\nλ\r".as_bytes()
+        );
+        assert_eq!(
+            encode_text("first\nsecond\r", true, true).unwrap(),
+            b"\xef\xbb\xbffirst\r\nsecond\r"
+        );
+        assert_eq!(encode_text("", true, true).unwrap(), b"\xef\xbb\xbf");
+        assert_eq!(
+            encode_text("first\r\nsecond\n", false, true).unwrap(),
+            b"first\r\nsecond\r\n"
+        );
+    }
+
+    #[test]
+    fn encoding_rejects_nul_and_files_larger_than_five_mib() {
+        let err = encode_text("before\0after", false, false).unwrap_err();
+        assert!(err.to_string().contains("NUL"));
+
+        let text = "x".repeat((MAX_TEXT_SIZE - 3) as usize);
+        assert_eq!(
+            encode_text(&text, true, false).unwrap().len() as u64,
+            MAX_TEXT_SIZE
+        );
+        let err = encode_text(&format!("{text}x"), true, false).unwrap_err();
+        assert!(err.to_string().contains("5 MiB"));
+    }
+
+    #[test]
+    fn decoding_strips_only_a_leading_bom_and_requires_utf8() {
+        let (text, bom, crlf) = decode_text(b"\xef\xbb\xbfhello\r\n").unwrap();
+        assert_eq!(text, "hello\n");
+        assert!(bom);
+        assert!(crlf);
+
+        let (text, bom, crlf) = decode_text("hello\u{feff}".as_bytes()).unwrap();
+        assert_eq!(text, "hello\u{feff}");
+        assert!(!bom);
+        assert!(!crlf);
+
+        let err = decode_text(b"hello\xff").unwrap_err();
+        assert!(format!("{err:#}").contains("valid UTF-8"));
+        let err = decode_text(b"hello\0").unwrap_err();
+        assert!(err.to_string().contains("NUL"));
+    }
+
+    #[test]
+    fn decoding_normalizes_only_uniform_crlf() {
+        for (input, expected, crlf) in [
+            ("first\r\nsecond\r\n", "first\nsecond\n", true),
+            ("first\r\n", "first\n", true),
+            ("first\nsecond", "first\nsecond", false),
+            ("first\r\nsecond\n", "first\r\nsecond\n", false),
+            ("first\rsecond\r\n", "first\rsecond\r\n", false),
+            ("first\r\nsecond\rthird", "first\r\nsecond\rthird", false),
+            ("no line breaks", "no line breaks", false),
+            ("", "", false),
+        ] {
+            let (text, bom, normalized) = decode_text(input.as_bytes()).unwrap();
+            assert_eq!(text, expected, "input: {input:?}");
+            assert_eq!(normalized, crlf, "input: {input:?}");
+            assert!(!bom);
+        }
+    }
+
+    #[test]
+    fn stamps_require_exact_size_and_mtime_including_missing_values() {
+        let expected = FileStamp {
+            size: 42,
+            modified: Some(100),
+        };
+        assert!(stamp_matches(Some(expected.clone()), &expected));
+        assert!(!stamp_matches(
+            Some(FileStamp {
+                size: 43,
+                modified: Some(100),
+            }),
+            &expected
+        ));
+        assert!(!stamp_matches(
+            Some(FileStamp {
+                size: 42,
+                modified: Some(101),
+            }),
+            &expected
+        ));
+        assert!(!stamp_matches(
+            Some(FileStamp {
+                size: 42,
+                modified: None,
+            }),
+            &expected
+        ));
+        assert!(!stamp_matches(None, &expected));
+
+        let expected = FileStamp {
+            size: 0,
+            modified: None,
+        };
+        assert!(!stamp_matches(
+            Some(FileStamp {
+                size: 0,
+                modified: Some(100),
+            }),
+            &expected
+        ));
+    }
+
+    #[test]
+    fn metadata_without_size_cannot_produce_a_stamp() {
+        let metadata = FileAttributes {
+            size: Some(42),
+            mtime: Some(100),
+            ..Default::default()
+        };
+        assert_eq!(
+            file_stamp(&metadata),
+            Some(FileStamp {
+                size: 42,
+                modified: Some(100),
+            })
+        );
+        assert_eq!(file_stamp(&FileAttributes::default()), None);
+    }
 
     #[tokio::test]
     async fn connection_to_a_closed_port_fails() {
