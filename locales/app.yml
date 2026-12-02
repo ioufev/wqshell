@@ -984,9 +984,6 @@ _version: 2
 "Top processes":
   en: Top processes
   zh-CN: 进程资源占用
-"Disk":
-  en: Disk
-  zh-CN: 磁盘
 "Available / size":
   en: Available / size
   zh-CN: 可用/大小
@@ -1578,3 +1575,51 @@ _version: 2
 "Could not import settings: {error}":
   en: "Could not import settings: {error}"
   zh-CN: "无法导入配置：{error}"
+"Path":
+  en: "Path"
+  zh-CN: "路径"
+"Hostname":
+  en: "Hostname"
+  zh-CN: "主机名"
+"Host address":
+  en: "Host address"
+  zh-CN: "主机地址"
+"OS":
+  en: "OS"
+  zh-CN: "操作系统"
+"Kernel":
+  en: "Kernel"
+  zh-CN: "内核"
+"Architecture":
+  en: "Architecture"
+  zh-CN: "架构"
+"Model":
+  en: "Model"
+  zh-CN: "型号"
+"Logical CPUs":
+  en: "Logical CPUs"
+  zh-CN: "逻辑处理器"
+"Uptime":
+  en: "Uptime"
+  zh-CN: "运行时间"
+"Load average":
+  en: "Load average"
+  zh-CN: "平均负载"
+"Unknown":
+  en: "Unknown"
+  zh-CN: "未知"
+"Sort by memory":
+  en: "Sort by memory"
+  zh-CN: "按内存排序"
+"Sort by CPU":
+  en: "Sort by CPU"
+  zh-CN: "按 CPU 排序"
+"{days}d {hours}h":
+  en: "%{days}d %{hours}h"
+  zh-CN: "%{days}天 %{hours}小时"
+"{hours}h {minutes}m":
+  en: "%{hours}h %{minutes}m"
+  zh-CN: "%{hours}小时 %{minutes}分钟"
+"{minutes}m":
+  en: "%{minutes}m"
+  zh-CN: "%{minutes}分钟"

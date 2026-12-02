@@ -28,6 +28,7 @@ use crate::visual;
 
 const LATENCY_COMMAND: &str = "printf rssh-latency";
 const MONITOR_COMMAND: &str = r#"
+export LC_ALL=C
 printf 'hostname=%s\n' "$(hostname 2>/dev/null || uname -n)"
 printf 'os=%s %s\n' "$(uname -s)" "$(uname -r)"
 printf 'arch=%s\n' "$(uname -m)"
@@ -115,22 +116,30 @@ if [ -r /proc/net/dev ]; then
 elif command -v netstat >/dev/null 2>&1; then
   netstat -ibn 2>/dev/null | awk '$3 ~ /^<Link#/ && $1 != "lo0" {printf "interface=%s %.0f %.0f\n", $1, $7, $10}'
 fi
-seen_disks=' '
-for mount_path in / /boot /home; do
-  if [ "$mount_path" != / ] && [ ! -d "$mount_path" ]; then continue; fi
-  set -- $(df -Pk "$mount_path" 2>/dev/null | awk 'NR==2 {print $1, $2, $4}')
-  if [ "$#" -eq 3 ] && [ "$2" -gt 0 ]; then
-    case "$seen_disks" in
-      *" $1 "*) continue ;;
-    esac
-    seen_disks="$seen_disks$1 "
-    printf 'disk=%s %s %s\n' "$mount_path" "$(($3 * 1024))" "$(($2 * 1024))"
-  fi
-done
-if ps -axo rss=,pcpu=,comm= >/dev/null 2>&1; then
-  ps -axo rss=,pcpu=,comm= 2>/dev/null | sort -nr | head -n 5 | while read -r rss cpu name; do
-    printf 'process=%s\t%s\t%s\n' "$rss" "$cpu" "$name"
-  done
+{
+  df -kP / 2>/dev/null
+  df -kP -x tmpfs -x devtmpfs -x overlay -x squashfs 2>/dev/null || df -kP 2>/dev/null
+} | awk '
+  $2 ~ /^[0-9]+$/ && $2 > 0 && $4 ~ /^-?[0-9]+$/ && NF >= 6 &&
+    $1 !~ /^(tmpfs|devtmpfs|devfs|squashfs|overlay)$/ {
+    path=$0
+    sub(/^[[:space:]]*/, "", path)
+    for (i=1; i<=5; i++) sub(/^[^[:space:]]+[[:space:]]+/, "", path)
+    if (!seen[path]++) printf "mount=%.0f\t%.0f\t%s\n", ($4 < 0 ? 0 : $4 * 1024), $2 * 1024, path
+  }
+  $1 == "overlay" && $6 == "/" && $2 > 0 && !seen["/"]++ {
+    printf "mount=%.0f\t%.0f\t/\n", ($4 < 0 ? 0 : $4 * 1024), $2 * 1024
+  }'
+if processes=$(ps -axo pid=,rss=,pcpu=,comm= 2>/dev/null); then
+  {
+    printf '%s\n' "$processes" | sort -k2,2nr -k3,3nr -k1,1n | head -n 5
+    printf '%s\n' "$processes" | sort -k3,3nr -k2,2nr -k1,1n | head -n 5
+  } | awk 'NF >= 4 && $2 ~ /^[0-9]+$/ && !seen[$1]++ {
+    name=$0
+    sub(/^[[:space:]]*/, "", name)
+    for (i=1; i<=3; i++) sub(/^[^[:space:]]+[[:space:]]+/, "", name)
+    printf "process=%s\t%s\t%s\n", $2, $3, name
+  }'
 fi
 "#;
 
@@ -164,7 +173,7 @@ async fn measure_latency(
 }
 
 #[derive(Clone, Debug, PartialEq)]
-struct DiskUsage {
+struct MountUsage {
     path: String,
     available: u64,
     total: u64,
@@ -175,6 +184,29 @@ struct MonitorProcess {
     memory: u64,
     cpu: f32,
     name: String,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum ProcessSort {
+    #[default]
+    Memory,
+    Cpu,
+}
+
+fn rank_processes(processes: &[MonitorProcess], sort: ProcessSort) -> Vec<&MonitorProcess> {
+    let mut ranked: Vec<_> = processes.iter().collect();
+    ranked.sort_by(|left, right| match sort {
+        ProcessSort::Memory => right
+            .memory
+            .cmp(&left.memory)
+            .then_with(|| right.cpu.total_cmp(&left.cpu)),
+        ProcessSort::Cpu => right
+            .cpu
+            .total_cmp(&left.cpu)
+            .then_with(|| right.memory.cmp(&left.memory)),
+    });
+    ranked.truncate(5);
+    ranked
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -207,7 +239,7 @@ struct SystemMetrics {
     swap: Option<(u64, u64)>,
     latency: Option<f32>,
     interfaces: Vec<NetworkInterface>,
-    disks: Vec<DiskUsage>,
+    mounts: Vec<MountUsage>,
     processes: Vec<MonitorProcess>,
 }
 
@@ -215,6 +247,7 @@ pub struct MonitorPanel {
     host: Option<Host>,
     terminal: Option<Entity<Terminal>>,
     metrics: Option<SystemMetrics>,
+    process_sort: ProcessSort,
     error: Option<String>,
     request: u64,
     last_network: HashMap<String, (Instant, u64, u64)>,
@@ -231,6 +264,7 @@ impl MonitorPanel {
             host: None,
             terminal: None,
             metrics: None,
+            process_sort: ProcessSort::default(),
             error: None,
             request: 0,
             last_network: HashMap::new(),
@@ -432,7 +466,7 @@ impl MonitorPanel {
         let system_info = self
             .metrics
             .as_ref()
-            .map(|metrics| format_system_info(metrics, &address));
+            .map(|metrics| format_system_info(metrics, &address, &rust_i18n::locale()));
         let show_system_info = system_info.clone();
         v_flex()
             .id("system-monitor")
@@ -627,7 +661,10 @@ impl MonitorPanel {
                 .gap_1()
                 .text_xs()
                 .text_color(cx.theme().muted_foreground)
-                .child(t!("Uptime: {value}", value = format_uptime(metrics.uptime)))
+                .child(t!(
+                    "Uptime: {value}",
+                    value = format_uptime(metrics.uptime, &rust_i18n::locale())
+                ))
                 .child(t!(
                     "Load: {one}, {two}, {three}",
                     one = format!("{:.2}", metrics.load[0]),
@@ -695,40 +732,47 @@ impl MonitorPanel {
                             .text_color(visual::icon(cx))
                             .child(t!("Top processes"))
                             .child(div().flex_1())
-                            .child(t!("Memory"))
-                            .child(div().w(px(42.)))
-                            .child(t!("CPU")),
+                            .child(self.process_sort_button(ProcessSort::Memory, cx))
+                            .child(self.process_sort_button(ProcessSort::Cpu, cx)),
                     )
-                    .children(metrics.processes.iter().take(5).enumerate().map(
-                        |(index, process)| {
-                            let cpu_color = process_cpu_color(process.cpu, cx);
-                            h_flex()
-                                .id(ElementId::Name(format!("monitor-process-{index}").into()))
-                                .test_support()
-                                .text_xs()
-                                .when(process.cpu >= 20., |this| {
-                                    this.bg(cx.theme().danger.opacity(0.06))
-                                })
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w(px(0.))
-                                        .whitespace_nowrap()
-                                        .text_ellipsis()
-                                        .child(process.name.clone()),
-                                )
-                                .child(div().w(px(58.)).child(format_bytes(process.memory)))
-                                .child(
-                                    div()
-                                        .id(ElementId::Name(format!("process-cpu-{index}").into()))
-                                        .test_support()
-                                        .w(px(42.))
-                                        .text_color(cpu_color)
-                                        .child(format!("{:.1}%", process.cpu)),
-                                )
-                                .into_any_element()
-                        },
-                    ))
+                    .children(
+                        rank_processes(&metrics.processes, self.process_sort)
+                            .into_iter()
+                            .enumerate()
+                            .map(|(index, process)| {
+                                let cpu_color = process_cpu_color(process.cpu, cx);
+                                h_flex()
+                                    .id(ElementId::Name(format!("monitor-process-{index}").into()))
+                                    .test_support()
+                                    .text_xs()
+                                    .when(process.cpu >= 20., |this| {
+                                        this.bg(cx.theme().danger.opacity(0.06))
+                                    })
+                                    .child(
+                                        div()
+                                            .id(("monitor-process-name", index))
+                                            .test_support()
+                                            .aria_label(process.name.clone())
+                                            .flex_1()
+                                            .min_w(px(0.))
+                                            .whitespace_nowrap()
+                                            .text_ellipsis()
+                                            .child(process.name.clone()),
+                                    )
+                                    .child(div().w(px(66.)).child(format_bytes(process.memory)))
+                                    .child(
+                                        div()
+                                            .id(ElementId::Name(
+                                                format!("process-cpu-{index}").into(),
+                                            ))
+                                            .test_support()
+                                            .w(px(56.))
+                                            .text_color(cpu_color)
+                                            .child(format!("{:.1}%", process.cpu)),
+                                    )
+                                    .into_any_element()
+                            }),
+                    )
                     .into_any_element(),
             );
         }
@@ -812,9 +856,11 @@ impl MonitorPanel {
                 children.push(render_network_history(history, cx));
             }
         }
-        if !metrics.disks.is_empty() {
+        if !metrics.mounts.is_empty() {
             children.push(
                 v_flex()
+                    .id("monitor-mounts")
+                    .test_support()
                     .gap_1()
                     .p_2()
                     .rounded_md()
@@ -825,58 +871,58 @@ impl MonitorPanel {
                         h_flex()
                             .text_xs()
                             .text_color(cx.theme().muted_foreground)
-                            .child(t!("Disk"))
-                            .child(div().flex_1())
+                            .child(div().flex_1().child(t!("Path")))
                             .child(t!("Available / size")),
                     )
-                    .children(metrics.disks.iter().enumerate().map(|(index, disk)| {
-                        let used = disk.total.saturating_sub(disk.available);
-                        let used_percent = percentage(used, disk.total);
-                        v_flex()
-                            .id(ElementId::Name(format!("disk-usage-{index}").into()))
+                    .children(metrics.mounts.iter().enumerate().map(|(index, mount)| {
+                        h_flex()
+                            .id(("monitor-mount", index))
                             .test_support()
-                            .gap_1()
-                            .child(
-                                h_flex()
-                                    .text_xs()
-                                    .child(div().flex_1().child(disk.path.clone()))
-                                    .child(
-                                        div()
-                                            .text_color(disk_usage_color(used_percent, cx))
-                                            .child(format!("{used_percent:.0}%")),
-                                    )
-                                    .child(
-                                        div()
-                                            .w(px(112.))
-                                            .text_right()
-                                            .text_color(cx.theme().muted_foreground)
-                                            .child(format!(
-                                                "{} / {}",
-                                                format_bytes(disk.available),
-                                                format_bytes(disk.total)
-                                            )),
-                                    ),
-                            )
+                            .gap_2()
+                            .text_xs()
                             .child(
                                 div()
-                                    .id(ElementId::Name(format!("disk-meter-{index}").into()))
-                                    .test_support()
-                                    .w_full()
-                                    .child(
-                                        Progress::new(ElementId::Name(
-                                            format!("disk-meter-fill-{index}").into(),
-                                        ))
-                                        .value(used_percent)
-                                        .color(disk_usage_color(used_percent, cx))
-                                        .h(px(4.)),
-                                    ),
+                                    .flex_1()
+                                    .min_w_0()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .child(mount.path.clone()),
                             )
-                            .into_any_element()
+                            .child(div().flex_none().text_right().child(format!(
+                                "{} / {}",
+                                format_bytes(mount.available),
+                                format_bytes(mount.total)
+                            )))
                     }))
                     .into_any_element(),
             );
         }
         children
+    }
+
+    fn process_sort_button(&self, sort: ProcessSort, cx: &mut Context<Self>) -> Button {
+        let (id, label, tooltip, width) = match sort {
+            ProcessSort::Memory => (
+                "monitor-sort-memory",
+                t!("Memory"),
+                t!("Sort by memory"),
+                66.,
+            ),
+            ProcessSort::Cpu => ("monitor-sort-cpu", t!("CPU"), t!("Sort by CPU"), 56.),
+        };
+        let selected = self.process_sort == sort;
+        Button::new(id)
+            .ghost()
+            .xsmall()
+            .w(px(width))
+            .accessibility_label(tooltip.clone())
+            .tooltip(tooltip)
+            .label(label)
+            .when(selected, |button| button.icon(IconName::ArrowDown))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.process_sort = sort;
+                cx.notify();
+            }))
     }
 }
 
@@ -1041,16 +1087,6 @@ fn render_network_history(
         .into_any_element()
 }
 
-fn disk_usage_color(used: f32, cx: &Context<MonitorPanel>) -> Hsla {
-    if used >= 90. {
-        cx.theme().danger
-    } else if used >= 75. {
-        cx.theme().warning
-    } else {
-        visual::success_icon(cx)
-    }
-}
-
 fn process_cpu_color(cpu: f32, cx: &Context<MonitorPanel>) -> Hsla {
     if cpu >= 50. {
         cx.theme().danger
@@ -1132,7 +1168,7 @@ fn parse_metrics(output: &str) -> anyhow::Result<SystemMetrics> {
     let mut swap = None;
     let mut latency = None;
     let mut interfaces = Vec::new();
-    let mut disks = Vec::new();
+    let mut mounts = Vec::new();
     let mut processes = Vec::new();
     for line in output.lines() {
         let Some((key, value)) = line.split_once('=') else {
@@ -1183,19 +1219,19 @@ fn parse_metrics(output: &str) -> anyhow::Result<SystemMetrics> {
                     sent,
                 });
             }
-            "disk" => {
-                let mut values = value.split_whitespace();
-                let path = values.next().context("missing disk path")?.to_string();
+            "mount" => {
+                let mut values = value.splitn(3, '\t');
                 let available = values
                     .next()
-                    .context("missing disk availability")?
+                    .context("missing available space")?
                     .parse::<u64>()?;
-                let total = values.next().context("missing disk size")?.parse::<u64>()?;
-                if values.next().is_some() {
-                    bail!("too many disk values");
-                }
-                disks.push(DiskUsage {
-                    path,
+                let total = values
+                    .next()
+                    .context("missing filesystem size")?
+                    .parse::<u64>()?;
+                let path = values.next().context("missing mount path")?;
+                mounts.push(MountUsage {
+                    path: path.into(),
                     available,
                     total,
                 });
@@ -1228,7 +1264,7 @@ fn parse_metrics(output: &str) -> anyhow::Result<SystemMetrics> {
         swap,
         latency,
         interfaces,
-        disks,
+        mounts,
         processes,
     })
 }
@@ -1261,56 +1297,81 @@ fn percentage(used: u64, total: u64) -> f32 {
     }
 }
 
-fn format_system_info(metrics: &SystemMetrics, host_address: &str) -> String {
-    let mut lines = vec![
-        format!("Hostname: {}", metrics.hostname),
-        format!("Host address: {host_address}"),
-        format!("OS: {}", metrics.os_name.as_deref().unwrap_or(&metrics.os)),
-        format!("Kernel: {}", metrics.os),
-        format!(
-            "Architecture: {}",
-            metrics.arch.as_deref().unwrap_or("unknown")
-        ),
-    ];
+fn format_system_info(metrics: &SystemMetrics, host_address: &str, locale: &str) -> String {
+    let mut lines = Vec::new();
+    let mut line = |label: &str, value: &str| {
+        lines.push(if locale == "zh-CN" {
+            format!("{label}：{value}")
+        } else {
+            format!("{label}: {value}")
+        });
+    };
+    line(&t!("Hostname", locale = locale), &metrics.hostname);
+    line(&t!("Host address", locale = locale), host_address);
+    line(
+        &t!("OS", locale = locale),
+        metrics.os_name.as_deref().unwrap_or(&metrics.os),
+    );
+    line(&t!("Kernel", locale = locale), &metrics.os);
+    let unknown = t!("Unknown", locale = locale);
+    line(
+        &t!("Architecture", locale = locale),
+        metrics.arch.as_deref().unwrap_or(&unknown),
+    );
     if let Some(model) = &metrics.model {
-        lines.push(format!("Model: {model}"));
+        line(&t!("Model", locale = locale), model);
     }
     if let Some(cpu) = &metrics.cpu_model {
-        lines.push(format!("CPU: {cpu}"));
+        line(&t!("CPU", locale = locale), cpu);
     }
     if let Some(cores) = metrics.cores {
-        lines.push(format!("Logical CPUs: {cores}"));
+        line(&t!("Logical CPUs", locale = locale), &cores.to_string());
     }
     if let Some((used, total)) = metrics.memory {
-        lines.push(format!(
-            "Memory: {} / {}",
-            format_bytes(used),
-            format_bytes(total)
-        ));
+        line(
+            &t!("Memory", locale = locale),
+            &format!("{} / {}", format_bytes(used), format_bytes(total)),
+        );
     }
-    lines.push(format!("Uptime: {}", format_uptime(metrics.uptime)));
-    lines.push(format!(
-        "Load average: {:.2}, {:.2}, {:.2}",
-        metrics.load[0], metrics.load[1], metrics.load[2]
-    ));
+    let uptime = format_uptime(metrics.uptime, locale);
+    line(&t!("Uptime", locale = locale), &uptime);
+    line(
+        &t!("Load average", locale = locale),
+        &format!(
+            "{:.2}, {:.2}, {:.2}",
+            metrics.load[0], metrics.load[1], metrics.load[2]
+        ),
+    );
     lines.join("\n")
 }
 
-fn format_uptime(seconds: u64) -> String {
+fn format_uptime(seconds: u64, locale: &str) -> String {
     let days = seconds / 86_400;
     let hours = seconds % 86_400 / 3_600;
     let minutes = seconds % 3_600 / 60;
     if days > 0 {
-        format!("{days}d {hours}h")
+        t!(
+            "{days}d {hours}h",
+            locale = locale,
+            days = days,
+            hours = hours
+        )
+        .into_owned()
     } else if hours > 0 {
-        format!("{hours}h {minutes}m")
+        t!(
+            "{hours}h {minutes}m",
+            locale = locale,
+            hours = hours,
+            minutes = minutes
+        )
+        .into_owned()
     } else {
-        format!("{minutes}m")
+        t!("{minutes}m", locale = locale, minutes = minutes).into_owned()
     }
 }
 
 pub(crate) fn format_bytes(bytes: u64) -> String {
-    const UNITS: [&str; 4] = ["B", "KiB", "MiB", "GiB"];
+    const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
     let mut value = bytes as f64;
     let mut unit = 0;
     while value >= 1024. && unit < UNITS.len() - 1 {
@@ -1371,28 +1432,50 @@ mod tests {
             parse_metrics("hostname=bsd\nos=Darwin 24.0\nuptime=60\nload=1 2 3\n").unwrap();
         assert_eq!(metrics.cpu, None);
         assert_eq!(metrics.memory, None);
-        assert_eq!(format_uptime(60), "1m");
-        assert_eq!(format_uptime(3600), "1h 0m");
+        assert_eq!(format_uptime(60, "en"), "1m");
+        assert_eq!(format_uptime(3600, "en"), "1h 0m");
     }
 
     #[test]
-    fn parses_system_details_disks_and_top_processes() {
+    fn parses_system_details_mounts_and_top_processes() {
         let metrics = parse_metrics(
-            "hostname=web-1\nos=Linux 6.8.0\nos_name=Ubuntu 24.04\nmodel=PowerEdge R650\ncpu_model=Intel Xeon\ncores=16\narch=x86_64\nuptime=90061\nload=0.10 0.20 0.30\nmemory=4096 16384\ninterface=eth0 1048576 2097152\ndisk=/ 1000 10000\ndisk=/boot 500 2000\nprocess=2048\t1.5\tjava -jar app.jar\n",
+            "hostname=web-1\nos=Linux 6.8.0\nos_name=Ubuntu 24.04\nmodel=PowerEdge R650\ncpu_model=Intel Xeon\ncores=16\narch=x86_64\nuptime=90061\nload=0.10 0.20 0.30\nmemory=4096 16384\ninterface=eth0 1048576 2097152\nmount=1000\t10000\t/\nmount=500\t2000\t/boot\nprocess=2048\t1.5\tjava -jar app.jar\n",
         )
         .unwrap();
         assert_eq!(metrics.model.as_deref(), Some("PowerEdge R650"));
         assert_eq!(metrics.cores, Some(16));
         assert_eq!(metrics.interfaces[0].name, "eth0");
-        assert_eq!(metrics.disks.len(), 2);
-        assert_eq!(metrics.disks[0].available, 1000);
+        assert_eq!(metrics.mounts.len(), 2);
+        assert_eq!(metrics.mounts[0].available, 1000);
         assert_eq!(metrics.processes[0].memory, 2_097_152);
         assert_eq!(metrics.processes[0].name, "java -jar app.jar");
-        let info = format_system_info(&metrics, "203.0.113.10");
+        let info = format_system_info(&metrics, "203.0.113.10", "en");
         assert!(info.contains("Host address: 203.0.113.10"));
         assert!(!info.contains("10.0.0.8"));
         assert!(info.contains("CPU: Intel Xeon"));
         assert!(info.contains("Logical CPUs: 16"));
+        let localized = format_system_info(&metrics, "203.0.113.10", "zh-CN");
+        assert!(localized.contains("主机地址：203.0.113.10"));
+        assert!(localized.contains("逻辑处理器：16"));
+        assert!(localized.contains("运行时间：1天 1小时"));
+    }
+
+    #[test]
+    fn mount_paths_keep_spaces_and_process_sort_uses_the_selected_metric() {
+        let metrics = parse_metrics(
+            "hostname=web\nos=Linux\nuptime=0\nload=0 0 0\nmount=1024\t8192\t/mnt/Team Share\nprocess=2048\t1.5\tmemory-first\nprocess=512\t97.5\tcpu-first\n",
+        ).unwrap();
+        assert_eq!(metrics.mounts[0].path, "/mnt/Team Share");
+        assert_eq!(metrics.mounts[0].available, 1024);
+        assert_eq!(metrics.mounts[0].total, 8192);
+        assert_eq!(
+            rank_processes(&metrics.processes, ProcessSort::Memory)[0].name,
+            "memory-first"
+        );
+        assert_eq!(
+            rank_processes(&metrics.processes, ProcessSort::Cpu)[0].name,
+            "cpu-first"
+        );
     }
 
     #[gpui_kit::test]
@@ -1450,10 +1533,10 @@ mod tests {
         assert!(metrics.cpu.is_some());
         assert!(metrics.memory.is_some());
         assert!(!metrics.interfaces.is_empty());
-        assert!(!metrics.disks.is_empty());
-        assert!(metrics.disks.iter().all(|disk| disk.total > 0));
+        assert!(!metrics.mounts.is_empty());
+        assert!(metrics.mounts.iter().all(|mount| mount.total > 0));
         assert!(!metrics.processes.is_empty());
         assert!(metrics.load.iter().all(|value| value.is_finite()));
-        assert!(format_system_info(&metrics, "127.0.0.1").contains(&metrics.hostname));
+        assert!(format_system_info(&metrics, "127.0.0.1", "en").contains(&metrics.hostname));
     }
 }

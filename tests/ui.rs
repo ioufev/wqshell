@@ -776,7 +776,7 @@ fn connected_workspace_has_monitoring_connections_and_split_tools(cx: &mut TestA
     cx.update(|window, cx| {
         workspace.update(cx, |workspace, cx| {
             workspace.insert_monitor_output_for_layout_test(
-                "hostname=web-1\nos=Linux 6.8.0\nos_name=Ubuntu 24.04\nip=10.0.0.8\nmodel=PowerEdge R650\ncpu_model=Intel Xeon\ncores=16\narch=x86_64\nuptime=90061\nload=0.10 0.20 0.30\ncpu=4.0\nmemory=1073741824 4294967296\nswap=0 2147483648\nlatency=12.5\ninterface=eth0 1048576 2097152\ninterface=eth1 4096 8192\ndisk=/ 1073741824 53687091200\ndisk=/boot 1073741824 2147483648\nprocess=2048\t55.0\tjava -jar app.jar\nprocess=1024\t2.5\tpython worker.py\n",
+                "hostname=web-1\nos=Linux 6.8.0\nos_name=Ubuntu 24.04\nip=10.0.0.8\nmodel=PowerEdge R650\ncpu_model=Intel Xeon\ncores=16\narch=x86_64\nuptime=90061\nload=0.10 0.20 0.30\ncpu=4.0\nmemory=1073741824 4294967296\nswap=0 2147483648\nlatency=12.5\ninterface=eth0 1048576 2097152\ninterface=eth1 4096 8192\nmount=1073741824\t53687091200\t/\nmount=1073741824\t2147483648\t/mnt/Team Share\nprocess=2048\t55.0\tjava -jar app.jar\nprocess=1024\t82.5\tpython worker.py\n",
                 cx,
             );
         });
@@ -816,9 +816,14 @@ fn connected_workspace_has_monitoring_connections_and_split_tools(cx: &mut TestA
         assert!(window.try_find("network-traffic-history").is_some());
         assert!(window.try_find("network-upload-history").is_some());
         assert!(window.try_find("network-latency-history").is_some());
-        assert!(window.try_find("disk-meter-0").is_some());
+        assert!(window.try_find(("monitor-mount", 0usize)).is_some());
         assert!(window.try_find("monitor-process-header").is_some());
         assert!(window.try_find("process-cpu-0").is_some());
+        assert_eq!(window.find(("monitor-process-name", 0usize)).label(), Some("java -jar app.jar"));
+        window.click("monitor-sort-cpu", cx);
+        assert_eq!(window.find(("monitor-process-name", 0usize)).label(), Some("python worker.py"));
+        window.click("monitor-sort-memory", cx);
+        assert_eq!(window.find(("monitor-process-name", 0usize)).label(), Some("java -jar app.jar"));
         assert!(
             window.find("monitor-process-header").bounds().origin.y
                 < window.find("network-history").bounds().origin.y
@@ -832,6 +837,7 @@ fn connected_workspace_has_monitoring_connections_and_split_tools(cx: &mut TestA
             Some("203.0.113.10")
         );
 
+        Language::English.apply();
         window.click("show-system-info", cx);
         window.render_frame(cx);
         assert!(window.try_find("system-info-preview").is_some());
@@ -869,6 +875,14 @@ fn connected_workspace_has_monitoring_connections_and_split_tools(cx: &mut TestA
         window.press("escape", cx);
         window.render_frame(cx);
         assert!(window.try_find("system-info-preview").is_none());
+        Language::SimplifiedChinese.apply();
+        window.click("show-system-info", cx);
+        window.click("copy-system-info", cx);
+        let translated = cx.read_from_clipboard().and_then(|item| item.text()).unwrap();
+        assert!(translated.contains("操作系统：Ubuntu 24.04"));
+        assert!(translated.contains("逻辑处理器：16"));
+        window.press("escape", cx);
+        Language::English.apply();
     });
 
     let (divider_x, divider_y) = cx.update(|window, _| {
