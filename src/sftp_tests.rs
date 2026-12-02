@@ -87,6 +87,22 @@ fn transfer_log_keeps_progress_and_completion_with_the_owning_transfer() {
     assert_eq!(log.history.len(), 1);
     assert_eq!(log.history[0].name, "notes.txt");
     assert_eq!(log.history[0].bytes, 40);
+    log.clear_history();
+    assert!(log.history.is_empty());
+}
+
+#[test]
+fn transfer_progress_calculates_percentage_speed_and_eta() {
+    let mut log = TransferLog::default();
+    let id = log.begin("archive.tar".into(), "web-1".into(), false, 1000);
+    let active = log.active.as_mut().unwrap();
+    active.started = std::time::Instant::now() - std::time::Duration::from_secs(2);
+    log.progress(id, 250);
+    let active = log.active.as_ref().unwrap();
+    assert_eq!(super::transfer_percent(active), 25.);
+    assert!((active.speed - 125.).abs() < 1.);
+    assert!(super::transfer_eta(active).is_some_and(|seconds| (6..=7).contains(&seconds)));
+    assert_eq!(super::format_transfer_duration(65), "1m 5s");
 }
 
 #[test]
@@ -258,7 +274,6 @@ fn toolbar_matches_finalshell_order_and_leaves_mutations_to_context_menus() {
         "sftp-up",
         "sftp-refresh",
         "sftp-home",
-        "sftp-follow-terminal",
         "sftp-upload",
         "sftp-upload-folder",
         "sftp-download",
@@ -273,6 +288,23 @@ fn toolbar_matches_finalshell_order_and_leaves_mutations_to_context_menus() {
         })
         .collect();
     assert!(positions.windows(2).all(|pair| pair[0] < pair[1]));
+    assert!(!toolbar.contains("sftp-follow-terminal"));
+    assert!(!source.contains("FollowTerminal"));
+    for icon in [
+        "IconName::FolderUp",
+        "IconName::RefreshCw",
+        "IconName::House",
+        "IconName::Upload",
+        "IconName::FolderInput",
+        "IconName::Download",
+        "IconName::List",
+    ] {
+        assert!(
+            toolbar.contains(icon),
+            "missing shell-rs toolbar icon {icon}"
+        );
+    }
+    assert!(!toolbar.contains(".xsmall()"));
     for removed in ["sftp-new-folder", "sftp-rename", "sftp-delete"] {
         assert!(!source.contains(&format!("Button::new(\"{removed}\")")));
     }
@@ -304,7 +336,7 @@ fn context_menus_copy_file_and_directory_paths() {
     assert!(tree_row.contains(".context_menu("));
     assert!(tree_row.contains("event.standard_click()"));
     assert!(tree_row.contains("PopupMenuItem::new(t!(\"Open\"))"));
-    assert!(tree_row.contains("PopupMenuItem::new(t!(\"Copy path\"))"));
+    assert!(tree_row.contains("PopupMenuItem::new(t!(\"Copy folder path\"))"));
 
     let remote_row = source
         .split_once("fn render_remote_row")
@@ -313,7 +345,8 @@ fn context_menus_copy_file_and_directory_paths() {
         .split_once("fn activate_remote_row")
         .unwrap()
         .0;
-    assert!(remote_row.contains("PopupMenuItem::new(t!(\"Copy path\"))"));
+    assert!(remote_row.contains("t!(\"Copy file path\")"));
+    assert!(remote_row.contains("t!(\"Copy folder path\")"));
 
     let remote_list = source
         .split_once("fn render_remote_list")
@@ -322,8 +355,168 @@ fn context_menus_copy_file_and_directory_paths() {
         .split_once("fn render_status")
         .unwrap()
         .0;
-    assert!(remote_list.contains("PopupMenuItem::new(t!(\"Copy path\"))"));
+    assert!(remote_list.contains("PopupMenuItem::new(t!(\"Copy current folder path\"))"));
     assert!(remote_list.contains(".disabled(current_path.is_empty())"));
+}
+
+#[test]
+fn text_editor_entry_reuses_the_sftp_session_and_refreshes_after_save() {
+    let source = include_str!("sftp.rs");
+    let open = source
+        .split_once("fn open_text_entry")
+        .unwrap()
+        .1
+        .split_once("fn enter_row")
+        .unwrap()
+        .0;
+    assert!(open.contains("if entry.is_dir || self.remote.loading"));
+    assert!(open.contains("self.transfers.read(cx).active.is_some()"));
+    assert!(open.contains("let sftp = self.sftp.clone();"));
+    assert!(open.contains("operation_runtime"));
+    assert!(open.contains("read_sftp.read_text(&operation_path).await"));
+    assert!(!open.contains("let result = sftp.read_text("));
+    assert!(open.contains("RemoteTextEditor::open("));
+    assert!(open.contains("view.refresh(cx)"));
+    assert!(open.contains("editor_error(&err)"));
+}
+
+#[test]
+fn file_context_menus_offer_editing_and_double_click_opens_the_editor() {
+    let source = include_str!("sftp.rs");
+    let row = source
+        .split_once("fn render_remote_row")
+        .unwrap()
+        .1
+        .split_once("fn activate_remote_row")
+        .unwrap()
+        .0;
+    let conditional = row
+        .split_once(".when(!menu_entry.is_dir")
+        .unwrap()
+        .1
+        .split_once("t!(\"Copy folder path\")")
+        .unwrap()
+        .0;
+    assert!(conditional.contains("PopupMenuItem::new(t!(\"Edit…\"))"));
+    assert!(conditional.contains("view.open_text_entry("));
+    for operation in [
+        "New file",
+        "New folder",
+        "Upload…",
+        "Upload file…",
+        "Upload folder…",
+        "Refresh",
+    ] {
+        assert!(
+            !row.contains(&format!("t!(\"{operation}\")")),
+            "{operation} belongs to the current folder menu"
+        );
+    }
+    assert!(row.contains("t!(\"Open\")"));
+    assert!(row.contains("t!(\"Download\")"));
+    let directory_only = row
+        .split_once(".when(menu_entry.is_dir")
+        .unwrap()
+        .1
+        .split_once(".when(!menu_entry.is_dir")
+        .unwrap()
+        .0;
+    assert!(directory_only.contains("view.choose_packed_download("));
+
+    let enter = source
+        .split_once("fn enter_row")
+        .unwrap()
+        .1
+        .split_once("fn go_up")
+        .unwrap()
+        .0;
+    assert!(enter.contains("self.open_text_entry(entry, window, cx);"));
+    assert!(!enter.contains("choose_download"));
+}
+
+#[test]
+fn blank_file_list_context_menu_offers_current_folder_actions() {
+    let source = include_str!("sftp.rs");
+    let list = source
+        .split_once("fn render_remote_list")
+        .unwrap()
+        .1
+        .split_once("fn render_status")
+        .unwrap()
+        .0;
+    let blank = list.split_once(".id(\"remote-files-blank\")").unwrap().1;
+    assert!(blank.contains("PopupMenuItem::new(t!(\"New file\"))"));
+    assert!(blank.contains("view.new_file(window, cx)"));
+    assert!(blank.contains("view.select_upload_folder(cx)"));
+    assert!(blank.contains("TransferSource::PackedUpload"));
+    assert!(!blank.contains("view.confirm_delete_entry("));
+    assert!(blank.contains(".disabled(transferring || loading)"));
+}
+
+#[test]
+fn new_file_prompts_for_a_name_and_creates_an_empty_remote_file() {
+    let source = include_str!("sftp.rs");
+    let new_file = source
+        .split_once("fn new_file")
+        .unwrap()
+        .1
+        .split_once("fn create_file")
+        .unwrap()
+        .0;
+    assert!(new_file.contains("open_remote_name_dialog("));
+    assert!(new_file.contains("RemoteNamePrompt::NewFile"));
+    assert!(new_file.contains("view.create_file(join_posix(&base, &name), cx)"));
+
+    let create = source
+        .split_once("fn create_file")
+        .unwrap()
+        .1
+        .split_once("fn rename_entry")
+        .unwrap()
+        .0;
+    assert!(create.contains("sftp.create_file(&path).await"));
+    assert!(create.contains("t!(\"File created.\")"));
+    assert!(create.contains("this.load_remote(refresh.clone(), cx)"));
+
+    let sftp = include_str!("../crates/rssh-sftp/src/lib.rs");
+    assert!(sftp.contains("OpenFlags::CREATE | OpenFlags::WRITE | OpenFlags::EXCLUDE"));
+}
+
+#[test]
+fn editor_binds_save_and_guards_dirty_close_operations() {
+    let source = include_str!("remote_editor.rs");
+    let shortcuts = include_str!("shortcuts.rs");
+    assert!(shortcuts.contains("id: \"save-file\""));
+    assert!(shortcuts.contains("context: Some(\"RemoteEditor\")"));
+    assert!(shortcuts.contains("mac: \"cmd-s\""));
+    assert!(shortcuts.contains("other: \"ctrl-s\""));
+    let open = source.split_once("pub fn open(").unwrap().1;
+    assert!(
+        !open
+            .split_once("fn dirty(")
+            .unwrap()
+            .0
+            .contains("bind_keys")
+    );
+    assert!(include_str!("main.rs").contains("rssh::shortcuts::init(cx);"));
+    assert!(source.contains(".key_context(CONTEXT)"));
+    assert!(source.contains("let save_enabled = !busy && dirty;"));
+    assert!(source.contains("if self.busy {"));
+    assert!(source.contains(".description(t!(\"Your unsaved edits will be lost.\"))"));
+    let confirm_reload = source
+        .split_once("fn confirm_reload")
+        .unwrap()
+        .1
+        .split_once("fn request_close")
+        .unwrap()
+        .0;
+    let on_ok = confirm_reload.split_once(".on_ok(").unwrap().1;
+    assert!(
+        on_ok.find("window.close_dialog(cx);").unwrap() < on_ok.find("this.start_reload").unwrap()
+    );
+    assert!(source.contains("sftp.write_text(&operation_path, &transfer_text, &stamp, bom, crlf)"));
+    assert!(source.contains("this.saved_text = text;"));
+    assert!(source.contains("this.stamp = Some(stamp);"));
 }
 
 #[test]
@@ -389,8 +582,8 @@ fn file_layout_keeps_headers_outside_the_scrolling_panes() {
         .unwrap()
         .0;
     assert!(!tree.contains("t!(\"Directories\")"));
-    assert!(tree.contains(".overflow_y_scrollbar()"));
-    assert!(tree.contains(".id(\"remote-tree-scroll\")"));
+    assert!(tree.contains("\"remote-tree\""));
+    assert!(tree.contains("&self.tree_scroll"));
 
     let remote = source
         .split_once("fn render_remote_list")
@@ -400,9 +593,7 @@ fn file_layout_keeps_headers_outside_the_scrolling_panes() {
         .unwrap()
         .0;
     let header_start = remote.find("remote-files-header").unwrap();
-    let list_start = remote
-        .find(".id((\"remote-files\", self.listing_request))")
-        .unwrap();
+    let list_start = remote.find("\"remote-files\"").unwrap();
     let header = &remote[header_start..list_start];
     assert!(header_start < list_start);
     assert!(header.contains(".w_full()"));
@@ -411,9 +602,7 @@ fn file_layout_keeps_headers_outside_the_scrolling_panes() {
     assert!(header.contains("t!(\"Permissions\")"));
     assert!(header.contains("t!(\"Owner/group\")"));
     assert!(remote[..header_start].contains(".h_full()"));
-    assert!(remote[list_start..].contains(".overflow_y_scrollbar()"));
-    assert!(remote[list_start..].contains("self.listing_request"));
-    assert!(!remote.contains("remote_scroll"));
+    assert!(remote[list_start..].contains("&self.remote_scroll"));
     assert!(remote.contains("self.remote.entries.is_empty()"));
     let entries_branch = remote.find("self.remote.entries.is_empty()").unwrap();
     let rows_branch = remote
@@ -434,4 +623,225 @@ fn file_layout_keeps_headers_outside_the_scrolling_panes() {
             < initial.find("Ok((home, entries))").unwrap()
     );
     assert!(!initial.contains("build_remote_tree(&sftp, &home, &entries)"));
+}
+
+#[test]
+fn archive_keeps_the_selected_folder_name_and_empty_subfolders() {
+    let staging = tempfile::tempdir().unwrap();
+    let from = staging.path().join("-sample folder");
+    std::fs::create_dir_all(from.join("empty")).unwrap();
+    std::fs::write(from.join("note.txt"), b"archive contents").unwrap();
+    let archive = staging.path().join("test.tar.gz");
+    tokio::runtime::Runtime::new()
+        .unwrap()
+        .block_on(super::pack_directory(&from, &archive))
+        .unwrap();
+    let list = std::process::Command::new("tar")
+        .arg("-tzf")
+        .arg(&archive)
+        .output()
+        .unwrap();
+    assert!(list.status.success());
+    let list = String::from_utf8(list.stdout).unwrap();
+    assert!(list.lines().any(|name| name == "-sample folder/empty/"));
+    assert!(list.lines().any(|name| name == "-sample folder/note.txt"));
+}
+
+#[test]
+fn archive_rejects_remote_names_that_could_escape_the_staging_folder() {
+    for invalid in [
+        "",
+        ".",
+        "..",
+        "../secrets",
+        "/root",
+        "..\\secrets",
+        "C:outside",
+    ] {
+        assert!(super::archive_member(invalid).is_err());
+    }
+    assert!(super::archive_member("报告 2026.txt").is_ok());
+}
+
+#[gpui_kit::test]
+fn remote_name_dialogs_accept_typing_without_clicking_the_field(cx: &mut gpui_kit::TestAppContext) {
+    use gpui_kit::component::Root;
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{
+        AppContext as _, Context, IntoElement, ParentElement as _, Render, Window, div, px, size,
+    };
+
+    struct Content;
+    impl Render for Content {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div().children(Root::render_dialog_layer(window, cx))
+        }
+    }
+
+    cx.update(gpui_kit::init);
+    let handle = cx.open_window(size(px(800.), px(600.)), |window, cx| {
+        let content = cx.new(|_| Content);
+        Root::new(content, window, cx)
+    });
+    let saved = std::rc::Rc::new(std::cell::RefCell::new(None));
+    for (prompt, field, typed, expected) in [
+        (
+            super::RemoteNamePrompt::NewFile,
+            "file-name",
+            "report.txt",
+            "report.txt",
+        ),
+        (
+            super::RemoteNamePrompt::NewFolder,
+            "folder-name",
+            "reports",
+            "reports",
+        ),
+        (
+            super::RemoteNamePrompt::Rename {
+                name: "报告.txt",
+                is_dir: false,
+            },
+            "rename-name",
+            "notes",
+            "notes.txt",
+        ),
+        (
+            super::RemoteNamePrompt::Rename {
+                name: ".bashrc",
+                is_dir: false,
+            },
+            "rename-name",
+            "shell",
+            "shell",
+        ),
+        (
+            super::RemoteNamePrompt::Rename {
+                name: "a.b",
+                is_dir: true,
+            },
+            "rename-name",
+            "archive",
+            "archive",
+        ),
+    ] {
+        let result = saved.clone();
+        cx.update_window(handle.into(), |_, window, cx| {
+            super::open_remote_name_dialog(prompt, window, cx, move |name, _| {
+                *result.borrow_mut() = Some(name);
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.input(typed, cx);
+            assert_eq!(window.find(field).value().as_deref(), Some(expected));
+            window.click("ok", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(saved.borrow_mut().take().as_deref(), Some(expected));
+    }
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        super::open_remote_name_dialog(super::RemoteNamePrompt::NewFolder, window, cx, |_, _| {
+            panic!("an invalid name must not be submitted");
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.input("invalid/name", cx);
+        window.click("ok", cx);
+        window.input("x", cx);
+        assert_eq!(
+            window.find("folder-name").value().as_deref(),
+            Some("invalid/namex")
+        );
+        window.press("escape", cx);
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn file_panes_restore_independent_offsets_when_remounted(cx: &mut gpui_kit::TestAppContext) {
+    use gpui_kit::component::{Root, h_flex, v_flex};
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::*;
+
+    struct Sessions {
+        active: usize,
+        scroll: [[ScrollHandle; 2]; 2],
+    }
+
+    impl Render for Sessions {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let [tree, files] = &self.scroll[self.active];
+            let rows = || {
+                v_flex().children(
+                    (0..80).map(|row| div().h(px(24.)).flex_none().child(row.to_string())),
+                )
+            };
+            h_flex()
+                .size_full()
+                .child(v_flex().flex_1().h_full().child(super::file_scroll_pane(
+                    "tree",
+                    tree,
+                    rows(),
+                )))
+                .child(
+                    v_flex().flex_1().h_full().child(super::file_scroll_pane(
+                        "files",
+                        files,
+                        rows()
+                            .min_h(relative(1.))
+                            .child(div().flex_1().min_h(px(120.))),
+                    )),
+                )
+        }
+    }
+
+    cx.update(gpui_kit::init);
+    let sessions = cx.new(|_| Sessions {
+        active: 0,
+        scroll: std::array::from_fn(|_| std::array::from_fn(|_| ScrollHandle::new())),
+    });
+    let handle = cx.open_window(size(px(900.), px(600.)), |window, cx| {
+        Root::new(sessions.clone(), window, cx)
+    });
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        let offsets = |cx: &mut App, index: usize| {
+            let [tree, files] = &sessions.read(cx).scroll[index];
+            [tree.offset().y, files.offset().y]
+        };
+        let switch = |cx: &mut App, active| {
+            sessions.update(cx, |sessions, cx| {
+                sessions.active = active;
+                cx.notify();
+            });
+        };
+        window.render_frame(cx);
+        window.scroll("tree", ScrollDelta::Lines(point(0., -3.)), cx);
+        window.scroll("files", ScrollDelta::Lines(point(0., -5.)), cx);
+        let first = offsets(cx, 0);
+        assert!(first[1] < first[0] && first[0] < px(0.));
+
+        switch(cx, 1);
+        window.render_frame(cx);
+        assert_eq!(offsets(cx, 1), [px(0.); 2]);
+        window.scroll("tree", ScrollDelta::Lines(point(0., -7.)), cx);
+        window.scroll("files", ScrollDelta::Lines(point(0., -9.)), cx);
+        let second = offsets(cx, 1);
+        assert!(second[0] < first[0] && second[1] < first[1]);
+
+        switch(cx, 0);
+        window.render_frame(cx);
+        assert_eq!(offsets(cx, 0), first);
+
+        switch(cx, 1);
+        window.render_frame(cx);
+        assert_eq!(offsets(cx, 1), second);
+    })
+    .unwrap();
 }

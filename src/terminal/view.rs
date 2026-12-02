@@ -3,14 +3,23 @@
 
 use std::ops::Range;
 use std::panic::Location;
+use std::rc::Rc;
+use std::time::Duration;
 
 use alacritty_terminal::grid::Dimensions as _;
 use alacritty_terminal::index::{Column, Point as GridPoint};
+use alacritty_terminal::term::TermMode;
 use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::term::color::Colors;
 use alacritty_terminal::vte::ansi::{Color, CursorShape, NamedColor, Rgb};
+use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, h_flex, menu::ContextMenuExt as _, menu::PopupMenuItem, v_flex,
+    ActiveTheme as _, Icon, Sizable as _, WindowExt as _,
+    button::{Button, ButtonVariants as _},
+    h_flex,
+    menu::ContextMenuExt as _,
+    menu::PopupMenuItem,
+    v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -18,32 +27,48 @@ use gpui_kit::{
     EntityInputHandler, FocusHandle, Font, FontStyle, FontWeight, GlobalElementId, Hsla,
     InputHandler, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Point, Render, ScrollDelta,
-    ScrollWheelEvent, ShapedLine, StrikethroughStyle, Style, Styled as _, Subscription,
+    ScrollWheelEvent, ShapedLine, StrikethroughStyle, Style, Styled as _, Subscription, Task,
     TestSupportExt as _, TextAlign, TextInputConfiguration, TextRun, UTF16Selection,
     UnderlineStyle, Window, fill, font, point, px, relative, rgb, size,
 };
 use rssh_hosts::Host;
+use unicode_script::{Script, UnicodeScript};
 
+use super::background;
+use super::highlight::{HighlightSet, NotificationHistory};
 use super::input::{encode_key, encode_paste};
 use super::{Terminal, TerminalStatus, normalize_selection, theme};
 use crate::i18n::t;
-use crate::settings::Settings;
+use crate::settings::{CursorStyle, Settings, TerminalVisuals};
 
 const TERMINAL_PADDING_X: f32 = 24.;
 const TERMINAL_PADDING_Y: f32 = 12.;
+
+type SelectionToCommand = dyn Fn(String, &mut Window, &mut App);
 
 pub struct TerminalView {
     pub host: Host,
     pub terminal: Entity<Terminal>,
     focus_handle: FocusHandle,
     font_family: String,
+    chinese_font_family: Option<gpui_kit::SharedString>,
     font_size: u32,
     line_height: u32,
     marked_text: String,
     marked_selection: Range<usize>,
     ime_bounds: Option<Bounds<Pixels>>,
     selection: Option<(GridPoint, GridPoint)>,
+    selection_toolbar: Option<Point<Pixels>>,
+    selection_to_command: Option<Rc<SelectionToCommand>>,
     paint_metrics: Option<(Bounds<Pixels>, Pixels, Pixels)>,
+    visuals: TerminalVisuals,
+    background_image: Option<std::sync::Arc<gpui_kit::RenderImage>>,
+    cursor_style: CursorStyle,
+    cursor_blinking: bool,
+    cursor_visible: bool,
+    blink_task: Option<Task<()>>,
+    highlights: Rc<HighlightSet>,
+    notification_history: NotificationHistory,
     _subscription: Subscription,
 }
 
@@ -55,15 +80,33 @@ impl TerminalView {
             terminal: terminal.clone(),
             focus_handle: cx.focus_handle(),
             font_family: settings.terminal_font,
+            chinese_font_family: None,
             font_size: settings.terminal_font_size,
             line_height: settings.terminal_line_height,
             marked_text: String::new(),
             marked_selection: 0..0,
             ime_bounds: None,
             selection: None,
+            selection_toolbar: None,
+            selection_to_command: None,
             paint_metrics: None,
+            visuals: settings.terminal_visuals,
+            background_image: None,
+            cursor_style: settings.cursor_style,
+            cursor_blinking: settings.cursor_blinking,
+            cursor_visible: true,
+            blink_task: None,
+            highlights: Rc::new(HighlightSet::default()),
+            notification_history: NotificationHistory::default(),
             _subscription: cx.observe(&terminal, |_, _, cx| cx.notify()),
         }
+    }
+
+    pub fn on_selection_to_command(
+        &mut self,
+        callback: impl Fn(String, &mut Window, &mut App) + 'static,
+    ) {
+        self.selection_to_command = Some(Rc::new(callback));
     }
 
     pub fn set_terminal_font(
@@ -77,6 +120,61 @@ impl TerminalView {
         self.font_size = size;
         self.line_height = line_height;
         cx.notify();
+    }
+
+    pub(crate) fn set_terminal_cjk_font(&mut self, family: Option<&str>, cx: &mut Context<Self>) {
+        self.chinese_font_family = family.map(|name| name.to_owned().into());
+        cx.notify();
+    }
+
+    pub(crate) fn set_terminal_visuals(
+        &mut self,
+        visuals: TerminalVisuals,
+        image: Option<std::sync::Arc<gpui_kit::RenderImage>>,
+        cx: &mut Context<Self>,
+    ) {
+        self.visuals = visuals;
+        self.background_image = image;
+        cx.notify();
+    }
+
+    pub fn set_terminal_interaction(
+        &mut self,
+        cursor_style: CursorStyle,
+        cursor_blinking: bool,
+        highlights: Rc<HighlightSet>,
+        cx: &mut Context<Self>,
+    ) {
+        self.cursor_style = cursor_style;
+        self.cursor_blinking = cursor_blinking;
+        self.cursor_visible = true;
+        self.highlights = highlights;
+        self.blink_task = None;
+        if cursor_blinking {
+            self.blink_task = Some(cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(500))
+                        .await;
+                    if this
+                        .update(cx, |view, cx| {
+                            view.cursor_visible = !view.cursor_visible;
+                            cx.notify();
+                        })
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            }));
+        }
+        cx.notify();
+    }
+
+    #[cfg(debug_assertions)]
+    #[doc(hidden)]
+    pub fn cursor_style_for_layout_test(&self) -> CursorStyle {
+        self.cursor_style
     }
 
     #[cfg(debug_assertions)]
@@ -125,7 +223,7 @@ impl TerminalView {
         cx.notify();
     }
 
-    fn clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn clear_screen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.terminal
             .update(cx, |terminal, _| terminal.clear_screen());
         self.selection = None;
@@ -159,6 +257,9 @@ impl TerminalView {
         if event.button != MouseButton::Left {
             return;
         }
+        self.selection_toolbar = None;
+        self.selection = None;
+        cx.notify();
         self.focus(window, cx);
         let Some(mut point) = self.grid_point(event.position, cx) else {
             return;
@@ -176,7 +277,7 @@ impl TerminalView {
     }
 
     fn on_mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if event.pressed_button != Some(MouseButton::Left) {
+        if event.pressed_button != Some(MouseButton::Left) || self.selection_toolbar.is_some() {
             return;
         }
         let Some(mut point) = self.grid_point(event.position, cx) else {
@@ -199,12 +300,37 @@ impl TerminalView {
     }
 
     fn on_mouse_up(&mut self, event: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if event.button == MouseButton::Left && self.selection.is_some() {
+        if event.button != MouseButton::Left {
+            return;
+        }
+        if self.selection.is_some_and(|(start, end)| start != end)
+            && self
+                .selected_text(cx)
+                .is_some_and(|text| !text.trim().is_empty())
+            && let Some((bounds, _, row_height)) = self.paint_metrics
+        {
+            let x = event.position.x - bounds.left() + px(TERMINAL_PADDING_X);
+            let y = event.position.y - bounds.top() + px(TERMINAL_PADDING_Y);
+            let max_x = (bounds.size.width + px(TERMINAL_PADDING_X - 80.)).max(px(0.));
+            let below = y + row_height;
+            let top = if below + px(32.) > bounds.size.height + px(TERMINAL_PADDING_Y) {
+                (y - px(34.)).max(px(0.))
+            } else {
+                below
+            };
+            self.selection_toolbar = Some(point(x.clamp(px(0.), max_x), top));
+            cx.notify();
+        }
+        if self.selection.is_some() {
             cx.stop_propagation();
         }
     }
 
     fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.cursor_visible = true;
+        if self.selection_toolbar.take().is_some() {
+            cx.notify();
+        }
         let keystroke = &event.keystroke;
         if keystroke.modifiers.platform && keystroke.key == "c" {
             self.copy(window, cx);
@@ -242,6 +368,7 @@ impl TerminalView {
                 .trunc() as i32,
         };
         if lines != 0 {
+            self.selection_toolbar = None;
             self.terminal.update(cx, |terminal, cx| {
                 terminal.scroll(lines);
                 cx.notify();
@@ -259,6 +386,7 @@ impl Render for TerminalView {
         terminal_font.weight = FontWeight::MEDIUM;
         v_flex()
             .id("terminal-view")
+            .relative()
             .flex_1()
             .test_support()
             .key_context("Terminal")
@@ -276,12 +404,18 @@ impl Render for TerminalView {
             .context_menu({
                 let view = cx.entity();
                 move |menu, _, cx| {
-                    let (selected_text, has_clipboard) = view.update(cx, |view, cx| {
+                    let (selected_text, has_clipboard, alt_screen) = view.update(cx, |view, cx| {
                         let has_clipboard = cx
                             .read_from_clipboard()
                             .and_then(|item| item.text())
                             .is_some_and(|text| !text.is_empty());
-                        (view.selected_text(cx), has_clipboard)
+                        let selected_text = view.selected_text(cx);
+                        let term = view.terminal.read(cx).term().lock();
+                        (
+                            selected_text,
+                            has_clipboard,
+                            term.mode().contains(TermMode::ALT_SCREEN),
+                        )
                     });
                     let copy_view = view.clone();
                     let paste_view = view.clone();
@@ -315,14 +449,21 @@ impl Render for TerminalView {
                     )
                     .separator()
                     .item(
-                        PopupMenuItem::new(t!("Clear"))
+                        PopupMenuItem::new(t!("Clear screen"))
+                            .disabled(alt_screen)
                             .icon(Icon::new(gpui_kit::assets::IconName::Eraser))
                             .on_click(move |_, window, cx| {
-                                clear_view.update(cx, |view, cx| view.clear(window, cx));
+                                clear_view.update(cx, |view, cx| view.clear_screen(window, cx));
                             }),
                     )
                 }
             })
+            .when_some(
+                self.background_image
+                    .clone()
+                    .filter(|_| self.visuals.opacity > 0),
+                |view, image| view.child(background::layer(image, &self.visuals)),
+            )
             .child(
                 TermElement {
                     view: cx.entity(),
@@ -331,6 +472,55 @@ impl Render for TerminalView {
                 }
                 .into_any_element(),
             )
+            .when_some(self.selection_toolbar, |this, anchor| {
+                this.child(
+                    h_flex()
+                        .absolute()
+                        .left(anchor.x)
+                        .top(anchor.y)
+                        .gap_1()
+                        .p_1()
+                        .rounded_md()
+                        .border_1()
+                        .border_color(cx.theme().border)
+                        .bg(cx.theme().popover)
+                        .shadow_md()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(
+                            Button::new("terminal-selection-copy")
+                                .ghost()
+                                .xsmall()
+                                .icon(IconName::Copy)
+                                .tooltip(t!("Copy"))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.selection_toolbar = None;
+                                    this.copy(window, cx);
+                                    cx.notify();
+                                })),
+                        )
+                        .when(self.selection_to_command.is_some(), |toolbar| {
+                            toolbar.child(
+                                Button::new("terminal-selection-command")
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(IconName::ClipboardPaste)
+                                    .tooltip(t!("Copy to current command"))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.selection_toolbar = None;
+                                        if let Some(text) = this.selected_text(cx)
+                                            && let Some(callback) =
+                                                this.selection_to_command.clone()
+                                        {
+                                            window.defer(cx, move |window, cx| {
+                                                callback(text, window, cx)
+                                            });
+                                        }
+                                        cx.notify();
+                                    })),
+                            )
+                        }),
+                )
+            })
             .when(
                 matches!(status, TerminalStatus::Disconnected { .. }),
                 |this| {
@@ -456,6 +646,7 @@ struct PaintState {
     cursor: Option<gpui_kit::PaintQuad>,
     selection: Vec<gpui_kit::PaintQuad>,
     preedit: Option<(ShapedLine, Point<Pixels>)>,
+    keyword_notification: Option<String>,
     row_height: Pixels,
     cell_width: Pixels,
     ime_bounds: Option<Bounds<Pixels>>,
@@ -523,6 +714,12 @@ impl Element for TermElement {
         let view = self.view.read(cx);
         let focused = view.focus_handle.is_focused(window);
         let marked_text = view.marked_text.clone();
+        let highlights = view.highlights.clone();
+        let selection = view.selection;
+        let cursor_style = view.cursor_style;
+        let cursor_visible = view.cursor_visible;
+        let brightness = view.visuals.brightness;
+        let chinese_font_family = view.chinese_font_family.clone();
 
         let terminal = self.terminal.read(cx);
         let term = terminal.term().lock();
@@ -577,12 +774,15 @@ impl Element for TermElement {
 
         let cursor_row = content.cursor.point.line.0 + display_offset as i32;
         let cursor_column = content.cursor.point.column.0;
-        let cursor_shape = content.cursor.shape;
-        let mut selection = Vec::new();
-        if let Some((start, end)) = view
-            .selection
-            .and_then(|(start, end)| normalize_selection(start, end))
+        let alt_screen = term.mode().contains(TermMode::ALT_SCREEN);
+        let mut selection_ranges = Vec::new();
+        if let Some((start, end)) =
+            selection.and_then(|(start, end)| normalize_selection(start, end))
         {
+            selection_ranges.push((start, end));
+        }
+        let mut selection = Vec::new();
+        for (start, end) in selection_ranges {
             for row in 0..rows {
                 let line = row as i32 - display_offset as i32;
                 if line < start.line.0 || line > end.line.0 {
@@ -606,7 +806,32 @@ impl Element for TermElement {
                 }
             }
         }
+        let logical_lines = grid
+            .iter()
+            .map(|row| {
+                row.iter()
+                    .map(|cell| cell.text.as_str())
+                    .collect::<String>()
+                    .trim_end()
+                    .to_string()
+            })
+            .collect::<Vec<_>>();
         drop(term);
+
+        let highlight_colors = if alt_screen {
+            Vec::new()
+        } else {
+            highlights.rows(&logical_lines)
+        };
+        let keyword_notification = if alt_screen {
+            None
+        } else {
+            self.view.update(cx, |view, _| {
+                let notification = view.highlights.notification(&logical_lines);
+                notification
+                    .filter(|message| view.notification_history.should_notify(message.clone()))
+            })
+        };
 
         let mut backgrounds = Vec::new();
         let mut lines = Vec::with_capacity(rows);
@@ -617,7 +842,14 @@ impl Element for TermElement {
             let mut background_start = 0;
             let mut background_color: Option<Hsla> = None;
             for (column, cell) in row.iter().enumerate() {
-                let fg = to_hsla(cell.fg);
+                let mut fg = to_hsla(cell.fg);
+                if let Some(Some(color)) = highlight_colors
+                    .get(row_index)
+                    .and_then(|columns| columns.get(column))
+                {
+                    fg = to_hsla(*color);
+                }
+                let fg = background::adjust_text(fg, brightness);
                 let fg = if cell.flags.contains(Flags::DIM) {
                     fg.opacity(0.66)
                 } else {
@@ -643,6 +875,11 @@ impl Element for TermElement {
                     background_color = cell_bg;
                 }
                 let mut cell_font = base_font.clone();
+                if let Some(family) = &chinese_font_family
+                    && cell.text.chars().next().is_some_and(uses_chinese_font)
+                {
+                    cell_font.family = family.clone();
+                }
                 if cell.flags.contains(Flags::BOLD) {
                     cell_font.weight = FontWeight::BOLD;
                 }
@@ -705,8 +942,23 @@ impl Element for TermElement {
             )
         });
         let cursor = cursor_bounds
-            .filter(|_| focused && display_offset == 0 && marked_text.is_empty())
-            .and_then(|bounds| cursor_quad(bounds, cursor_shape, &palette));
+            .filter(|_| {
+                focused
+                    && display_offset == 0
+                    && marked_text.is_empty()
+                    && (!self.view.read(cx).cursor_blinking || cursor_visible)
+            })
+            .and_then(|bounds| {
+                cursor_quad(
+                    bounds,
+                    match cursor_style {
+                        CursorStyle::Block => CursorShape::Block,
+                        CursorStyle::Underline => CursorShape::Underline,
+                        CursorStyle::Beam => CursorShape::Beam,
+                    },
+                    &palette,
+                )
+            });
         let ime_bounds = cursor_bounds;
 
         let preedit = if marked_text.is_empty() {
@@ -716,7 +968,7 @@ impl Element for TermElement {
                 let run = TextRun {
                     len: marked_text.len(),
                     font: base_font.clone(),
-                    color: to_hsla(palette.foreground),
+                    color: background::adjust_text(to_hsla(palette.foreground), brightness),
                     background_color: Some(to_hsla(palette.background)),
                     underline: Some(UnderlineStyle {
                         thickness: px(1.),
@@ -739,6 +991,7 @@ impl Element for TermElement {
             cursor,
             selection,
             preedit,
+            keyword_notification,
             row_height,
             cell_width,
             ime_bounds,
@@ -765,7 +1018,6 @@ impl Element for TermElement {
             cx,
         );
         let view = self.view.clone();
-        let palette = self.terminal.read(cx).palette();
         let ime_bounds = state.ime_bounds;
         let bounds = terminal_content_bounds(window.pixel_snap_bounds(bounds));
         view.update(cx, |view, _| {
@@ -775,7 +1027,9 @@ impl Element for TermElement {
 
         let row_height = state.row_height;
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
-            window.paint_quad(fill(bounds, palette.background_fill()));
+            if let Some(message) = state.keyword_notification.take() {
+                window.push_notification(message, cx);
+            }
             for background in state.backgrounds.drain(..) {
                 window.paint_quad(background);
             }
@@ -810,7 +1064,11 @@ struct RenderCell {
     flags: Flags,
 }
 
-fn measure_cell_width(font: Font, font_size: Pixels, window: &Window) -> Pixels {
+pub(crate) fn uses_chinese_font(character: char) -> bool {
+    character.script() == Script::Han
+}
+
+pub(crate) fn measure_cell_width(font: Font, font_size: Pixels, window: &Window) -> Pixels {
     let run = TextRun {
         len: 1,
         font,
@@ -1052,9 +1310,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn chinese_font_override_applies_to_han_characters() {
+        for han in ['中', '国', '國', '𠀀'] {
+            assert!(super::uses_chinese_font(han));
+        }
+        for other in ['A', '1', 'あ', '한', '🙂', ' '] {
+            assert!(!super::uses_chinese_font(other));
+        }
+    }
+
+    #[test]
     fn context_menu_exposes_all_terminal_actions() {
         let source = include_str!("view.rs");
-        for label in ["Copy", "Paste", "Select all", "Clear"] {
+        for label in ["Copy", "Paste", "Select all", "Clear screen"] {
             assert!(source.contains(&format!("PopupMenuItem::new(t!(\"{label}\"))")));
         }
     }

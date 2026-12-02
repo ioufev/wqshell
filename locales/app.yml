@@ -8,9 +8,6 @@ _version: 2
 "Delete":
   en: Delete
   zh-CN: 删除
-"Done":
-  en: Done
-  zh-CN: 完成
 "Close":
   en: Close
   zh-CN: 关闭
@@ -23,6 +20,147 @@ _version: 2
 "Edit…":
   en: Edit…
   zh-CN: 编辑…
+"Edit {name}":
+  en: "Edit %{name}"
+  zh-CN: "编辑 %{name}"
+"Reload":
+  en: Reload
+  zh-CN: 重新加载
+"Reloaded.":
+  en: Reloaded.
+  zh-CN: 已重新加载。
+"Saved.":
+  en: Saved.
+  zh-CN: 已保存。
+"Saving…":
+  en: Saving…
+  zh-CN: 正在保存…
+"Unsaved changes":
+  en: Unsaved changes
+  zh-CN: 未保存
+"Discard unsaved changes?":
+  en: Discard unsaved changes?
+  zh-CN: 放弃未保存的修改？
+"Discard":
+  en: Discard
+  zh-CN: 放弃
+"Your unsaved edits will be lost.":
+  en: Your unsaved edits will be lost.
+  zh-CN: 未保存的编辑内容将会丢失。
+"Reloading will replace your unsaved edits with the remote file.":
+  en: Reloading will replace your unsaved edits with the remote file.
+  zh-CN: 重新加载将用远端文件内容替换未保存的编辑。
+"Reload the file before saving.":
+  en: Reload the file before saving.
+  zh-CN: 保存前请重新加载文件。
+"The operation was cancelled.":
+  en: The operation was cancelled.
+  zh-CN: 操作已取消。
+"Wait for the current operation to finish.":
+  en: Wait for the current operation to finish.
+  zh-CN: 请等待当前操作完成。
+"Loading file…":
+  en: Loading file…
+  zh-CN: 正在加载文件…
+"The remote file changed. Reload it before saving again.":
+  en: The remote file changed. Reload it before saving again.
+  zh-CN: 远端文件已更改，请重新加载后再保存。
+"This looks like a binary file and cannot be edited as text.":
+  en: This looks like a binary file and cannot be edited as text.
+  zh-CN: 该文件似乎是二进制文件，无法作为文本编辑。
+"Only UTF-8 text files are supported.":
+  en: Only UTF-8 text files are supported.
+  zh-CN: 仅支持 UTF-8 文本文件。
+"Text files up to 5 MiB can be edited.":
+  en: Text files up to 5 MiB can be edited.
+  zh-CN: 可编辑的文本文件最大为 5 MiB。
+"Undo":
+  en: Undo
+  zh-CN: 撤销
+"Redo":
+  en: Redo
+  zh-CN: 重做
+"Find":
+  en: Find
+  zh-CN: 查找
+"Replace":
+  en: Replace
+  zh-CN: 替换
+"Go to line":
+  en: Go to line
+  zh-CN: 跳转到行
+"Go":
+  en: Go
+  zh-CN: 跳转
+"Line number":
+  en: Line number
+  zh-CN: 行号
+"Enter a valid line number.":
+  en: Enter a valid line number.
+  zh-CN: 请输入有效的行号。
+"Line number must be between 1 and {count}.":
+  en: "Line number must be between 1 and %{count}."
+  zh-CN: "行号必须在 1 到 %{count} 之间。"
+"Word wrap":
+  en: Word wrap
+  zh-CN: 自动换行
+"Ln {line}, Col {column}":
+  en: "Ln %{line}, Col %{column}"
+  zh-CN: "行 %{line}, 列 %{column}"
+"Plain text":
+  en: Plain text
+  zh-CN: 纯文本
+"Rust":
+  en: Rust
+  zh-CN: Rust
+"Python":
+  en: Python
+  zh-CN: Python
+"JavaScript":
+  en: JavaScript
+  zh-CN: JavaScript
+"TypeScript":
+  en: TypeScript
+  zh-CN: TypeScript
+"JSON":
+  en: JSON
+  zh-CN: JSON
+"TOML":
+  en: TOML
+  zh-CN: TOML
+"YAML":
+  en: YAML
+  zh-CN: YAML
+"HTML":
+  en: HTML
+  zh-CN: HTML
+"CSS":
+  en: CSS
+  zh-CN: CSS
+"Shell":
+  en: Shell
+  zh-CN: Shell
+"Markdown":
+  en: Markdown
+  zh-CN: Markdown
+"SQL":
+  en: SQL
+  zh-CN: SQL
+"XML":
+  en: XML
+  zh-CN: XML
+"Java":
+  en: Java
+  zh-CN: Java
+"C":
+  en: C
+  zh-CN: C
+"C++":
+  en: C++
+  zh-CN: C++
+"UTF-8":
+  en: UTF-8
+  zh-CN: UTF-8
 "Choose…":
   en: Choose…
   zh-CN: 选择…
@@ -62,6 +200,9 @@ _version: 2
 "Shared credential":
   en: Shared credential
   zh-CN: 共享凭据
+"Saved key: {name}":
+  en: "Saved key: %{name}"
+  zh-CN: 已保存的密钥：%{name}
 "SSH agent":
   en: SSH agent
   zh-CN: SSH agent
@@ -86,6 +227,15 @@ _version: 2
 "Hosts":
   en: Hosts
   zh-CN: 主机
+"Credentials":
+  en: Credentials
+  zh-CN: 密钥
+"Search credentials…":
+  en: Search credentials…
+  zh-CN: 搜索密钥…
+"No matching credentials.":
+  en: No matching credentials.
+  zh-CN: 没有匹配的密钥。
 "New host":
   en: New host
   zh-CN: 新建主机
@@ -320,6 +470,120 @@ _version: 2
 "via {jump}":
   en: "via %{jump}"
   zh-CN: "经由 %{jump}"
+"Choose where downloaded files are saved.":
+  en: Choose where downloaded files are saved.
+  zh-CN: 选择下载文件的保存位置。
+"Download directory":
+  en: Download directory
+  zh-CN: 下载目录
+"Use default":
+  en: Use default
+  zh-CN: 使用默认值
+"Ask for a save location on every download":
+  en: Ask for a save location on every download
+  zh-CN: 每次下载询问保存位置
+"When disabled, files download directly to the directory above.":
+  en: When disabled, files download directly to the directory above.
+  zh-CN: 关闭后，文件将直接下载到上面的目录。
+"Cursor":
+  en: Cursor
+  zh-CN: 光标
+"Customize the terminal cursor.":
+  en: Customize the terminal cursor.
+  zh-CN: 自定义终端光标。
+"Cursor style":
+  en: Cursor style
+  zh-CN: 光标样式
+"Block":
+  en: Block
+  zh-CN: 方块
+"Underline":
+  en: Underline
+  zh-CN: 下划线
+"Beam":
+  en: Beam
+  zh-CN: 竖线
+"Blink the cursor":
+  en: Blink the cursor
+  zh-CN: 光标闪烁
+"Keyword highlighting":
+  en: Keyword highlighting
+  zh-CN: 关键字高亮
+"Highlight matching terminal output and optionally show a notification.":
+  en: Highlight matching terminal output and optionally show a notification.
+  zh-CN: 高亮匹配的终端输出，并可选择显示通知。
+"Enable keyword highlighting":
+  en: Enable keyword highlighting
+  zh-CN: 启用关键字高亮
+"Full-screen applications such as vim, less, and tmux are not highlighted. Rules run from top to bottom; earlier rules win.":
+  en: Full-screen applications such as vim, less, and tmux are not highlighted. Rules run from top to bottom; earlier rules win.
+  zh-CN: vim、less、tmux 等全屏应用不会高亮。规则从上到下应用，优先匹配前面的规则。
+"No highlight rules yet.":
+  en: No highlight rules yet.
+  zh-CN: 暂无高亮规则。
+"Live preview":
+  en: Live preview
+  zh-CN: 实时预览
+"Regular expression":
+  en: Regular expression
+  zh-CN: 正则表达式
+"Note (optional)":
+  en: Note (optional)
+  zh-CN: 备注（可选）
+"Notify":
+  en: Notify
+  zh-CN: 通知
+"Regular expressions are limited to 500 characters.":
+  en: Regular expressions are limited to 500 characters.
+  zh-CN: 正则表达式不能超过 500 个字符。
+"Invalid regular expression.":
+  en: Invalid regular expression.
+  zh-CN: 正则表达式无效。
+"Use a six-digit hex color, for example #e14646.":
+  en: Use a six-digit hex color, for example #e14646.
+  zh-CN: 请使用六位十六进制颜色，例如 #e14646。
+"Keyboard shortcuts":
+  en: Keyboard shortcuts
+  zh-CN: 键盘快捷键
+"Select a shortcut, press a new key combination, then apply.":
+  en: Select a shortcut, press a new key combination, then apply.
+  zh-CN: 选择快捷键，按下新的按键组合，然后应用。
+"Search shortcuts…":
+  en: Search shortcuts…
+  zh-CN: 搜索快捷键…
+"Open settings":
+  en: Open settings
+  zh-CN: 打开设置
+"Close tab":
+  en: Close tab
+  zh-CN: 关闭标签页
+"Next tab":
+  en: Next tab
+  zh-CN: 下一个标签页
+"Previous tab":
+  en: Previous tab
+  zh-CN: 上一个标签页
+"Save file":
+  en: Save file
+  zh-CN: 保存文件
+"Press keys…":
+  en: Press keys…
+  zh-CN: 请按下按键…
+"Apply":
+  en: Apply
+  zh-CN: 应用
+"Disabled":
+  en: Disabled
+  zh-CN: 已禁用
+"Reset":
+  en: Reset
+  zh-CN: 重置
+"Enter a valid key combination.":
+  en: Enter a valid key combination.
+  zh-CN: 请输入有效的按键组合。
+"This key combination is already in use.":
+  en: This key combination is already in use.
+  zh-CN: 此按键组合已被占用。
 "already exists":
   en: already exists
   zh-CN: 已存在
@@ -347,6 +611,15 @@ _version: 2
 "Downloaded {name} ({size}).":
   en: "Downloaded %{name} (%{size})."
   zh-CN: "已下载 %{name}（%{size}）。"
+"File name":
+  en: File name
+  zh-CN: 文件名称
+"New file":
+  en: New file
+  zh-CN: 新建文件
+"File created.":
+  en: File created.
+  zh-CN: 文件已创建。
 "Folder name":
   en: Folder name
   zh-CN: 文件夹名称
@@ -377,6 +650,15 @@ _version: 2
 "Transfers":
   en: Transfers
   zh-CN: 传输
+"Clear history":
+  en: Clear history
+  zh-CN: 清空历史
+"{value} remaining":
+  en: "%{value} remaining"
+  zh-CN: 剩余 %{value}
+"Calculating…":
+  en: Calculating…
+  zh-CN: 正在计算…
 "Forwarding":
   en: Forwarding
   zh-CN: 隧道
@@ -404,6 +686,70 @@ _version: 2
 "Enter a remote command":
   en: Enter a remote command
   zh-CN: 输入远程命令
+"Quick commands":
+  en: Quick commands
+"New quick command":
+  en: New quick command
+"Edit quick command":
+  en: Edit quick command
+"No quick commands yet.":
+  en: No quick commands yet.
+"Enter a name and command.":
+  en: Enter a name and command.
+"History":
+  en: History
+  zh-CN: 历史
+"Command history":
+  en: Command history
+  zh-CN: 命令历史
+"Search commands":
+  en: Search commands
+  zh-CN: 搜索命令
+"Click a command to insert it.":
+  en: Click a command to insert it.
+  zh-CN: 点击命令以填入输入框。
+"No command history yet.":
+  en: No command history yet.
+  zh-CN: 暂无历史命令。
+"No matching commands.":
+  en: No matching commands.
+  zh-CN: 没有匹配的命令。
+"Previous command":
+  en: Previous command
+  zh-CN: 上一条命令
+"Next command":
+  en: Next command
+  zh-CN: 下一条命令
+"Listen IP":
+  en: Listen IP
+  zh-CN: 监听 IP
+"Protocol":
+  en: Protocol
+  zh-CN: 协议
+"Remote IPs":
+  en: Remote IPs
+  zh-CN: 远程 IP 数
+"Connections":
+  en: Connections
+  zh-CN: 连接数
+"{count} sockets":
+  en: "%{count} sockets"
+  zh-CN: "%{count} 个连接"
+"Uploaded":
+  en: Uploaded
+  zh-CN: 已上传
+"Downloaded":
+  en: Downloaded
+  zh-CN: 已下载
+"Copy local address":
+  en: Copy local address
+  zh-CN: 复制本地地址
+"Copy remote address":
+  en: Copy remote address
+  zh-CN: 复制远程地址
+"Copy process":
+  en: Copy process
+  zh-CN: 复制进程
 "Connect a terminal to use this tool.":
   en: Connect a terminal to use this tool.
   zh-CN: 连接终端后使用此工具。
@@ -542,6 +888,9 @@ _version: 2
 "Clear":
   en: Clear
   zh-CN: 清除
+"Clear screen":
+  en: Clear screen
+  zh-CN: 清屏
 "Top processes":
   en: Top processes
   zh-CN: 进程资源占用
@@ -563,9 +912,15 @@ _version: 2
 "CPU %":
   en: CPU %
   zh-CN: CPU %
+"Search PID, user or command":
+  en: Search PID, user or command
+  zh-CN: 搜索 PID、用户或命令
+"Search address, port, process or state":
+  en: Search address, port, process or state
+  zh-CN: 搜索地址、端口、进程或状态
 "{count} processes":
-  en: "{count} processes"
-  zh-CN: "{count} 个进程"
+  en: "%{count} processes"
+  zh-CN: "%{count} 个进程"
 "Click a column to sort":
   en: Click a column to sort
   zh-CN: 点击列名排序
@@ -620,6 +975,9 @@ _version: 2
 "Open":
   en: Open
   zh-CN: 打开
+"Rename {name}":
+  en: "Rename “%{name}”"
+  zh-CN: "重命名「%{name}」"
 "Rename":
   en: Rename
   zh-CN: 重命名
@@ -677,12 +1035,6 @@ _version: 2
 "Local":
   en: Local
   zh-CN: 本地
-"Follow terminal directory":
-  en: Follow terminal directory
-  zh-CN: 跟随终端目录
-"The terminal did not report its working directory.":
-  en: The terminal did not report its working directory. Configure OSC 7 shell integration to enable this action.
-  zh-CN: 终端未上报当前工作目录。请配置 shell 的 OSC 7 集成以启用此功能。
 "Select a local folder to upload":
   en: Select a local folder to upload
   zh-CN: 选择要上传的本地文件夹
@@ -752,3 +1104,259 @@ _version: 2
 "Disconnected":
   en: Disconnected
   zh-CN: 连接已断开
+
+"terminal.highlight.preset.error":
+  en: Errors, failures, links down
+  zh-CN: 错误、故障、断线
+
+"terminal.highlight.preset.success":
+  en: Success, normal, links up
+  zh-CN: 成功、正常、连通
+
+"terminal.highlight.preset.warning":
+  en: Warnings, changes, standby
+  zh-CN: 警告、状态变化、备用
+
+"terminal.highlight.preset.ipv4":
+  en: IPv4 address
+  zh-CN: IPv4 地址
+
+"terminal.highlight.preset.ipv6":
+  en: IPv6 address
+  zh-CN: IPv6 地址
+
+"terminal.highlight.preset.mac":
+  en: MAC address
+  zh-CN: MAC 地址
+
+"terminal.highlight.preset.unspec":
+  en: The unspec field
+  zh-CN: unspec 字段
+
+"terminal.highlight.preset.size":
+  en: Sizes with units
+  zh-CN: 带单位的大小
+
+"terminal.highlight.preset.date":
+  en: Dates and times
+  zh-CN: 日期和时间
+
+"terminal.highlight.preset.time":
+  en: Times
+  zh-CN: 时间
+
+"terminal.highlight.preset.number":
+  en: Numbers
+  zh-CN: 数字
+
+"Rules ({count})":
+  en: "Rules (%{count})"
+  zh-CN: "规则（%{count}）"
+
+"Rule note":
+  en: "Rule note"
+  zh-CN: "备注"
+
+"Move rule up":
+  en: "Move rule up"
+  zh-CN: "上移规则"
+
+"Move rule down":
+  en: "Move rule down"
+  zh-CN: "下移规则"
+
+"Delete rule":
+  en: "Delete rule"
+  zh-CN: "删除规则"
+
+"Enabled":
+  en: "Enabled"
+  zh-CN: "启用"
+
+"Color":
+  en: "Color"
+  zh-CN: "颜色"
+
+"Duplicate connection":
+  en: "Duplicate connection"
+  zh-CN: "复制连接"
+
+"{name} (copy)":
+  en: "%{name} (copy)"
+  zh-CN: "%{name}（副本）"
+
+"Connection copied. Set its login credentials before connecting.":
+  en: "Connection copied. Set its login credentials before connecting."
+  zh-CN: "已复制连接，请在连接前设置登录凭据。"
+
+"Connections exported.":
+  en: "Connections exported."
+  zh-CN: "连接已导出。"
+
+"Import connections…":
+  en: "Import connections…"
+  zh-CN: "导入连接…"
+
+"Export connections…":
+  en: "Export connections…"
+  zh-CN: "导出连接…"
+
+"Could not export connections: {error}":
+  en: "Could not export connections: %{error}"
+  zh-CN: "无法导出连接：%{error}"
+
+"Could not import connections: {error}":
+  en: "Could not import connections: %{error}"
+  zh-CN: "无法导入连接：%{error}"
+
+"Copy to current command":
+  en: "Copy to current command"
+  zh-CN: "复制到当前命令"
+
+"Copy file path":
+  en: "Copy file path"
+  zh-CN: "复制文件路径"
+
+"Copy folder path":
+  en: "Copy folder path"
+  zh-CN: "复制文件夹路径"
+
+"Copy current folder path":
+  en: "Copy current folder path"
+  zh-CN: "复制当前文件夹路径"
+
+"Upload file…":
+  en: "Upload file…"
+  zh-CN: "上传文件…"
+
+"Download as Archive…":
+  en: "Download as Archive…"
+  zh-CN: "打包下载…"
+
+"Upload as Archive…":
+  en: "Upload as Archive…"
+  zh-CN: "打包上传…"
+
+"Background image":
+  en: "Background image"
+  zh-CN: "背景图片"
+
+"Customize the background and text brightness for all terminals.":
+  en: "Customize the background and text brightness for all terminals."
+  zh-CN: "自定义所有终端的背景和文字亮度。"
+
+"Choose a terminal background image":
+  en: "Choose a terminal background image"
+  zh-CN: "选择终端背景图片"
+
+"Choose image…":
+  en: "Choose image…"
+  zh-CN: "选择图片…"
+
+"Remove image":
+  en: "Remove image"
+  zh-CN: "移除图片"
+
+"Could not import background image: {error}":
+  en: "Could not import background image: %{error}"
+  zh-CN: "无法导入背景图片：%{error}"
+
+"rssh keeps a local copy of the chosen image.":
+  en: "rssh keeps a local copy of the chosen image."
+  zh-CN: "rssh 会保留所选图片的本地副本。"
+
+"Image fit":
+  en: "Image fit"
+  zh-CN: "填充方式"
+
+"Fill":
+  en: "Fill"
+  zh-CN: "填满"
+
+"Fit":
+  en: "Fit"
+  zh-CN: "完整显示"
+
+"Tile":
+  en: "Tile"
+  zh-CN: "平铺"
+
+"Image opacity":
+  en: "Image opacity"
+  zh-CN: "图片不透明度"
+
+"Text brightness":
+  en: "Text brightness"
+  zh-CN: "文字亮度"
+
+"Reset to default":
+  en: "Reset to default"
+  zh-CN: "恢复默认"
+
+"Change…":
+  en: "Change…"
+  zh-CN: "更改…"
+
+"Choose a download directory":
+  en: "Choose a download directory"
+  zh-CN: "选择下载目录"
+
+"Downloads use this folder unless you choose a location each time.":
+  en: "Downloads use this folder unless you choose a location each time."
+  zh-CN: "下载文件默认保存到此目录。勾选下方选项可在每次下载时选择保存位置。"
+
+"Primary font (monospace)":
+  en: "Primary font (monospace)"
+  zh-CN: "主字体（等宽）"
+
+"Chinese font":
+  en: "Chinese font"
+  zh-CN: "中文字体"
+
+"Automatic":
+  en: "Automatic"
+  zh-CN: "自动"
+
+"Clear the selection to use automatic font fallback.":
+  en: "Clear the selection to use automatic font fallback."
+  zh-CN: "清除选择后，缺少的字形由系统自动匹配。"
+
+"Accent color":
+  en: "Accent color"
+  zh-CN: "强调色"
+
+"Blue":
+  en: "Blue"
+  zh-CN: "蓝色"
+
+"Green":
+  en: "Green"
+  zh-CN: "绿色"
+
+"Appearance and terminal settings are saved automatically on this device.":
+  en: "Appearance and terminal settings are saved automatically on this device."
+  zh-CN: "外观和终端设置会自动保存在本机。"
+
+"New host or group":
+  en: "New host or group"
+  zh-CN: "新建主机或分组"
+
+"New host in this group…":
+  en: "New host in this group…"
+  zh-CN: "在这里新建主机…"
+
+"Move to group…":
+  en: "Move to group…"
+  zh-CN: "移动到分组…"
+
+"Top level (no group)":
+  en: "Top level (no group)"
+  zh-CN: "顶层（无分组）"
+
+"Move {name} to group":
+  en: "Move %{name} to group"
+  zh-CN: "移动「%{name}」到分组"
+
+"Move":
+  en: "Move"
+  zh-CN: "移动"

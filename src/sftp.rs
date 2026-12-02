@@ -1,13 +1,22 @@
 use std::future::Future;
-use std::path::PathBuf;
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
 
-use crate::{i18n::t, visual};
+use anyhow::Context as _;
+use std::sync::Arc;
+use std::time::Instant;
+
+use crate::{
+    dialog_input::{focus_name, focus_name_on_open, form_input},
+    i18n::t,
+    logging,
+    remote_editor::{RemoteTextEditor, TextFileTarget, editor_error},
+    visual,
+};
 use chrono::{DateTime, Local, Utc};
 use gpui_kit::PathPromptOptions;
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::assets::IconName;
-use gpui_kit::base::StyledExt as _;
+use gpui_kit::base::{InteractiveElementExt as _, StyledExt as _};
 use gpui_kit::component::{
     ActiveTheme, Disableable, Icon, Sizable, WindowExt,
     button::{Button, ButtonVariant, ButtonVariants as _},
@@ -28,11 +37,13 @@ enum TransferSource {
     Download,
     File,
     Folder,
+    PackedDownload,
+    PackedUpload,
 }
 
 impl TransferSource {
     fn is_upload(self) -> bool {
-        !matches!(self, Self::Download)
+        !matches!(self, Self::Download | Self::PackedDownload)
     }
 }
 
@@ -108,6 +119,8 @@ struct TransferProgress {
     upload: bool,
     transferred: u64,
     total: u64,
+    started: Instant,
+    speed: f64,
 }
 
 #[derive(Clone)]
@@ -125,12 +138,14 @@ pub struct TransferLog {
     next_id: u64,
     active: Option<TransferProgress>,
     history: Vec<TransferRecord>,
+    cancel: Option<tokio::task::AbortHandle>,
 }
 
 impl TransferLog {
     fn begin(&mut self, name: String, host: String, upload: bool, total: u64) -> u64 {
         self.next_id += 1;
         let id = self.next_id;
+        self.cancel = None;
         self.active = Some(TransferProgress {
             id,
             name,
@@ -138,8 +153,20 @@ impl TransferLog {
             upload,
             transferred: 0,
             total,
+            started: Instant::now(),
+            speed: 0.,
         });
         id
+    }
+
+    fn set_cancel(&mut self, cancel: tokio::task::AbortHandle) {
+        self.cancel = Some(cancel);
+    }
+
+    fn cancel_active(&mut self) {
+        if let Some(cancel) = self.cancel.take() {
+            cancel.abort();
+        }
     }
 
     fn progress(&mut self, id: u64, transferred: u64) {
@@ -147,10 +174,19 @@ impl TransferLog {
             && active.id == id
         {
             active.transferred = transferred;
+            let elapsed = active.started.elapsed().as_secs_f64();
+            if elapsed > 0. {
+                active.speed = transferred as f64 / elapsed;
+            }
         }
     }
 
+    fn clear_history(&mut self) {
+        self.history.clear();
+    }
+
     fn finish(&mut self, id: u64, bytes: Option<u64>, error: Option<String>) {
+        self.cancel = None;
         let Some(active) = self.active.take() else {
             return;
         };
@@ -173,7 +209,6 @@ impl TransferLog {
     }
 }
 
-pub type FollowTerminal = Arc<dyn Fn(&mut Window, &mut App) -> Option<String> + Send + Sync>;
 pub type ShowTransfers = Arc<dyn Fn(&mut Window, &mut App) + Send + Sync>;
 
 pub struct SftpView {
@@ -186,13 +221,16 @@ pub struct SftpView {
     path_input_path: String,
     _path_subscription: Option<Subscription>,
     remote: Pane,
+    remote_scroll: ScrollHandle,
     tree: Option<TreeNode>,
+    tree_scroll: ScrollHandle,
     home_path: Option<String>,
     status: Option<String>,
     listing_request: u64,
     tree_request: u64,
-    follow_terminal: Option<FollowTerminal>,
     show_transfers: Option<ShowTransfers>,
+    download_directory: std::path::PathBuf,
+    ask_download_destination: bool,
 }
 
 impl SftpView {
@@ -214,13 +252,16 @@ impl SftpView {
             path_input_path: String::new(),
             _path_subscription: None,
             remote: Pane::new(String::new()),
+            remote_scroll: ScrollHandle::new(),
             tree: None,
+            tree_scroll: ScrollHandle::new(),
             home_path: None,
             status: None,
             listing_request: 0,
             tree_request: 0,
-            follow_terminal: None,
             show_transfers: None,
+            download_directory: crate::settings::Settings::default().download_directory,
+            ask_download_destination: false,
         };
         crate::logging::info(
             "sftp",
@@ -245,6 +286,7 @@ impl SftpView {
     pub fn close(&mut self, cx: &mut App) {
         if let Some(id) = self.transfer_id.take() {
             self.transfers.update(cx, |log, cx| {
+                log.cancel_active();
                 log.finish(
                     id,
                     None,
@@ -430,48 +472,13 @@ impl SftpView {
         self.open_remote(path, cx);
     }
 
-    pub fn set_toolbar_callbacks(
+    pub fn set_show_transfers_callback(
         &mut self,
-        follow_terminal: FollowTerminal,
         show_transfers: ShowTransfers,
         cx: &mut Context<Self>,
     ) {
-        self.follow_terminal = Some(follow_terminal);
         self.show_transfers = Some(show_transfers);
         cx.notify();
-    }
-
-    pub fn follow_terminal_directory(&mut self, path: Option<String>, cx: &mut Context<Self>) {
-        let Some(path) = path else {
-            crate::logging::warn(
-                "sftp",
-                format!(
-                    "{} terminal follow has no working directory",
-                    self.log_target()
-                ),
-            );
-            self.status =
-                Some(t!("The terminal did not report its working directory.").into_owned());
-            cx.notify();
-            return;
-        };
-        crate::logging::info(
-            "sftp",
-            format!(
-                "{} following terminal directory: {path:?}",
-                self.log_target()
-            ),
-        );
-        if self.remote.loading || self.transfers.read(cx).active.is_some() {
-            crate::logging::debug(
-                "sftp",
-                format!("{} terminal follow ignored while busy", self.log_target()),
-            );
-            return;
-        }
-        self.remote.loading = true;
-        self.remote.error = None;
-        self.open_remote(path, cx);
     }
 
     fn next_listing_request(&mut self) -> u64 {
@@ -544,6 +551,9 @@ impl SftpView {
                     node.loading = false;
                     node.expanded = true;
                 }
+                if self.remote.path != path {
+                    self.remote_scroll.set_offset(point(px(0.), px(0.)));
+                }
                 self.remote.path = path.clone();
                 let tree_path = path.clone();
                 let tree_entries = entries.clone();
@@ -609,7 +619,61 @@ impl SftpView {
         }
     }
 
-    fn enter_row(&mut self, index: usize, cx: &mut Context<Self>) {
+    fn open_text_entry(&mut self, entry: FileEntry, window: &mut Window, cx: &mut Context<Self>) {
+        if entry.is_dir || self.remote.loading || self.transfers.read(cx).active.is_some() {
+            return;
+        }
+        let view = cx.entity().clone();
+        let sftp = self.sftp.clone();
+        let read_sftp = sftp.clone();
+        let runtime = self.runtime.clone();
+        let operation_runtime = runtime.clone();
+        let operation_path = entry.path.clone();
+        let log_path = entry.path.clone();
+        let refresh_view = view.clone();
+        let refresh = Arc::new(move |cx: &mut App| {
+            refresh_view.update(cx, |view, cx| view.refresh(cx));
+        });
+        self.status = Some(t!("Loading file…").into_owned());
+        cx.notify();
+        logging::debug("editor", format!("opening remote text file {log_path:?}"));
+        window
+            .spawn(cx, async move |cx| {
+                let result = operation_runtime
+                    .spawn(async move { read_sftp.read_text(&operation_path).await })
+                    .await
+                    .map_err(|err| anyhow::anyhow!("text editor task failed: {err}"))
+                    .and_then(|result| result);
+                let _ = cx.update(|window, cx| {
+                    view.update(cx, |this, cx| match result {
+                        Ok(file) => {
+                            this.status = None;
+                            let _ = RemoteTextEditor::open(
+                                window,
+                                cx,
+                                TextFileTarget {
+                                    name: entry.name,
+                                    path: entry.path,
+                                    session: this.host.name.clone(),
+                                },
+                                file,
+                                sftp,
+                                runtime,
+                                refresh,
+                            );
+                        }
+                        Err(err) => {
+                            logging::warn("editor", format!("open {log_path:?} failed: {err:#}"));
+                            this.status = Some(editor_error(&err));
+                            cx.notify();
+                        }
+                    });
+                });
+            })
+            .detach();
+    }
+
+    fn enter_row(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(entry) = self.remote.entries.get(index).cloned() else {
             return;
         };
@@ -617,7 +681,7 @@ impl SftpView {
             self.remote.loading = true;
             self.open_remote(join_posix(&self.remote.path, &entry.name), cx);
         } else {
-            self.choose_download(cx);
+            self.open_text_entry(entry, window, cx);
         }
     }
 
@@ -702,12 +766,17 @@ impl SftpView {
     }
 
     fn select_upload_folder(&mut self, cx: &mut Context<Self>) {
+        self.choose_upload_folder(TransferSource::Folder, cx);
+    }
+
+    fn choose_upload_folder(&mut self, source: TransferSource, cx: &mut Context<Self>) {
         if self.transfers.read(cx).active.is_some()
             || self.remote.loading
             || self.remote.path.is_empty()
         {
             return;
         }
+        let destination = self.remote.path.clone();
         let receiver = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
@@ -728,8 +797,14 @@ impl SftpView {
                         else {
                             return;
                         };
-                        let remote = join_posix(&this.remote.path, &name);
-                        this.prepare_folder_upload(local, remote, cx);
+                        if matches!(source, TransferSource::PackedUpload) {
+                            let name = format!("{name}.tar.gz");
+                            let remote = join_posix(&destination, &name);
+                            this.begin_transfer_task(name, source, 0, local, remote, cx);
+                        } else {
+                            let remote = join_posix(&destination, &name);
+                            this.prepare_folder_upload(local, remote, cx);
+                        }
                     }
                 }
                 Ok(None) => {}
@@ -759,7 +834,7 @@ impl SftpView {
                         return;
                     };
                     let remote = join_posix(&remote_dir, &name);
-                    this.begin_transfer(name, true, size, local, remote, cx);
+                    this.begin_transfer_task(name, TransferSource::File, size, local, remote, cx);
                 }
                 Err(err) => {
                     this.status = Some(format!("{err:#}"));
@@ -770,7 +845,18 @@ impl SftpView {
         );
     }
 
-    fn choose_download(&mut self, cx: &mut Context<Self>) {
+    pub fn set_download_settings(
+        &mut self,
+        directory: std::path::PathBuf,
+        ask: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.download_directory = directory;
+        self.ask_download_destination = ask;
+        cx.notify();
+    }
+
+    pub fn choose_download(&mut self, cx: &mut Context<Self>) {
         let Some(entry) = self
             .remote
             .selected
@@ -793,10 +879,47 @@ impl SftpView {
             return;
         }
         let remote = join_posix(&self.remote.path, &entry.name);
-        let directory = dirs::download_dir()
-            .or_else(dirs::home_dir)
-            .unwrap_or_default();
-        let name = entry.name.clone();
+        self.choose_download_destination(
+            entry.name,
+            TransferSource::Download,
+            entry.size,
+            remote,
+            cx,
+        );
+    }
+
+    fn choose_packed_download(&mut self, entry: FileEntry, cx: &mut Context<Self>) {
+        if !entry.is_dir || self.remote.loading || self.transfers.read(cx).active.is_some() {
+            return;
+        }
+        if let Err(error) = archive_member(&entry.name) {
+            self.status = Some(error.to_string());
+            cx.notify();
+            return;
+        }
+        self.choose_download_destination(
+            format!("{}.tar.gz", entry.name),
+            TransferSource::PackedDownload,
+            0,
+            entry.path,
+            cx,
+        );
+    }
+
+    fn choose_download_destination(
+        &mut self,
+        name: String,
+        source: TransferSource,
+        total: u64,
+        remote: String,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.ask_download_destination {
+            let local = self.download_directory.join(&name);
+            self.begin_transfer_task(name, source, total, local, remote, cx);
+            return;
+        }
+        let directory = self.download_directory.clone();
         let receiver = cx.prompt_for_new_path(&directory, Some(&name));
         cx.spawn(async move |this, cx| {
             let result = receiver
@@ -805,7 +928,7 @@ impl SftpView {
                 .and_then(|r| r);
             let _ = this.update(cx, |this, cx| match result {
                 Ok(Some(local)) => {
-                    this.begin_transfer(name, false, entry.size, local, remote, cx);
+                    this.begin_transfer_task(name, source, total, local, remote, cx);
                 }
                 Ok(None) => {}
                 Err(err) => {
@@ -852,23 +975,6 @@ impl SftpView {
         self.begin_transfer_task(name, TransferSource::Folder, total, local, remote, cx);
     }
 
-    fn begin_transfer(
-        &mut self,
-        name: String,
-        upload: bool,
-        total: u64,
-        local: PathBuf,
-        remote: String,
-        cx: &mut Context<Self>,
-    ) {
-        let source = if upload {
-            TransferSource::File
-        } else {
-            TransferSource::Download
-        };
-        self.begin_transfer_task(name, source, total, local, remote, cx);
-    }
-
     fn begin_transfer_task(
         &mut self,
         name: String,
@@ -894,7 +1000,7 @@ impl SftpView {
         let sftp = self.sftp.clone();
         let (progress_tx, mut progress_rx) = tokio::sync::mpsc::unbounded_channel::<u64>();
         let (tx, rx) = tokio::sync::oneshot::channel();
-        self.runtime.spawn(async move {
+        let transfer_task = self.runtime.spawn(async move {
             let result = match source {
                 TransferSource::Folder => {
                     upload_folder(&sftp, &local, &remote, &mut |bytes| {
@@ -908,6 +1014,18 @@ impl SftpView {
                     })
                     .await
                 }
+                TransferSource::PackedUpload => {
+                    upload_packed_folder(&sftp, &local, &remote, |bytes| {
+                        let _ = progress_tx.send(bytes);
+                    })
+                    .await
+                }
+                TransferSource::PackedDownload => {
+                    download_packed_folder(&sftp, &remote, &local, |bytes| {
+                        let _ = progress_tx.send(bytes);
+                    })
+                    .await
+                }
                 TransferSource::Download => {
                     sftp.download(&remote, &local, |bytes| {
                         let _ = progress_tx.send(bytes);
@@ -916,6 +1034,10 @@ impl SftpView {
                 }
             };
             let _ = tx.send(result);
+        });
+        transfers.update(cx, |log, cx| {
+            log.set_cancel(transfer_task.abort_handle());
+            cx.notify();
         });
         cx.spawn(async move |this, cx| {
             while let Some(bytes) = progress_rx.recv().await {
@@ -1007,104 +1129,75 @@ impl SftpView {
     }
 
     fn new_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder(t!("Folder name")));
-        let view = cx.entity().clone();
+        let view = cx.entity();
         let base = self.remote.path.clone();
-        window.open_dialog(cx, move |dialog, _, _| {
-            let input = input.clone();
-            let view = view.clone();
-            let base = base.clone();
-            let input_for_content = input.clone();
-            dialog
-                .title(t!("New folder"))
-                .width(px(360.))
-                .content(move |content, _, _| {
-                    content.child(Input::new(&input_for_content).id("folder-name"))
-                })
-                .footer(
-                    DialogFooter::new()
-                        .gap_2()
-                        .child(
-                            DialogClose::new()
-                                .child(Button::new("cancel").label(t!("Cancel")).outline()),
-                        )
-                        .child(
-                            DialogAction::new()
-                                .child(Button::new("ok").label(t!("Create")).primary()),
-                        ),
-                )
-                .button_props(DialogButtonProps::default().ok_text(t!("Create")).on_ok(
-                    move |_, window, cx| {
-                        let value = input.read(cx).value().trim().to_string();
-                        if !valid_remote_name(&value) {
-                            window.push_notification(
-                                t!("Enter a valid name without “/”, “.” or “..”."),
-                                cx,
-                            );
-                            return false;
-                        }
-                        let path = join_posix(&base, &value);
-                        view.update(cx, |view, cx| view.create_folder(path, cx));
-                        true
-                    },
-                ))
+        open_remote_name_dialog(RemoteNamePrompt::NewFolder, window, cx, move |name, cx| {
+            view.update(cx, |view, cx| {
+                view.create_folder(join_posix(&base, &name), cx)
+            });
         });
     }
 
-    fn rename_entry(&mut self, entry: FileEntry, window: &mut Window, cx: &mut Context<Self>) {
-        let old_name = entry.name.clone();
-        let from = entry.path.clone();
-        let input = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder(t!("New name"))
-                .default_value(old_name.clone())
-        });
-        let view = cx.entity().clone();
+    fn new_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let view = cx.entity();
         let base = self.remote.path.clone();
-        window.open_dialog(cx, move |dialog, _, _| {
-            let input = input.clone();
-            let view = view.clone();
-            let base = base.clone();
-            let old_name = old_name.clone();
-            let from = from.clone();
-            let input_for_content = input.clone();
-            dialog
-                .title(t!("Rename {name}", name = &old_name))
-                .width(px(360.))
-                .content(move |content, _, _| {
-                    content.child(Input::new(&input_for_content).id("rename-name"))
-                })
-                .footer(
-                    DialogFooter::new()
-                        .gap_2()
-                        .child(
-                            DialogClose::new()
-                                .child(Button::new("cancel").label(t!("Cancel")).outline()),
-                        )
-                        .child(
-                            DialogAction::new()
-                                .child(Button::new("ok").label(t!("Rename")).primary()),
-                        ),
-                )
-                .button_props(DialogButtonProps::default().ok_text(t!("Rename")).on_ok(
-                    move |_, window, cx| {
-                        let value = input.read(cx).value().trim().to_string();
-                        if !valid_remote_name(&value) {
-                            window.push_notification(
-                                t!("Enter a valid name without “/”, “.” or “..”."),
-                                cx,
-                            );
-                            return false;
-                        }
-                        if value == old_name {
-                            return true;
-                        }
-                        let to = join_posix(&base, &value);
-                        view.update(cx, |view, cx| view.rename_remote(from.clone(), to, cx));
-                        true
-                    },
-                ))
+        open_remote_name_dialog(RemoteNamePrompt::NewFile, window, cx, move |name, cx| {
+            view.update(cx, |view, cx| {
+                view.create_file(join_posix(&base, &name), cx)
+            });
         });
+    }
+
+    fn create_file(&mut self, path: String, cx: &mut Context<Self>) {
+        let sftp = self.sftp.clone();
+        let refresh = self.remote.path.clone();
+        self.remote.loading = true;
+        self.status = None;
+        cx.notify();
+        self.spawn(
+            async move { sftp.create_file(&path).await },
+            move |this, result, cx| match result {
+                Ok(()) => {
+                    this.status = Some(t!("File created.").into_owned());
+                    this.remote.loading = true;
+                    this.load_remote(refresh.clone(), cx);
+                    if let Some(node) = this
+                        .tree
+                        .as_mut()
+                        .and_then(|root| tree_node_mut(root, &refresh))
+                    {
+                        node.loaded = false;
+                        node.children.clear();
+                        node.expanded = true;
+                    }
+                }
+                Err(err) => {
+                    this.remote.loading = false;
+                    this.status = Some(format!("{err:#}"));
+                    cx.notify();
+                }
+            },
+            cx,
+        );
+    }
+
+    fn rename_entry(&mut self, entry: FileEntry, window: &mut Window, cx: &mut Context<Self>) {
+        let view = cx.entity();
+        let base = self.remote.path.clone();
+        let from = entry.path;
+        open_remote_name_dialog(
+            RemoteNamePrompt::Rename {
+                name: &entry.name,
+                is_dir: entry.is_dir,
+            },
+            window,
+            cx,
+            move |name, cx| {
+                view.update(cx, |view, cx| {
+                    view.rename_remote(from.clone(), join_posix(&base, &name), cx)
+                });
+            },
+        );
     }
 
     fn rename_remote(&mut self, from: String, to: String, cx: &mut Context<Self>) {
@@ -1282,8 +1375,8 @@ impl SftpView {
                     .child(
                         Button::new("sftp-up")
                             .ghost()
-                            .xsmall()
-                            .icon(Icon::new(IconName::ArrowUp).text_color(visual::icon(cx)))
+                            .small()
+                            .icon(Icon::new(IconName::FolderUp).text_color(visual::icon(cx)))
                             .tooltip(t!("Parent directory"))
                             .disabled(self.remote.loading || self.remote.path == "/")
                             .on_click(cx.listener(|this, _, _, cx| this.go_up(cx))),
@@ -1291,7 +1384,7 @@ impl SftpView {
                     .child(
                         Button::new("sftp-refresh")
                             .ghost()
-                            .xsmall()
+                            .small()
                             .icon(Icon::new(IconName::RefreshCw).text_color(visual::icon(cx)))
                             .tooltip(t!("Refresh"))
                             .disabled(self.remote.loading)
@@ -1300,29 +1393,11 @@ impl SftpView {
                     .child(
                         Button::new("sftp-home")
                             .ghost()
-                            .xsmall()
+                            .small()
                             .icon(Icon::new(IconName::House).text_color(visual::icon(cx)))
                             .tooltip(t!("Home directory"))
                             .disabled(self.remote.loading)
                             .on_click(cx.listener(|this, _, _, cx| this.go_home(cx))),
-                    )
-                    .child(
-                        Button::new("sftp-follow-terminal")
-                            .ghost()
-                            .xsmall()
-                            .icon(Icon::new(IconName::Crosshair).text_color(visual::icon(cx)))
-                            .tooltip(t!("Follow terminal directory"))
-                            .disabled(!idle || self.follow_terminal.is_none())
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                if let Some(callback) = this.follow_terminal.clone() {
-                                    crate::logging::debug(
-                                        "sftp",
-                                        format!("{} follow button clicked", this.log_target()),
-                                    );
-                                    let path = callback(window, cx);
-                                    this.follow_terminal_directory(path, cx);
-                                }
-                            })),
                     )
                     .when(self.remote.loading, |bar| {
                         bar.child(
@@ -1335,8 +1410,8 @@ impl SftpView {
                     .child(
                         Button::new("sftp-upload")
                             .ghost()
-                            .xsmall()
-                            .icon(Icon::new(IconName::FileUp).text_color(visual::success_icon(cx)))
+                            .small()
+                            .icon(Icon::new(IconName::Upload).text_color(visual::success_icon(cx)))
                             .tooltip(t!("Upload"))
                             .disabled(!can_upload)
                             .on_click(cx.listener(|this, _, _, cx| this.select_upload(cx))),
@@ -1344,7 +1419,7 @@ impl SftpView {
                     .child(
                         Button::new("sftp-upload-folder")
                             .ghost()
-                            .xsmall()
+                            .small()
                             .icon(
                                 Icon::new(IconName::FolderInput)
                                     .text_color(visual::success_icon(cx)),
@@ -1356,7 +1431,7 @@ impl SftpView {
                     .child(
                         Button::new("sftp-download")
                             .ghost()
-                            .xsmall()
+                            .small()
                             .icon(Icon::new(IconName::Download).text_color(visual::icon(cx)))
                             .tooltip(t!("Download"))
                             .disabled(!can_download)
@@ -1365,7 +1440,7 @@ impl SftpView {
                     .child(
                         Button::new("sftp-download-list")
                             .ghost()
-                            .xsmall()
+                            .small()
                             .icon(Icon::new(IconName::List).text_color(visual::icon(cx)))
                             .tooltip(t!("Download list"))
                             .disabled(self.show_transfers.is_none())
@@ -1420,7 +1495,7 @@ impl SftpView {
                         }),
                 )
                 .item(
-                    PopupMenuItem::new(t!("Copy path"))
+                    PopupMenuItem::new(t!("Copy folder path"))
                         .icon(Icon::new(IconName::Copy))
                         .on_click(move |_, _, cx| {
                             copy_view.update(cx, |view, cx| view.copy_path(copy_path.clone(), cx));
@@ -1505,16 +1580,11 @@ impl SftpView {
             .flex_none()
             .overflow_hidden()
             .bg(visual::sidebar(cx))
-            .child(
-                div()
-                    .id("remote-tree")
-                    .test_support()
-                    .flex_1()
-                    .min_h(px(0.))
-                    .overflow_y_scrollbar()
-                    .id("remote-tree-scroll")
-                    .child(v_flex().w_full().children(content)),
-            )
+            .child(file_scroll_pane(
+                "remote-tree",
+                &self.tree_scroll,
+                v_flex().w_full().children(content),
+            ))
             .into_any_element()
     }
 
@@ -1627,9 +1697,9 @@ impl SftpView {
                         entry.group.as_deref(),
                     )),
             )
-            .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 if event.standard_click() {
-                    this.activate_remote_row(index, event, cx);
+                    this.activate_remote_row(index, event, window, cx);
                 }
             }))
             .context_menu(move |menu, _, cx| {
@@ -1639,14 +1709,14 @@ impl SftpView {
                 });
                 let open_view = view.clone();
                 let open_entry = menu_entry.clone();
+                let pack_view = view.clone();
+                let pack_entry = menu_entry.clone();
                 let copy_view = view.clone();
                 let copy_path = menu_entry.path.clone();
                 let rename_view = view.clone();
                 let rename_entry = menu_entry.clone();
-                let folder_view = view.clone();
-                let upload_view = view.clone();
-                let upload_folder_view = view.clone();
-                let refresh_view = view.clone();
+                let edit_view = view.clone();
+                let edit_entry = menu_entry.clone();
                 let delete_view = view.clone();
                 let delete_entry = menu_entry.clone();
                 menu.item(
@@ -1665,12 +1735,40 @@ impl SftpView {
                         open_view.update(cx, |view, cx| view.open_entry(open_entry.clone(), cx));
                     }),
                 )
+                .when(menu_entry.is_dir, |menu| {
+                    menu.item(
+                        PopupMenuItem::new(t!("Download as Archive…"))
+                            .icon(Icon::new(IconName::Download))
+                            .disabled(transferring || loading)
+                            .on_click(move |_, _, cx| {
+                                pack_view.update(cx, |view, cx| {
+                                    view.choose_packed_download(pack_entry.clone(), cx)
+                                });
+                            }),
+                    )
+                })
+                .when(!menu_entry.is_dir, |menu| {
+                    menu.item(
+                        PopupMenuItem::new(t!("Edit…"))
+                            .icon(Icon::new(IconName::Pencil))
+                            .disabled(transferring || loading)
+                            .on_click(move |_, window, cx| {
+                                edit_view.update(cx, |view, cx| {
+                                    view.open_text_entry(edit_entry.clone(), window, cx)
+                                });
+                            }),
+                    )
+                })
                 .item(
-                    PopupMenuItem::new(t!("Copy path"))
-                        .icon(Icon::new(IconName::Copy))
-                        .on_click(move |_, _, cx| {
-                            copy_view.update(cx, |view, cx| view.copy_path(copy_path.clone(), cx));
-                        }),
+                    PopupMenuItem::new(if menu_entry.is_dir {
+                        t!("Copy folder path")
+                    } else {
+                        t!("Copy file path")
+                    })
+                    .icon(Icon::new(IconName::Copy))
+                    .on_click(move |_, _, cx| {
+                        copy_view.update(cx, |view, cx| view.copy_path(copy_path.clone(), cx));
+                    }),
                 )
                 .item(
                     PopupMenuItem::new(t!("Rename"))
@@ -1680,39 +1778,6 @@ impl SftpView {
                             rename_view.update(cx, |view, cx| {
                                 view.rename_entry(rename_entry.clone(), window, cx)
                             });
-                        }),
-                )
-                .separator()
-                .item(
-                    PopupMenuItem::new(t!("New folder"))
-                        .icon(Icon::new(IconName::FolderPlus))
-                        .disabled(transferring || loading)
-                        .on_click(move |_, window, cx| {
-                            folder_view.update(cx, |view, cx| view.new_folder(window, cx));
-                        }),
-                )
-                .item(
-                    PopupMenuItem::new(t!("Upload…"))
-                        .icon(Icon::new(IconName::FolderInput))
-                        .disabled(transferring || loading)
-                        .on_click(move |_, _, cx| {
-                            upload_view.update(cx, |view, cx| view.select_upload(cx));
-                        }),
-                )
-                .item(
-                    PopupMenuItem::new(t!("Upload folder…"))
-                        .icon(Icon::new(IconName::FolderInput))
-                        .disabled(transferring || loading)
-                        .on_click(move |_, _, cx| {
-                            upload_folder_view.update(cx, |view, cx| view.select_upload_folder(cx));
-                        }),
-                )
-                .item(
-                    PopupMenuItem::new(t!("Refresh"))
-                        .icon(Icon::new(IconName::RefreshCw))
-                        .disabled(transferring || loading)
-                        .on_click(move |_, _, cx| {
-                            refresh_view.update(cx, |view, cx| view.refresh(cx));
                         }),
                 )
                 .separator()
@@ -1730,10 +1795,16 @@ impl SftpView {
             .into_any_element()
     }
 
-    fn activate_remote_row(&mut self, index: usize, event: &ClickEvent, cx: &mut Context<Self>) {
+    fn activate_remote_row(
+        &mut self,
+        index: usize,
+        event: &ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.remote.selected = Some(index);
         if event.click_count() >= 2 {
-            self.enter_row(index, cx);
+            self.enter_row(index, window, cx);
         }
         cx.notify();
     }
@@ -1844,74 +1915,97 @@ impl SftpView {
                             .child(t!("Owner/group")),
                     ),
             )
-            .child(
-                div()
-                    .test_support()
-                    .id(("remote-files", self.listing_request))
-                    .w_full()
-                    .flex_1()
-                    .min_h(px(0.))
-                    .overflow_y_scrollbar()
-                    .child(
-                        v_flex().w_full().children(rows).child(
-                            div()
-                                .id("remote-files-blank")
-                                .w_full()
-                                .flex_1()
-                                .min_h(px(120.))
-                                .context_menu(move |menu, _, cx| {
-                                    view.update(cx, |this, cx| {
-                                        this.remote.selected = None;
-                                        cx.notify();
-                                    });
-                                    let folder_view = view.clone();
-                                    let upload_view = view.clone();
-                                    let refresh_view = view.clone();
-                                    let copy_view = view.clone();
-                                    let copy_path = current_path.clone();
-                                    menu.item(
-                                        PopupMenuItem::new(t!("Copy path"))
-                                            .icon(Icon::new(IconName::Copy))
-                                            .disabled(current_path.is_empty())
-                                            .on_click(move |_, _, cx| {
-                                                copy_view.update(cx, |view, cx| {
-                                                    view.copy_path(copy_path.clone(), cx)
-                                                });
-                                            }),
-                                    )
-                                    .separator()
-                                    .item(
-                                        PopupMenuItem::new(t!("New folder"))
-                                            .icon(Icon::new(IconName::FolderPlus))
-                                            .disabled(transferring || loading)
-                                            .on_click(move |_, window, cx| {
-                                                folder_view.update(cx, |view, cx| {
-                                                    view.new_folder(window, cx)
-                                                });
-                                            }),
-                                    )
-                                    .item(
-                                        PopupMenuItem::new(t!("Upload…"))
-                                            .icon(Icon::new(IconName::FolderInput))
-                                            .disabled(transferring || loading)
-                                            .on_click(move |_, _, cx| {
-                                                upload_view
-                                                    .update(cx, |view, cx| view.select_upload(cx));
-                                            }),
-                                    )
-                                    .item(
-                                        PopupMenuItem::new(t!("Refresh"))
-                                            .icon(Icon::new(IconName::RefreshCw))
-                                            .disabled(transferring || loading)
-                                            .on_click(move |_, _, cx| {
-                                                refresh_view
-                                                    .update(cx, |view, cx| view.refresh(cx));
-                                            }),
-                                    )
-                                }),
-                        ),
-                    ),
-            )
+            .child(file_scroll_pane(
+                "remote-files",
+                &self.remote_scroll,
+                v_flex().w_full().min_h(relative(1.)).children(rows).child(
+                    div()
+                        .id("remote-files-blank")
+                        .w_full()
+                        .flex_1()
+                        .min_h(px(120.))
+                        .context_menu(move |menu, _, cx| {
+                            view.update(cx, |this, cx| {
+                                this.remote.selected = None;
+                                cx.notify();
+                            });
+                            let folder_view = view.clone();
+                            let file_view = view.clone();
+                            let upload_view = view.clone();
+                            let upload_folder_view = view.clone();
+                            let pack_view = view.clone();
+                            let refresh_view = view.clone();
+                            let copy_view = view.clone();
+                            let copy_path = current_path.clone();
+                            menu.item(
+                                PopupMenuItem::new(t!("New file"))
+                                    .icon(Icon::new(IconName::FilePlus))
+                                    .disabled(transferring || loading)
+                                    .on_click(move |_, window, cx| {
+                                        file_view.update(cx, |view, cx| view.new_file(window, cx));
+                                    }),
+                            )
+                            .item(
+                                PopupMenuItem::new(t!("New folder"))
+                                    .icon(Icon::new(IconName::FolderPlus))
+                                    .disabled(transferring || loading)
+                                    .on_click(move |_, window, cx| {
+                                        folder_view
+                                            .update(cx, |view, cx| view.new_folder(window, cx));
+                                    }),
+                            )
+                            .item(
+                                PopupMenuItem::new(t!("Upload file…"))
+                                    .icon(Icon::new(IconName::FolderInput))
+                                    .disabled(transferring || loading)
+                                    .on_click(move |_, _, cx| {
+                                        upload_view.update(cx, |view, cx| view.select_upload(cx));
+                                    }),
+                            )
+                            .item(
+                                PopupMenuItem::new(t!("Upload folder…"))
+                                    .icon(Icon::new(IconName::FolderInput))
+                                    .disabled(transferring || loading)
+                                    .on_click(move |_, _, cx| {
+                                        upload_folder_view
+                                            .update(cx, |view, cx| view.select_upload_folder(cx));
+                                    }),
+                            )
+                            .item(
+                                PopupMenuItem::new(t!("Upload as Archive…"))
+                                    .icon(Icon::new(IconName::Upload))
+                                    .disabled(transferring || loading)
+                                    .on_click(move |_, _, cx| {
+                                        pack_view.update(cx, |view, cx| {
+                                            view.choose_upload_folder(
+                                                TransferSource::PackedUpload,
+                                                cx,
+                                            );
+                                        });
+                                    }),
+                            )
+                            .separator()
+                            .item(
+                                PopupMenuItem::new(t!("Copy current folder path"))
+                                    .icon(Icon::new(IconName::Copy))
+                                    .disabled(current_path.is_empty())
+                                    .on_click(move |_, _, cx| {
+                                        copy_view.update(cx, |view, cx| {
+                                            view.copy_path(copy_path.clone(), cx)
+                                        });
+                                    }),
+                            )
+                            .item(
+                                PopupMenuItem::new(t!("Refresh"))
+                                    .icon(Icon::new(IconName::RefreshCw))
+                                    .disabled(transferring || loading)
+                                    .on_click(move |_, _, cx| {
+                                        refresh_view.update(cx, |view, cx| view.refresh(cx));
+                                    }),
+                            )
+                        }),
+                ),
+            ))
             .into_any_element()
     }
 
@@ -1963,6 +2057,31 @@ impl SftpView {
     }
 }
 
+fn file_scroll_pane(
+    id: &'static str,
+    handle: &ScrollHandle,
+    content: impl IntoElement + Styled,
+) -> impl IntoElement {
+    div()
+        .id((ElementId::from(id), "frame"))
+        .relative()
+        .w_full()
+        .flex_1()
+        .min_h(px(0.))
+        .overflow_hidden()
+        .child(
+            v_flex()
+                .id(id)
+                .size_full()
+                .overflow_y_scroll()
+                .lock_scroll_axis()
+                .track_scroll(handle)
+                .child(content.flex_none())
+                .test_support(),
+        )
+        .vertical_scrollbar(handle)
+}
+
 impl Render for SftpView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.ensure_path_input(window, cx);
@@ -2009,15 +2128,23 @@ impl Render for TransferLog {
                             .small()
                             .text_color(cx.theme().primary),
                     )
-                    .child(div().text_sm().child(t!("Transfers"))),
+                    .child(div().text_sm().child(t!("Transfers")))
+                    .child(div().flex_1())
+                    .child(
+                        Button::new("clear-transfer-history")
+                            .ghost()
+                            .xsmall()
+                            .icon(IconName::Trash)
+                            .label(t!("Clear history"))
+                            .disabled(history.is_empty())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.clear_history();
+                                cx.notify();
+                            })),
+                    ),
             )
             .map(|this| {
                 if let Some(transfer) = active {
-                    let percent = if transfer.total == 0 {
-                        0.
-                    } else {
-                        transfer.transferred as f32 / transfer.total as f32 * 100.
-                    };
                     let status = if transfer.upload {
                         t!(
                             "Uploading {name} — {transferred} / {total}",
@@ -2043,18 +2170,53 @@ impl Render for TransferLog {
                             .border_color(visual::subtle_divider(cx))
                             .child(
                                 h_flex()
+                                    .items_center()
+                                    .gap_2()
                                     .text_xs()
                                     .child(div().flex_1().child(status))
+                                    .child(div().text_color(cx.theme().muted_foreground).child(
+                                        if transfer.total == 0 {
+                                            format_size(transfer.transferred)
+                                        } else {
+                                            format!("{:.0}%", transfer_percent(&transfer))
+                                        },
+                                    ))
                                     .child(
-                                        div()
-                                            .text_color(cx.theme().muted_foreground)
-                                            .child(transfer.host),
+                                        Button::new("cancel-transfer")
+                                            .ghost()
+                                            .xsmall()
+                                            .icon(IconName::X)
+                                            .label(t!("Cancel"))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.cancel_active();
+                                                cx.notify();
+                                            })),
                                     ),
+                            )
+                            .child(
+                                h_flex()
+                                    .items_center()
+                                    .gap_3()
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(transfer.host.clone())
+                                    .child(format!(
+                                        "{}/s",
+                                        format_size(transfer.speed.round() as u64)
+                                    ))
+                                    .child(match transfer_eta(&transfer) {
+                                        Some(seconds) => t!(
+                                            "{value} remaining",
+                                            value = format_transfer_duration(seconds)
+                                        )
+                                        .into_owned(),
+                                        None => t!("Calculating…").into_owned(),
+                                    }),
                             )
                             .child(
                                 Progress::new("active-transfer")
                                     .small()
-                                    .value(percent.clamp(0., 100.)),
+                                    .value(transfer_percent(&transfer)),
                             ),
                     )
                 } else {
@@ -2138,6 +2300,168 @@ impl Render for TransferLog {
             });
         content.into_any_element()
     }
+}
+
+fn transfer_percent(transfer: &TransferProgress) -> f32 {
+    if transfer.total == 0 {
+        0.
+    } else {
+        (transfer.transferred as f32 / transfer.total as f32 * 100.).clamp(0., 100.)
+    }
+}
+
+fn transfer_eta(transfer: &TransferProgress) -> Option<u64> {
+    if transfer.speed < 1. || transfer.transferred >= transfer.total {
+        return None;
+    }
+    Some(((transfer.total - transfer.transferred) as f64 / transfer.speed).ceil() as u64)
+}
+
+fn format_transfer_duration(seconds: u64) -> String {
+    if seconds >= 3600 {
+        format!("{}h {}m", seconds / 3600, seconds % 3600 / 60)
+    } else if seconds >= 60 {
+        format!("{}m {}s", seconds / 60, seconds % 60)
+    } else {
+        format!("{seconds}s")
+    }
+}
+
+async fn pack_directory(source: &Path, archive: &Path) -> anyhow::Result<()> {
+    let name = source.file_name().context("select a folder with a name")?;
+    let parent = source.parent().context("folder has no parent")?;
+    anyhow::ensure!(
+        tokio::fs::symlink_metadata(source).await?.is_dir(),
+        "only folders can be packed"
+    );
+    anyhow::ensure!(
+        !tokio::fs::canonicalize(archive.parent().context("archive has no parent")?)
+            .await?
+            .starts_with(tokio::fs::canonicalize(source).await?),
+        "cannot create the archive inside the source folder"
+    );
+    let output = tokio::process::Command::new("tar")
+        .kill_on_drop(true)
+        .env_remove("TAR_OPTIONS")
+        .env("COPYFILE_DISABLE", "1")
+        .arg("-czf")
+        .arg(archive)
+        .arg("-C")
+        .arg(parent)
+        .arg("--")
+        .arg(name)
+        .output()
+        .await
+        .context("could not run tar")?;
+    anyhow::ensure!(
+        output.status.success(),
+        "tar failed: {}",
+        String::from_utf8_lossy(&output.stderr).trim()
+    );
+    Ok(())
+}
+
+struct RemoteArchiveTemp {
+    sftp: Arc<rssh_sftp::Sftp>,
+    path: Option<String>,
+}
+
+impl Drop for RemoteArchiveTemp {
+    fn drop(&mut self) {
+        if let Some(path) = self.path.take()
+            && let Ok(runtime) = tokio::runtime::Handle::try_current()
+        {
+            let sftp = self.sftp.clone();
+            runtime.spawn(async move {
+                let _ = sftp.remove_file(&path).await;
+            });
+        }
+    }
+}
+
+async fn upload_packed_folder(
+    sftp: &Arc<rssh_sftp::Sftp>,
+    local: &Path,
+    remote: &str,
+    progress: impl FnMut(u64),
+) -> anyhow::Result<u64> {
+    let archive = tempfile::NamedTempFile::new()?;
+    pack_directory(local, archive.path()).await?;
+    let directory = remote
+        .rsplit_once('/')
+        .map_or(".", |(directory, _)| directory);
+    let temp_path = join_posix(directory, &format!(".rssh-{}.part", uuid::Uuid::new_v4()));
+    let mut temp = RemoteArchiveTemp {
+        sftp: sftp.clone(),
+        path: Some(temp_path.clone()),
+    };
+    let bytes = sftp.upload(archive.path(), &temp_path, progress).await?;
+    sftp.rename(&temp_path, remote).await?;
+    temp.path = None;
+    Ok(bytes)
+}
+
+fn archive_member(name: &str) -> anyhow::Result<&str> {
+    anyhow::ensure!(
+        valid_remote_name(name) && !name.contains(['\\', ':']),
+        "unsupported archive member name: {name:?}"
+    );
+    Ok(name)
+}
+
+async fn download_packed_folder(
+    sftp: &rssh_sftp::Sftp,
+    remote: &str,
+    local: &Path,
+    mut progress: impl FnMut(u64),
+) -> anyhow::Result<u64> {
+    let parent = local
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let archive = tempfile::NamedTempFile::new_in(parent)?;
+    let staging = tempfile::tempdir()?;
+    let root = staging.path().join(archive_member(
+        remote.rsplit('/').next().unwrap_or_default(),
+    )?);
+    tokio::fs::create_dir(&root).await?;
+    let mut pending = vec![(remote.to_owned(), root.clone())];
+    let mut transferred = 0;
+    while let Some((remote, directory)) = pending.pop() {
+        for entry in sftp.list_dir(&remote).await? {
+            let name = archive_member(&entry.name)?;
+            let child = directory.join(name);
+            let remote_path = join_posix(&remote, name);
+            anyhow::ensure!(
+                !entry.is_symlink
+                    && !entry
+                        .permissions
+                        .as_deref()
+                        .is_some_and(|mode| mode.starts_with('?')),
+                "cannot pack a symbolic link or special file: {remote_path}"
+            );
+            if entry.is_dir {
+                tokio::fs::create_dir(&child).await?;
+                pending.push((remote_path, child));
+            } else {
+                tokio::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&child)
+                    .await?;
+                let before = transferred;
+                transferred += sftp
+                    .download(&remote_path, &child, |bytes| progress(before + bytes))
+                    .await?;
+            }
+        }
+    }
+    pack_directory(&root, archive.path()).await?;
+    let size = archive.as_file().metadata()?.len();
+    archive
+        .persist_noclobber(local)
+        .map_err(|error| error.error)?;
+    Ok(size)
 }
 
 async fn local_folder_size(path: &std::path::Path) -> anyhow::Result<u64> {
@@ -2408,6 +2732,107 @@ fn join_posix(base: &str, name: &str) -> String {
     } else {
         format!("{base}/{name}")
     }
+}
+
+enum RemoteNamePrompt<'a> {
+    NewFile,
+    NewFolder,
+    Rename { name: &'a str, is_dir: bool },
+}
+
+fn rename_selection(name: &str, is_dir: bool) -> std::ops::Range<usize> {
+    let end = if !is_dir && !name.starts_with('.') {
+        name.rsplit_once('.')
+            .filter(|(_, extension)| !extension.is_empty())
+            .map_or(name.len(), |(stem, _)| stem.len())
+    } else {
+        name.len()
+    };
+    0..end
+}
+
+fn open_remote_name_dialog(
+    prompt: RemoteNamePrompt<'_>,
+    window: &mut Window,
+    cx: &mut App,
+    submit: impl Fn(String, &mut App) + 'static,
+) {
+    let (id, title, placeholder, action, name, selection) = match prompt {
+        RemoteNamePrompt::NewFolder => (
+            "folder-name",
+            t!("New folder"),
+            t!("Folder name"),
+            t!("Create"),
+            "",
+            None,
+        ),
+        RemoteNamePrompt::NewFile => (
+            "file-name",
+            t!("New file"),
+            t!("File name"),
+            t!("Create"),
+            "",
+            None,
+        ),
+        RemoteNamePrompt::Rename { name, is_dir } => (
+            "rename-name",
+            t!("Rename {name}", name = name),
+            t!("New name"),
+            t!("Rename"),
+            name,
+            Some(rename_selection(name, is_dir)),
+        ),
+    };
+    let name = name.to_owned();
+    let input = cx.new(|cx| {
+        InputState::new(window, cx)
+            .placeholder(placeholder)
+            .default_value(name.clone())
+    });
+    let initial_focus = input.clone();
+    let submit = std::rc::Rc::new(submit);
+    window.open_dialog(cx, move |dialog, _, _| {
+        let input = input.clone();
+        let content_input = input.clone();
+        let original = name.clone();
+        let submit = submit.clone();
+        dialog
+            .title(title.clone())
+            .width(px(360.))
+            .content(move |content, window, cx| {
+                content.child(form_input(&content_input, window, cx).id(id))
+            })
+            .footer(
+                DialogFooter::new()
+                    .gap_2()
+                    .child(
+                        DialogClose::new()
+                            .child(Button::new("cancel").label(t!("Cancel")).outline()),
+                    )
+                    .child(
+                        DialogAction::new()
+                            .child(Button::new("ok").label(action.clone()).primary()),
+                    ),
+            )
+            .button_props(DialogButtonProps::default().ok_text(action.clone()).on_ok(
+                move |_, window, cx| {
+                    let value = input.read(cx).value().trim().to_string();
+                    if !valid_remote_name(&value) {
+                        window.push_notification(
+                            t!("Enter a valid name without “/”, “.” or “..”."),
+                            cx,
+                        );
+                        focus_name(&input, None, window, cx);
+                        return false;
+                    }
+                    if value != original {
+                        submit(value, cx);
+                    }
+                    true
+                },
+            ))
+    });
+    focus_name_on_open(&initial_focus, selection, window, cx);
 }
 
 fn valid_remote_name(name: &str) -> bool {

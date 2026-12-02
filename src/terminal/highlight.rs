@@ -1,0 +1,205 @@
+use std::collections::VecDeque;
+
+use alacritty_terminal::vte::ansi::Rgb;
+use regex::Regex;
+
+use crate::settings::{HighlightRule, parse_hex_color};
+
+#[derive(Clone, Debug)]
+pub struct CompiledRule {
+    regex: Regex,
+    color: Rgb,
+    note: String,
+    notify: bool,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct HighlightSet {
+    rules: Vec<CompiledRule>,
+}
+
+impl HighlightSet {
+    pub fn new(rules: &[HighlightRule]) -> Self {
+        Self {
+            rules: rules
+                .iter()
+                .filter(|rule| rule.enabled && rule.valid_pattern() && rule.valid_color())
+                .filter_map(|rule| {
+                    Some(CompiledRule {
+                        regex: Regex::new(&rule.pattern).ok()?,
+                        color: rgb(parse_hex_color(&rule.color)?),
+                        note: rule.note.clone(),
+                        notify: rule.notify,
+                    })
+                })
+                .collect(),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.rules.is_empty()
+    }
+
+    pub fn rows(&self, lines: &[String]) -> Vec<Vec<Option<Rgb>>> {
+        let mut colors =
+            vec![vec![None; lines.iter().map(|line| line.chars().count()).sum()]; lines.len()];
+        if self.rules.is_empty() {
+            return colors;
+        }
+        let text = lines.join("\n");
+        for rule in self.rules.iter().rev() {
+            for found in rule.regex.find_iter(&text) {
+                paint_range(lines, &mut colors, found.start(), found.end(), rule.color);
+            }
+        }
+        colors
+    }
+
+    pub fn notification(&self, lines: &[String]) -> Option<String> {
+        for rule in &self.rules {
+            if !rule.notify {
+                continue;
+            }
+            let text = lines.join("\n");
+            if let Some(found) = rule.regex.find(&text) {
+                let line = text[..found.start()]
+                    .bytes()
+                    .filter(|byte| *byte == b'\n')
+                    .count()
+                    + 1;
+                let detail = lines.get(line - 1).cloned().unwrap_or_default();
+                return Some(if rule.note.is_empty() {
+                    detail.to_string()
+                } else {
+                    format!("{}: {detail}", rule.note)
+                });
+            }
+        }
+        None
+    }
+}
+
+fn paint_range(
+    lines: &[String],
+    colors: &mut [Vec<Option<Rgb>>],
+    start: usize,
+    end: usize,
+    color: Rgb,
+) {
+    let mut offset = 0;
+    for (row, line) in lines.iter().enumerate() {
+        let row_end = offset + line.len();
+        let match_start = start.max(offset);
+        let match_end = end.min(row_end);
+        if match_start < match_end {
+            let first = line[..match_start - offset].chars().count();
+            let last = line[..match_end - offset].chars().count();
+            for cell in &mut colors[row][first..last] {
+                *cell = Some(color);
+            }
+        }
+        offset = row_end + 1;
+    }
+}
+
+fn rgb(value: u32) -> Rgb {
+    Rgb {
+        r: (value >> 16) as u8,
+        g: (value >> 8) as u8,
+        b: value as u8,
+    }
+}
+
+#[derive(Default)]
+pub struct NotificationHistory {
+    entries: VecDeque<(String, std::time::Instant)>,
+}
+
+impl NotificationHistory {
+    pub fn should_notify(&mut self, key: String) -> bool {
+        let now = std::time::Instant::now();
+        while self
+            .entries
+            .front()
+            .is_some_and(|(_, at)| now.duration_since(*at).as_secs() > 300)
+        {
+            self.entries.pop_front();
+        }
+        if self.entries.iter().any(|(existing, _)| existing == &key) {
+            return false;
+        }
+        self.entries.push_back((key, now));
+        while self.entries.len() > 64 {
+            self.entries.pop_front();
+        }
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::settings::HighlightRule;
+
+    #[test]
+    fn earlier_rules_win_overlaps() {
+        let set = HighlightSet::new(&[
+            HighlightRule::new("ERROR"),
+            HighlightRule {
+                color: "#00ff00".into(),
+                ..HighlightRule::new("connection")
+            },
+        ]);
+        let colors = set.rows(&["ERROR connection".into()]);
+        assert_eq!(colors[0][0], Some(rgb(0xe14646)));
+        assert_eq!(colors[0][6], Some(rgb(0x00ff00)));
+    }
+
+    #[test]
+    fn invalid_rules_are_ignored() {
+        let set = HighlightSet::new(&[
+            HighlightRule::new("["),
+            HighlightRule {
+                color: "red".into(),
+                ..HighlightRule::new("error")
+            },
+        ]);
+        assert!(set.is_empty());
+    }
+
+    #[test]
+    fn unicode_matches_map_to_terminal_columns() {
+        let set = HighlightSet::new(&[HighlightRule::new("错误")]);
+        let colors = set.rows(&["前缀错误后缀".into()]);
+        assert_eq!(colors[0].len(), 6);
+        assert_eq!(
+            &colors[0][2..4],
+            &[Some(rgb(0xe14646)), Some(rgb(0xe14646))]
+        );
+        assert_eq!(colors[0][1], None);
+        assert_eq!(colors[0][4], None);
+    }
+
+    #[test]
+    fn notifications_use_notes_and_deduplicate() {
+        let set = HighlightSet::new(&[HighlightRule {
+            note: "Deploy".into(),
+            notify: true,
+            ..HighlightRule::new("ERROR")
+        }]);
+        let lines = ["ERROR connection failed".into()];
+        let message = set.notification(&lines).unwrap();
+        assert_eq!(message, "Deploy: ERROR connection failed");
+        let mut history = NotificationHistory::default();
+        assert!(history.should_notify(message.clone()));
+        assert!(!history.should_notify(message));
+    }
+
+    #[test]
+    fn wrapped_rows_keep_byte_offsets() {
+        let set = HighlightSet::new(&[HighlightRule::new(r"alpha\sbeta")]);
+        let colors = set.rows(&["alpha".into(), "beta".into()]);
+        assert_eq!(colors[0][0], Some(rgb(0xe14646)));
+        assert_eq!(colors[1][0], Some(rgb(0xe14646)));
+    }
+}

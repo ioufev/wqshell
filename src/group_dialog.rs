@@ -3,11 +3,12 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     dialog::{DialogAction, DialogButtonProps, DialogClose, DialogFooter},
     form::{field, v_form},
-    input::{Input, InputState},
+    input::InputState,
 };
 use gpui_kit::*;
 use rssh_hosts::Group;
 
+use crate::dialog_input::{focus_name, focus_name_on_open, form_input};
 use crate::host_panel::HostPanel;
 use crate::i18n::t;
 
@@ -48,6 +49,8 @@ fn open(
         t!("New group").into_owned()
     };
 
+    let initial_selection = existing.as_ref().map(|item| 0..item.name.len());
+    let initial_focus = name.clone();
     window.open_dialog(cx, move |dialog, _, _| {
         let name = name.clone();
         let store = store.clone();
@@ -59,12 +62,12 @@ fn open(
         dialog
             .title(title.clone())
             .width(px(400.))
-            .content(move |content, _, _| {
+            .content(move |content, window, cx| {
                 content.child(
                     v_form().child(
                         field()
                             .label(t!("Name").into_owned())
-                            .child(Input::new(&name_for_content).id("group-name")),
+                            .child(form_input(&name_for_content, window, cx).id("group-name")),
                     ),
                 )
             })
@@ -84,6 +87,7 @@ fn open(
                     let value = name.read(cx).value().trim().to_string();
                     if value.is_empty() {
                         window.push_notification(t!("Enter a group name."), cx);
+                        focus_name(&name, None, window, cx);
                         return false;
                     }
                     let result = match &existing {
@@ -107,4 +111,5 @@ fn open(
                 },
             ))
     });
+    focus_name_on_open(&initial_focus, initial_selection, window, cx);
 }

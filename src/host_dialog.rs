@@ -1,16 +1,18 @@
 use gpui_kit::component::{
-    IndexPath, WindowExt,
+    FocusableExt as _, IndexPath, WindowExt,
     button::{Button, ButtonVariants as _},
     dialog::{DialogAction, DialogButtonProps, DialogClose, DialogFooter},
     form::{field, v_form},
-    input::{Input, InputContentType, InputState},
+    input::{InputContentType, InputState},
     select::{Select, SelectState},
 };
 use gpui_kit::*;
 use rssh_hosts::{
-    AuthMethod, Host, host_key_passphrase_key, host_password_key, key_passphrase_key,
+    AuthMethod, CredentialKind, Group, Host, host_key_passphrase_key, host_password_key,
+    key_passphrase_key,
 };
 
+use crate::dialog_input::{focus_name, focus_name_on_open, form_input};
 use crate::i18n::t;
 use crate::{
     host_panel::HostPanel,
@@ -18,11 +20,123 @@ use crate::{
 };
 
 pub fn open_new(window: &mut Window, cx: &mut App, panel: Entity<HostPanel>) {
-    open(None, window, cx, panel);
+    open(None, None, window, cx, panel);
+}
+
+pub fn open_new_in_group(
+    group_id: &str,
+    window: &mut Window,
+    cx: &mut App,
+    panel: Entity<HostPanel>,
+) {
+    open(None, Some(group_id), window, cx, panel);
 }
 
 pub fn open_for_edit(host: &Host, window: &mut Window, cx: &mut App, panel: Entity<HostPanel>) {
-    open(Some(host.clone()), window, cx, panel);
+    open(Some(host.clone()), None, window, cx, panel);
+}
+
+fn group_index(groups: &[Group], id: Option<&str>) -> usize {
+    id.and_then(|id| groups.iter().position(|group| group.id == id))
+        .map_or(0, |index| index + 1)
+}
+
+fn group_choices(groups: &[Group], root: String) -> Vec<String> {
+    let by_id: std::collections::HashMap<_, _> = groups
+        .iter()
+        .map(|group| (group.id.as_str(), group))
+        .collect();
+    std::iter::once(root)
+        .chain(groups.iter().map(|group| {
+            let mut names = vec![group.name.as_str()];
+            let mut parent = group.parent_id.as_deref();
+            for _ in 0..groups.len() {
+                let Some(group) = parent.and_then(|id| by_id.get(id)) else {
+                    break;
+                };
+                names.push(&group.name);
+                parent = group.parent_id.as_deref();
+            }
+            names.reverse();
+            names.join(" / ")
+        }))
+        .collect()
+}
+
+pub fn open_move(host: &Host, window: &mut Window, cx: &mut App, panel: Entity<HostPanel>) {
+    let store = panel.read(cx).store.clone();
+    let groups = match store.groups() {
+        Ok(groups) => groups,
+        Err(error) => {
+            window.push_notification(error.to_string(), cx);
+            return;
+        }
+    };
+    let current_group = group_index(&groups, host.group_id.as_deref());
+    let selection = cx.new(|cx| {
+        SelectState::new(
+            group_choices(&groups, t!("Top level (no group)").into_owned()),
+            Some(IndexPath::new(current_group)),
+            window,
+            cx,
+        )
+        .searchable(true)
+    });
+    let id = host.id.clone();
+    let title = t!("Move {name} to group", name = &host.name).into_owned();
+    window.open_dialog(cx, move |dialog, _, _| {
+        let selection = selection.clone();
+        let picker = selection.clone();
+        let groups = groups.clone();
+        let store = store.clone();
+        let panel = panel.clone();
+        let id = id.clone();
+        dialog
+            .title(title.clone())
+            .width(px(400.))
+            .content(move |content, _, _| {
+                content.child(
+                    v_form().child(
+                        field()
+                            .label(t!("Group").into_owned())
+                            .child(Select::new(&picker).focus_ring(false).id("move-host-group")),
+                    ),
+                )
+            })
+            .footer(
+                DialogFooter::new()
+                    .gap_2()
+                    .child(
+                        DialogClose::new()
+                            .child(Button::new("cancel").label(t!("Cancel")).outline()),
+                    )
+                    .child(
+                        DialogAction::new().child(Button::new("ok").label(t!("Move")).primary()),
+                    ),
+            )
+            .button_props(DialogButtonProps::default().ok_text(t!("Move")).on_ok(
+                move |_, window, cx| {
+                    let index = selection
+                        .read(cx)
+                        .selected_index(cx)
+                        .map_or(0, |index| index.row);
+                    let target = index
+                        .checked_sub(1)
+                        .and_then(|index| groups.get(index))
+                        .map(|group| group.id.as_str());
+                    match store.move_host(&id, target) {
+                        Ok(()) => {
+                            panel.update(cx, |panel, cx| panel.reload(cx));
+                            true
+                        }
+                        Err(error) => {
+                            window.push_notification(error.to_string(), cx);
+                            false
+                        }
+                    }
+                },
+            ))
+    });
 }
 
 fn auth_index(auth: &AuthMethod) -> usize {
@@ -57,7 +171,13 @@ pub fn jump_chain_reaches(candidate: &Host, editing: Option<&str>, hosts: &[Host
     false
 }
 
-fn open(existing: Option<Host>, window: &mut Window, cx: &mut App, panel: Entity<HostPanel>) {
+fn open(
+    existing: Option<Host>,
+    initial_group: Option<&str>,
+    window: &mut Window,
+    cx: &mut App,
+    panel: Entity<HostPanel>,
+) {
     let (store, secrets) = {
         let panel = panel.read(cx);
         (panel.store.clone(), panel.secrets.clone())
@@ -124,30 +244,41 @@ fn open(existing: Option<Host>, window: &mut Window, cx: &mut App, panel: Entity
     let passphrase =
         cx.new(|cx| InputState::new(window, cx).placeholder(t!("Optional; encrypted locally")));
 
-    let auth = cx.new(|cx| {
-        SelectState::new(
-            vec![
-                t!("Password").into_owned(),
-                t!("No password (agent / default keys)").into_owned(),
-                t!("Private key file").into_owned(),
-                t!("Shared credential").into_owned(),
-            ],
-            Some(IndexPath::new(
-                existing.as_ref().map(|h| auth_index(&h.auth)).unwrap_or(0),
-            )),
-            window,
-            cx,
-        )
+    let credentials = store.credentials().unwrap_or_default();
+    let mut auth_items = vec![
+        t!("Password").into_owned(),
+        t!("No password (agent / default keys)").into_owned(),
+        t!("Private key file").into_owned(),
+        t!("Shared credential").into_owned(),
+    ];
+    let saved_key_start = auth_items.len();
+    let mut saved_key_ids = Vec::new();
+    for credential in &credentials {
+        if matches!(credential.kind, CredentialKind::Key { .. }) {
+            let name = &credential.name;
+            auth_items.push(t!("Saved key: {name}", name = name).into_owned());
+            saved_key_ids.push(credential.id.clone());
+        }
+    }
+    let auth_selection = existing.as_ref().map_or(0, |host| {
+        if let AuthMethod::Credential { id } = &host.auth
+            && let Some(index) = saved_key_ids.iter().position(|key_id| key_id == id)
+        {
+            return saved_key_start + index;
+        }
+        auth_index(&host.auth)
     });
+    let auth =
+        cx.new(|cx| SelectState::new(auth_items, Some(IndexPath::new(auth_selection)), window, cx));
 
-    let mut group_items = vec![t!("(no group)").into_owned()];
-    group_items.extend(groups.iter().map(|g| g.name.clone()));
-    let group_index = existing
-        .as_ref()
-        .and_then(|h| h.group_id.as_ref())
-        .and_then(|id| groups.iter().position(|g| &g.id == id))
-        .map(|ix| ix + 1)
-        .unwrap_or(0);
+    let group_items = group_choices(&groups, t!("(no group)").into_owned());
+    let group_index = group_index(
+        &groups,
+        existing
+            .as_ref()
+            .and_then(|h| h.group_id.as_deref())
+            .or(initial_group),
+    );
     let group =
         cx.new(|cx| SelectState::new(group_items, Some(IndexPath::new(group_index)), window, cx));
 
@@ -174,7 +305,6 @@ fn open(existing: Option<Host>, window: &mut Window, cx: &mut App, panel: Entity
     let jump =
         cx.new(|cx| SelectState::new(jump_items, Some(IndexPath::new(jump_index)), window, cx));
 
-    let credentials = store.credentials().unwrap_or_default();
     let mut credential_items = vec![t!("(select a credential)").into_owned()];
     credential_items.extend(credentials.iter().map(|c| c.name.clone()));
     let credential_index = existing
@@ -200,6 +330,8 @@ fn open(existing: Option<Host>, window: &mut Window, cx: &mut App, panel: Entity
         t!("New host").into_owned()
     };
 
+    let initial_selection = existing.as_ref().map(|item| 0..item.name.len());
+    let initial_focus = name.clone();
     window.open_dialog(cx, move |dialog, _, _| {
         let name = name.clone();
         let address = address.clone();
@@ -219,6 +351,7 @@ fn open(existing: Option<Host>, window: &mut Window, cx: &mut App, panel: Entity
         let groups = groups.clone();
         let jump_candidates = jump_candidates.clone();
         let credentials = credentials.clone();
+        let saved_key_ids = saved_key_ids.clone();
 
         let content_name = name.clone();
         let content_address = address.clone();
@@ -238,7 +371,7 @@ fn open(existing: Option<Host>, window: &mut Window, cx: &mut App, panel: Entity
         dialog
             .title(title.clone())
             .width(px(560.))
-            .content(move |content, _, cx| {
+            .content(move |content, window, cx| {
                 let selected_auth = content_auth
                     .read(cx)
                     .selected_index(cx)
@@ -251,39 +384,39 @@ fn open(existing: Option<Host>, window: &mut Window, cx: &mut App, panel: Entity
                         field()
                             .label(t!("Name").into_owned())
                             .col_span(2)
-                            .child(Input::new(&content_name).id("host-name")),
+                            .child(form_input(&content_name, window, cx).id("host-name")),
                     )
                     .child(
                         field()
                             .label(t!("Address").into_owned())
                             .col_span(2)
-                            .child(Input::new(&content_address).id("host-address")),
+                            .child(form_input(&content_address, window, cx).id("host-address")),
                     )
                     .child(
                         field()
                             .label(t!("Port").into_owned())
-                            .child(Input::new(&content_port).id("host-port")),
+                            .child(form_input(&content_port, window, cx).id("host-port")),
                     )
                     .child(
                         field()
                             .label(t!("Username").into_owned())
-                            .child(Input::new(&content_username).id("host-username")),
+                            .child(form_input(&content_username, window, cx).id("host-username")),
                     )
                     .child(
                         field()
                             .label(t!("Login").into_owned())
                             .col_span(2)
-                            .child(Select::new(&content_auth).id("host-auth")),
+                            .child(Select::new(&content_auth).focus_ring(false).id("host-auth")),
                     )
                     .child(
                         field()
                             .label(t!("Group").into_owned())
-                            .child(Select::new(&content_group)),
+                            .child(Select::new(&content_group).focus_ring(false).id("host-group")),
                     )
                     .child(
                         field()
                             .label(t!("Jump host").into_owned())
-                            .child(Select::new(&content_jump)),
+                            .child(Select::new(&content_jump).focus_ring(false)),
                     );
                 if selected_auth == 0 {
                     form = form.child(
@@ -299,7 +432,7 @@ fn open(existing: Option<Host>, window: &mut Window, cx: &mut App, panel: Entity
                                 .into_owned(),
                             )
                             .child(
-                            Input::new(&content_password)
+                            form_input(&content_password, window, cx)
                                 .id("host-password")
                                 .content_type(InputContentType::Password)
                                 .mask_toggle(),
@@ -315,6 +448,8 @@ fn open(existing: Option<Host>, window: &mut Window, cx: &mut App, panel: Entity
                                     &content_key_path,
                                     "host-key-path",
                                     "host-choose-key",
+                                    window,
+                                    cx,
                                 )),
                         )
                         .child(
@@ -330,7 +465,7 @@ fn open(existing: Option<Host>, window: &mut Window, cx: &mut App, panel: Entity
                                     .into_owned(),
                                 )
                                 .child(
-                                Input::new(&content_passphrase)
+                                form_input(&content_passphrase, window, cx)
                                     .id("host-passphrase")
                                     .content_type(InputContentType::Password)
                                     .mask_toggle(),
@@ -341,7 +476,7 @@ fn open(existing: Option<Host>, window: &mut Window, cx: &mut App, panel: Entity
                         field()
                             .label(t!("Credential").into_owned())
                             .col_span(2)
-                            .child(Select::new(&content_credential).id("host-credential")),
+                            .child(Select::new(&content_credential).focus_ring(false).id("host-credential")),
                     );
                 }
                 content.child(
@@ -371,6 +506,8 @@ fn open(existing: Option<Host>, window: &mut Window, cx: &mut App, panel: Entity
                     let username_value = username.read(cx).value().trim().to_string();
                     if name_value.is_empty() || address_value.is_empty() {
                         window.push_notification(t!("Name and address are required."), cx);
+                        let invalid = if name_value.is_empty() { &name } else { &address };
+                        focus_name(invalid, None, window, cx);
                         return false;
                     }
                     let port_value: u16 = match port.read(cx).value().trim().parse() {
@@ -396,7 +533,7 @@ fn open(existing: Option<Host>, window: &mut Window, cx: &mut App, panel: Entity
                             }
                             AuthMethod::Key { path }
                         }
-                        _ => {
+                        3 => {
                             let ix = credential
                                 .read(cx)
                                 .selected_index(cx)
@@ -413,6 +550,9 @@ fn open(existing: Option<Host>, window: &mut Window, cx: &mut App, panel: Entity
                                 id: credentials[ix - 1].id.clone(),
                             }
                         }
+                        index => AuthMethod::Credential {
+                            id: saved_key_ids[index - saved_key_start].clone(),
+                        },
                     };
                     let group_ix = group
                         .read(cx)
@@ -489,4 +629,5 @@ fn open(existing: Option<Host>, window: &mut Window, cx: &mut App, panel: Entity
                 },
             ))
     });
+    focus_name_on_open(&initial_focus, initial_selection, window, cx);
 }

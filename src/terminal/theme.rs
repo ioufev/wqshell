@@ -59,7 +59,7 @@ impl Palette {
     pub fn background_fill(&self) -> Background {
         match self.gradient {
             Some(gradient) => linear_gradient(
-                135.,
+                180.,
                 linear_color_stop(to_hsla(gradient.top), 0.),
                 linear_color_stop(to_hsla(gradient.bottom), 1.),
             ),
@@ -348,21 +348,21 @@ mod tests {
         assert_eq!(palette.foreground, rgb(0xffffff));
         assert_eq!(palette.ansi[7], rgb(0xffffff));
         assert_eq!(&palette.ansi[..7], &tomorrow.ansi[..7]);
-        assert!(palette.gradient.is_some());
-        assert_eq!(
-            palette.background,
-            Rgb {
-                r: 0x2a,
-                g: 0x4c,
-                b: 0x61
-            }
-        );
+        assert_eq!(palette.background, rgb(0x2d5064));
         assert_eq!(
             palette.gradient,
             Some(TerminalGradient {
-                top: rgb(0x24465c),
-                bottom: rgb(0x31586d),
+                top: rgb(0x345a70),
+                bottom: rgb(0x264357),
             })
+        );
+        assert_eq!(
+            palette.background_fill(),
+            linear_gradient(
+                180.,
+                linear_color_stop(to_hsla(rgb(0x345a70)), 0.),
+                linear_color_stop(to_hsla(rgb(0x264357)), 1.),
+            )
         );
     }
 

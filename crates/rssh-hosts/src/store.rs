@@ -1,3 +1,4 @@
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
@@ -5,10 +6,11 @@ use anyhow::{Context, Result};
 use rusqlite::Connection;
 
 use crate::model::{
-    AuthMethod, Credential, CredentialKind, ForwardDirection, ForwardRule, Group, Host,
+    AuthMethod, ConnectionBackup, Credential, CredentialKind, ForwardDirection, ForwardRule, Group,
+    Host,
 };
 
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
 
 pub struct Store {
     conn: Arc<Mutex<Connection>>,
@@ -73,7 +75,8 @@ impl Store {
                     listen_host TEXT NOT NULL DEFAULT '',
                     listen_port INTEGER NOT NULL,
                     target_host TEXT NOT NULL,
-                    target_port INTEGER NOT NULL
+                    target_port INTEGER NOT NULL,
+                    enabled INTEGER NOT NULL DEFAULT 1
                 );",
             )?;
             conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
@@ -87,8 +90,14 @@ impl Store {
                     listen_host TEXT NOT NULL DEFAULT '',
                     listen_port INTEGER NOT NULL,
                     target_host TEXT NOT NULL,
-                    target_port INTEGER NOT NULL
+                    target_port INTEGER NOT NULL,
+                    enabled INTEGER NOT NULL DEFAULT 1
                 );",
+            )?;
+            conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+        } else if version == 2 {
+            conn.execute_batch(
+                "ALTER TABLE forward_rules ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1;",
             )?;
             conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         } else if version != SCHEMA_VERSION {
@@ -209,6 +218,10 @@ impl Store {
     }
 
     pub fn save_host(&self, host: &Host) -> Result<()> {
+        Self::write_host(&self.conn(), host)
+    }
+
+    fn write_host(conn: &Connection, host: &Host) -> Result<()> {
         anyhow::ensure!(!host.name.trim().is_empty(), "host name must not be empty");
         anyhow::ensure!(
             !host.address.trim().is_empty(),
@@ -216,7 +229,6 @@ impl Store {
         );
         anyhow::ensure!(host.port > 0, "host port must be between 1 and 65535");
         let (auth_kind, auth_ref) = encode_auth(&host.auth);
-        let conn = self.conn();
         if let Some(group_id) = &host.group_id {
             let exists: bool = conn.query_row(
                 "SELECT EXISTS(SELECT 1 FROM groups WHERE id = ?1)",
@@ -258,6 +270,119 @@ impl Store {
         Ok(())
     }
 
+    pub fn duplicate_connection(&self, id: &str, name: &str) -> Result<Host> {
+        let mut host = self.host(id)?.context("connection not found")?;
+        let rules = self.forward_rules(id)?;
+        host.id = crate::new_id();
+        host.name = name.to_owned();
+        host.auth = portable_auth(&host.auth);
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        host.sort_order = next_sort_order(&tx, "hosts", host.group_id.as_deref(), "group_id")?;
+        Self::write_host(&tx, &host)?;
+        for mut rule in rules {
+            rule.id = crate::new_id();
+            rule.host_id = host.id.clone();
+            Self::write_forward_rule(&tx, &rule)?;
+        }
+        tx.commit()?;
+        Ok(host)
+    }
+
+    pub fn connection_backup(&self) -> Result<ConnectionBackup> {
+        let groups = self.groups()?;
+        let mut hosts = self.hosts()?;
+        let mut forwards = Vec::new();
+        for host in &mut hosts {
+            forwards.extend(self.forward_rules(&host.id)?);
+            host.auth = portable_auth(&host.auth);
+        }
+        Ok(ConnectionBackup {
+            version: 1,
+            groups,
+            hosts,
+            forwards,
+        })
+    }
+
+    pub fn import_connections(&self, mut backup: ConnectionBackup) -> Result<usize> {
+        anyhow::ensure!(backup.version == 1, "unsupported connection backup version");
+        let groups = remap_links(
+            backup
+                .groups
+                .iter()
+                .map(|g| (g.id.as_str(), g.parent_id.as_deref())),
+        )?;
+        let hosts = remap_links(
+            backup
+                .hosts
+                .iter()
+                .map(|h| (h.id.as_str(), h.jump_host_id.as_deref())),
+        )?;
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        tx.pragma_update(None, "defer_foreign_keys", true)?;
+        for group in &backup.groups {
+            tx.execute(
+                "INSERT INTO groups (id, name, parent_id, sort_order) VALUES (?1, ?2, ?3, ?4)",
+                rusqlite::params![
+                    groups[&group.id],
+                    group.name,
+                    group.parent_id.as_ref().map(|id| &groups[id]),
+                    group.sort_order
+                ],
+            )?;
+        }
+        for host in &mut backup.hosts {
+            host.id = hosts[&host.id].clone();
+            host.group_id = host
+                .group_id
+                .as_ref()
+                .map(|id| {
+                    groups
+                        .get(id)
+                        .cloned()
+                        .context("connection references a missing group")
+                })
+                .transpose()?;
+            host.auth = portable_auth(&host.auth);
+            let jump = host.jump_host_id.take().map(|id| hosts[&id].clone());
+            Self::write_host(&tx, host)?;
+            host.jump_host_id = jump;
+        }
+        for host in &backup.hosts {
+            if host.jump_host_id.is_some() {
+                Self::write_host(&tx, host)?;
+            }
+        }
+        for mut rule in backup.forwards {
+            rule.host_id = hosts
+                .get(&rule.host_id)
+                .cloned()
+                .context("forwarding rule references a missing host")?;
+            rule.id = crate::new_id();
+            Self::write_forward_rule(&tx, &rule)?;
+        }
+        tx.commit()?;
+        Ok(backup.hosts.len())
+    }
+
+    pub fn move_host(&self, id: &str, group_id: Option<&str>) -> Result<()> {
+        let conn = self.conn();
+        let current: Option<String> =
+            conn.query_row("SELECT group_id FROM hosts WHERE id = ?1", [id], |row| {
+                row.get(0)
+            })?;
+        if current.as_deref() != group_id {
+            let order = next_sort_order(&conn, "hosts", group_id, "group_id")?;
+            conn.execute(
+                "UPDATE hosts SET group_id = ?1, sort_order = ?2 WHERE id = ?3",
+                rusqlite::params![group_id, order, id],
+            )?;
+        }
+        Ok(())
+    }
+
     pub fn delete_host(&self, id: &str) -> Result<()> {
         let conn = self.conn();
         conn.execute("DELETE FROM hosts WHERE id = ?1", [id])?;
@@ -274,7 +399,7 @@ impl Store {
     pub fn forward_rules(&self, host_id: &str) -> Result<Vec<ForwardRule>> {
         let conn = self.conn();
         let mut stmt = conn.prepare(
-            "SELECT id, host_id, direction, listen_host, listen_port, target_host, target_port
+            "SELECT id, host_id, direction, listen_host, listen_port, target_host, target_port, enabled
              FROM forward_rules WHERE host_id = ?1 ORDER BY rowid",
         )?;
         let rows = stmt.query_map([host_id], |row| {
@@ -291,12 +416,17 @@ impl Store {
                 listen_port: row.get::<_, i64>(4)? as u16,
                 target_host: row.get(5)?,
                 target_port: row.get::<_, i64>(6)? as u16,
+                enabled: row.get(7)?,
             })
         })?;
         Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
     }
 
     pub fn save_forward_rule(&self, rule: &ForwardRule) -> Result<()> {
+        Self::write_forward_rule(&self.conn(), rule)
+    }
+
+    fn write_forward_rule(conn: &Connection, rule: &ForwardRule) -> Result<()> {
         anyhow::ensure!(
             rule.listen_port > 0,
             "listen port must be between 1 and 65535"
@@ -309,7 +439,6 @@ impl Store {
             !rule.target_host.trim().is_empty(),
             "target host must not be empty"
         );
-        let conn = self.conn();
         let exists: bool = conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM hosts WHERE id = ?1)",
             [&rule.host_id],
@@ -321,15 +450,15 @@ impl Store {
             ForwardDirection::Remote => "remote",
         };
         conn.execute(
-            "INSERT INTO forward_rules (id, host_id, direction, listen_host, listen_port, target_host, target_port)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+            "INSERT INTO forward_rules (id, host_id, direction, listen_host, listen_port, target_host, target_port, enabled)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
              ON CONFLICT(id) DO UPDATE SET
                 direction = excluded.direction, listen_host = excluded.listen_host,
                 listen_port = excluded.listen_port, target_host = excluded.target_host,
-                target_port = excluded.target_port",
+                target_port = excluded.target_port, enabled = excluded.enabled",
             rusqlite::params![
                 rule.id, rule.host_id, direction, rule.listen_host, rule.listen_port as i64,
-                rule.target_host, rule.target_port as i64
+                rule.target_host, rule.target_port as i64, rule.enabled
             ],
         )?;
         Ok(())
@@ -400,6 +529,44 @@ impl Store {
     }
 }
 
+fn portable_auth(auth: &AuthMethod) -> AuthMethod {
+    match auth {
+        AuthMethod::None => AuthMethod::None,
+        _ => AuthMethod::Password,
+    }
+}
+
+fn remap_links<'a>(
+    entries: impl Iterator<Item = (&'a str, Option<&'a str>)>,
+) -> Result<HashMap<String, String>> {
+    let mut links = HashMap::new();
+    for (id, parent) in entries {
+        anyhow::ensure!(
+            links.insert(id, parent).is_none(),
+            "duplicate connection backup entry"
+        );
+    }
+    let mut checked = HashSet::new();
+    for &id in links.keys() {
+        let mut path = HashSet::new();
+        let mut current = Some(id);
+        while let Some(id) = current {
+            if checked.contains(id) {
+                break;
+            }
+            anyhow::ensure!(path.insert(id), "circular connection backup reference");
+            current = *links
+                .get(id)
+                .context("missing connection backup reference")?;
+        }
+        checked.extend(path);
+    }
+    Ok(links
+        .into_keys()
+        .map(|id| (id.to_owned(), crate::new_id()))
+        .collect())
+}
+
 fn encode_auth(auth: &AuthMethod) -> (&'static str, String) {
     match auth {
         AuthMethod::Password => ("password", String::new()),
@@ -451,6 +618,45 @@ mod tests {
 
     fn store() -> Store {
         Store::open_in_memory().unwrap()
+    }
+
+    #[test]
+    fn connection_copies_and_backups_exclude_auth_references() {
+        let source = Store::open_in_memory().unwrap();
+        let group = source.create_group("Production", None).unwrap();
+        let jump = Host::new("Gateway", "gateway.example", "deploy");
+        source.save_host(&jump).unwrap();
+        let mut host = Host::new("Server", "server.example", "deploy");
+        host.auth = AuthMethod::Key {
+            path: "/private/key".into(),
+        };
+        host.group_id = Some(group.id);
+        host.jump_host_id = Some(jump.id);
+        source.save_host(&host).unwrap();
+
+        let copy = source
+            .duplicate_connection(&host.id, "Server copy")
+            .unwrap();
+        assert_ne!(copy.id, host.id);
+        assert_eq!(copy.auth, AuthMethod::Password);
+        assert_eq!(copy.group_id, host.group_id);
+        assert_eq!(copy.jump_host_id, host.jump_host_id);
+
+        let backup = source.connection_backup().unwrap();
+        assert!(
+            backup
+                .hosts
+                .iter()
+                .all(|host| host.auth == AuthMethod::Password)
+        );
+        let destination = Store::open_in_memory().unwrap();
+        assert_eq!(destination.import_connections(backup).unwrap(), 3);
+        let hosts = destination.hosts().unwrap();
+        let imported = hosts.iter().find(|host| host.name == "Server").unwrap();
+        let imported_jump = hosts.iter().find(|host| host.name == "Gateway").unwrap();
+        assert_ne!(imported.id, host.id);
+        assert_eq!(imported.jump_host_id.as_ref(), Some(&imported_jump.id));
+        assert_eq!(destination.groups().unwrap()[0].name, "Production");
     }
 
     #[test]
@@ -621,6 +827,7 @@ mod tests {
             listen_port: 8080,
             target_host: "127.0.0.1".into(),
             target_port: 80,
+            enabled: true,
         };
         store.save_forward_rule(&rule).unwrap();
         assert_eq!(store.forward_rules(&host.id).unwrap(), vec![rule.clone()]);
@@ -632,6 +839,10 @@ mod tests {
         let loaded = store.forward_rules(&host.id).unwrap();
         assert_eq!(loaded.len(), 1);
         assert_eq!(loaded[0].direction, ForwardDirection::Remote);
+        assert!(loaded[0].enabled);
+        changed.enabled = false;
+        store.save_forward_rule(&changed).unwrap();
+        assert!(!store.forward_rules(&host.id).unwrap()[0].enabled);
 
         let mut invalid = rule.clone();
         invalid.id = crate::new_id();

@@ -4,7 +4,8 @@ pub mod ssh_config;
 mod store;
 
 pub use model::{
-    AuthMethod, Credential, CredentialKind, ForwardDirection, ForwardRule, Group, Host,
+    AuthMethod, ConnectionBackup, Credential, CredentialKind, ForwardDirection, ForwardRule, Group,
+    Host,
 };
 pub use secrets::{
     EncryptedSecretStore, MemorySecretStore, SecretStore, credential_passphrase_key,

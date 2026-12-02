@@ -1,0 +1,1301 @@
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+use gpui_kit::assets::IconName;
+use gpui_kit::component::{
+    ActiveTheme, Disableable, Icon, Sizable, WindowExt,
+    button::{Button, ButtonVariants as _},
+    checkbox::Checkbox,
+    h_flex,
+    input::{Input, InputEvent, InputState},
+    slider::{Slider, SliderEvent, SliderState, SliderValue},
+    switch::Switch,
+    v_flex,
+};
+use gpui_kit::prelude::{FluentBuilder as _, Styled as _};
+use gpui_kit::*;
+
+use crate::i18n::t;
+use crate::settings::{
+    BackgroundFit, CursorStyle, HighlightRule, Settings, TerminalVisuals, parse_hex_color,
+};
+use crate::shortcuts;
+use crate::terminal::{background, highlight::HighlightSet};
+use crate::visual;
+
+fn to_hsla(color: alacritty_terminal::vte::ansi::Rgb) -> gpui_kit::Hsla {
+    gpui_kit::rgb(((color.r as u32) << 16) | ((color.g as u32) << 8) | color.b as u32).into()
+}
+
+type Change = Rc<dyn Fn(Settings, &mut Window, &mut App)>;
+
+pub struct BackgroundEditor {
+    settings: Rc<RefCell<Settings>>,
+    change: Change,
+    image: Option<std::sync::Arc<RenderImage>>,
+    opacity: Entity<SliderState>,
+    brightness: Entity<SliderState>,
+    choosing: bool,
+    _subscriptions: [Subscription; 2],
+}
+
+impl BackgroundEditor {
+    pub fn new(
+        settings: Rc<RefCell<Settings>>,
+        change: Change,
+        window: &Window,
+        cx: &mut App,
+    ) -> Entity<Self> {
+        let visuals = settings.borrow().terminal_visuals.clone();
+        cx.new(|cx: &mut Context<Self>| {
+            let opacity = cx.new(|_| SliderState::new().default_value(f32::from(visuals.opacity)));
+            let brightness = cx.new(|_| {
+                SliderState::new()
+                    .min(50.)
+                    .max(150.)
+                    .default_value(f32::from(visuals.brightness))
+            });
+            let subscriptions = [
+                cx.subscribe_in(&opacity, window, |this, _, event, window, cx| {
+                    if let SliderEvent::Change(SliderValue::Single(value)) = event {
+                        let mut next = this.settings.borrow().clone();
+                        next.terminal_visuals.opacity = *value as u8;
+                        (this.change)(next, window, cx);
+                    }
+                }),
+                cx.subscribe_in(&brightness, window, |this, _, event, window, cx| {
+                    if let SliderEvent::Change(SliderValue::Single(value)) = event {
+                        let mut next = this.settings.borrow().clone();
+                        next.terminal_visuals.brightness = *value as u8;
+                        (this.change)(next, window, cx);
+                    }
+                }),
+            ];
+            cx.on_release_in(window, |this, window, cx| {
+                if let Some(image) = this.image.take() {
+                    cx.drop_image(image, Some(window));
+                }
+            })
+            .detach();
+            Self {
+                settings,
+                change,
+                image: visuals
+                    .image
+                    .as_deref()
+                    .and_then(|name| background::load(name).ok()),
+                opacity,
+                brightness,
+                choosing: false,
+                _subscriptions: subscriptions,
+            }
+        })
+    }
+
+    fn choose_image(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.choosing {
+            return;
+        }
+        self.choosing = true;
+        let prompt = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some(t!("Choose a terminal background image").into()),
+        });
+        let executor = cx.background_executor().clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = match prompt.await {
+                Ok(Ok(Some(paths))) => {
+                    if let Some(path) = paths.into_iter().next() {
+                        executor
+                            .spawn(async move {
+                                background::import(&path, &background::directory()?).map(Some)
+                            })
+                            .await
+                    } else {
+                        Ok(None)
+                    }
+                }
+                Ok(Ok(None)) | Err(_) => Ok(None),
+                Ok(Err(error)) => Err(error),
+            };
+            let imported_name = result
+                .as_ref()
+                .ok()
+                .and_then(|value| value.as_ref())
+                .map(|(name, _)| name.clone());
+            if this
+                .update_in(cx, |this, window, cx| {
+                    this.choosing = false;
+                    match result {
+                        Ok(Some((name, image))) => {
+                            let mut next = this.settings.borrow().clone();
+                            next.terminal_visuals.image = Some(name);
+                            if let Some(old) = this.image.replace(image) {
+                                cx.drop_image(old, Some(window));
+                            }
+                            (this.change)(next, window, cx);
+                        }
+                        Ok(None) => {}
+                        Err(error) => window.push_notification(
+                            t!("Could not import background image: {error}", error = error),
+                            cx,
+                        ),
+                    }
+                    cx.notify();
+                })
+                .is_err()
+                && let Some(name) = imported_name
+            {
+                background::remove(&name);
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+}
+
+impl Render for BackgroundEditor {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let settings = self.settings.borrow().clone();
+        let visuals = &settings.terminal_visuals;
+        let has_image = self.image.is_some();
+        let palette = settings.terminal_scheme.palette();
+        let text_color = |color| background::adjust_text(to_hsla(color), visuals.brightness);
+        v_flex()
+            .id("terminal-background-page")
+            .test_support()
+            .gap_4()
+            .child(page_title(
+                t!("Background image"),
+                t!("Customize the background and text brightness for all terminals."),
+            ))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        Button::new("choose-terminal-background")
+                            .outline()
+                            .small()
+                            .label(t!("Choose image…"))
+                            .disabled(self.choosing)
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.choose_image(window, cx)),
+                            ),
+                    )
+                    .child(
+                        Button::new("remove-terminal-background")
+                            .ghost()
+                            .small()
+                            .label(t!("Remove image"))
+                            .disabled(visuals.image.is_none() || self.choosing)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                let mut next = this.settings.borrow().clone();
+                                next.terminal_visuals.image = None;
+                                if let Some(image) = this.image.take() {
+                                    cx.drop_image(image, Some(window));
+                                }
+                                (this.change)(next, window, cx);
+                            })),
+                    ),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(t!("rssh keeps a local copy of the chosen image.")),
+            )
+            .child(
+                v_flex().gap_2().child(label(t!("Image fit"))).child(
+                    h_flex().gap_2().children(
+                        [
+                            (BackgroundFit::Cover, "background-cover", t!("Fill")),
+                            (BackgroundFit::Contain, "background-contain", t!("Fit")),
+                            (BackgroundFit::Tile, "background-tile", t!("Tile")),
+                        ]
+                        .into_iter()
+                        .map(|(fit, id, name)| {
+                            let selected = visuals.fit == fit;
+                            Button::new(id)
+                                .small()
+                                .outline()
+                                .label(name)
+                                .disabled(!has_image)
+                                .toggled(selected)
+                                .when(selected, |button| button.bg(visual::selected(cx)))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    let mut next = this.settings.borrow().clone();
+                                    next.terminal_visuals.fit = fit;
+                                    (this.change)(next, window, cx);
+                                }))
+                        }),
+                    ),
+                ),
+            )
+            .child(visual_slider(
+                "terminal-opacity-slider",
+                t!("Image opacity"),
+                visuals.opacity,
+                &self.opacity,
+                !has_image,
+            ))
+            .child(visual_slider(
+                "terminal-brightness-slider",
+                t!("Text brightness"),
+                visuals.brightness,
+                &self.brightness,
+                false,
+            ))
+            .child(
+                v_flex().gap_2().child(label(t!("Live preview"))).child(
+                    v_flex()
+                        .id("terminal-background-preview")
+                        .test_support()
+                        .relative()
+                        .overflow_hidden()
+                        .rounded_md()
+                        .bg(palette.background_fill())
+                        .font_family(settings.terminal_font)
+                        .text_sm()
+                        .when_some(
+                            self.image.clone().filter(|_| visuals.opacity > 0),
+                            |preview, image| preview.child(background::layer(image, visuals)),
+                        )
+                        .child(
+                            v_flex()
+                                .relative()
+                                .p_3()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .text_color(text_color(palette.foreground))
+                                        .child("tester@web:~$ ls --color"),
+                                )
+                                .child(
+                                    h_flex()
+                                        .gap_3()
+                                        .child(
+                                            div()
+                                                .text_color(text_color(palette.ansi[4]))
+                                                .child("logs"),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_color(text_color(palette.ansi[2]))
+                                                .child("deploy.sh"),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_color(text_color(palette.ansi[1]))
+                                                .child("backup.tar.gz"),
+                                        ),
+                                ),
+                        ),
+                ),
+            )
+            .child(
+                h_flex().justify_end().child(
+                    Button::new("reset-terminal-background")
+                        .ghost()
+                        .small()
+                        .label(t!("Reset to default"))
+                        .disabled(*visuals == TerminalVisuals::default() || self.choosing)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            let mut next = this.settings.borrow().clone();
+                            next.terminal_visuals = TerminalVisuals::default();
+                            this.opacity.update(cx, |state, cx| {
+                                state.set_value(
+                                    f32::from(next.terminal_visuals.opacity),
+                                    window,
+                                    cx,
+                                )
+                            });
+                            this.brightness.update(cx, |state, cx| {
+                                state.set_value(
+                                    f32::from(next.terminal_visuals.brightness),
+                                    window,
+                                    cx,
+                                )
+                            });
+                            if let Some(image) = this.image.take() {
+                                cx.drop_image(image, Some(window));
+                            }
+                            (this.change)(next, window, cx);
+                        })),
+                ),
+            )
+    }
+}
+
+fn visual_slider(
+    id: &'static str,
+    title: impl Into<String>,
+    value: u8,
+    state: &Entity<SliderState>,
+    disabled: bool,
+) -> AnyElement {
+    v_flex()
+        .gap_2()
+        .child(
+            h_flex()
+                .justify_between()
+                .child(label(title))
+                .child(div().text_sm().child(format!("{value}%"))),
+        )
+        .child(
+            div()
+                .id(id)
+                .test_support()
+                .w_full()
+                .child(Slider::new(state).horizontal().disabled(disabled).w_full()),
+        )
+        .into_any_element()
+}
+
+pub fn transfer_page(
+    directory: Entity<InputState>,
+    settings: Rc<RefCell<Settings>>,
+    change: Change,
+    cx: &App,
+) -> AnyElement {
+    let defaults = Settings::default().effective_download_directory();
+    let (is_default, ask) = {
+        let current = settings.borrow();
+        (
+            current.effective_download_directory() == defaults,
+            current.ask_download_destination,
+        )
+    };
+    let set_directory = {
+        let directory = directory.clone();
+        let change = change.clone();
+        let settings = settings.clone();
+        move |path: std::path::PathBuf, window: &mut Window, cx: &mut App| {
+            directory.update(cx, |input, cx| {
+                input.set_value(path.display().to_string(), window, cx);
+            });
+            let mut next = settings.borrow().clone();
+            next.download_directory = path;
+            change(next, window, cx);
+        }
+    };
+    let choose_directory = set_directory.clone();
+    v_flex()
+        .id("settings-transfers-page")
+        .test_support()
+        .gap_4()
+        .child(
+            div()
+                .text_lg()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(t!("Transfers")),
+        )
+        .child(
+            v_flex()
+                .gap_2()
+                .child(label(t!("Download")))
+                .child(
+                    h_flex()
+                        .items_center()
+                        .gap_2()
+                        .child(div().flex_none().text_sm().child(t!("Download directory")))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child(Input::new(&directory).id("download-directory").small()),
+                        )
+                        .child(
+                            Button::new("download-directory-choose")
+                                .outline()
+                                .small()
+                                .flex_none()
+                                .label(t!("Change…"))
+                                .on_click(move |_, window, cx| {
+                                    let prompt = cx.prompt_for_paths(PathPromptOptions {
+                                        files: false,
+                                        directories: true,
+                                        multiple: false,
+                                        prompt: Some(t!("Choose a download directory").into()),
+                                    });
+                                    let apply = choose_directory.clone();
+                                    window
+                                        .spawn(cx, async move |cx| {
+                                            if let Ok(result) = prompt.await {
+                                                let _ = cx.update(|window, cx| match result {
+                                                    Ok(Some(paths)) => {
+                                                        if let Some(path) = paths.into_iter().next()
+                                                        {
+                                                            apply(path, window, cx);
+                                                        }
+                                                    }
+                                                    Ok(None) => {}
+                                                    Err(error) => window
+                                                        .push_notification(error.to_string(), cx),
+                                                });
+                                            }
+                                        })
+                                        .detach();
+                                }),
+                        )
+                        .child(
+                            Button::new("download-directory-default")
+                                .outline()
+                                .small()
+                                .flex_none()
+                                .label(t!("Use default"))
+                                .disabled(is_default)
+                                .on_click(move |_, window, cx| {
+                                    set_directory(defaults.clone(), window, cx)
+                                }),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(t!(
+                            "Downloads use this folder unless you choose a location each time."
+                        )),
+                )
+                .child(
+                    Checkbox::new("ask-download-destination")
+                        .label(t!("Ask for a save location on every download").into_owned())
+                        .checked(ask)
+                        .on_click(move |enabled, window, cx| {
+                            let mut next = settings.borrow().clone();
+                            next.ask_download_destination = *enabled;
+                            change(next, window, cx);
+                        }),
+                ),
+        )
+        .into_any_element()
+}
+
+pub fn interaction_page(settings: Settings, change: Change, cx: &mut App) -> AnyElement {
+    v_flex()
+        .id("settings-interaction-page")
+        .test_support()
+        .gap_5()
+        .child(page_title(
+            t!("Cursor"),
+            t!("Customize the terminal cursor."),
+        ))
+        .child(
+            v_flex()
+                .gap_2()
+                .child(label(t!("Cursor style")))
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .children(CursorStyle::ALL.into_iter().map(|style| {
+                            let selected = settings.cursor_style == style;
+                            let change = change.clone();
+                            let settings = settings.clone();
+                            let label = style.label();
+                            Button::new(ElementId::Name(format!("cursor-{style:?}").into()))
+                                .small()
+                                .outline()
+                                .when(selected, |button| button.bg(visual::selected(cx)))
+                                .toggled(selected)
+                                .accessibility_label(label.clone())
+                                .child(
+                                    h_flex()
+                                        .gap_2()
+                                        .child(cursor_sample(style, &settings))
+                                        .child(label),
+                                )
+                                .on_click(move |_, window, cx| {
+                                    let mut next = settings.clone();
+                                    next.cursor_style = style;
+                                    change(next, window, cx);
+                                })
+                        })),
+                ),
+        )
+        .child(setting_row(
+            "cursor-blinking",
+            t!("Blink the cursor"),
+            String::new(),
+            settings.cursor_blinking,
+            {
+                let change = change.clone();
+                move |enabled, window, cx| {
+                    let mut next = settings.clone();
+                    next.cursor_blinking = enabled;
+                    change(next, window, cx);
+                }
+            },
+            cx,
+        ))
+        .into_any_element()
+}
+
+struct RuleInputs {
+    pattern: Entity<InputState>,
+    note: Entity<InputState>,
+    color: Entity<InputState>,
+}
+
+fn cursor_sample(style: CursorStyle, settings: &Settings) -> Div {
+    let palette = settings.terminal_scheme.palette();
+    let (width, height, top) = match style {
+        CursorStyle::Block => (7., 12., 2.),
+        CursorStyle::Underline => (7., 2., 12.),
+        CursorStyle::Beam => (2., 12., 2.),
+    };
+    div()
+        .relative()
+        .w(px(15.))
+        .h(px(16.))
+        .rounded_sm()
+        .bg(to_hsla(palette.background))
+        .child(
+            div()
+                .id(ElementId::Name(
+                    format!("cursor-sample-{}", style.as_str()).into(),
+                ))
+                .test_support()
+                .absolute()
+                .left(px(4.))
+                .top(px(top))
+                .w(px(width))
+                .h(px(height))
+                .bg(to_hsla(palette.cursor)),
+        )
+}
+
+pub struct HighlightRulesEditor {
+    settings: Rc<RefCell<Settings>>,
+    change: Change,
+    rules: Vec<RuleInputs>,
+    subscriptions: Vec<Subscription>,
+    revision: Rc<Cell<usize>>,
+    error: Option<String>,
+    window: AnyWindowHandle,
+}
+
+impl HighlightRulesEditor {
+    pub fn new(
+        settings: Rc<RefCell<Settings>>,
+        change: Change,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Entity<Self> {
+        let editor = cx.new(|_| Self {
+            settings,
+            change,
+            rules: Vec::new(),
+            subscriptions: Vec::new(),
+            revision: Rc::new(Cell::new(0)),
+            error: None,
+            window: window.window_handle(),
+        });
+        editor.update(cx, |this, cx| this.sync_inputs(window, cx));
+        editor
+    }
+
+    fn sync_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.revision.set(self.revision.get() + 1);
+        self.subscriptions.clear();
+        self.rules = self
+            .settings
+            .borrow()
+            .highlights
+            .rules
+            .iter()
+            .map(|rule| RuleInputs {
+                pattern: cx.new(|cx| {
+                    InputState::new(window, cx)
+                        .default_value(rule.pattern.clone())
+                        .placeholder(t!("Regular expression"))
+                }),
+                note: cx.new(|cx| {
+                    InputState::new(window, cx)
+                        .default_value(rule.note.clone())
+                        .placeholder(t!("Note (optional)"))
+                }),
+                color: cx.new(|cx| {
+                    InputState::new(window, cx)
+                        .default_value(rule.color.clone())
+                        .placeholder("#e14646")
+                }),
+            })
+            .collect();
+        for (index, inputs) in self.rules.iter().enumerate() {
+            for kind in 0..3 {
+                let source = match kind {
+                    0 => &inputs.pattern,
+                    1 => &inputs.note,
+                    _ => &inputs.color,
+                };
+                let entity = cx.entity().downgrade();
+                let revision = self.revision.clone();
+                let expected_revision = revision.get();
+                let subscription = cx.subscribe(source, move |_, _, event, cx| {
+                    if !matches!(event, InputEvent::Change) {
+                        return;
+                    }
+                    let entity = entity.clone();
+                    let revision = revision.clone();
+                    cx.defer(move |cx| {
+                        if revision.get() != expected_revision {
+                            return;
+                        }
+                        let _ = entity.update(cx, |this, cx| this.input_changed(index, kind, cx));
+                    });
+                });
+                self.subscriptions.push(subscription);
+            }
+        }
+    }
+
+    fn input_changed(&mut self, index: usize, kind: usize, cx: &mut Context<Self>) {
+        let mut next = self.settings.borrow().clone();
+        let Some(rule) = next.highlights.rules.get_mut(index) else {
+            return;
+        };
+        let inputs = &self.rules[index];
+        match kind {
+            0 => rule.pattern = inputs.pattern.read(cx).value().to_string(),
+            1 => rule.note = inputs.note.read(cx).value().to_string(),
+            _ => rule.color = inputs.color.read(cx).value().to_string(),
+        }
+        self.error = if rule.pattern.len() > 500 {
+            Some(t!("Regular expressions are limited to 500 characters.").into_owned())
+        } else if !rule.valid_pattern() {
+            Some(t!("Invalid regular expression.").into_owned())
+        } else if !rule.valid_color() {
+            Some(t!("Use a six-digit hex color, for example #e14646.").into_owned())
+        } else {
+            None
+        };
+        if self.error.is_none() {
+            *self.settings.borrow_mut() = next.clone();
+            let window = self.window;
+            let change = self.change.clone();
+            let _ = cx.update_window(window, |_, window, cx| change(next, window, cx));
+        }
+        cx.notify();
+    }
+
+    fn commit(&self, next: Settings, window: &mut Window, cx: &mut App) {
+        *self.settings.borrow_mut() = next.clone();
+        (self.change)(next, window, cx);
+        cx.refresh_windows();
+    }
+}
+
+impl Render for HighlightRulesEditor {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let settings = self.settings.borrow().clone();
+        let enabled = settings.highlights.enabled;
+        let rules = settings.highlights.rules.clone();
+        let change = self.change.clone();
+        let count = rules.len();
+        v_flex()
+            .id("highlight-rules-editor")
+            .test_support()
+            .w_full()
+            .gap_4()
+            .child(page_title(t!("Keyword highlighting"), t!("Highlight matching terminal output and optionally show a notification.")))
+            .child(setting_row(
+                "highlight-enabled",
+                t!("Enable keyword highlighting"),
+                String::new(),
+                enabled,
+                {
+                    let settings = settings.clone();
+                    let change = change.clone();
+                    move |value, window, cx| {
+                        let mut next = settings.clone();
+                        next.highlights.enabled = value;
+                        change(next, window, cx);
+                    }
+                },
+                cx,
+            ))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(t!("Full-screen applications such as vim, less, and tmux are not highlighted. Rules run from top to bottom; earlier rules win.")),
+            )
+            .child(render_preview(&settings, cx))
+            .child(
+                v_flex()
+                    .rounded_lg()
+                    .border_1()
+                    .border_color(visual::divider(cx))
+                    .child(
+                        h_flex()
+                            .justify_between()
+                            .px_3()
+                            .py_2()
+                            .child(label(t!("Rules ({count})", count = count)))
+                            .child(
+                                Button::new("highlight-add")
+                                    .small()
+                                    .icon(IconName::Plus)
+                                    .label(t!("Add rule"))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        let mut next = this.settings.borrow().clone();
+                                        next.highlights.rules.push(HighlightRule::new(""));
+                                        this.commit(next, window, cx);
+                                        this.sync_inputs(window, cx);
+                                    })),
+                            ),
+                    )
+                    .when(count == 0, |table| {
+                        table.child(div().px_3().pb_3().text_sm().text_color(cx.theme().muted_foreground).child(t!("No highlight rules yet.")))
+                    })
+                    .when(count > 0, |table| {
+                        let heading = |text| div().truncate().child(text).into_any_element();
+                        table.child(
+                            highlight_rule_columns([
+                                heading(t!("Enabled")),
+                                heading(t!("Regular expression")),
+                                heading(t!("Rule note")),
+                                heading(t!("Color")),
+                                heading(t!("Notify")),
+                                Empty.into_any_element(),
+                            ])
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .bg(cx.theme().muted.opacity(0.35)),
+                        )
+                        .children(rules.iter().enumerate().map(|(index, rule)| {
+                            self.render_rule(index, rule, index + 1 == count, cx)
+                        }))
+                    }),
+            )
+            .when_some(self.error.clone(), |page, error| {
+                page.child(div().text_xs().text_color(cx.theme().danger).child(error))
+            })
+    }
+}
+
+impl HighlightRulesEditor {
+    fn render_rule(
+        &self,
+        index: usize,
+        rule: &HighlightRule,
+        last: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let inputs = &self.rules[index];
+        let pattern = inputs.pattern.clone();
+        let note = inputs.note.clone();
+        let color = inputs.color.clone();
+        let enabled = rule.enabled;
+        let actions = h_flex()
+            .child(
+                Button::new(ElementId::Name(format!("highlight-rule-up-{index}").into()))
+                    .ghost()
+                    .xsmall()
+                    .icon(IconName::ArrowUp)
+                    .tooltip(t!("Move rule up"))
+                    .disabled(index == 0)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        let mut next = this.settings.borrow().clone();
+                        next.highlights.rules.swap(index, index - 1);
+                        this.commit(next, window, cx);
+                        this.sync_inputs(window, cx);
+                    })),
+            )
+            .child(
+                Button::new(ElementId::Name(
+                    format!("highlight-rule-down-{index}").into(),
+                ))
+                .ghost()
+                .xsmall()
+                .icon(IconName::ArrowDown)
+                .tooltip(t!("Move rule down"))
+                .disabled(last)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    let mut next = this.settings.borrow().clone();
+                    if index + 1 < next.highlights.rules.len() {
+                        next.highlights.rules.swap(index, index + 1);
+                        this.commit(next, window, cx);
+                        this.sync_inputs(window, cx);
+                    }
+                })),
+            )
+            .child(
+                Button::new(ElementId::Name(
+                    format!("highlight-rule-delete-{index}").into(),
+                ))
+                .ghost()
+                .xsmall()
+                .icon(IconName::Delete)
+                .tooltip(t!("Delete rule"))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    let mut next = this.settings.borrow().clone();
+                    next.highlights.rules.remove(index);
+                    this.commit(next, window, cx);
+                    this.sync_inputs(window, cx);
+                })),
+            );
+        highlight_rule_columns([
+            Checkbox::new(format!("highlight-rule-enabled-{index}"))
+                .checked(enabled)
+                .on_click(cx.listener(move |this, value, window, cx| {
+                    let mut next = this.settings.borrow().clone();
+                    next.highlights.rules[index].enabled = *value;
+                    this.commit(next, window, cx);
+                }))
+                .into_any_element(),
+            Input::new(&pattern)
+                .id(ElementId::Name(format!("highlight-pattern-{index}").into()))
+                .small()
+                .into_any_element(),
+            Input::new(&note)
+                .id(ElementId::Name(format!("highlight-note-{index}").into()))
+                .small()
+                .into_any_element(),
+            h_flex()
+                .gap_1()
+                .child(
+                    div()
+                        .size(px(12.))
+                        .flex_none()
+                        .rounded_sm()
+                        .bg(parse_hex_color(&rule.color)
+                            .map(|color| rgb(color).into())
+                            .unwrap_or(cx.theme().muted)),
+                )
+                .child(
+                    div().flex_1().min_w_0().child(
+                        Input::new(&color)
+                            .id(ElementId::Name(format!("highlight-color-{index}").into()))
+                            .small(),
+                    ),
+                )
+                .into_any_element(),
+            Checkbox::new(format!("highlight-notify-{index}"))
+                .checked(rule.notify)
+                .on_click(cx.listener(move |this, value, window, cx| {
+                    let mut next = this.settings.borrow().clone();
+                    next.highlights.rules[index].notify = *value;
+                    this.commit(next, window, cx);
+                }))
+                .into_any_element(),
+            actions.into_any_element(),
+        ])
+        .id(ElementId::Name(format!("highlight-rule-{index}").into()))
+        .test_support()
+        .border_t_1()
+        .border_color(visual::divider(cx))
+        .into_any_element()
+    }
+}
+
+fn highlight_rule_columns(
+    [enabled, pattern, note, color, notify, actions]: [AnyElement; 6],
+) -> Div {
+    h_flex()
+        .w_full()
+        .min_w_0()
+        .gap_2()
+        .px_3()
+        .py_1()
+        .child(div().w(px(49.)).flex_none().child(enabled))
+        .child(div().flex_1().min_w_0().child(pattern))
+        .child(
+            div()
+                .flex_basis(px(120.))
+                .flex_shrink(1.)
+                .min_w(px(54.))
+                .child(note),
+        )
+        .child(div().w(px(88.)).flex_none().child(color))
+        .child(div().w(px(39.)).flex_none().child(notify))
+        .child(div().w(px(72.)).flex_none().child(actions))
+}
+
+fn render_preview(settings: &Settings, _cx: &mut Context<HighlightRulesEditor>) -> AnyElement {
+    let samples = [
+        "09:12:03 INFO  service READY at 192.0.2.10:8080",
+        "09:12:41 WARN  request slow (2.3s)",
+        "09:13:07 ERROR connection refused",
+        "09:13:08 INFO  retrying (attempt 2/5)",
+    ];
+    let colors = if settings.highlights.enabled {
+        HighlightSet::new(&settings.highlights.rules).rows(&samples.map(str::to_string))
+    } else {
+        Vec::new()
+    };
+    let palette = settings.terminal_scheme.palette();
+    v_flex()
+        .gap_2()
+        .child(label(t!("Live preview")))
+        .child(
+            v_flex()
+                .id("highlight-live-preview")
+                .test_support()
+                .p_3()
+                .rounded_lg()
+                .bg(palette.background_fill())
+                .font_family("Menlo")
+                .text_xs()
+                .gap_1()
+                .children(samples.iter().enumerate().map(|(row, text)| {
+                    let characters = text.chars().collect::<Vec<_>>();
+                    let mut runs = Vec::new();
+                    let mut start = 0;
+                    while start < characters.len() {
+                        let color = colors
+                            .get(row)
+                            .and_then(|columns| columns.get(start))
+                            .copied()
+                            .flatten();
+                        let mut end = start + 1;
+                        while end < characters.len()
+                            && colors
+                                .get(row)
+                                .and_then(|columns| columns.get(end))
+                                .copied()
+                                .flatten()
+                                == color
+                        {
+                            end += 1;
+                        }
+                        runs.push(
+                            div()
+                                .text_color(
+                                    color
+                                        .map(to_hsla)
+                                        .unwrap_or_else(|| to_hsla(palette.foreground)),
+                                )
+                                .child(characters[start..end].iter().collect::<String>()),
+                        );
+                        start = end;
+                    }
+                    h_flex().children(runs)
+                })),
+        )
+        .into_any_element()
+}
+
+pub struct ShortcutsEditor {
+    settings: Rc<RefCell<Settings>>,
+    change: Change,
+    search: Entity<InputState>,
+    capture: Option<usize>,
+    draft: String,
+    error: Option<String>,
+    subscription: Option<Subscription>,
+}
+
+impl ShortcutsEditor {
+    pub fn new(
+        settings: Rc<RefCell<Settings>>,
+        change: Change,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Entity<Self> {
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder(t!("Search shortcuts…")));
+        let entity = cx.new(|_| Self {
+            settings,
+            change,
+            search,
+            capture: None,
+            draft: String::new(),
+            error: None,
+            subscription: None,
+        });
+        let search = entity.read(cx).search.clone();
+        let subscription = cx.subscribe(&search, |_, event, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.refresh_windows();
+            }
+        });
+        entity.update(cx, |this, _| this.subscription = Some(subscription));
+        entity
+    }
+
+    fn commit(&self, next: Settings, window: &mut Window, cx: &mut App) {
+        shortcuts::apply(&next.shortcut_overrides, cx);
+        *self.settings.borrow_mut() = next.clone();
+        (self.change)(next, window, cx);
+        cx.refresh_windows();
+    }
+}
+
+impl Render for ShortcutsEditor {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let settings = self.settings.borrow().clone();
+        let capture = self.capture;
+        let draft = self.draft.clone();
+        let error = self.error.clone();
+        let query = self.search.read(cx).value().trim().to_lowercase();
+        v_flex()
+            .id("shortcuts-editor")
+            .test_support()
+            .size_full()
+            .min_h_0()
+            .gap_4()
+            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if this.capture.is_none() {
+                    return;
+                }
+                if event.keystroke.key == "escape" {
+                    this.capture = None;
+                    this.draft.clear();
+                } else {
+                    this.draft = format!("{}", event.keystroke);
+                }
+                this.error = None;
+                window.prevent_default();
+                cx.stop_propagation();
+                cx.notify();
+            }))
+            .child(page_title(
+                t!("Keyboard shortcuts"),
+                t!("Select a shortcut, press a new key combination, then apply."),
+            ))
+            .child(
+                Input::new(&self.search)
+                    .id("shortcut-search")
+                    .prefix(Icon::new(IconName::Search).small()),
+            )
+            .child(if let Some(error) = error {
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().danger)
+                    .child(error)
+                    .into_any_element()
+            } else {
+                Empty.into_any_element()
+            })
+            .child(
+                v_flex()
+                    .id("shortcut-list")
+                    .test_support()
+                    .flex_1()
+                    .min_h_0()
+                    .gap_3()
+                    .children(shortcut_groups(&settings, &query, capture, &draft, cx)),
+            )
+    }
+}
+
+fn shortcut_groups(
+    settings: &Settings,
+    query: &str,
+    capture: Option<usize>,
+    draft: &str,
+    cx: &mut Context<ShortcutsEditor>,
+) -> Vec<AnyElement> {
+    ["General", "Tabs", "Terminal", "Editor"]
+        .into_iter()
+        .filter_map(|group| {
+            let rows = shortcuts::SHORTCUTS
+                .iter()
+                .enumerate()
+                .filter(|(_, spec)| {
+                    spec.group == group
+                        && (query.is_empty()
+                            || t!(spec.label).to_lowercase().contains(query)
+                            || spec
+                                .keys(&settings.shortcut_overrides)
+                                .is_some_and(|keys| keys.to_lowercase().contains(query)))
+                })
+                .map(|(index, spec)| shortcut_row(settings, capture, draft, index, spec, cx))
+                .collect::<Vec<_>>();
+            if rows.is_empty() {
+                return None;
+            }
+            Some(
+                v_flex()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(cx.theme().muted_foreground)
+                            .child(t!(group).into_owned()),
+                    )
+                    .child(v_flex().children(rows))
+                    .into_any_element(),
+            )
+        })
+        .collect()
+}
+
+fn shortcut_row(
+    settings: &Settings,
+    capture: Option<usize>,
+    draft: &str,
+    index: usize,
+    spec: &shortcuts::ShortcutSpec,
+    cx: &mut Context<ShortcutsEditor>,
+) -> AnyElement {
+    let current = spec.keys(&settings.shortcut_overrides).unwrap_or_default();
+    let is_default = !settings
+        .shortcut_overrides
+        .contains_key(shortcuts::SHORTCUTS[index].id);
+    let editing = capture == Some(index);
+    let key_display = if editing {
+        t!("Press keys…")
+    } else if current.is_empty() {
+        t!("Disabled")
+    } else {
+        current.clone().into()
+    };
+    h_flex()
+        .id(ElementId::Name(format!("shortcut-row-{index}").into()))
+        .test_support()
+        .items_center()
+        .gap_2()
+        .py_1p5()
+        .border_b_1()
+        .border_color(visual::divider(cx))
+        .child(div().flex_1().text_sm().child(t!(spec.label).into_owned()))
+        .child(
+            div()
+                .px_2()
+                .py_1()
+                .min_w(px(130.))
+                .rounded_md()
+                .when(editing, |this| {
+                    this.border_1().border_color(cx.theme().primary)
+                })
+                .text_xs()
+                .text_color(cx.theme().foreground)
+                .child(if editing && !draft.is_empty() {
+                    draft.to_string().into()
+                } else {
+                    key_display
+                }),
+        )
+        .child(if editing {
+            Button::new(ElementId::Name(format!("shortcut-apply-{index}").into()))
+                .xsmall()
+                .primary()
+                .label(t!("Apply").into_owned())
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    if let Err(error) = shortcuts::validate(
+                        index,
+                        &this.draft,
+                        &this.settings.borrow().shortcut_overrides,
+                    ) {
+                        this.error = Some(error);
+                    } else {
+                        let mut next = this.settings.borrow().clone();
+                        next.shortcut_overrides.insert(
+                            shortcuts::SHORTCUTS[index].id.into(),
+                            Some(this.draft.clone()),
+                        );
+                        this.capture = None;
+                        this.commit(next, window, cx);
+                    }
+                    cx.notify();
+                }))
+                .into_any_element()
+        } else {
+            Button::new(ElementId::Name(format!("shortcut-edit-{index}").into()))
+                .xsmall()
+                .ghost()
+                .label(t!("Edit").into_owned())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.capture = Some(index);
+                    this.draft = shortcuts::SHORTCUTS[index]
+                        .keys(&this.settings.borrow().shortcut_overrides)
+                        .unwrap_or_default();
+                    this.error = None;
+                    cx.notify();
+                }))
+                .into_any_element()
+        })
+        .child(
+            Button::new(ElementId::Name(format!("shortcut-disable-{index}").into()))
+                .xsmall()
+                .ghost()
+                .label(t!("Disable").into_owned())
+                .disabled(editing || current.is_empty())
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    let mut next = this.settings.borrow().clone();
+                    next.shortcut_overrides
+                        .insert(shortcuts::SHORTCUTS[index].id.into(), None);
+                    this.capture = None;
+                    this.commit(next, window, cx);
+                })),
+        )
+        .child(
+            Button::new(ElementId::Name(format!("shortcut-reset-{index}").into()))
+                .xsmall()
+                .ghost()
+                .label(t!("Reset").into_owned())
+                .disabled(is_default)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    let mut next = this.settings.borrow().clone();
+                    next.shortcut_overrides
+                        .remove(shortcuts::SHORTCUTS[index].id);
+                    this.capture = None;
+                    this.commit(next, window, cx);
+                })),
+        )
+        .into_any_element()
+}
+
+fn page_title(title: impl Into<String>, description: impl Into<String>) -> AnyElement {
+    let title = title.into();
+    let description = description.into();
+    v_flex()
+        .gap_1()
+        .child(
+            div()
+                .text_lg()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(title),
+        )
+        .child(div().text_sm().child(description))
+        .into_any_element()
+}
+
+fn label(text: impl Into<String>) -> AnyElement {
+    div()
+        .text_sm()
+        .font_weight(FontWeight::MEDIUM)
+        .child(text.into())
+        .into_any_element()
+}
+
+fn setting_row(
+    id: &'static str,
+    title: impl Into<String>,
+    description: impl Into<String>,
+    checked: bool,
+    change: impl Fn(bool, &mut Window, &mut App) + 'static,
+    cx: &mut App,
+) -> AnyElement {
+    let title = title.into();
+    let description: String = description.into();
+    h_flex()
+        .id(id)
+        .test_support()
+        .items_center()
+        .gap_4()
+        .child(
+            v_flex()
+                .flex_1()
+                .gap_1()
+                .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(title))
+                .when(!description.is_empty(), |this| {
+                    this.child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(description),
+                    )
+                }),
+        )
+        .child(
+            Switch::new(ElementId::Name(format!("{id}-switch").into()))
+                .checked(checked)
+                .on_click(move |value, window, cx| change(*value, window, cx)),
+        )
+        .into_any_element()
+}

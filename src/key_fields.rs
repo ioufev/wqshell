@@ -5,7 +5,7 @@ use gpui_kit::component::{
     Sizable as _,
     button::Button,
     h_flex,
-    input::{Input, InputEvent, InputState},
+    input::{InputEvent, InputState},
 };
 use gpui_kit::{
     IntoElement, ParentElement, Styled,
@@ -13,6 +13,7 @@ use gpui_kit::{
 };
 use rssh_hosts::{SecretStore, key_passphrase_key};
 
+use crate::dialog_input::form_input;
 use crate::i18n::t;
 
 pub fn choose_key_path(key_path: &Entity<InputState>, window: &mut Window, cx: &mut App) {
@@ -45,12 +46,19 @@ pub fn key_path_input(
     key_path: &Entity<InputState>,
     input_id: &'static str,
     choose_id: &'static str,
+    window: &Window,
+    cx: &App,
 ) -> impl IntoElement + use<> {
     let choose_path = key_path.clone();
     h_flex()
         .w_full()
         .gap_2()
-        .child(Input::new(key_path).id(input_id).small().flex_1())
+        .child(
+            form_input(key_path, window, cx)
+                .id(input_id)
+                .small()
+                .flex_1(),
+        )
         .child(
             Button::new(choose_id)
                 .label(t!("Choose…"))

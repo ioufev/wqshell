@@ -46,6 +46,7 @@ fn main() {
         .with_quit_mode(gpui_kit::QuitMode::LastWindowClosed);
     application.run(move |cx| {
         gpui_kit::init(cx);
+        rssh::shortcuts::init(cx);
         open_main_window(store, secrets, cx);
     });
 }

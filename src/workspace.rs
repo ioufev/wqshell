@@ -1,13 +1,21 @@
-use std::{cmp::Ordering, collections::HashMap, sync::Arc, time::Duration};
+use std::{
+    cell::RefCell,
+    cmp::Ordering,
+    collections::{BTreeMap, BTreeSet, HashMap},
+    rc::Rc,
+    sync::Arc,
+    time::Duration,
+};
 
 use anyhow::bail;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme, Disableable, Icon, Root, Sizable, WindowExt,
     button::{Button, ButtonVariants as _},
+    dialog::DialogButtonProps,
     h_flex,
-    input::{Input, InputState},
-    notification::Notification,
+    input::{Input, InputEvent, InputState},
+    menu::{ContextMenuExt as _, PopupMenuItem},
     resizable_panel, v_flex, v_resizable,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -19,36 +27,58 @@ use rssh_hosts::{
 };
 use rssh_ssh::Auth;
 
+use crate::command_history_dialog;
+use crate::command_store::CommandLibrary;
 use crate::host_panel::{HostPanel, HostPanelEvent};
 use crate::i18n::{Language, t};
 use crate::monitor::{MonitorPanel, format_bytes};
-use crate::settings::{Appearance, Settings};
+use crate::quick_commands_dialog;
+use crate::settings::{
+    AccentColor, Appearance, CursorStyle, HighlightSettings, Settings, TerminalVisuals,
+};
 use crate::settings_dialog;
 use crate::sftp::{SftpView, TransferLog};
+use crate::shortcuts::{
+    CloseTab, CommandHistory, NextCommand, NextTab, OpenSettings, PreviousCommand, PreviousTab,
+    WORKSPACE_CONTEXT,
+};
 use crate::terminal::theme::{TerminalScheme, to_hsla};
 use crate::terminal::{Terminal, TerminalView};
+use crate::terminal::{background, highlight::HighlightSet};
 use crate::visual;
 
 pub struct Workspace {
     store: Store,
     secrets: Arc<dyn SecretStore>,
     runtime: Arc<tokio::runtime::Runtime>,
-    window_handle: AnyWindowHandle,
     host_panel: Entity<HostPanel>,
     monitor: Entity<MonitorPanel>,
     selected_host: Option<Host>,
     tabs: Vec<Tab>,
     active_tab: Option<usize>,
     tool_states: HashMap<usize, ToolState>,
-    transfers: Entity<TransferLog>,
+    command_library: Rc<RefCell<CommandLibrary>>,
+    command_history_positions: HashMap<usize, usize>,
+    command_drafts: HashMap<usize, String>,
     next_tab_id: usize,
     pending_focus: Option<usize>,
     language: Language,
     appearance: Appearance,
+    accent_color: AccentColor,
     terminal_scheme: TerminalScheme,
     terminal_font: String,
+    terminal_cjk_font: Option<String>,
     terminal_font_size: u32,
     terminal_line_height: u32,
+    terminal_visuals: TerminalVisuals,
+    terminal_background_image: Option<Arc<RenderImage>>,
+    download_directory: std::path::PathBuf,
+    ask_download_destination: bool,
+    cursor_style: CursorStyle,
+    cursor_blinking: bool,
+    highlights: HighlightSettings,
+    terminal_highlights: Rc<HighlightSet>,
+    shortcut_overrides: BTreeMap<String, Option<String>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -62,7 +92,7 @@ struct Tab {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum TabKind {
     Terminal,
-    Sftp,
+    Sftp { terminal_id: usize },
 }
 
 enum TabState {
@@ -73,8 +103,7 @@ enum TabState {
 }
 
 enum ConnectOutcome {
-    /// A shell session plus warning messages for forward rules that failed.
-    Shell(rssh_ssh::Session, Vec<String>),
+    Shell(rssh_ssh::Session),
     Files(rssh_sftp::Sftp),
 }
 
@@ -202,7 +231,9 @@ struct ProcessInfo {
     pid: u32,
     user: String,
     memory: u64,
+    memory_percent: f32,
     cpu: f32,
+    started: String,
     command: String,
 }
 
@@ -215,16 +246,74 @@ struct RemoteToolOutput {
     started: bool,
 }
 
+#[derive(Clone, Debug)]
+enum TunnelState {
+    Stopped,
+    Starting,
+    Listening { id: u64, port: u16 },
+    Stopping,
+    Error(String),
+}
+
+impl TunnelState {
+    fn active(&self) -> bool {
+        !matches!(self, Self::Stopped | Self::Error(_))
+    }
+
+    fn busy(&self) -> bool {
+        matches!(self, Self::Starting | Self::Stopping)
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+struct NetworkSnapshot {
+    sockets: Vec<SocketInfo>,
+}
+
+#[derive(Clone, Debug)]
+struct SocketInfo {
+    protocol: String,
+    local: String,
+    remote: String,
+    state: String,
+    pid: u32,
+    process: String,
+    sent: u64,
+    received: u64,
+}
+
+#[derive(Default)]
+struct NetworkGroup {
+    protocol: String,
+    pid: u32,
+    process: String,
+    local: String,
+    listening: bool,
+    remote_hosts: BTreeSet<String>,
+    connections: usize,
+    sent: u64,
+    received: u64,
+}
+
 #[derive(Default)]
 struct ToolState {
     active: ToolKind,
+    transfers: Option<Entity<TransferLog>>,
     terminal: Option<Entity<Terminal>>,
     processes: RemoteToolOutput,
     network: RemoteToolOutput,
     command: RemoteToolOutput,
     command_input: Option<Entity<InputState>>,
+    command_subscription: Option<Subscription>,
     process_rows: Vec<ProcessInfo>,
     process_sort: ProcessSortState,
+    process_filter: Option<Entity<InputState>>,
+    process_filter_subscription: Option<Subscription>,
+    process_refresh: Option<Task<()>>,
+    network_filter: Option<Entity<InputState>>,
+    network_filter_subscription: Option<Subscription>,
+    network_rows: Vec<SocketInfo>,
+    tunnels: HashMap<String, TunnelState>,
 }
 
 impl Workspace {
@@ -264,11 +353,11 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Self {
         let mut settings = settings;
-        settings.appearance.apply(window, cx);
+        crate::shortcuts::apply(&settings.shortcut_overrides, cx);
+        settings.appearance.apply(settings.accent_color, window, cx);
         settings.normalize_terminal_font(cx);
         let host_panel = cx.new(|cx| HostPanel::new(store.clone(), secrets.clone(), window, cx));
         let monitor = cx.new(MonitorPanel::new);
-        let transfers = cx.new(|_| TransferLog::default());
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
@@ -285,7 +374,7 @@ impl Workspace {
                         cx.notify();
                     }
                     HostPanelEvent::Connect(host) => {
-                        this.open_tab(host.clone(), TabKind::Terminal, cx);
+                        this.open_terminal(host.clone(), cx);
                     }
                     HostPanelEvent::Settings => this.open_settings(window, cx),
                     HostPanelEvent::Changed => {
@@ -299,31 +388,48 @@ impl Workspace {
         );
         subscriptions.push(cx.observe_window_appearance(window, |this, window, cx| {
             if this.appearance == Appearance::System {
-                this.appearance.apply(window, cx);
+                this.appearance.apply(this.accent_color, window, cx);
                 this.refresh_terminal_palettes(cx);
                 cx.notify();
             }
         }));
+        let download_directory = settings.effective_download_directory();
         Self {
             store,
             secrets,
             runtime: Arc::new(runtime),
-            window_handle: window.window_handle(),
             host_panel,
             monitor,
             selected_host: None,
             tabs: Vec::new(),
             active_tab: None,
             tool_states: HashMap::new(),
-            transfers,
+            command_library: Rc::new(RefCell::new(CommandLibrary::load())),
+            command_history_positions: HashMap::new(),
+            command_drafts: HashMap::new(),
             next_tab_id: 0,
             pending_focus: None,
             language: settings.language,
             appearance: settings.appearance,
+            accent_color: settings.accent_color,
             terminal_scheme: settings.terminal_scheme,
             terminal_font: settings.terminal_font,
+            terminal_cjk_font: settings.terminal_cjk_font,
             terminal_font_size: settings.terminal_font_size,
             terminal_line_height: settings.terminal_line_height,
+            terminal_background_image: settings
+                .terminal_visuals
+                .image
+                .as_deref()
+                .and_then(|name| background::load(name).ok()),
+            terminal_visuals: settings.terminal_visuals,
+            download_directory,
+            ask_download_destination: settings.ask_download_destination,
+            cursor_style: settings.cursor_style,
+            cursor_blinking: settings.cursor_blinking,
+            terminal_highlights: Rc::new(HighlightSet::new(&settings.highlights.rules)),
+            highlights: settings.highlights,
+            shortcut_overrides: settings.shortcut_overrides,
             _subscriptions: subscriptions,
         }
     }
@@ -332,19 +438,30 @@ impl Workspace {
         self.host_panel.clone()
     }
 
-    fn save_settings(&self, window: &mut Window, cx: &mut Context<Self>) {
+    fn save_settings(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if let Err(err) = (Settings {
             language: self.language,
             appearance: self.appearance,
+            accent_color: self.accent_color,
             terminal_scheme: self.terminal_scheme,
             terminal_font: self.terminal_font.clone(),
+            terminal_cjk_font: self.terminal_cjk_font.clone(),
             terminal_font_size: self.terminal_font_size,
             terminal_line_height: self.terminal_line_height,
+            terminal_visuals: self.terminal_visuals.clone(),
+            download_directory: self.download_directory.clone(),
+            ask_download_destination: self.ask_download_destination,
+            cursor_style: self.cursor_style,
+            cursor_blinking: self.cursor_blinking,
+            highlights: self.highlights.clone(),
+            shortcut_overrides: self.shortcut_overrides.clone(),
         })
         .save()
         {
             window.push_notification(format!("{err:#}"), cx);
+            return false;
         }
+        true
     }
 
     fn set_language(&mut self, language: Language, window: &mut Window, cx: &mut Context<Self>) {
@@ -361,7 +478,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.appearance = appearance;
-        appearance.apply(window, cx);
+        appearance.apply(self.accent_color, window, cx);
         self.refresh_terminal_palettes(cx);
         self.save_settings(window, cx);
         cx.notify();
@@ -403,6 +520,20 @@ impl Workspace {
             if let TabState::Open(view) = &tab.state {
                 view.update(cx, |view, cx| {
                     view.set_terminal_font(family.clone(), size, line_height, cx);
+                    view.set_terminal_cjk_font(self.terminal_cjk_font.as_deref(), cx);
+                });
+            }
+        }
+    }
+
+    fn refresh_terminal_interaction(&mut self, cx: &mut Context<Self>) {
+        let style = self.cursor_style;
+        let blinking = self.cursor_blinking;
+        let highlights = self.terminal_highlights.clone();
+        for tab in &self.tabs {
+            if let TabState::Open(view) = &tab.state {
+                view.update(cx, |view, cx| {
+                    view.set_terminal_interaction(style, blinking, highlights.clone(), cx);
                 });
             }
         }
@@ -429,43 +560,137 @@ impl Workspace {
         }
     }
 
+    fn apply_extended_settings(
+        &mut self,
+        next: Settings,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.accent_color != next.accent_color {
+            self.accent_color = next.accent_color;
+            self.appearance.apply(self.accent_color, window, cx);
+        }
+        if self.terminal_cjk_font != next.terminal_cjk_font {
+            self.terminal_cjk_font = next.terminal_cjk_font;
+            self.refresh_terminal_fonts(cx);
+        }
+        let image_changed = self.terminal_visuals.image != next.terminal_visuals.image;
+        let old_image = image_changed
+            .then(|| self.terminal_visuals.image.clone())
+            .flatten();
+        if image_changed {
+            if let Some(image) = self.terminal_background_image.take() {
+                cx.drop_image(image, Some(window));
+            }
+            self.terminal_background_image = next
+                .terminal_visuals
+                .image
+                .as_deref()
+                .and_then(|name| background::load(name).ok());
+        }
+        if self.terminal_visuals != next.terminal_visuals {
+            self.terminal_visuals = next.terminal_visuals;
+            for tab in &self.tabs {
+                if let TabState::Open(view) = &tab.state {
+                    view.update(cx, |view, cx| {
+                        view.set_terminal_visuals(
+                            self.terminal_visuals.clone(),
+                            self.terminal_background_image.clone(),
+                            cx,
+                        )
+                    });
+                }
+            }
+        }
+        self.download_directory = if next.download_directory.as_os_str().is_empty() {
+            Settings::default().download_directory
+        } else {
+            next.download_directory
+        };
+        self.ask_download_destination = next.ask_download_destination;
+        self.cursor_style = next.cursor_style;
+        self.cursor_blinking = next.cursor_blinking;
+        self.highlights = next.highlights;
+        self.terminal_highlights = Rc::new(if self.highlights.enabled {
+            HighlightSet::new(&self.highlights.rules)
+        } else {
+            HighlightSet::default()
+        });
+        self.shortcut_overrides = next.shortcut_overrides;
+        self.refresh_terminal_interaction(cx);
+        for tab in &self.tabs {
+            if let TabState::Sftp(view) = &tab.state {
+                view.update(cx, |view, cx| {
+                    view.set_download_settings(
+                        self.download_directory.clone(),
+                        self.ask_download_destination,
+                        cx,
+                    );
+                });
+            }
+        }
+        if self.save_settings(window, cx)
+            && let Some(name) = old_image
+        {
+            background::remove(&name);
+        }
+        cx.notify();
+    }
+
     fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let language_workspace = cx.entity().clone();
         let appearance_workspace = cx.entity().clone();
         let scheme_workspace = cx.entity().clone();
         let font_workspace = cx.entity().clone();
+        let extended_workspace = cx.entity().clone();
         settings_dialog::open(
             window,
             cx,
             Settings {
                 language: self.language,
                 appearance: self.appearance,
+                accent_color: self.accent_color,
                 terminal_scheme: self.terminal_scheme,
                 terminal_font: self.terminal_font.clone(),
+                terminal_cjk_font: self.terminal_cjk_font.clone(),
                 terminal_font_size: self.terminal_font_size,
                 terminal_line_height: self.terminal_line_height,
+                terminal_visuals: self.terminal_visuals.clone(),
+                download_directory: self.download_directory.clone(),
+                ask_download_destination: self.ask_download_destination,
+                cursor_style: self.cursor_style,
+                cursor_blinking: self.cursor_blinking,
+                highlights: self.highlights.clone(),
+                shortcut_overrides: self.shortcut_overrides.clone(),
             },
-            move |language, window, cx| {
-                language_workspace.update(cx, |workspace, cx| {
-                    workspace.set_language(language, window, cx);
-                });
-                cx.refresh_windows();
-            },
-            move |appearance, window, cx| {
-                appearance_workspace.update(cx, |workspace, cx| {
-                    workspace.set_appearance(appearance, window, cx);
-                });
-            },
-            move |scheme, window, cx| {
-                scheme_workspace.update(cx, |workspace, cx| {
-                    workspace.set_terminal_scheme(scheme, window, cx);
-                });
-            },
-            move |family, size, line_height, window, cx| {
-                font_workspace.update(cx, |workspace, cx| {
-                    workspace.set_terminal_font(family, size, line_height, window, cx);
-                });
-                cx.refresh_windows();
+            settings_dialog::SettingsCallbacks {
+                language: Rc::new(move |language, window, cx| {
+                    language_workspace.update(cx, |workspace, cx| {
+                        workspace.set_language(language, window, cx);
+                    });
+                    cx.refresh_windows();
+                }),
+                appearance: Rc::new(move |appearance, window, cx| {
+                    appearance_workspace.update(cx, |workspace, cx| {
+                        workspace.set_appearance(appearance, window, cx);
+                    });
+                }),
+                scheme: Rc::new(move |scheme, window, cx| {
+                    scheme_workspace.update(cx, |workspace, cx| {
+                        workspace.set_terminal_scheme(scheme, window, cx);
+                    });
+                }),
+                font: Rc::new(move |family, size, line_height, window, cx| {
+                    font_workspace.update(cx, |workspace, cx| {
+                        workspace.set_terminal_font(family, size, line_height, window, cx);
+                    });
+                    cx.refresh_windows();
+                }),
+                extended: Rc::new(move |next, window, cx| {
+                    extended_workspace.update(cx, |workspace, cx| {
+                        workspace.apply_extended_settings(next, window, cx);
+                    });
+                }),
             },
         );
     }
@@ -493,7 +718,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.appearance = appearance;
-        appearance.apply(window, cx);
+        appearance.apply(self.accent_color, window, cx);
         self.refresh_terminal_palettes(cx);
         cx.notify();
     }
@@ -562,9 +787,22 @@ impl Workspace {
         let line_height = self.terminal_line_height;
         view.update(cx, |view, cx| {
             view.set_terminal_font(family, size, line_height, cx);
+            view.set_terminal_cjk_font(self.terminal_cjk_font.as_deref(), cx);
+            view.set_terminal_visuals(
+                self.terminal_visuals.clone(),
+                self.terminal_background_image.clone(),
+                cx,
+            );
+            view.set_terminal_interaction(
+                self.cursor_style,
+                self.cursor_blinking,
+                self.terminal_highlights.clone(),
+                cx,
+            );
         });
         let id = self.next_tab_id;
         self.next_tab_id += 1;
+        Self::bind_selection_to_command(&view, id, cx);
         let state = self.tool_states.entry(id).or_default();
         if state.terminal.as_ref().map(Entity::entity_id) != Some(terminal.entity_id()) {
             *state = ToolState::default();
@@ -593,21 +831,36 @@ impl Workspace {
     #[cfg(debug_assertions)]
     #[doc(hidden)]
     pub fn insert_tool_tab_for_layout_test(&mut self, host: Host, cx: &mut Context<Self>) {
-        let id = self.next_tab_id;
-        self.next_tab_id += 1;
-        self.tabs.push(Tab {
-            id,
-            host,
-            kind: TabKind::Sftp,
-            state: TabState::Connecting,
-        });
-        if let Some(tab_id) = self
-            .active_tab
+        let index = self.terminal_tab_for_host(&host.id).unwrap();
+        let terminal_id = self.tabs[index].id;
+        self.push_connecting_tab(host, TabKind::Sftp { terminal_id });
+        self.tool_states.entry(terminal_id).or_default().active = ToolKind::Files;
+        cx.notify();
+    }
+
+    #[cfg(debug_assertions)]
+    #[doc(hidden)]
+    pub fn command_input_for_layout_test(&self, cx: &Context<Self>) -> String {
+        self.active_tab
             .and_then(|index| self.tabs.get(index))
-            .map(|tab| tab.id)
-        {
-            self.tool_states.entry(tab_id).or_default().active = ToolKind::Files;
+            .map(|tab| self.command_input_value(tab.id, cx))
+            .unwrap_or_default()
+    }
+
+    #[cfg(debug_assertions)]
+    #[doc(hidden)]
+    pub fn replace_command_history_for_layout_test(
+        &mut self,
+        host_id: &str,
+        commands: &[&str],
+        cx: &mut Context<Self>,
+    ) {
+        let mut library = self.command_library.borrow_mut();
+        library.history.clear();
+        for command in commands {
+            library.record(host_id, command);
         }
+        drop(library);
         cx.notify();
     }
 
@@ -641,6 +894,37 @@ impl Workspace {
         cx.notify();
     }
 
+    #[cfg(debug_assertions)]
+    #[doc(hidden)]
+    pub fn insert_network_output_for_layout_test(
+        &mut self,
+        host_id: &str,
+        output: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let tab_id = self
+            .active_tab
+            .and_then(|index| self.tabs.get(index))
+            .filter(|tab| tab.kind == TabKind::Terminal && tab.host.id == host_id)
+            .map(|tab| tab.id)
+            .or_else(|| {
+                self.tabs
+                    .iter()
+                    .find(|tab| tab.kind == TabKind::Terminal && tab.host.id == host_id)
+                    .map(|tab| tab.id)
+            });
+        if let Some(tab_id) = tab_id
+            && let Some(state) = self.tool_states.get_mut(&tab_id)
+        {
+            let snapshot = parse_network_snapshot(output);
+            state.active = ToolKind::Network;
+            state.network_rows = snapshot.sockets;
+            state.network.loading = false;
+            state.network.error = None;
+        }
+        cx.notify();
+    }
+
     fn terminal_tab_for_host(&self, host_id: &str) -> Option<usize> {
         self.active_tab
             .filter(|index| {
@@ -653,6 +937,23 @@ impl Workspace {
                     .iter()
                     .position(|tab| tab.kind == TabKind::Terminal && tab.host.id == host_id)
             })
+    }
+
+    fn cycle_tab(&mut self, offset: isize, cx: &mut Context<Self>) {
+        let tabs = self
+            .tabs
+            .iter()
+            .enumerate()
+            .filter_map(|(index, tab)| (tab.kind == TabKind::Terminal).then_some(index))
+            .collect::<Vec<_>>();
+        let Some(position) = self
+            .active_tab
+            .and_then(|active| tabs.iter().position(|index| *index == active))
+        else {
+            return;
+        };
+        let next = tabs[(position as isize + offset).rem_euclid(tabs.len() as isize) as usize];
+        self.activate_tab(next, cx);
     }
 
     fn activate_tab(&mut self, index: usize, cx: &mut Context<Self>) {
@@ -686,7 +987,6 @@ impl Workspace {
 
     fn activate_tool(
         &mut self,
-        host: &Host,
         tab_id: usize,
         kind: ToolKind,
         window: &mut Window,
@@ -694,7 +994,8 @@ impl Workspace {
     ) {
         if kind == ToolKind::Files {
             self.tool_states.entry(tab_id).or_default().active = ToolKind::Files;
-            self.open_tab(host.clone(), TabKind::Sftp, cx);
+            self.ensure_files_tab(tab_id, cx);
+            cx.notify();
             return;
         }
         let terminal = self.tabs.iter().find_map(|tab| {
@@ -709,6 +1010,14 @@ impl Workspace {
         let refresh = {
             let state = self.tool_states.entry(tab_id).or_default();
             state.active = kind;
+            if kind == ToolKind::Transfers {
+                state
+                    .transfers
+                    .get_or_insert_with(|| cx.new(|_| TransferLog::default()));
+            }
+            if kind != ToolKind::Processes {
+                state.process_refresh = None;
+            }
             if state.terminal.as_ref().map(Entity::entity_id)
                 != terminal.as_ref().map(Entity::entity_id)
             {
@@ -717,17 +1026,77 @@ impl Workspace {
                 state.network = RemoteToolOutput::default();
                 state.command = RemoteToolOutput::default();
                 state.command_input = None;
+                state.command_subscription = None;
                 state.process_rows.clear();
             }
+            if kind == ToolKind::Processes && state.process_filter.is_none() {
+                let input = cx.new(|cx| {
+                    InputState::new(window, cx).placeholder(t!("Search PID, user or command"))
+                });
+                state.process_filter_subscription =
+                    Some(
+                        cx.subscribe_in(&input, window, |_, _, _: &InputEvent, _, cx| cx.notify()),
+                    );
+                state.process_filter = Some(input);
+            }
+            if kind == ToolKind::Network && state.network_filter.is_none() {
+                let input = cx.new(|cx| {
+                    InputState::new(window, cx)
+                        .placeholder(t!("Search address, port, process or state"))
+                });
+                state.network_filter_subscription =
+                    Some(
+                        cx.subscribe_in(&input, window, |_, _, _: &InputEvent, _, cx| cx.notify()),
+                    );
+                state.network_filter = Some(input);
+            }
             if kind == ToolKind::Command && state.command_input.is_none() {
-                state.command_input = Some(cx.new(|cx| {
+                let input = cx.new(|cx| {
                     InputState::new(window, cx).placeholder(t!("Enter a remote command"))
-                }));
+                });
+                state.command_subscription = Some(cx.subscribe_in(
+                    &input,
+                    window,
+                    move |this, _, event: &InputEvent, window, cx| {
+                        this.handle_command_input_event(tab_id, event, window, cx);
+                    },
+                ));
+                state.command_input = Some(input);
             }
             matches!(kind, ToolKind::Processes | ToolKind::Network) && !kind.output(state).started
         };
         if refresh {
             self.refresh_remote_tool(tab_id, kind, cx);
+        }
+        if kind == ToolKind::Processes
+            && self
+                .tool_states
+                .get(&tab_id)
+                .is_some_and(|state| state.process_refresh.is_none())
+        {
+            self.tool_states.get_mut(&tab_id).unwrap().process_refresh =
+                Some(cx.spawn(async move |this, cx| {
+                    loop {
+                        cx.background_executor().timer(Duration::from_secs(5)).await;
+                        let active = this
+                            .update(cx, |this, cx| {
+                                let active = this.tool_states.get(&tab_id).is_some_and(|state| {
+                                    state.active == ToolKind::Processes
+                                        && state.terminal.as_ref().is_some_and(|terminal| {
+                                            terminal.read(cx).is_connected()
+                                        })
+                                });
+                                if active {
+                                    this.refresh_remote_tool(tab_id, ToolKind::Processes, cx);
+                                }
+                                active
+                            })
+                            .unwrap_or(false);
+                        if !active {
+                            break;
+                        }
+                    }
+                }));
         }
         cx.notify();
     }
@@ -736,17 +1105,195 @@ impl Workspace {
         self.start_remote_command(tab_id, kind, remote_tool_command(kind), false, cx);
     }
 
-    fn run_remote_command(&mut self, tab_id: usize, cx: &mut Context<Self>) {
+    fn run_remote_command(&mut self, tab_id: usize, window: &mut Window, cx: &mut Context<Self>) {
         let command = self
             .tool_states
             .get(&tab_id)
             .and_then(|state| state.command_input.as_ref())
             .map(|input| input.read(cx).value().trim().to_string())
             .unwrap_or_default();
+        self.execute_remote_command(tab_id, command, window, cx);
+    }
+
+    fn execute_remote_command(
+        &mut self,
+        tab_id: usize,
+        command: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let command = command.trim().to_string();
         if command.is_empty() {
             return;
         }
+        let Some(state) = self.tool_states.get_mut(&tab_id) else {
+            return;
+        };
+        let host_id = self
+            .tabs
+            .iter()
+            .find(|tab| tab.id == tab_id)
+            .map(|tab| tab.host.id.clone())
+            .unwrap_or_default();
+        let mut library = self.command_library.borrow_mut();
+        library.record(&host_id, &command);
+        if let Err(err) = library.save() {
+            crate::logging::warn("commands", format!("cannot save history: {err:#}"));
+        }
+        self.command_history_positions.remove(&tab_id);
+        self.command_drafts.remove(&tab_id);
+        if let Some(input) = &state.command_input {
+            input.update(cx, |input, cx| input.set_value(String::new(), window, cx));
+        }
+        drop(library);
         self.start_remote_command(tab_id, ToolKind::Command, command, true, cx);
+    }
+
+    fn handle_command_input_event(
+        &mut self,
+        tab_id: usize,
+        event: &InputEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if matches!(event, InputEvent::PressEnter { .. }) {
+            self.run_remote_command(tab_id, window, cx);
+        }
+    }
+
+    fn navigate_command_history(
+        &mut self,
+        tab_id: usize,
+        previous: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let host_id = self
+            .tabs
+            .iter()
+            .find(|tab| tab.id == tab_id)
+            .map(|tab| tab.host.id.clone())
+            .unwrap_or_default();
+        let history = self.command_library.borrow().history_for(&host_id);
+        if history.is_empty() {
+            return;
+        }
+        let current = *self
+            .command_history_positions
+            .get(&tab_id)
+            .unwrap_or(&usize::MAX);
+        let next = if previous {
+            current.saturating_add(1).min(history.len() - 1)
+        } else if current == usize::MAX || current == 0 {
+            self.command_drafts.remove(&tab_id);
+            self.clear_command_input(tab_id, window, cx);
+            return;
+        } else {
+            current - 1
+        };
+        if current == usize::MAX {
+            self.command_drafts
+                .insert(tab_id, self.command_input_value(tab_id, cx));
+        }
+        self.command_history_positions.insert(tab_id, next);
+        self.set_command_input(tab_id, history[next].clone(), window, cx);
+    }
+
+    fn command_input_value(&self, tab_id: usize, cx: &Context<Self>) -> String {
+        self.tool_states
+            .get(&tab_id)
+            .and_then(|state| state.command_input.as_ref())
+            .map(|input| input.read(cx).value().to_string())
+            .unwrap_or_default()
+    }
+
+    fn bind_selection_to_command(
+        view: &Entity<TerminalView>,
+        tab_id: usize,
+        cx: &mut Context<Self>,
+    ) {
+        let workspace = cx.entity().downgrade();
+        view.update(cx, |view, _| {
+            view.on_selection_to_command(move |text, window, cx| {
+                let _ = workspace.update(cx, |this, cx| {
+                    if !this.tool_states.contains_key(&tab_id) {
+                        return;
+                    }
+                    this.activate_tool(tab_id, ToolKind::Command, window, cx);
+                    this.command_history_positions.remove(&tab_id);
+                    this.command_drafts.remove(&tab_id);
+                    this.set_command_input(tab_id, text, window, cx);
+                    if let Some(input) = this
+                        .tool_states
+                        .get(&tab_id)
+                        .and_then(|state| state.command_input.clone())
+                    {
+                        input.update(cx, |input, cx| input.focus(window, cx));
+                    }
+                    cx.notify();
+                });
+            });
+        });
+    }
+
+    fn set_command_input(
+        &mut self,
+        tab_id: usize,
+        value: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(input) = self
+            .tool_states
+            .get(&tab_id)
+            .and_then(|state| state.command_input.clone())
+        {
+            input.update(cx, |input, cx| input.set_value(value, window, cx));
+        }
+    }
+
+    fn clear_command_input(&mut self, tab_id: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.command_history_positions.remove(&tab_id);
+        self.command_drafts.remove(&tab_id);
+        self.set_command_input(tab_id, String::new(), window, cx);
+    }
+
+    fn show_command_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self
+            .active_tab
+            .and_then(|index| self.tabs.get(index))
+            .filter(|tab| tab.kind == TabKind::Terminal)
+        else {
+            return;
+        };
+        let tab_id = tab.id;
+        let host_id = tab.host.id.clone();
+        let workspace = cx.entity();
+        command_history_dialog::open(
+            self.command_library.clone(),
+            host_id,
+            move |command, window, cx| {
+                workspace.update(cx, |workspace, cx| {
+                    workspace.command_history_positions.remove(&tab_id);
+                    workspace.command_drafts.remove(&tab_id);
+                    workspace.set_command_input(tab_id, command, window, cx);
+                    if let Some(input) = workspace
+                        .tool_states
+                        .get(&tab_id)
+                        .and_then(|state| state.command_input.clone())
+                    {
+                        input.update(cx, |input, cx| input.focus(window, cx));
+                    }
+                    cx.notify();
+                });
+            },
+            window,
+            cx,
+        );
+    }
+
+    fn manage_quick_commands(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        quick_commands_dialog::open(self.command_library.clone(), window, cx);
     }
 
     fn sort_processes(&mut self, tab_id: usize, column: ProcessSort, cx: &mut Context<Self>) {
@@ -774,9 +1321,6 @@ impl Workspace {
             return;
         };
         let terminal = state.terminal.clone();
-        if kind == ToolKind::Processes && !echo {
-            state.process_rows.clear();
-        }
         let output = kind.output_mut(state);
         output.request += 1;
         let request = output.request;
@@ -818,6 +1362,13 @@ impl Workspace {
                         Ok(text) if kind == ToolKind::Processes => Some(parse_processes(text)),
                         _ => None,
                     };
+                    let network_snapshot = match &result {
+                        Ok(text) if kind == ToolKind::Network => Some(parse_network_snapshot(text)),
+                        _ => None,
+                    };
+                    if let Some(snapshot) = network_snapshot {
+                        state.network_rows = snapshot.sockets;
+                    }
                     let output = kind.output_mut(state);
                     output.loading = false;
                     match result {
@@ -851,40 +1402,54 @@ impl Workspace {
         });
     }
 
-    fn open_tab(&mut self, host: Host, kind: TabKind, cx: &mut Context<Self>) {
-        if kind == TabKind::Sftp {
-            let Some(index) = self.terminal_tab_for_host(&host.id) else {
-                return self.open_tab(host, TabKind::Terminal, cx);
-            };
-            self.activate_tab(index, cx);
-            if let Some(tab_id) = self
-                .active_tab
-                .and_then(|index| self.tabs.get(index))
-                .map(|tab| tab.id)
-            {
-                self.tool_states.entry(tab_id).or_default().active = ToolKind::Files;
-            }
-            if self
-                .tabs
-                .iter()
-                .any(|tab| tab.host.id == host.id && tab.kind == TabKind::Sftp)
-            {
-                cx.notify();
-                return;
-            }
+    fn browse_host_files(&mut self, host: Host, cx: &mut Context<Self>) {
+        let Some(index) = self.terminal_tab_for_host(&host.id) else {
+            self.open_terminal(host, cx);
+            return;
+        };
+        self.activate_tab(index, cx);
+        let terminal_id = self.tabs[index].id;
+        self.tool_states.entry(terminal_id).or_default().active = ToolKind::Files;
+        self.ensure_files_tab(terminal_id, cx);
+    }
+
+    fn files_tab_index(&self, terminal_id: usize) -> Option<usize> {
+        self.tabs
+            .iter()
+            .position(|tab| tab.kind == TabKind::Sftp { terminal_id })
+    }
+
+    fn ensure_files_tab(&mut self, terminal_id: usize, cx: &mut Context<Self>) {
+        if self.files_tab_index(terminal_id).is_some() {
+            return;
         }
+        let Some(terminal) = self
+            .tabs
+            .iter()
+            .find(|tab| tab.id == terminal_id && tab.kind == TabKind::Terminal)
+        else {
+            return;
+        };
+        let id = self.push_connecting_tab(terminal.host.clone(), TabKind::Sftp { terminal_id });
+        self.start_connect(id, cx);
+    }
+
+    fn push_connecting_tab(&mut self, host: Host, kind: TabKind) -> usize {
         let id = self.next_tab_id;
         self.next_tab_id += 1;
         self.tabs.push(Tab {
             id,
-            host: host.clone(),
+            host,
             kind,
             state: TabState::Connecting,
         });
-        if kind == TabKind::Terminal {
-            self.active_tab = Some(self.tabs.len() - 1);
-            self.tool_states.entry(id).or_default();
-        }
+        id
+    }
+
+    fn open_terminal(&mut self, host: Host, cx: &mut Context<Self>) {
+        let id = self.push_connecting_tab(host, TabKind::Terminal);
+        self.active_tab = Some(self.tabs.len() - 1);
+        self.tool_states.entry(id).or_default();
         self.start_connect(id, cx);
         self.sync_monitor(cx);
         cx.notify();
@@ -962,8 +1527,8 @@ impl Workspace {
         self.tabs[index].state = TabState::Connecting;
         // Resolve secrets, the jump chain and forward rules up front so local
         // errors fail the tab immediately instead of after a network round trip.
-        let prepared = self.prepare_connect(&host, kind);
-        let (auth, jumps, rules) = match prepared {
+        let prepared = self.prepare_connect(&host);
+        let (auth, jumps) = match prepared {
             Ok(prepared) => prepared,
             Err(err) => {
                 crate::logging::error(
@@ -982,7 +1547,7 @@ impl Workspace {
         self.runtime.spawn(async move {
             let started = std::time::Instant::now();
             crate::logging::debug("workspace", format!("connection task started tab={tab_id}"));
-            let result = connect_host(&host, auth, &jumps, kind, rules).await;
+            let result = connect_host(&host, auth, &jumps, kind).await;
             match &result {
                 Ok(_) => crate::logging::info(
                     "workspace",
@@ -1011,11 +1576,7 @@ impl Workspace {
         .detach();
     }
 
-    fn prepare_connect(
-        &self,
-        host: &Host,
-        kind: TabKind,
-    ) -> anyhow::Result<(Auth, Vec<rssh_ssh::JumpHop>, Vec<rssh_hosts::ForwardRule>)> {
+    fn prepare_connect(&self, host: &Host) -> anyhow::Result<(Auth, Vec<rssh_ssh::JumpHop>)> {
         let auth = self.resolve_auth(host)?;
         let mut chain: Vec<Host> = Vec::new();
         let mut visited = std::collections::HashSet::from([host.id.clone()]);
@@ -1049,11 +1610,7 @@ impl Workspace {
                 })
             })
             .collect::<anyhow::Result<Vec<_>>>()?;
-        let rules = match kind {
-            TabKind::Terminal => self.store.forward_rules(&host.id)?,
-            TabKind::Sftp => Vec::new(),
-        };
-        Ok((auth, jumps, rules))
+        Ok((auth, jumps))
     }
 
     fn finish_connect(
@@ -1083,7 +1640,7 @@ impl Workspace {
             ),
         );
         match result {
-            Ok(ConnectOutcome::Shell(session, warnings)) => {
+            Ok(ConnectOutcome::Shell(session)) => {
                 let terminal = cx.new(|_| {
                     let mut terminal = Terminal::new(80, 24);
                     terminal.set_palette(self.terminal_scheme.palette());
@@ -1099,10 +1656,13 @@ impl Workspace {
                 {
                     *state = ToolState {
                         terminal: Some(terminal_for_tools),
+                        active: state.active,
+                        transfers: state.transfers.take(),
                         ..ToolState::default()
                     };
                 }
                 let view = cx.new(|cx| TerminalView::new(host.clone(), terminal, cx));
+                Self::bind_selection_to_command(&view, terminal_tab_id, cx);
                 view.update(cx, |view, cx| {
                     view.set_terminal_font(
                         terminal_font.0.clone(),
@@ -1110,99 +1670,81 @@ impl Workspace {
                         terminal_font.2,
                         cx,
                     );
+                    view.set_terminal_cjk_font(self.terminal_cjk_font.as_deref(), cx);
+                    view.set_terminal_visuals(
+                        self.terminal_visuals.clone(),
+                        self.terminal_background_image.clone(),
+                        cx,
+                    );
+                    view.set_terminal_interaction(
+                        self.cursor_style,
+                        self.cursor_blinking,
+                        self.terminal_highlights.clone(),
+                        cx,
+                    );
                 });
                 tab.state = TabState::Open(view);
                 if activate {
                     self.pending_focus = Some(terminal_tab_id);
                 }
-                if !self
-                    .tabs
-                    .iter()
-                    .any(|tab| tab.host.id == host.id && tab.kind == TabKind::Sftp)
-                {
-                    let id = self.next_tab_id;
-                    self.next_tab_id += 1;
-                    self.tabs.push(Tab {
-                        id,
-                        host,
-                        kind: TabKind::Sftp,
-                        state: TabState::Connecting,
-                    });
-                    self.start_connect(id, cx);
-                }
-                for warning in warnings {
-                    let _ = cx.update_window(self.window_handle, |_, window, cx| {
-                        window.push_notification(
-                            Notification::warning(warning).title(t!("Port forwarding")),
-                            cx,
-                        );
-                    });
+                self.ensure_files_tab(terminal_tab_id, cx);
+                let enabled_rules = self
+                    .store
+                    .forward_rules(&host.id)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|rule| rule.enabled)
+                    .collect::<Vec<_>>();
+                for rule in enabled_rules {
+                    self.start_tunnel(tab_id, &host, rule.id.clone(), cx);
                 }
             }
             Ok(ConnectOutcome::Files(sftp)) => {
                 let host = tab_host.clone();
                 let runtime = self.runtime.clone();
-                let transfers = self.transfers.clone();
+                let TabKind::Sftp { terminal_id } = tab.kind else {
+                    return;
+                };
+                let transfers = self
+                    .tool_states
+                    .entry(terminal_id)
+                    .or_default()
+                    .transfers
+                    .get_or_insert_with(|| cx.new(|_| TransferLog::default()))
+                    .clone();
                 let view = cx.new(|cx| SftpView::new(host.clone(), sftp, runtime, transfers, cx));
-                if self.tabs.iter().any(|tab| {
-                    tab.host.id == host.id
-                        && tab.kind == TabKind::Terminal
-                        && matches!(tab.state, TabState::Open(_))
-                }) {
-                    let workspace = cx.entity();
-                    let transfers_workspace = workspace.clone();
-                    let follow_host = host.clone();
-                    let transfers_host = host.clone();
-                    view.update(cx, |view, cx| {
-                        view.set_toolbar_callbacks(
-                            Arc::new(move |_, cx| {
-                                let tab_id = workspace.update(cx, |workspace, _| {
-                                    workspace.terminal_tab_for_host(&follow_host.id)
-                                })?;
-                                workspace
-                                    .update(cx, |workspace, cx| {
-                                        workspace.tool_states.entry(tab_id).or_default().active =
-                                            ToolKind::Files;
-                                        cx.notify();
-                                        let terminal = match workspace
-                                            .tabs
-                                            .get(tab_id)
-                                            .map(|tab| &tab.state)
-                                        {
-                                            Some(TabState::Open(view)) => {
-                                                view.read(cx).terminal.clone()
-                                            }
-                                            _ => return None,
-                                        };
-                                        Some(terminal.read(cx).working_directory())
-                                    })
-                                    .unwrap_or(None)
-                            }),
-                            Arc::new(move |window, cx| {
-                                let Some(terminal_tab_id) =
-                                    transfers_workspace.update(cx, |workspace, _| {
-                                        workspace.terminal_tab_for_host(&transfers_host.id)
-                                    })
+                view.update(cx, |view, cx| {
+                    view.set_download_settings(
+                        self.download_directory.clone(),
+                        self.ask_download_destination,
+                        cx,
+                    );
+                });
+                let workspace = cx.entity().downgrade();
+                view.update(cx, |view, cx| {
+                    view.set_show_transfers_callback(
+                        Arc::new(move |window, cx| {
+                            let _ = workspace.update(cx, |workspace, cx| {
+                                let Some(index) =
+                                    workspace.tabs.iter().position(|tab| tab.id == terminal_id)
                                 else {
                                     return;
                                 };
-                                transfers_workspace.update(cx, |workspace, cx| {
-                                    workspace.activate_tool(
-                                        &transfers_host,
-                                        terminal_tab_id,
-                                        ToolKind::Transfers,
-                                        window,
-                                        cx,
-                                    );
-                                });
-                            }),
-                            cx,
-                        );
-                    });
-                }
-                if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == tab_id) {
-                    tab.state = TabState::Sftp(view);
-                }
+                                if workspace.active_tab != Some(index) {
+                                    workspace.activate_tab(index, cx);
+                                }
+                                workspace.activate_tool(
+                                    terminal_id,
+                                    ToolKind::Transfers,
+                                    window,
+                                    cx,
+                                );
+                            });
+                        }),
+                        cx,
+                    );
+                });
+                tab.state = TabState::Sftp(view);
             }
             Err(err) => {
                 crate::logging::error(
@@ -1223,34 +1765,23 @@ impl Workspace {
         let Some(tab) = self.tabs.get(index) else {
             return;
         };
-        let host_id = tab.host.id.clone();
         let tab_id = tab.id;
-        let close_tools = tab.kind == TabKind::Terminal
-            && !self.tabs.iter().any(|candidate| {
-                candidate.id != tab_id
-                    && candidate.host.id == host_id
-                    && candidate.kind == TabKind::Terminal
-            });
+        let closing_terminal = tab.kind == TabKind::Terminal;
         let active_id = self
             .active_tab
             .and_then(|index| self.tabs.get(index))
             .map(|tab| tab.id);
-        let active_removed = active_id.is_some_and(|id| id == tab_id);
+        let active_removed = active_id == Some(tab_id);
         let removed_ids: Vec<usize> = self
             .tabs
             .iter()
             .filter(|candidate| {
-                candidate.id == tab_id || (close_tools && candidate.host.id == host_id)
-            })
-            .map(|candidate| candidate.id)
-            .collect();
-        let closed_tool_state_ids: Vec<usize> = self
-            .tabs
-            .iter()
-            .filter(|candidate| {
-                candidate.kind == TabKind::Terminal
-                    && candidate.host.id == host_id
-                    && (close_tools || candidate.id == tab_id)
+                candidate.id == tab_id
+                    || (closing_terminal
+                        && candidate.kind
+                            == TabKind::Sftp {
+                                terminal_id: tab_id,
+                            })
             })
             .map(|candidate| candidate.id)
             .collect();
@@ -1284,8 +1815,11 @@ impl Workspace {
                         .find(|index| self.tabs[*index].kind == TabKind::Terminal)
                 }),
         };
-        self.tool_states
-            .retain(|id, _| !closed_tool_state_ids.contains(id));
+        if closing_terminal {
+            self.tool_states.remove(&tab_id);
+            self.command_history_positions.remove(&tab_id);
+            self.command_drafts.remove(&tab_id);
+        }
         if self.active_tab.is_none() {
             self.pending_focus = None;
         } else if active_removed {
@@ -1299,17 +1833,6 @@ impl Workspace {
     }
 
     fn render_tab_bar(&self, cx: &mut Context<Self>) -> AnyElement {
-        let palette = self.terminal_scheme.palette();
-        let terminal_foreground = to_hsla(palette.foreground);
-        let terminal_muted = terminal_foreground.opacity(0.66);
-        let terminal_border = terminal_foreground.opacity(0.16);
-        let tab_bar_background = to_hsla(palette.background);
-        let active_tab_background = palette
-            .gradient
-            .map(|gradient| to_hsla(gradient.top))
-            .unwrap_or_else(|| to_hsla(palette.background));
-        let inactive_tab_background = terminal_foreground.opacity(0.035);
-        let hovered_tab_background = terminal_foreground.opacity(0.075);
         h_flex()
             .id("tab-bar")
             .test_support()
@@ -1321,9 +1844,9 @@ impl Workspace {
             .pt_1p5()
             .pb_0()
             .overflow_x_scroll()
-            .bg(tab_bar_background)
+            .bg(visual::canvas(cx))
             .border_b_1()
-            .border_color(terminal_border)
+            .border_color(visual::divider(cx))
             .children(
                 self.tabs
                     .iter()
@@ -1345,40 +1868,13 @@ impl Workspace {
                             }
                             TabState::Sftp(_) => cx.theme().success,
                         };
-                        h_flex()
+                        visual::work_tab(active, cx)
                             .id(ElementId::Name(format!("tab-{}", tab.id).into()))
                             .test_support()
                             .aria_label(label.clone())
                             .group(group.as_str())
-                            .flex_none()
-                            .w(px(168.))
-                            .h(px(32.))
-                            .items_center()
-                            .gap_2()
-                            .px_2p5()
-                            .cursor_pointer()
-                            .rounded_tl(px(10.))
-                            .rounded_tr(px(10.))
-                            .rounded_bl(px(5.))
-                            .rounded_br(px(5.))
-                            .text_color(if active {
-                                terminal_foreground
-                            } else {
-                                terminal_muted
-                            })
-                            .when(!active, |this| {
-                                this.bg(inactive_tab_background)
-                                    .hover(|this| this.bg(hovered_tab_background))
-                            })
-                            .when(active, |this| {
-                                this.bg(active_tab_background)
-                                    .rounded_bl(px(0.))
-                                    .rounded_br(px(0.))
-                                    .border_t_1()
-                                    .border_l_1()
-                                    .border_r_1()
-                                    .border_color(terminal_border)
-                            })
+                            .min_w(px(80.))
+                            .max_w(px(180.))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.activate_tab(index, cx);
                             }))
@@ -1395,8 +1891,9 @@ impl Workspace {
                             )
                             .child(
                                 div()
-                                    .flex_1()
-                                    .min_w(px(0.))
+                                    .flex_grow(1.)
+                                    .min_w_0()
+                                    .overflow_hidden()
                                     .whitespace_nowrap()
                                     .text_ellipsis()
                                     .text_sm()
@@ -1413,12 +1910,11 @@ impl Workspace {
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .text_color(terminal_muted)
+                                    .text_color(cx.theme().muted_foreground)
                                     .when(!active, |this| this.opacity(0.))
                                     .group_hover(group.as_str(), |this| this.opacity(1.))
                                     .hover(|this| {
-                                        this.bg(terminal_foreground.opacity(0.12))
-                                            .text_color(terminal_foreground)
+                                        this.bg(visual::hover(cx)).text_color(cx.theme().foreground)
                                     })
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.close_tab(index, cx);
@@ -1441,10 +1937,7 @@ impl Workspace {
         let host = tab.host.clone();
         let terminal_index = Some(active);
         let tab_id = tab.id;
-        let files_index = self
-            .tabs
-            .iter()
-            .position(|tab| tab.host.id == host.id && tab.kind == TabKind::Sftp);
+        let files_index = self.files_tab_index(tab_id);
         let active_tool = self
             .tool_states
             .get(&tab_id)
@@ -1533,13 +2026,17 @@ impl Workspace {
                                 .icon(IconName::Play)
                                 .label(t!("Connect"))
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.open_tab(connect_host.clone(), TabKind::Terminal, cx);
+                                    this.open_terminal(connect_host.clone(), cx);
                                 })),
                         ),
                 )
                 .into_any_element();
         };
         let tab = &self.tabs[index];
+        let show_command_bar = self
+            .tool_states
+            .get(&tab.id)
+            .is_some_and(|state| state.active == ToolKind::Command);
         match &tab.state {
             TabState::Connecting => v_flex()
                 .id("connecting")
@@ -1609,6 +2106,9 @@ impl Workspace {
                     .min_h(px(0.))
                     .overflow_hidden()
                     .child(view.clone())
+                    .when(show_command_bar, |this| {
+                        this.child(self.render_command_bar(tab.id, cx))
+                    })
                     .into_any_element()
             }
             TabState::Sftp(_) => div().into_any_element(),
@@ -1617,14 +2117,11 @@ impl Workspace {
 
     fn render_tool_tabs(
         &self,
-        host: &Host,
         tab_id: usize,
         active: ToolKind,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let selected_color = visual::icon(cx);
-        let hover_background = visual::hover(cx);
-        let tab_border = visual::divider(cx);
         h_flex()
             .id("tool-tabs")
             .test_support()
@@ -1638,46 +2135,12 @@ impl Workspace {
             .bg(visual::canvas(cx))
             .children(ToolKind::ALL.into_iter().map(|kind| {
                 let selected = active == kind;
-                let tool_host = host.clone();
-                h_flex()
+                visual::work_tab(selected, cx)
                     .id(ElementId::Name(format!("tool-{}", kind.id()).into()))
                     .test_support()
-                    .flex_none()
-                    .items_center()
-                    .justify_center()
-                    .gap_1p5()
-                    .h(px(32.))
-                    .min_w(px(76.))
-                    .px_3()
-                    .cursor_pointer()
-                    .rounded_t_lg()
-                    .border_t_1()
-                    .border_l_1()
-                    .border_r_1()
-                    .border_color(if selected {
-                        tab_border
-                    } else {
-                        cx.theme().transparent
-                    })
-                    .bg(if selected {
-                        visual::surface(cx)
-                    } else {
-                        cx.theme().transparent
-                    })
-                    .text_color(if selected {
-                        cx.theme().foreground
-                    } else {
-                        cx.theme().muted_foreground
-                    })
-                    .hover(|this| {
-                        this.bg(if selected {
-                            visual::surface(cx)
-                        } else {
-                            hover_background
-                        })
-                    })
+                    .aria_label(kind.label())
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        this.activate_tool(&tool_host, tab_id, kind, window, cx);
+                        this.activate_tool(tab_id, kind, window, cx);
                     }))
                     .child(Icon::new(kind.icon()).xsmall().text_color(if selected {
                         selected_color
@@ -1693,34 +2156,31 @@ impl Workspace {
     fn render_files_content(
         &self,
         index: Option<usize>,
-        host: &Host,
+        tab_id: usize,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let content = match index {
-            None => {
-                let files_host = host.clone();
-                v_flex()
-                    .size_full()
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .items_center()
-                            .justify_center()
-                            .gap_3()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(t!("Connect a terminal to browse remote files."))
-                            .child(
-                                Button::new("open-session-files")
-                                    .outline()
-                                    .icon(IconName::Folder)
-                                    .label(t!("Browse files"))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.open_tab(files_host.clone(), TabKind::Sftp, cx);
-                                    })),
-                            ),
-                    )
-                    .into_any_element()
-            }
+            None => v_flex()
+                .size_full()
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .items_center()
+                        .justify_center()
+                        .gap_3()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(t!("Connect a terminal to browse remote files."))
+                        .child(
+                            Button::new("open-session-files")
+                                .outline()
+                                .icon(IconName::Folder)
+                                .label(t!("Browse files"))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.ensure_files_tab(tab_id, cx);
+                                })),
+                        ),
+                )
+                .into_any_element(),
             Some(index) => {
                 let tab = &self.tabs[index];
                 match &tab.state {
@@ -1790,9 +2250,13 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let content = match active {
-            ToolKind::Files => self.render_files_content(files_index, host, cx),
-            ToolKind::Transfers => self.transfers.clone().into_any_element(),
-            ToolKind::Forwarding => self.render_forwarding_panel(host, cx),
+            ToolKind::Files => self.render_files_content(files_index, tab_id, cx),
+            ToolKind::Transfers => self
+                .tool_states
+                .get(&tab_id)
+                .and_then(|state| state.transfers.clone())
+                .map_or_else(|| div().into_any_element(), IntoElement::into_any_element),
+            ToolKind::Forwarding => self.render_forwarding_panel(host, tab_id, cx),
             ToolKind::Processes | ToolKind::Network | ToolKind::Command => {
                 self.render_remote_tool_panel(tab_id, active, cx)
             }
@@ -1806,7 +2270,7 @@ impl Workspace {
             .bg(visual::surface(cx))
             .border_1()
             .border_color(visual::divider(cx))
-            .child(self.render_tool_tabs(host, tab_id, active, cx))
+            .child(self.render_tool_tabs(tab_id, active, cx))
             .child(
                 div()
                     .id("tool-content")
@@ -1818,7 +2282,215 @@ impl Workspace {
             .into_any_element()
     }
 
-    fn render_forwarding_panel(&self, host: &Host, cx: &mut Context<Self>) -> AnyElement {
+    fn start_tunnel(
+        &mut self,
+        tab_id: usize,
+        host: &Host,
+        rule_id: String,
+        cx: &mut Context<Self>,
+    ) {
+        if self
+            .tool_states
+            .get(&tab_id)
+            .and_then(|state| state.tunnels.get(&rule_id))
+            .is_some_and(TunnelState::active)
+        {
+            return;
+        }
+        let Some(rule) = self
+            .store
+            .forward_rules(&host.id)
+            .unwrap_or_default()
+            .into_iter()
+            .find(|rule| rule.id == rule_id)
+        else {
+            return;
+        };
+        let Some(terminal) = self
+            .tool_states
+            .get(&tab_id)
+            .and_then(|state| state.terminal.clone())
+        else {
+            return;
+        };
+        let forward = match rule.direction {
+            ForwardDirection::Local => rssh_ssh::Forward::Local {
+                listen_port: rule.listen_port,
+                target_host: rule.target_host,
+                target_port: rule.target_port,
+            },
+            ForwardDirection::Remote => rssh_ssh::Forward::Remote {
+                listen_host: if rule.listen_host.is_empty() {
+                    "127.0.0.1".to_string()
+                } else {
+                    rule.listen_host
+                },
+                listen_port: rule.listen_port,
+                target_host: rule.target_host,
+                target_port: rule.target_port,
+            },
+        };
+        let started = terminal.update(cx, |terminal, _| terminal.start_forward(forward));
+        let Some((id, receiver)) = started else {
+            self.set_tunnel_state(
+                tab_id,
+                &rule_id,
+                TunnelState::Error(t!("The terminal session is not connected.").into_owned()),
+                cx,
+            );
+            return;
+        };
+        self.set_tunnel_state(tab_id, &rule_id, TunnelState::Starting, cx);
+        cx.spawn(async move |this, cx| {
+            let result = match receiver.await {
+                Ok(result) => result,
+                Err(_) => Err(anyhow::anyhow!(t!(
+                    "The session closed while starting the tunnel."
+                ))),
+            };
+            let _ = this.update(cx, |this, cx| {
+                let state = match result {
+                    Ok(port) => TunnelState::Listening { id, port },
+                    Err(err) => TunnelState::Error(format!("{err:#}")),
+                };
+                this.set_tunnel_state(tab_id, &rule_id, state, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn stop_tunnel(&mut self, tab_id: usize, rule_id: String, cx: &mut Context<Self>) {
+        let id = match self
+            .tool_states
+            .get(&tab_id)
+            .and_then(|state| state.tunnels.get(&rule_id))
+        {
+            Some(TunnelState::Listening { id, .. }) => Some(*id),
+            Some(TunnelState::Starting | TunnelState::Stopping) | None => return,
+            Some(TunnelState::Stopped | TunnelState::Error(_)) => None,
+        };
+        let terminal = self
+            .tool_states
+            .get(&tab_id)
+            .and_then(|state| state.terminal.clone());
+        let Some(terminal) = terminal else {
+            self.set_tunnel_state(tab_id, &rule_id, TunnelState::Stopped, cx);
+            return;
+        };
+        let Some(id) = id else {
+            self.set_tunnel_state(tab_id, &rule_id, TunnelState::Stopped, cx);
+            return;
+        };
+        let Some(receiver) = terminal.update(cx, |terminal, _| terminal.stop_forward(id)) else {
+            self.set_tunnel_state(
+                tab_id,
+                &rule_id,
+                TunnelState::Error(t!("The terminal session is not connected.").into_owned()),
+                cx,
+            );
+            return;
+        };
+        self.set_tunnel_state(tab_id, &rule_id, TunnelState::Stopping, cx);
+        cx.spawn(async move |this, cx| {
+            let result = match receiver.await {
+                Ok(result) => result,
+                Err(_) => Err(anyhow::anyhow!(t!(
+                    "The session closed while stopping the tunnel."
+                ))),
+            };
+            let _ = this.update(cx, |this, cx| {
+                let state = match result {
+                    Ok(()) => TunnelState::Stopped,
+                    Err(err) => TunnelState::Error(format!("{err:#}")),
+                };
+                this.set_tunnel_state(tab_id, &rule_id, state, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn set_tunnel_state(
+        &mut self,
+        tab_id: usize,
+        rule_id: &str,
+        state: TunnelState,
+        cx: &mut Context<Self>,
+    ) {
+        let rule_exists = self
+            .tabs
+            .iter()
+            .find(|tab| tab.id == tab_id)
+            .is_some_and(|tab| {
+                self.store
+                    .forward_rules(&tab.host.id)
+                    .is_ok_and(|rules| rules.iter().any(|rule| rule.id == rule_id))
+            });
+        if rule_exists && let Some(tool) = self.tool_states.get_mut(&tab_id) {
+            tool.tunnels.insert(rule_id.to_string(), state);
+        }
+        cx.notify();
+    }
+
+    fn delete_tunnel_rule(
+        &mut self,
+        tab_id: usize,
+        host: &Host,
+        rule_id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let label = self
+            .store
+            .forward_rules(&host.id)
+            .unwrap_or_default()
+            .into_iter()
+            .find(|rule| rule.id == rule_id)
+            .map(|rule| forward_rule_label(&rule))
+            .unwrap_or_default();
+        let store = self.store.clone();
+        let entity = cx.entity();
+        let delete_id = rule_id.clone();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let store = store.clone();
+            let entity = entity.clone();
+            let delete_id = delete_id.clone();
+            alert
+                .title(t!("Delete forwarding rule?"))
+                .description(t!(
+                    "Delete {label}? Any running tunnel will be stopped.",
+                    label = label
+                ))
+                .button_props(
+                    DialogButtonProps::default()
+                        .ok_text(t!("Delete"))
+                        .ok_variant(gpui_kit::component::button::ButtonVariant::Danger)
+                        .on_ok(move |_, _, cx| {
+                            if let Err(err) = store.delete_forward_rule(&delete_id) {
+                                crate::logging::error(
+                                    "workspace",
+                                    format!("cannot delete forward rule: {err:#}"),
+                                );
+                                return false;
+                            }
+                            entity.update(cx, |this, cx| {
+                                this.stop_tunnel(tab_id, delete_id.clone(), cx);
+                                if let Some(tool) = this.tool_states.get_mut(&tab_id) {
+                                    tool.tunnels.remove(&delete_id);
+                                }
+                                cx.notify();
+                            });
+                            true
+                        }),
+                )
+        });
+    }
+
+    fn render_forwarding_panel(
+        &self,
+        host: &Host,
+        tab_id: usize,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let rules = self.store.forward_rules(&host.id).unwrap_or_default();
         let edit_host = host.clone();
         let edit_store = self.store.clone();
@@ -1838,6 +2510,31 @@ impl Workspace {
             );
         } else {
             list = list.children(rules.iter().enumerate().map(|(index, rule)| {
+                let state = self
+                    .tool_states
+                    .get(&tab_id)
+                    .and_then(|tool| tool.tunnels.get(&rule.id))
+                    .unwrap_or(&TunnelState::Stopped);
+                let delete_host = host.clone();
+                let toggle_host = host.clone();
+                let rule_id = rule.id.clone();
+                let toggle_rule_id = rule_id.clone();
+                let status = match state {
+                    TunnelState::Stopped => t!("Stopped").into_owned(),
+                    TunnelState::Starting => t!("Starting…").into_owned(),
+                    TunnelState::Listening { port, .. } => {
+                        t!("Listening on port {port}", port = port).into_owned()
+                    }
+                    TunnelState::Stopping => t!("Stopping…").into_owned(),
+                    TunnelState::Error(error) => error.to_string(),
+                };
+                let listening = matches!(state, TunnelState::Listening { .. });
+                let status_color = match state {
+                    TunnelState::Listening { .. } => visual::success_icon(cx),
+                    TunnelState::Error(_) => cx.theme().danger,
+                    TunnelState::Starting | TunnelState::Stopping => cx.theme().primary,
+                    TunnelState::Stopped => cx.theme().muted_foreground,
+                };
                 h_flex()
                     .id(ElementId::Name(format!("forward-row-{index}").into()))
                     .test_support()
@@ -1854,9 +2551,54 @@ impl Workspace {
                     )
                     .child(
                         div()
-                            .text_xs()
-                            .font(font(cx.theme().mono_font_family.clone()))
-                            .child(forward_rule_label(rule)),
+                            .flex_1()
+                            .min_w(px(0.))
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font(font(cx.theme().mono_font_family.clone()))
+                                    .child(forward_rule_label(rule)),
+                            )
+                            .child(div().text_xs().text_color(status_color).child(status)),
+                    )
+                    .child(
+                        Button::new(ElementId::Name(format!("toggle-forward-{index}").into()))
+                            .ghost()
+                            .xsmall()
+                            .icon(if listening {
+                                IconName::X
+                            } else {
+                                IconName::Play
+                            })
+                            .disabled(state.busy())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if listening {
+                                    this.stop_tunnel(tab_id, toggle_rule_id.clone(), cx);
+                                } else {
+                                    this.start_tunnel(
+                                        tab_id,
+                                        &toggle_host,
+                                        toggle_rule_id.clone(),
+                                        cx,
+                                    );
+                                }
+                            })),
+                    )
+                    .child(
+                        Button::new(ElementId::Name(format!("delete-forward-{index}").into()))
+                            .ghost()
+                            .xsmall()
+                            .icon(IconName::Trash)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.delete_tunnel_rule(
+                                    tab_id,
+                                    &delete_host,
+                                    rule_id.clone(),
+                                    window,
+                                    cx,
+                                );
+                            })),
                     )
                     .into_any_element()
             }));
@@ -1900,6 +2642,84 @@ impl Workspace {
             .into_any_element()
     }
 
+    fn render_command_bar(&self, tab_id: usize, cx: &mut Context<Self>) -> AnyElement {
+        let state = self.tool_states.get(&tab_id);
+        let connected = state
+            .and_then(|state| state.terminal.as_ref())
+            .is_some_and(|terminal| terminal.read(cx).is_connected());
+        let loading = state.is_some_and(|state| state.command.loading);
+        let input = state.and_then(|state| state.command_input.clone());
+        h_flex()
+            .id("remote-command-bar")
+            .test_support()
+            .h(px(42.))
+            .flex_none()
+            .items_center()
+            .gap_2()
+            .px_3()
+            .bg(visual::chrome(cx))
+            .border_t_1()
+            .border_color(visual::divider(cx))
+            .child(
+                Icon::new(IconName::ChevronRight)
+                    .small()
+                    .text_color(cx.theme().muted_foreground),
+            )
+            .child(
+                div().flex_1().min_w(px(0.)).child(
+                    input
+                        .as_ref()
+                        .map(|input| {
+                            Input::new(input)
+                                .id("remote-command-input")
+                                .into_any_element()
+                        })
+                        .unwrap_or_else(|| div().into_any_element()),
+                ),
+            )
+            .child(
+                Button::new("command-history-open")
+                    .ghost()
+                    .small()
+                    .icon(IconName::List)
+                    .label(t!("History"))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.show_command_history(window, cx);
+                    })),
+            )
+            .child(
+                Button::new("command-history-previous")
+                    .ghost()
+                    .small()
+                    .icon(IconName::ChevronUp)
+                    .tooltip(t!("Previous command"))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.navigate_command_history(tab_id, true, window, cx);
+                    })),
+            )
+            .child(
+                Button::new("command-history-next")
+                    .ghost()
+                    .small()
+                    .icon(IconName::ChevronDown)
+                    .tooltip(t!("Next command"))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.navigate_command_history(tab_id, false, window, cx);
+                    })),
+            )
+            .child(
+                Button::new("run-remote-command")
+                    .primary()
+                    .small()
+                    .icon(IconName::Play)
+                    .disabled(!connected || loading)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.run_remote_command(tab_id, window, cx);
+                    })),
+            )
+            .into_any_element()
+    }
+
     fn render_remote_tool_panel(
         &self,
         tab_id: usize,
@@ -1914,113 +2734,216 @@ impl Workspace {
         let connected = state
             .and_then(|state| state.terminal.as_ref())
             .is_some_and(|terminal| terminal.read(cx).is_connected());
-        let command_input = state.and_then(|state| state.command_input.clone());
         let mut panel = v_flex()
             .id(ElementId::Name(format!("{}-panel", kind.id()).into()))
             .test_support()
             .size_full()
-            .min_h(px(0.))
-            .child(
-                h_flex()
-                    .h(px(40.))
-                    .flex_none()
-                    .items_center()
-                    .gap_2()
-                    .px_3()
-                    .bg(visual::chrome(cx))
-                    .border_b_1()
-                    .border_color(visual::divider(cx))
-                    .child(
-                        Icon::new(kind.icon())
-                            .small()
-                            .text_color(cx.theme().primary),
-                    )
-                    .child(div().text_sm().child(kind.label()))
-                    .child(div().flex_1()),
-            );
+            .min_h(px(0.));
         if kind == ToolKind::Command {
-            panel = panel.child(
-                h_flex()
-                    .flex_none()
-                    .items_center()
-                    .gap_2()
-                    .p_2()
-                    .border_b_1()
-                    .border_color(visual::divider(cx))
-                    .child(
-                        div().flex_1().child(
-                            command_input
+            let quick_commands = self.command_library.borrow().quick_commands.clone();
+            panel = panel
+                .child(
+                    h_flex()
+                        .id("command-output-toolbar")
+                        .test_support()
+                        .h(px(32.))
+                        .flex_none()
+                        .items_center()
+                        .gap_1()
+                        .px_2()
+                        .bg(visual::chrome(cx))
+                        .border_b_1()
+                        .border_color(visual::divider(cx))
+                        .children(quick_commands.iter().enumerate().map(|(index, quick)| {
+                            let command = quick.command.clone();
+                            Button::new(("quick-command", index))
+                                .ghost()
+                                .xsmall()
+                                .label(quick.name.clone())
+                                .disabled(!connected || loading)
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.execute_remote_command(
+                                        tab_id,
+                                        command.clone(),
+                                        window,
+                                        cx,
+                                    );
+                                }))
+                                .into_any_element()
+                        }))
+                        .child(div().flex_1())
+                        .child(
+                            Button::new("manage-quick-commands")
+                                .ghost()
+                                .xsmall()
+                                .icon(IconName::Star)
+                                .label(t!("Quick commands"))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.manage_quick_commands(window, cx);
+                                })),
+                        )
+                        .child(
+                            Button::new("copy-remote-command-output")
+                                .ghost()
+                                .xsmall()
+                                .icon(IconName::Copy)
+                                .disabled(text.is_empty())
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if let Some(output) = this
+                                        .tool_states
+                                        .get(&tab_id)
+                                        .map(|state| state.command.text.clone())
+                                    {
+                                        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(
+                                            output,
+                                        ));
+                                    }
+                                })),
+                        )
+                        .child(
+                            Button::new("clear-remote-command-output")
+                                .ghost()
+                                .xsmall()
+                                .icon(IconName::Trash)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if let Some(output) = this
+                                        .tool_states
+                                        .get_mut(&tab_id)
+                                        .map(|state| &mut state.command)
+                                    {
+                                        output.text.clear();
+                                        output.error = None;
+                                    }
+                                    cx.notify();
+                                })),
+                        ),
+                )
+                .child(
+                    div()
+                        .id("command-output")
+                        .test_support()
+                        .flex_1()
+                        .min_h(px(0.))
+                        .overflow_y_scroll()
+                        .p_3()
+                        .pl_5()
+                        .font(font(cx.theme().mono_font_family.clone()))
+                        .text_xs()
+                        .map(|this| match &error {
+                            Some(error) => this.text_color(cx.theme().danger).child(error.clone()),
+                            None if text.is_empty() => this
+                                .text_color(cx.theme().muted_foreground)
+                                .child(if loading {
+                                    t!("Updating…")
+                                } else {
+                                    t!("No output.")
+                                }),
+                            None => this.child(text),
+                        }),
+                );
+        } else {
+            let filter = if kind == ToolKind::Processes {
+                state.and_then(|state| state.process_filter.clone())
+            } else {
+                state.and_then(|state| state.network_filter.clone())
+            };
+            panel = panel
+                .child(
+                    h_flex()
+                        .id("remote-tool-toolbar")
+                        .test_support()
+                        .h(px(40.))
+                        .flex_none()
+                        .items_center()
+                        .gap_2()
+                        .px_2()
+                        .bg(visual::chrome(cx))
+                        .border_b_1()
+                        .border_color(visual::divider(cx))
+                        .child(
+                            filter
                                 .as_ref()
                                 .map(|input| {
                                     Input::new(input)
-                                        .id("remote-command-input")
+                                        .id(if kind == ToolKind::Processes {
+                                            "process-search"
+                                        } else {
+                                            "network-search"
+                                        })
+                                        .w(px(if kind == ToolKind::Processes {
+                                            300.
+                                        } else {
+                                            360.
+                                        }))
                                         .into_any_element()
                                 })
                                 .unwrap_or_else(|| div().into_any_element()),
+                        )
+                        .child(div().flex_1())
+                        .child(
+                            Button::new("refresh-remote-tool")
+                                .ghost()
+                                .small()
+                                .icon(IconName::RefreshCw)
+                                .label(t!("Refresh"))
+                                .disabled(!connected || loading)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.refresh_remote_tool(tab_id, kind, cx);
+                                })),
                         ),
-                    )
-                    .child(
-                        Button::new("run-remote-command")
-                            .primary()
-                            .small()
-                            .icon(IconName::Play)
-                            .label(t!("Run"))
-                            .disabled(!connected || loading)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.run_remote_command(tab_id, cx);
-                            })),
-                    ),
-            );
-        } else {
-            panel = panel.child(
-                h_flex()
-                    .h(px(32.))
-                    .flex_none()
-                    .justify_end()
-                    .px_2()
-                    .border_b_1()
-                    .border_color(visual::divider(cx))
-                    .child(
-                        Button::new("refresh-remote-tool")
-                            .ghost()
-                            .xsmall()
-                            .icon(IconName::RefreshCw)
-                            .label(t!("Refresh"))
-                            .disabled(!connected || loading)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.refresh_remote_tool(tab_id, kind, cx);
-                            })),
-                    ),
-            );
-        }
-        if kind == ToolKind::Processes {
-            panel = panel.child(self.render_process_table(tab_id, loading, error, cx));
-        } else {
-            panel = panel.child(
-                div()
-                    .id(ElementId::Name(format!("{}-output", kind.id()).into()))
-                    .test_support()
-                    .flex_1()
-                    .min_h(px(0.))
-                    .overflow_y_scroll()
-                    .p_3()
-                    .when(kind == ToolKind::Command, |this| this.pl_5())
-                    .font(font(cx.theme().mono_font_family.clone()))
-                    .text_xs()
-                    .map(|this| match &error {
-                        Some(error) => this.text_color(cx.theme().danger).child(error.clone()),
-                        None if text.is_empty() => this
-                            .text_color(cx.theme().muted_foreground)
-                            .child(if loading {
-                                t!("Updating…")
-                            } else {
-                                t!("No output.")
-                            }),
-                        None => this.child(text),
-                    }),
-            );
+                )
+                .child(if kind == ToolKind::Processes {
+                    self.render_process_table(tab_id, loading, error, cx)
+                } else {
+                    self.render_network_table(tab_id, loading, error, cx)
+                });
         }
         panel.into_any_element()
+    }
+
+    fn signal_process(
+        &mut self,
+        tab_id: usize,
+        process: ProcessInfo,
+        signal: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let entity = cx.entity();
+        let signal_process = process.clone();
+        let command = process_signal_command(&process, signal);
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let entity = entity.clone();
+            let process = signal_process.clone();
+            let command = command.clone();
+            let label = if signal == "KILL" {
+                t!("Force kill")
+            } else {
+                t!("Terminate")
+            };
+            alert
+                .title(t!("{label} PID {pid}?", label = label, pid = process.pid))
+                .description(t!(
+                    "The process start time is checked again before sending the signal."
+                ))
+                .button_props(
+                    DialogButtonProps::default()
+                        .ok_text(label)
+                        .ok_variant(gpui_kit::component::button::ButtonVariant::Danger)
+                        .on_ok(move |_, _, cx| {
+                            entity.update(cx, |this, cx| {
+                                this.start_remote_command(
+                                    tab_id,
+                                    ToolKind::Processes,
+                                    command.clone(),
+                                    false,
+                                    cx,
+                                );
+                            });
+                            true
+                        }),
+                )
+        });
     }
 
     fn render_process_table(
@@ -2034,8 +2957,30 @@ impl Workspace {
             return div().into_any_element();
         };
         let sort = state.process_sort.column;
+        let entity = cx.entity();
         let descending = state.process_sort.descending;
-        let mut rows = state.process_rows.iter().collect::<Vec<_>>();
+        let filter = state
+            .process_filter
+            .as_ref()
+            .map(|input| input.read(cx).value().trim().to_lowercase())
+            .unwrap_or_default();
+        let total_memory = parse_process_memory(
+            state
+                .processes
+                .text
+                .lines()
+                .find(|line| line.starts_with("---RSSH-MEM---")),
+        );
+        let mut rows = state
+            .process_rows
+            .iter()
+            .filter(|process| {
+                filter.is_empty()
+                    || process.pid.to_string().contains(&filter)
+                    || process.user.to_lowercase().contains(&filter)
+                    || process.command.to_lowercase().contains(&filter)
+            })
+            .collect::<Vec<_>>();
         rows.sort_by(|left, right| {
             let ordering = compare_processes(left, right, sort);
             let ordering = if descending {
@@ -2045,7 +2990,6 @@ impl Workspace {
             };
             ordering.then_with(|| left.pid.cmp(&right.pid))
         });
-        let count = rows.len();
         let content = if let Some(error) = error {
             div()
                 .p_3()
@@ -2077,6 +3021,7 @@ impl Workspace {
                         .px_2()
                         .border_b_1()
                         .border_color(visual::divider(cx))
+                        .bg(visual::canvas(cx))
                         .text_xs()
                         .child(self.render_process_sort_button(
                             tab_id,
@@ -2122,6 +3067,26 @@ impl Workspace {
                         .min_h(px(0.))
                         .overflow_y_scroll()
                         .children(rows.into_iter().map(|process| {
+                            let pid = process.pid;
+                            let command_copy = process.command.clone();
+                            let term_process = process.clone();
+                            let kill_process = process.clone();
+                            let cpu_color: gpui::Hsla = if process.cpu >= 50. {
+                                cx.theme().danger
+                            } else if process.cpu >= 20. {
+                                rgb(0xf59e0b).into()
+                            } else {
+                                cx.theme().foreground
+                            };
+                            let memory_text = if total_memory > 0 {
+                                format!(
+                                    "{} ({:.1}%)",
+                                    format_bytes(process.memory),
+                                    process.memory as f64 * 100. / total_memory as f64
+                                )
+                            } else {
+                                format_bytes(process.memory)
+                            };
                             h_flex()
                                 .id(ElementId::Name(
                                     format!("process-row-{}", process.pid).into(),
@@ -2143,15 +3108,97 @@ impl Workspace {
                                         .text_ellipsis()
                                         .child(process.user.clone()),
                                 )
-                                .child(div().w(px(76.)).child(format_bytes(process.memory)))
-                                .child(div().w(px(58.)).child(format!("{:.1}%", process.cpu)))
+                                .child(
+                                    div()
+                                        .w(px(112.))
+                                        .text_color(if process.memory_percent >= 10. {
+                                            cx.theme().danger
+                                        } else {
+                                            cx.theme().foreground
+                                        })
+                                        .child(memory_text),
+                                )
+                                .child(
+                                    div()
+                                        .w(px(72.))
+                                        .text_color(cpu_color)
+                                        .child(format!("{:.1}%", process.cpu)),
+                                )
                                 .child(
                                     div()
                                         .flex_1()
+                                        .min_w(px(220.))
                                         .whitespace_nowrap()
                                         .text_ellipsis_middle()
                                         .child(process.command.clone()),
                                 )
+                                .context_menu({
+                                    let entity = entity.clone();
+                                    move |menu, _, _| {
+                                        let term_process = term_process.clone();
+                                        let kill_process = kill_process.clone();
+                                        let command_copy = command_copy.clone();
+                                        menu.item(
+                                            PopupMenuItem::new(t!("Copy PID"))
+                                                .icon(Icon::new(IconName::Copy))
+                                                .on_click(move |_, _, cx| {
+                                                    cx.write_to_clipboard(
+                                                        gpui_kit::ClipboardItem::new_string(
+                                                            pid.to_string(),
+                                                        ),
+                                                    );
+                                                }),
+                                        )
+                                        .item(
+                                            PopupMenuItem::new(t!("Copy command"))
+                                                .icon(Icon::new(IconName::Copy))
+                                                .on_click(move |_, _, cx| {
+                                                    cx.write_to_clipboard(
+                                                        gpui_kit::ClipboardItem::new_string(
+                                                            command_copy.clone(),
+                                                        ),
+                                                    );
+                                                }),
+                                        )
+                                        .separator()
+                                        .item(
+                                            PopupMenuItem::new(t!("Terminate"))
+                                                .icon(Icon::new(IconName::X))
+                                                .on_click({
+                                                    let entity = entity.clone();
+                                                    move |_, window, cx| {
+                                                        entity.update(cx, |this, cx| {
+                                                            this.signal_process(
+                                                                tab_id,
+                                                                term_process.clone(),
+                                                                "TERM",
+                                                                window,
+                                                                cx,
+                                                            );
+                                                        });
+                                                    }
+                                                }),
+                                        )
+                                        .item(
+                                            PopupMenuItem::new(t!("Force kill"))
+                                                .icon(Icon::new(IconName::Trash))
+                                                .on_click({
+                                                    let entity = entity.clone();
+                                                    move |_, window, cx| {
+                                                        entity.update(cx, |this, cx| {
+                                                            this.signal_process(
+                                                                tab_id,
+                                                                kill_process.clone(),
+                                                                "KILL",
+                                                                window,
+                                                                cx,
+                                                            );
+                                                        });
+                                                    }
+                                                }),
+                                        )
+                                    }
+                                })
                                 .into_any_element()
                         })),
                 )
@@ -2163,23 +3210,220 @@ impl Workspace {
             .flex_1()
             .min_h(px(0.))
             .overflow_x_scroll()
-            .child(
-                v_flex()
-                    .size_full()
-                    .child(
-                        h_flex()
-                            .h(px(26.))
-                            .flex_none()
-                            .items_center()
-                            .justify_between()
-                            .px_2()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(t!("{count} processes", count = count))
-                            .child(t!("Click a column to sort")),
-                    )
-                    .child(content),
-            )
+            .child(content)
+            .into_any_element()
+    }
+
+    fn render_network_table(
+        &self,
+        tab_id: usize,
+        loading: bool,
+        error: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some(state) = self.tool_states.get(&tab_id) else {
+            return div().into_any_element();
+        };
+        let filter = state
+            .network_filter
+            .as_ref()
+            .map(|input| input.read(cx).value().trim().to_lowercase())
+            .unwrap_or_default();
+        let sockets = state
+            .network_rows
+            .iter()
+            .filter(|socket| {
+                filter.is_empty()
+                    || socket.protocol.contains(&filter)
+                    || socket.local.to_lowercase().contains(&filter)
+                    || socket.remote.to_lowercase().contains(&filter)
+                    || socket.state.to_lowercase().contains(&filter)
+                    || socket.process.to_lowercase().contains(&filter)
+                    || socket.pid.to_string().contains(&filter)
+            })
+            .collect::<Vec<_>>();
+        let groups = group_network_sockets(sockets);
+        let content = if let Some(error) = error {
+            div()
+                .p_3()
+                .text_xs()
+                .text_color(cx.theme().danger)
+                .child(error)
+                .into_any_element()
+        } else if groups.is_empty() {
+            div()
+                .p_3()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(if loading {
+                    t!("Updating…")
+                } else {
+                    t!("No matching connections.")
+                })
+                .into_any_element()
+        } else {
+            v_flex()
+                .min_w(px(844.))
+                .h_full()
+                .child(
+                    h_flex()
+                        .id("network-table-header")
+                        .test_support()
+                        .h(px(30.))
+                        .flex_none()
+                        .items_center()
+                        .gap_2()
+                        .px_2()
+                        .bg(visual::canvas(cx))
+                        .border_b_1()
+                        .border_color(visual::divider(cx))
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(div().w(px(54.)).child(t!("PID")))
+                        .child(div().w(px(100.)).child(t!("Name")))
+                        .child(div().w(px(120.)).child(t!("Listen IP")))
+                        .child(div().w(px(48.)).child(t!("Port")))
+                        .child(
+                            div()
+                                .id("network-protocol-header")
+                                .test_support()
+                                .w(px(88.))
+                                .child(t!("Protocol")),
+                        )
+                        .child(div().w(px(64.)).child(t!("Remote IPs")))
+                        .child(div().w(px(64.)).child(t!("Connections")))
+                        .child(div().w(px(82.)).child(t!("Uploaded")))
+                        .child(div().w(px(82.)).child(t!("Downloaded"))),
+                )
+                .child(
+                    div()
+                        .id("network-rows")
+                        .test_support()
+                        .flex_1()
+                        .min_h(px(0.))
+                        .overflow_y_scroll()
+                        .children(groups.into_iter().enumerate().map(|(index, group)| {
+                            let local = group.local.clone();
+                            let process = group.process.clone();
+                            let remote_hosts = group
+                                .remote_hosts
+                                .iter()
+                                .cloned()
+                                .collect::<Vec<_>>()
+                                .join(", ");
+                            h_flex()
+                                .id(ElementId::Name(format!("network-row-{index}").into()))
+                                .test_support()
+                                .h(px(28.))
+                                .flex_none()
+                                .items_center()
+                                .gap_2()
+                                .px_2()
+                                .text_xs()
+                                .border_b_1()
+                                .border_color(visual::subtle_divider(cx))
+                                .child(div().w(px(54.)).child(if group.pid == 0 {
+                                    "—".into()
+                                } else {
+                                    group.pid.to_string()
+                                }))
+                                .child(div().w(px(100.)).whitespace_nowrap().text_ellipsis().child(
+                                    if group.process.is_empty() {
+                                        "—".to_string()
+                                    } else {
+                                        group.process.clone()
+                                    },
+                                ))
+                                .child(
+                                    div()
+                                        .w(px(120.))
+                                        .font(font(cx.theme().mono_font_family.clone()))
+                                        .text_ellipsis()
+                                        .child(socket_host(&group.local).to_string()),
+                                )
+                                .child(
+                                    div()
+                                        .w(px(48.))
+                                        .font(font(cx.theme().mono_font_family.clone()))
+                                        .child(socket_port(&group.local).to_string()),
+                                )
+                                .child(div().w(px(88.)).child(group.protocol.to_uppercase()))
+                                .child(
+                                    div()
+                                        .w(px(64.))
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child(group.remote_hosts.len().to_string()),
+                                )
+                                .child(div().w(px(64.)).child(group.connections.to_string()))
+                                .child(div().w(px(82.)).child(if group.sent == 0 {
+                                    "—".into()
+                                } else {
+                                    format_bytes(group.sent)
+                                }))
+                                .child(div().w(px(82.)).child(if group.received == 0 {
+                                    "—".into()
+                                } else {
+                                    format_bytes(group.received)
+                                }))
+                                .context_menu({
+                                    let remote_hosts = remote_hosts.clone();
+                                    move |menu, _, _| {
+                                        menu.item(
+                                            PopupMenuItem::new(t!("Copy local address"))
+                                                .icon(Icon::new(IconName::Copy))
+                                                .on_click({
+                                                    let local = local.clone();
+                                                    move |_, _, cx| {
+                                                        cx.write_to_clipboard(
+                                                            gpui_kit::ClipboardItem::new_string(
+                                                                local.clone(),
+                                                            ),
+                                                        )
+                                                    }
+                                                }),
+                                        )
+                                        .item(
+                                            PopupMenuItem::new(t!("Copy remote address"))
+                                                .icon(Icon::new(IconName::Copy))
+                                                .on_click({
+                                                    let remote_hosts = remote_hosts.clone();
+                                                    move |_, _, cx| {
+                                                        cx.write_to_clipboard(
+                                                            gpui_kit::ClipboardItem::new_string(
+                                                                remote_hosts.clone(),
+                                                            ),
+                                                        )
+                                                    }
+                                                }),
+                                        )
+                                        .item(
+                                            PopupMenuItem::new(t!("Copy process"))
+                                                .icon(Icon::new(IconName::Copy))
+                                                .on_click({
+                                                    let process = process.clone();
+                                                    move |_, _, cx| {
+                                                        cx.write_to_clipboard(
+                                                            gpui_kit::ClipboardItem::new_string(
+                                                                process.clone(),
+                                                            ),
+                                                        )
+                                                    }
+                                                }),
+                                        )
+                                    }
+                                })
+                                .into_any_element()
+                        })),
+                )
+                .into_any_element()
+        };
+        div()
+            .id("network-table")
+            .test_support()
+            .flex_1()
+            .min_h(px(0.))
+            .overflow_x_scroll()
+            .child(content)
             .into_any_element()
     }
 
@@ -2194,8 +3438,8 @@ impl Workspace {
         let width = match column {
             ProcessSort::Pid => px(64.),
             ProcessSort::User => px(72.),
-            ProcessSort::Memory => px(76.),
-            ProcessSort::Cpu => px(58.),
+            ProcessSort::Memory => px(112.),
+            ProcessSort::Cpu => px(72.),
             ProcessSort::Command => px(220.),
         };
         Button::new(ElementId::Name(
@@ -2302,7 +3546,7 @@ impl Workspace {
                             .icon(IconName::Play)
                             .label(t!("Connect"))
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.open_tab(connect_host.clone(), TabKind::Terminal, cx);
+                                this.open_terminal(connect_host.clone(), cx);
                             })),
                     )
                     .child(
@@ -2311,7 +3555,7 @@ impl Workspace {
                             .icon(IconName::Folder)
                             .label(t!("Browse files"))
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.open_tab(files_host.clone(), TabKind::Sftp, cx);
+                                this.browse_host_files(files_host.clone(), cx);
                             })),
                     )
                     .child(
@@ -2347,68 +3591,26 @@ impl Workspace {
     }
 }
 
-/// Runs on the SSH runtime: connect (optionally through a jump chain), then
-/// apply the host's forward rules to shell sessions. Rule failures are
-/// warnings, not connection errors.
+/// Runs on the SSH runtime: connect, optionally through a jump chain.
 async fn connect_host(
     host: &Host,
     auth: Auth,
     jumps: &[rssh_ssh::JumpHop],
     kind: TabKind,
-    rules: Vec<rssh_hosts::ForwardRule>,
 ) -> anyhow::Result<ConnectOutcome> {
     match kind {
-        TabKind::Terminal => {
-            let session = rssh_ssh::connect_jumps(
-                jumps,
-                &host.address,
-                host.port,
-                &host.username,
-                auth,
-                80,
-                24,
-            )
-            .await?;
-            let mut warnings = Vec::new();
-            for rule in rules {
-                let listen_host = if rule.listen_host.is_empty() {
-                    "127.0.0.1".to_string()
-                } else {
-                    rule.listen_host.clone()
-                };
-                let (forward, label) = match rule.direction {
-                    ForwardDirection::Local => (
-                        rssh_ssh::Forward::Local {
-                            listen_port: rule.listen_port,
-                            target_host: rule.target_host.clone(),
-                            target_port: rule.target_port,
-                        },
-                        format!(
-                            "-L 127.0.0.1:{} → {}:{}",
-                            rule.listen_port, rule.target_host, rule.target_port
-                        ),
-                    ),
-                    ForwardDirection::Remote => (
-                        rssh_ssh::Forward::Remote {
-                            listen_host: listen_host.clone(),
-                            listen_port: rule.listen_port,
-                            target_host: rule.target_host.clone(),
-                            target_port: rule.target_port,
-                        },
-                        format!(
-                            "-R {listen_host}:{} → {}:{}",
-                            rule.listen_port, rule.target_host, rule.target_port
-                        ),
-                    ),
-                };
-                if let Err(err) = session.start_forward(forward).await {
-                    warnings
-                        .push(t!("{label} failed: {err:#}", label = label, err = err).into_owned());
-                }
-            }
-            Ok(ConnectOutcome::Shell(session, warnings))
-        }
-        TabKind::Sftp => {
+        TabKind::Terminal => rssh_ssh::connect_jumps(
+            jumps,
+            &host.address,
+            host.port,
+            &host.username,
+            auth,
+            80,
+            24,
+        )
+        .await
+        .map(ConnectOutcome::Shell),
+        TabKind::Sftp { .. } => {
             rssh_sftp::connect_jumps(jumps, &host.address, host.port, &host.username, auth)
                 .await
                 .map(ConnectOutcome::Files)
@@ -2437,25 +3639,99 @@ fn forward_rule_label(rule: &rssh_hosts::ForwardRule) -> String {
 }
 
 fn parse_processes(output: &str) -> Vec<ProcessInfo> {
+    let total_memory = parse_process_memory(
+        output
+            .lines()
+            .find(|line| line.starts_with("---RSSH-MEM---")),
+    );
     output
         .lines()
         .filter_map(|line| {
+            if line.starts_with("---RSSH-") {
+                return None;
+            }
+            if line.contains('\t') {
+                let mut fields = line.splitn(6, '\t');
+                let pid = fields.next()?;
+                let user = fields.next()?;
+                let cpu = fields.next()?;
+                let rss = fields.next()?;
+                let started = fields.next()?;
+                let command = fields.next()?;
+                let memory = rss.parse::<u64>().ok()?.saturating_mul(1024);
+                return Some(ProcessInfo {
+                    pid: pid.parse().ok()?,
+                    user: user.to_string(),
+                    memory,
+                    memory_percent: if total_memory > 0 {
+                        memory as f64 * 100. / total_memory as f64
+                    } else {
+                        0.
+                    } as f32,
+                    cpu: cpu.parse().ok()?,
+                    started: started.to_string(),
+                    command: command.to_string(),
+                });
+            }
             let mut fields = line.split_whitespace();
             let pid = fields.next()?.parse::<u32>().ok()?;
             let user = fields.next()?.to_string();
             let cpu = fields.next()?.parse::<f32>().ok()?;
             let rss = fields.next()?.parse::<u64>().ok()?;
             let command = fields.collect::<Vec<_>>().join(" ");
+            let memory = rss.saturating_mul(1024);
             Some(ProcessInfo {
                 pid,
                 user,
-                memory: rss.saturating_mul(1024),
+                memory,
+                memory_percent: if total_memory > 0 {
+                    memory as f64 * 100. / total_memory as f64
+                } else {
+                    0.
+                } as f32,
                 cpu,
+                started: String::new(),
                 command,
             })
         })
         .take(500)
         .collect()
+}
+
+fn parse_process_memory(line: Option<&str>) -> u64 {
+    line.and_then(|line| line.trim().strip_prefix("---RSSH-MEM---"))
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(0)
+}
+
+fn shell_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
+fn process_signal_command(process: &ProcessInfo, signal: &str) -> String {
+    let signal = match signal {
+        "KILL" => "KILL",
+        _ => "TERM",
+    };
+    format!(
+        r#"export LC_ALL=C
+pid={pid}
+[ "$pid" -gt 1 ] 2>/dev/null || {{ echo 'Refusing to signal PID 0 or 1.' >&2; exit 2; }}
+if [ -r /proc/$pid/stat ]; then
+  stat=$(cat /proc/$pid/stat 2>/dev/null) || exit 4
+  stat=${{stat##*) }}
+  set -- $stat
+  current=${{20}}
+else
+  current=$(ps -p "$pid" -o lstart= 2>/dev/null | tr '\n' ' ')
+fi
+[ "$current" = {expected} ] || {{ echo 'The process start time changed; refusing to signal it.' >&2; exit 3; }}
+kill -{signal} "$pid"
+"#,
+        pid = process.pid,
+        expected = shell_quote(process.started.trim()),
+        signal = signal,
+    )
 }
 
 fn compare_processes(left: &ProcessInfo, right: &ProcessInfo, sort: ProcessSort) -> Ordering {
@@ -2470,33 +3746,418 @@ fn compare_processes(left: &ProcessInfo, right: &ProcessInfo, sort: ProcessSort)
 
 fn remote_tool_command(kind: ToolKind) -> String {
     match kind {
-        ToolKind::Processes => r#"
-if ps -axo pid=,user=,pcpu=,rss=,args= >/dev/null 2>&1; then
-  ps -axo pid=,user=,pcpu=,rss=,args= 2>/dev/null | head -n 500
-elif ps -eo pid=,user=,pcpu=,rss=,args= >/dev/null 2>&1; then
-  ps -eo pid=,user=,pcpu=,rss=,args= 2>/dev/null | head -n 500
+        ToolKind::Processes => r#"export LC_ALL=C
+if [ -r /proc/meminfo ]; then
+  mem=$(awk '/MemTotal/ { printf "%.0f", $2 * 1024 }' /proc/meminfo 2>/dev/null)
+elif command -v sysctl >/dev/null 2>&1; then
+  mem=$(sysctl -n hw.memsize 2>/dev/null)
 else
-  printf 'Process information is not available.\n'
+  mem=0
 fi
+printf '%s\n' "---RSSH-MEM---${mem:-0}"
+if ps -axo pid=,user=,pcpu=,rss=,args= >/dev/null 2>&1; then
+  ps -axo pid=,user=,pcpu=,rss=,args= 2>/dev/null
+elif ps -eo pid=,user=,pcpu=,rss=,args= >/dev/null 2>&1; then
+  ps -eo pid=,user=,pcpu=,rss=,args= 2>/dev/null
+else
+  exit 0
+fi | {
+  count=0
+  while read -r pid user cpu rss args; do
+    count=$((count + 1))
+    [ "$count" -le 500 ] || break
+    case $pid in ''|*[!0-9]*) continue ;; esac
+    if [ -r /proc/$pid/stat ]; then
+      stat=$(cat /proc/$pid/stat 2>/dev/null) || continue
+      stat=${stat##*) }
+      set -- $stat
+      started=$20
+      [ -n "$started" ] || continue
+      cmd=$(tr '\000\n\t' '   ' </proc/$pid/cmdline 2>/dev/null)
+      [ -n "$cmd" ] || cmd=$args
+    else
+      started=$(ps -p "$pid" -o lstart= 2>/dev/null | tr '\n\t' '  ')
+      [ -n "$started" ] || continue
+      cmd=$args
+    fi
+    args=$(printf '%s' "$cmd" | tr '\n\t' '  ')
+    printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$pid" "$user" "$cpu" "$rss" "$started" "$args"
+  done
+}
 "#
         .to_string(),
-        ToolKind::Network => r#"
+        ToolKind::Network => r#"export LC_ALL=C
+m() { printf '%s\n' "---RSSH-$1---"; }
+s=''
 if command -v ss >/dev/null 2>&1; then
-  connections=$(ss -tunap 2>/dev/null | head -n 120)
+  s=$(ss -tunapiH 2>/dev/null || ss -tunapi 2>/dev/null)
+fi
+if [ -n "$s" ]; then
+  m SS
+  if command -v awk >/dev/null 2>&1; then
+    printf '%s\n' "$s" | awk '/^[ \t]/ { o=""; for (i=1; i<=NF; i++) if ($i ~ /^bytes_(acked|received|sent):/) o=o " " $i; print "\t" o; next } { print }'
+  else
+    printf '%s\n' "$s"
+  fi
+elif [ -r /proc/net/tcp ]; then
+  m TCP; cat /proc/net/tcp 2>/dev/null
+  m TCP6; cat /proc/net/tcp6 2>/dev/null
+  m UDP; cat /proc/net/udp 2>/dev/null
+  m UDP6; cat /proc/net/udp6 2>/dev/null
+  m FD; ls -l /proc/[0-9]*/fd/ 2>/dev/null | grep -E ':$|socket:'
+  m COMM
+  for file in /proc/[0-9]*/comm; do
+    pid=${file#/proc/}; pid=${pid%/comm}
+    printf '%s ' "$pid"; cat "$file" 2>/dev/null
+  done
 elif command -v netstat >/dev/null 2>&1; then
-  connections=$({ netstat -anv -p tcp; netstat -anv -p udp; } 2>/dev/null | head -n 120)
-else
-  connections=''
+  m NETSTAT
+  { netstat -an -p tcp; netstat -an -p udp; } 2>/dev/null | head -n 1200
 fi
-if [ -n "$connections" ]; then
-  printf '%s\n' "$connections"
-else
-  printf 'No network connection information is available.\n'
-fi
+m END
 "#
         .to_string(),
         _ => unreachable!("only process and network tools use fixed commands"),
     }
+}
+
+fn parse_network_snapshot(output: &str) -> NetworkSnapshot {
+    let mut sections: HashMap<&str, String> = HashMap::new();
+    let mut section = "";
+    for line in output.lines() {
+        if let Some(name) = line
+            .strip_prefix("---RSSH-")
+            .and_then(|line| line.strip_suffix("---"))
+        {
+            section = name;
+            sections.entry(section).or_default();
+        } else if !section.is_empty() {
+            sections.entry(section).or_default().push_str(line);
+            sections.entry(section).or_default().push('\n');
+        }
+    }
+    let mut snapshot = NetworkSnapshot {
+        sockets: Vec::new(),
+    };
+    if let Some(ss) = sections.get("SS") {
+        snapshot.sockets = parse_ss_sockets(ss);
+    } else if sections.contains_key("TCP") || sections.contains_key("TCP6") {
+        let owners =
+            parse_socket_owners(sections.get("FD").map(String::as_str).unwrap_or_default());
+        let names =
+            parse_process_names(sections.get("COMM").map(String::as_str).unwrap_or_default());
+        for name in ["TCP", "TCP6", "UDP", "UDP6"] {
+            let proto = name.trim_end_matches('6').to_lowercase();
+            for (mut socket, inode) in parse_proc_sockets(
+                sections.get(name).map(String::as_str).unwrap_or_default(),
+                &proto,
+            ) {
+                if let Some(pid) = owners.get(&inode) {
+                    socket.pid = *pid;
+                }
+                socket.process = names.get(&socket.pid).cloned().unwrap_or_default();
+                snapshot.sockets.push(socket);
+            }
+        }
+    } else if let Some(netstat) = sections.get("NETSTAT") {
+        snapshot.sockets = parse_netstat_sockets(netstat);
+    }
+    snapshot.sockets.truncate(1200);
+    snapshot
+}
+
+fn parse_ss_sockets(output: &str) -> Vec<SocketInfo> {
+    let mut sockets = Vec::new();
+    let mut current: Option<SocketInfo> = None;
+    for line in output.lines().take(1500) {
+        if line.starts_with([' ', '\t']) {
+            if let Some(socket) = &mut current {
+                for field in line.split_whitespace() {
+                    let Some((name, value)) = field.split_once(':') else {
+                        continue;
+                    };
+                    let Ok(value) = value.parse::<u64>() else {
+                        continue;
+                    };
+                    match name {
+                        "bytes_received" => socket.received = value,
+                        "bytes_acked" | "bytes_sent" => socket.sent = value.saturating_sub(1),
+                        _ => {}
+                    }
+                }
+            }
+            continue;
+        }
+        if let Some(socket) = current.take() {
+            sockets.push(socket);
+        }
+        let fields = line.split_whitespace().collect::<Vec<_>>();
+        if fields.len() < 6 || !matches!(fields[0], "tcp" | "udp") {
+            continue;
+        }
+        let mut socket = SocketInfo {
+            protocol: fields[0].into(),
+            local: fields[4].into(),
+            remote: fields[5].into(),
+            state: fields[1].into(),
+            pid: 0,
+            process: String::new(),
+            sent: 0,
+            received: 0,
+        };
+        if let Some(index) = line.find("users:((") {
+            let users = &line[index..];
+            let mut rest = users;
+            while let Some(start) = rest.find("\",pid=") {
+                let name_start = rest[..start].rfind('"').map(|index| index + 1).unwrap_or(0);
+                let name = &rest[name_start..start];
+                rest = &rest[start + 6..];
+                let digits = rest
+                    .chars()
+                    .take_while(char::is_ascii_digit)
+                    .collect::<String>();
+                let Ok(pid) = digits.parse::<u32>() else {
+                    continue;
+                };
+                if socket.pid == 0 || pid < socket.pid {
+                    socket.pid = pid;
+                    socket.process = name.replace("\\\"", "\"");
+                }
+            }
+        }
+        current = Some(socket);
+    }
+    if let Some(socket) = current {
+        sockets.push(socket);
+    }
+    sockets
+}
+
+fn parse_socket_owners(output: &str) -> HashMap<u64, u32> {
+    let mut owners = HashMap::new();
+    let mut pid = 0u32;
+    for line in output.lines() {
+        let line = line.trim();
+        if line.starts_with("/proc/") && line.ends_with(':') {
+            pid = line
+                .strip_prefix("/proc/")
+                .and_then(|line| line.split('/').next())
+                .and_then(|pid| pid.parse().ok())
+                .unwrap_or(0);
+        } else if let Some(index) = line.find("socket:[") {
+            let Some(inode) = line[index + 8..]
+                .split(']')
+                .next()
+                .and_then(|inode| inode.parse::<u64>().ok())
+            else {
+                continue;
+            };
+            let entry = owners.entry(inode).or_insert(pid);
+            *entry = (*entry).min(pid);
+        }
+    }
+    owners
+}
+
+fn parse_process_names(output: &str) -> HashMap<u32, String> {
+    output
+        .lines()
+        .filter_map(|line| {
+            let (pid, name) = line.split_once(' ')?;
+            Some((pid.parse::<u32>().ok()?, name.trim().to_string()))
+        })
+        .collect()
+}
+
+fn proc_state(state: &str, udp: bool) -> String {
+    if udp {
+        return if state == "01" { "ESTAB" } else { "UNCONN" }.into();
+    }
+    match state {
+        "01" => "ESTAB",
+        "02" => "SYN-SENT",
+        "03" => "SYN-RECV",
+        "04" => "FIN-WAIT-1",
+        "05" => "FIN-WAIT-2",
+        "06" => "TIME-WAIT",
+        "07" => "CLOSE",
+        "08" => "CLOSE-WAIT",
+        "09" => "LAST-ACK",
+        "0A" => "LISTEN",
+        "0B" => "CLOSING",
+        _ => state,
+    }
+    .into()
+}
+
+fn parse_proc_addr(value: &str) -> Option<String> {
+    let (host, port) = value.split_once(':')?;
+    let port = u16::from_str_radix(port, 16).ok()?;
+    if host.len() == 8 {
+        let value = u32::from_str_radix(host, 16).ok()?;
+        return Some(format!(
+            "{}:{port}",
+            std::net::Ipv4Addr::from(value.to_le_bytes())
+        ));
+    }
+    if host.len() == 32 {
+        let mut bytes = [0u8; 16];
+        for (index, chunk) in host.as_bytes().as_chunks::<8>().0.iter().enumerate() {
+            let chunk = std::str::from_utf8(chunk).ok()?;
+            let value = u32::from_str_radix(chunk, 16).ok()?.to_le_bytes();
+            bytes[index * 4..index * 4 + 4].copy_from_slice(&value);
+        }
+        return Some(format!("[{}]:{port}", std::net::Ipv6Addr::from(bytes)));
+    }
+    None
+}
+
+fn parse_proc_sockets(output: &str, proto: &str) -> Vec<(SocketInfo, u64)> {
+    output
+        .lines()
+        .filter_map(|line| {
+            let fields = line.split_whitespace().collect::<Vec<_>>();
+            if fields.len() < 10 || !fields[0].ends_with(':') {
+                return None;
+            }
+            let inode = fields[9].parse::<u64>().ok()?;
+            Some((
+                SocketInfo {
+                    protocol: proto.into(),
+                    local: parse_proc_addr(fields[1])?,
+                    remote: parse_proc_addr(fields[2])?,
+                    state: proc_state(fields[3], proto == "udp"),
+                    pid: 0,
+                    process: String::new(),
+                    sent: 0,
+                    received: 0,
+                },
+                inode,
+            ))
+        })
+        .collect()
+}
+
+fn group_network_sockets<'a>(
+    sockets: impl IntoIterator<Item = &'a SocketInfo>,
+) -> Vec<NetworkGroup> {
+    let mut grouped = HashMap::<(String, u32, String, String), NetworkGroup>::new();
+    for socket in sockets {
+        let port = socket_port(&socket.local).to_string();
+        let group = grouped
+            .entry((
+                socket.protocol.clone(),
+                socket.pid,
+                socket.process.clone(),
+                port,
+            ))
+            .or_insert_with(|| NetworkGroup {
+                protocol: socket.protocol.clone(),
+                pid: socket.pid,
+                process: socket.process.clone(),
+                local: socket.local.clone(),
+                ..NetworkGroup::default()
+            });
+        let listening = matches!(socket.state.as_str(), "LISTEN" | "UNCONN");
+        if listening {
+            group.listening = true;
+            group.local = socket.local.clone();
+        }
+        let remote_host = socket_host(&socket.remote);
+        if !matches!(remote_host, "*" | "0.0.0.0" | "::") {
+            group.remote_hosts.insert(remote_host.to_string());
+        }
+        if !listening {
+            group.connections += 1;
+        }
+        group.sent = group.sent.saturating_add(socket.sent);
+        group.received = group.received.saturating_add(socket.received);
+    }
+    let mut groups = grouped.into_values().collect::<Vec<_>>();
+    groups.sort_by(|left, right| {
+        right
+            .listening
+            .cmp(&left.listening)
+            .then_with(|| left.protocol.cmp(&right.protocol))
+            .then_with(|| {
+                socket_port(&left.local)
+                    .parse::<u16>()
+                    .unwrap_or(0)
+                    .cmp(&socket_port(&right.local).parse::<u16>().unwrap_or(0))
+            })
+            .then_with(|| left.pid.cmp(&right.pid))
+    });
+    groups
+}
+
+fn socket_host(address: &str) -> &str {
+    if let Some(host) = address.strip_prefix('[') {
+        return host.split_once(']').map_or(host, |(host, _)| host);
+    }
+    address.rsplit_once(':').map_or(address, |(host, _)| host)
+}
+
+fn socket_port(address: &str) -> &str {
+    if address.starts_with('[') {
+        return address.split_once("]:").map_or("*", |(_, port)| port);
+    }
+    address.rsplit_once(':').map_or("*", |(_, port)| port)
+}
+
+fn parse_netstat_addr(value: &str) -> String {
+    if value == "*.*" {
+        return "*".into();
+    }
+    let Some((host, port)) = value.rsplit_once('.') else {
+        return value.into();
+    };
+    if host == "*" {
+        return format!("*:{port}");
+    }
+    if host.contains(':') {
+        format!("[{host}]:{port}")
+    } else {
+        format!("{host}:{port}")
+    }
+}
+
+fn parse_netstat_sockets(output: &str) -> Vec<SocketInfo> {
+    output
+        .lines()
+        .filter_map(|line| {
+            let fields = line.split_whitespace().collect::<Vec<_>>();
+            if fields.len() < 5
+                || !matches!(fields[0], "tcp" | "tcp4" | "tcp6" | "udp" | "udp4" | "udp6")
+            {
+                return None;
+            }
+            let protocol = if fields[0].starts_with("tcp") {
+                "tcp"
+            } else {
+                "udp"
+            };
+            let state = fields
+                .get(5)
+                .copied()
+                .filter(|state| !state.is_empty())
+                .unwrap_or(if protocol == "udp" { "UNCONN" } else { "" });
+            let pid = fields
+                .iter()
+                .skip(6)
+                .find_map(|field| field.parse::<u32>().ok())
+                .unwrap_or(0);
+            Some(SocketInfo {
+                protocol: protocol.into(),
+                local: parse_netstat_addr(fields[3]),
+                remote: parse_netstat_addr(fields[4]),
+                state: state.into(),
+                pid,
+                process: String::new(),
+                sent: 0,
+                received: 0,
+            })
+        })
+        .collect()
 }
 
 async fn await_remote_output(
@@ -2544,8 +4205,44 @@ impl Render for Workspace {
             })
             .into_any_element();
 
+        let on_settings =
+            cx.listener(|this, _: &OpenSettings, window, cx| this.open_settings(window, cx));
+        let on_close = cx.listener(|this, _: &CloseTab, _, cx| {
+            if let Some(index) = this.active_tab {
+                this.close_tab(index, cx);
+            }
+        });
+        let on_next = cx.listener(|this, _: &NextTab, _, cx| this.cycle_tab(1, cx));
+        let on_previous = cx.listener(|this, _: &PreviousTab, _, cx| this.cycle_tab(-1, cx));
+        let on_history = cx
+            .listener(|this, _: &CommandHistory, window, cx| this.show_command_history(window, cx));
+        let on_previous_command = cx.listener(|this, _: &PreviousCommand, window, cx| {
+            if let Some(tab) = this.active_tab.and_then(|index| this.tabs.get(index))
+                && tab.kind == TabKind::Terminal
+            {
+                let tab_id = tab.id;
+                this.navigate_command_history(tab_id, true, window, cx);
+            }
+        });
+        let on_next_command = cx.listener(|this, _: &NextCommand, window, cx| {
+            if let Some(tab) = this.active_tab.and_then(|index| this.tabs.get(index))
+                && tab.kind == TabKind::Terminal
+            {
+                let tab_id = tab.id;
+                this.navigate_command_history(tab_id, false, window, cx);
+            }
+        });
+
         h_flex()
             .size_full()
+            .key_context(WORKSPACE_CONTEXT)
+            .on_action(on_settings)
+            .on_action(on_close)
+            .on_action(on_next)
+            .on_action(on_previous)
+            .on_action(on_history)
+            .on_action(on_previous_command)
+            .on_action(on_next_command)
             .items_stretch()
             .bg(visual::canvas(cx))
             .text_color(cx.theme().foreground)
@@ -2593,10 +4290,10 @@ mod tests {
     use std::time::Duration;
 
     use super::{
-        ProcessSort, ToolKind, await_remote_output, compare_processes, parse_processes,
-        remote_tool_command,
+        ProcessInfo, ProcessSort, SocketInfo, ToolKind, await_remote_output, compare_processes,
+        group_network_sockets, parse_network_snapshot, parse_processes, parse_ss_sockets,
+        process_signal_command, remote_tool_command, shell_quote, socket_host, socket_port,
     };
-
     #[cfg(unix)]
     #[test]
     fn remote_process_and_network_commands_produce_output() {
@@ -2612,6 +4309,54 @@ mod tests {
     }
 
     #[test]
+    fn network_groups_combine_listeners_and_their_connections() {
+        let sockets = [
+            SocketInfo {
+                protocol: "tcp".into(),
+                local: "0.0.0.0:22".into(),
+                remote: "0.0.0.0:0".into(),
+                state: "LISTEN".into(),
+                pid: 42,
+                process: "sshd".into(),
+                sent: 0,
+                received: 0,
+            },
+            SocketInfo {
+                protocol: "tcp".into(),
+                local: "10.0.0.8:22".into(),
+                remote: "10.0.0.20:51500".into(),
+                state: "ESTAB".into(),
+                pid: 42,
+                process: "sshd".into(),
+                sent: 200,
+                received: 400,
+            },
+            SocketInfo {
+                protocol: "tcp".into(),
+                local: "10.0.0.8:22".into(),
+                remote: "10.0.0.20:51501".into(),
+                state: "ESTAB".into(),
+                pid: 42,
+                process: "sshd".into(),
+                sent: 100,
+                received: 300,
+            },
+        ];
+        let groups = group_network_sockets(&sockets);
+        assert_eq!(groups.len(), 1);
+        assert!(groups[0].listening);
+        assert_eq!(groups[0].local, "0.0.0.0:22");
+        assert_eq!(groups[0].connections, 2);
+        assert_eq!(groups[0].remote_hosts.len(), 1);
+        assert_eq!(groups[0].sent, 300);
+        assert_eq!(groups[0].received, 700);
+        assert_eq!(socket_host("[::1]:443"), "::1");
+        assert_eq!(socket_port("[::1]:443"), "443");
+        assert_eq!(socket_host("*:*"), "*");
+        assert_eq!(socket_port("*:*"), "*");
+    }
+
+    #[test]
     fn process_rows_parse_and_sort_by_resource_usage() {
         let mut rows = parse_processes(
             "PID USER %CPU RSS COMMAND\n20 root 3.5 2048 java -jar app.jar\n10 deploy 12.0 4096 python worker.py\n",
@@ -2622,6 +4367,80 @@ mod tests {
         assert_eq!(rows[0].pid, 10);
         rows.sort_by(|left, right| compare_processes(left, right, ProcessSort::Cpu).reverse());
         assert_eq!(rows[0].pid, 10);
+    }
+
+    #[test]
+    fn process_identity_and_memory_percentage_are_parsed() {
+        let rows = parse_processes(
+            "---RSSH-MEM---104857600\n42\tdeploy\t7.5\t1024\t123456\tpython worker.py --label=hello world\n",
+        );
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].pid, 42);
+        assert_eq!(rows[0].started, "123456");
+        assert_eq!(rows[0].command, "python worker.py --label=hello world");
+        assert!((rows[0].memory_percent - 1.).abs() < 0.01);
+    }
+
+    #[test]
+    fn process_signal_commands_validate_identity_and_escape_quotes() {
+        let process = ProcessInfo {
+            pid: 42,
+            user: "deploy".into(),
+            memory: 1024,
+            memory_percent: 1.,
+            cpu: 0.,
+            started: "12345".into(),
+            command: "worker".into(),
+        };
+        let terminate = process_signal_command(&process, "TERM");
+        assert!(terminate.contains("[ \"$pid\" -gt 1 ]"));
+        assert!(terminate.contains("= '12345'"));
+        assert!(terminate.contains("kill -TERM \"$pid\""));
+        let mut tricky = process;
+        tricky.started = "abc'; touch /tmp/not-allowed; echo '".into();
+        let command = process_signal_command(&tricky, "KILL");
+        assert!(command.contains("kill -KILL \"$pid\""));
+        assert!(command.contains("'abc'\\''; touch /tmp/not-allowed; echo '\\'''"));
+        assert_eq!(shell_quote("a'b"), "'a'\\''b'");
+        let mut protected = tricky;
+        protected.pid = 1;
+        assert!(process_signal_command(&protected, "TERM").contains("exit 2"));
+    }
+
+    #[test]
+    fn ss_connections_parse_processes_ipv6_and_traffic() {
+        let sockets = parse_ss_sockets(
+            "tcp LISTEN 0 128 0.0.0.0:22 0.0.0.0:* users:((\"sshd\",pid=90,fd=3),(\"sshd\",pid=80,fd=4))\n\tbytes_acked:100 bytes_received:250\ntcp ESTAB 0 0 [::1]:443 [::1]:53000 users:((\"web\",pid=42,fd=7))\n bytes_sent:9 bytes_received:11\n",
+        );
+        assert_eq!(sockets.len(), 2);
+        assert_eq!(sockets[0].pid, 80);
+        assert_eq!(sockets[0].process, "sshd");
+        assert_eq!(sockets[0].sent, 99);
+        assert_eq!(sockets[0].received, 250);
+        assert_eq!(sockets[1].local, "[::1]:443");
+        assert_eq!(sockets[1].remote, "[::1]:53000");
+    }
+
+    #[test]
+    fn proc_network_fallback_resolves_socket_owners() {
+        let snapshot = parse_network_snapshot(
+            "---RSSH-IF---\nlo UNKNOWN 127.0.0.1/8\n---RSSH-ROUTE---\ndefault via 10.0.0.1\n---RSSH-TCP---\n  sl local_address rem_address st tx_queue rx_queue tr tm->when retrnsmt uid timeout inode\n  0: 0100007F:1F90 00000000:0000 0A 00000000:00000000 00:00000000 00000000 1000 0 12345 1\n---RSSH-FD---\n/proc/42/fd/:\nlrwx------ 1 root root 64 socket:[12345]\n---RSSH-COMM---\n42 nginx\n---RSSH-END---\n",
+        );
+        assert_eq!(snapshot.sockets.len(), 1);
+        assert_eq!(snapshot.sockets[0].local, "127.0.0.1:8080");
+        assert_eq!(snapshot.sockets[0].state, "LISTEN");
+        assert_eq!(snapshot.sockets[0].pid, 42);
+        assert_eq!(snapshot.sockets[0].process, "nginx");
+    }
+
+    #[test]
+    fn netstat_fallback_parses_tcp_and_unconnected_udp() {
+        let snapshot = parse_network_snapshot(
+            "---RSSH-NETSTAT---\ntcp4 0 0 127.0.0.1.8080 *.* LISTEN\ntcp4 0 0 127.0.0.1.50000 127.0.0.1.8080 ESTABLISHED\nudp4 0 0 127.0.0.1.5353 *.*\n---RSSH-END---\n",
+        );
+        assert_eq!(snapshot.sockets.len(), 3);
+        assert_eq!(snapshot.sockets[0].local, "127.0.0.1:8080");
+        assert_eq!(snapshot.sockets[2].state, "UNCONN");
     }
 
     #[gpui_kit::test]

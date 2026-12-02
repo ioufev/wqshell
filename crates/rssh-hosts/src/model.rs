@@ -73,6 +73,7 @@ pub struct ForwardRule {
     pub listen_port: u16,
     pub target_host: String,
     pub target_port: u16,
+    pub enabled: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -87,4 +88,12 @@ pub struct Credential {
     pub id: String,
     pub name: String,
     pub kind: CredentialKind,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ConnectionBackup {
+    pub(crate) version: u32,
+    pub(crate) groups: Vec<Group>,
+    pub(crate) hosts: Vec<Host>,
+    pub(crate) forwards: Vec<ForwardRule>,
 }

@@ -1,4 +1,8 @@
+use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::Arc;
+
+use serde::{Deserialize, Serialize};
 
 use crate::i18n::Language;
 use crate::terminal::theme::TerminalScheme;
@@ -38,7 +42,8 @@ impl Appearance {
         }
     }
 
-    pub fn apply(self, window: &mut Window, cx: &mut App) {
+    pub fn apply(self, accent: AccentColor, window: &mut Window, cx: &mut App) {
+        crate::visual::configure_accent(accent, cx);
         match self {
             Self::System => Theme::sync_system_appearance(Some(window), cx),
             Self::Light => Theme::change(
@@ -52,17 +57,237 @@ impl Appearance {
                 cx,
             ),
         }
+        configure_editor_gutter(cx);
+        window.refresh();
     }
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum AccentColor {
+    #[default]
+    Blue,
+    Green,
+}
+
+impl AccentColor {
+    fn parse(value: &str) -> Self {
+        match value.trim() {
+            "green" => Self::Green,
+            _ => Self::Blue,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Blue => "blue",
+            Self::Green => "green",
+        }
+    }
+}
+
+fn configure_editor_gutter(cx: &mut App) {
+    let (muted, dark) = {
+        let theme = cx.theme();
+        (theme.muted, theme.is_dark())
+    };
+    let gutter = muted.opacity(if dark { 0.55 } else { 0.72 });
+    let theme = Theme::global_mut(cx);
+    Arc::make_mut(&mut theme.highlight_theme)
+        .style
+        .editor_gutter_background = Some(gutter);
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CursorStyle {
+    #[default]
+    Block,
+    Underline,
+    Beam,
+}
+
+impl CursorStyle {
+    pub const ALL: [Self; 3] = [Self::Block, Self::Underline, Self::Beam];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Block => "block",
+            Self::Underline => "underline",
+            Self::Beam => "beam",
+        }
+    }
+
+    pub fn label(self) -> std::borrow::Cow<'static, str> {
+        use crate::i18n::t;
+        match self {
+            Self::Block => t!("Block"),
+            Self::Underline => t!("Underline"),
+            Self::Beam => t!("Beam"),
+        }
+    }
+
+    pub fn parse(value: &str) -> Self {
+        match value.trim() {
+            "underline" => Self::Underline,
+            "beam" => Self::Beam,
+            _ => Self::Block,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct HighlightRule {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub pattern: String,
+    #[serde(default)]
+    pub note: String,
+    #[serde(default = "default_highlight_color")]
+    pub color: String,
+    #[serde(default)]
+    pub notify: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_highlight_color() -> String {
+    "#e14646".to_string()
+}
+
+impl HighlightRule {
+    pub fn new(pattern: impl Into<String>) -> Self {
+        Self {
+            enabled: true,
+            pattern: pattern.into(),
+            note: String::new(),
+            color: default_highlight_color(),
+            notify: false,
+        }
+    }
+
+    pub fn valid_color(&self) -> bool {
+        parse_hex_color(&self.color).is_some()
+    }
+
+    pub fn valid_pattern(&self) -> bool {
+        !self.pattern.is_empty()
+            && self.pattern.len() <= 500
+            && regex::Regex::new(&self.pattern).is_ok()
+    }
+}
+
+// Preset patterns, order, and colors from ShellRS (GPL-3.0).
+fn default_highlight_rules(language: Language) -> Vec<HighlightRule> {
+    let locale = language.resolved_locale();
+    [
+        (r"\b(?:ERROR|FAILED|FAIL|FATAL|PANIC|DENIED|DENY|DOWN|CONFLICT|UNRECOGNIZED|INVALID|DROP|ALARM|errors)\b", "terminal.highlight.preset.error", "#e14646"),
+        (r"\b(?:SUCCESS|SUCCEEDED|OK|PASSED|DONE|READY|HEALTHY|UP|ESTABLISHED|NORMAL|ONLINE|PERMIT|ACTIVE|RUNNING|UNSPEC)\b", "terminal.highlight.preset.success", "#22913e"),
+        (r"\b(?:WARNING|WARN|CHANGED|TRAP|STANDBY|INACTIVE|TIMEOUT)\b", "terminal.highlight.preset.warning", "#7b8312"),
+        (r"\b(?:(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.){3}(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\b", "terminal.highlight.preset.ipv4", "#1888a3"),
+        (r"\b(?:[0-9a-fA-F]{1,4}:){7}[0-9a-fA-F]{1,4}\b|\b(?:[0-9a-fA-F]{1,4}:){1,7}:[0-9a-fA-F]{0,4}(?::[0-9a-fA-F]{1,4}){0,7}\b", "terminal.highlight.preset.ipv6", "#1888a3"),
+        (r"\b(?:[0-9a-fA-F]{2}[:-]){5,15}[0-9a-fA-F]{2}\b", "terminal.highlight.preset.mac", "#1888a3"),
+        (r"\bunspec\b", "terminal.highlight.preset.unspec", "#1888a3"),
+        (r"\(\d+(?:\.\d+)?\s*[KMGT]i?B\)", "terminal.highlight.preset.size", "#1888a3"),
+        (r"\b\d{4}-\d{2}-\d{2}(?:[ T]\d{2}:\d{2}(?::\d{2})?)?\b", "terminal.highlight.preset.date", "#af7007"),
+        (r"\b\d{2}:\d{2}:\d{2}\b", "terminal.highlight.preset.time", "#af7007"),
+        (r"\b\d+\b", "terminal.highlight.preset.number", "#5f74e8"),
+    ]
+    .into_iter()
+    .map(|(pattern, note, color)| HighlightRule {
+        note: crate::i18n::t!(note, locale = locale).into_owned(),
+        color: color.into(),
+        ..HighlightRule::new(pattern)
+    })
+    .collect()
+}
+
+pub fn parse_hex_color(value: &str) -> Option<u32> {
+    let value = value.trim().trim_start_matches('#');
+    if value.len() != 6 || !value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    u32::from_str_radix(value, 16).ok()
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct HighlightSettings {
+    pub enabled: bool,
+    pub rules: Vec<HighlightRule>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BackgroundFit {
+    #[default]
+    Cover,
+    Contain,
+    Tile,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TerminalVisuals {
+    pub image: Option<String>,
+    pub fit: BackgroundFit,
+    pub opacity: u8,
+    pub brightness: u8,
+}
+
+impl Default for TerminalVisuals {
+    fn default() -> Self {
+        Self {
+            image: None,
+            fit: BackgroundFit::Cover,
+            opacity: 30,
+            brightness: 100,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct SettingsExtras {
+    #[serde(default)]
+    pub terminal_cjk_font: Option<String>,
+    #[serde(default)]
+    pub terminal_visuals: TerminalVisuals,
+    #[serde(default)]
+    pub download_directory: PathBuf,
+    #[serde(default)]
+    pub ask_download_destination: bool,
+    #[serde(default)]
+    pub cursor_style: CursorStyle,
+    #[serde(default = "default_true")]
+    pub cursor_blinking: bool,
+    #[serde(default)]
+    pub highlight_enabled: bool,
+    #[serde(default)]
+    pub highlight_rules: Vec<HighlightRule>,
+    #[serde(default)]
+    pub highlight_presets_initialized: bool,
+    #[serde(default)]
+    pub shortcut_overrides: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Settings {
     pub language: Language,
     pub appearance: Appearance,
+    pub accent_color: AccentColor,
     pub terminal_scheme: TerminalScheme,
     pub terminal_font: String,
+    pub terminal_cjk_font: Option<String>,
     pub terminal_font_size: u32,
     pub terminal_line_height: u32,
+    pub terminal_visuals: TerminalVisuals,
+    pub download_directory: PathBuf,
+    pub ask_download_destination: bool,
+    pub cursor_style: CursorStyle,
+    pub cursor_blinking: bool,
+    pub highlights: HighlightSettings,
+    pub shortcut_overrides: BTreeMap<String, Option<String>>,
 }
 
 impl Default for Settings {
@@ -70,21 +295,48 @@ impl Default for Settings {
         Self {
             language: Language::default(),
             appearance: Appearance::default(),
+            accent_color: AccentColor::default(),
             terminal_scheme: TerminalScheme::default(),
             terminal_font: default_terminal_font().to_string(),
+            terminal_cjk_font: None,
             terminal_font_size: DEFAULT_TERMINAL_FONT_SIZE,
             terminal_line_height: DEFAULT_TERMINAL_LINE_HEIGHT,
+            terminal_visuals: TerminalVisuals::default(),
+            download_directory: default_download_directory(),
+            ask_download_destination: false,
+            cursor_style: CursorStyle::default(),
+            cursor_blinking: true,
+            highlights: HighlightSettings {
+                enabled: false,
+                rules: default_highlight_rules(Language::System),
+            },
+            shortcut_overrides: BTreeMap::new(),
         }
     }
 }
 
 impl Settings {
+    pub fn effective_download_directory(&self) -> PathBuf {
+        if self.download_directory.as_os_str().is_empty() {
+            default_download_directory()
+        } else {
+            self.download_directory.clone()
+        }
+    }
+
     pub fn terminal_line_height(&self) -> f32 {
         self.terminal_line_height as f32 / 100.
     }
 
     pub fn normalize_terminal_font(&mut self, cx: &App) {
         self.terminal_font = resolve_terminal_font(&self.terminal_font, cx);
+        if let Some(saved) = self.terminal_cjk_font.as_deref() {
+            self.terminal_cjk_font = cx
+                .text_system()
+                .all_font_names()
+                .into_iter()
+                .find(|name| name.eq_ignore_ascii_case(saved) && has_chinese_glyphs(name, cx));
+        }
         self.terminal_font_size = self
             .terminal_font_size
             .clamp(MIN_TERMINAL_FONT_SIZE, MAX_TERMINAL_FONT_SIZE);
@@ -116,6 +368,28 @@ impl Settings {
 
     pub fn parse(contents: &str) -> Self {
         let mut settings = Self::default();
+        let extras = toml::from_str::<SettingsExtras>(contents).unwrap_or_default();
+        if !extras.download_directory.as_os_str().is_empty() {
+            settings.download_directory = extras.download_directory;
+        }
+        settings.terminal_cjk_font = extras
+            .terminal_cjk_font
+            .filter(|font| !font.trim().is_empty());
+        settings.terminal_visuals = extras.terminal_visuals;
+        settings.terminal_visuals.opacity = settings.terminal_visuals.opacity.min(100);
+        settings.terminal_visuals.brightness = settings.terminal_visuals.brightness.clamp(50, 150);
+        settings.ask_download_destination = extras.ask_download_destination;
+        settings.cursor_style = extras.cursor_style;
+        settings.cursor_blinking = extras.cursor_blinking;
+        settings.highlights = HighlightSettings {
+            enabled: extras.highlight_enabled,
+            rules: extras.highlight_rules,
+        };
+        settings.shortcut_overrides = extras
+            .shortcut_overrides
+            .into_iter()
+            .map(|(id, key)| (id, (!key.is_empty()).then_some(key)))
+            .collect();
         for line in contents.lines() {
             let Some((key, value)) = line.split_once('=') else {
                 continue;
@@ -124,6 +398,7 @@ impl Settings {
             match key.trim() {
                 "language" => settings.language = Language::parse(value),
                 "appearance" => settings.appearance = Appearance::parse(value),
+                "accent_color" => settings.accent_color = AccentColor::parse(value),
                 "terminal_scheme" => {
                     settings.terminal_scheme = TerminalScheme::parse(value);
                 }
@@ -143,20 +418,48 @@ impl Settings {
                 _ => {}
             }
         }
+        if !extras.highlight_presets_initialized && settings.highlights.rules.is_empty() {
+            settings.highlights.rules = default_highlight_rules(settings.language);
+        }
         settings
     }
 
     pub fn serialize(self) -> String {
-        format!(
-            "language = \"{}\"\nappearance = \"{}\"\nterminal_scheme = \"{}\"\nterminal_font = \"{}\"\nterminal_font_size = {}\nterminal_line_height = {:.2}\n",
+        let mut contents = format!(
+            "language = \"{}\"\nappearance = \"{}\"\naccent_color = \"{}\"\nterminal_scheme = \"{}\"\nterminal_font = \"{}\"\nterminal_font_size = {}\nterminal_line_height = {:.2}\n",
             self.language.as_str(),
             self.appearance.as_str(),
+            self.accent_color.as_str(),
             self.terminal_scheme.as_str(),
             self.terminal_font,
             self.terminal_font_size,
             self.terminal_line_height(),
-        )
+        );
+        let extras = SettingsExtras {
+            terminal_cjk_font: self.terminal_cjk_font,
+            terminal_visuals: self.terminal_visuals,
+            download_directory: self.download_directory,
+            ask_download_destination: self.ask_download_destination,
+            cursor_style: self.cursor_style,
+            cursor_blinking: self.cursor_blinking,
+            highlight_enabled: self.highlights.enabled,
+            highlight_rules: self.highlights.rules,
+            highlight_presets_initialized: true,
+            shortcut_overrides: self
+                .shortcut_overrides
+                .iter()
+                .map(|(id, key)| (id.clone(), key.clone().unwrap_or_default()))
+                .collect(),
+        };
+        contents.push_str(&toml::to_string(&extras).expect("settings serialize"));
+        contents
     }
+}
+
+fn default_download_directory() -> PathBuf {
+    dirs::download_dir()
+        .or_else(dirs::home_dir)
+        .unwrap_or_default()
 }
 
 pub fn installed_monospace_fonts(cx: &App) -> Vec<String> {
@@ -169,6 +472,22 @@ pub fn installed_monospace_fonts(cx: &App) -> Vec<String> {
     fonts.sort_by_key(|font| font.to_lowercase());
     fonts.dedup();
     fonts
+}
+
+pub fn installed_chinese_fonts(cx: &App) -> Vec<String> {
+    let mut fonts = cx.text_system().all_font_names();
+    fonts.retain(|name| has_chinese_glyphs(name, cx));
+    fonts.sort_by_key(|name| name.to_lowercase());
+    fonts.dedup();
+    fonts
+}
+
+fn has_chinese_glyphs(name: &str, cx: &App) -> bool {
+    let text = cx.text_system();
+    let font_id = text.resolve_font(&gpui_kit::font(name.to_owned()));
+    ['中', '文', '字']
+        .into_iter()
+        .all(|sample| text.advance(font_id, gpui_kit::px(13.), sample).is_ok())
 }
 
 pub fn resolve_terminal_font(saved: &str, cx: &App) -> String {
@@ -214,6 +533,17 @@ fn settings_path() -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn application_accent_defaults_to_blue_and_persists_green() {
+        let mut settings = Settings::parse("terminal_scheme = \"finallyshell\"");
+        assert_eq!(settings.accent_color, AccentColor::Blue);
+        let scheme = settings.terminal_scheme;
+        settings.accent_color = AccentColor::Green;
+        let parsed = Settings::parse(&settings.serialize());
+        assert_eq!(parsed.accent_color, AccentColor::Green);
+        assert_eq!(parsed.terminal_scheme, scheme);
+    }
 
     #[test]
     fn appearance_values_round_trip() {
@@ -286,6 +616,89 @@ mod tests {
         assert_eq!(settings.terminal_font, default_terminal_font());
         assert_eq!(settings.terminal_font_size, DEFAULT_TERMINAL_FONT_SIZE);
         assert_eq!(settings.terminal_line_height, DEFAULT_TERMINAL_LINE_HEIGHT);
+    }
+
+    #[test]
+    fn chinese_font_is_optional_and_persisted() {
+        let mut settings = Settings::parse("terminal_font = \"Menlo\"");
+        assert_eq!(settings.terminal_cjk_font, None);
+        settings.terminal_cjk_font = Some("Sample CJK".into());
+        let parsed = Settings::parse(&settings.serialize());
+        assert_eq!(parsed.terminal_cjk_font.as_deref(), Some("Sample CJK"));
+        assert_eq!(parsed.terminal_font, "Menlo");
+    }
+
+    #[test]
+    fn terminal_background_and_brightness_survive_a_settings_round_trip() {
+        let defaults = Settings::parse("appearance = \"dark\"");
+        assert_eq!(defaults.terminal_visuals.opacity, 30);
+        assert_eq!(defaults.terminal_visuals.brightness, 100);
+        let settings = Settings {
+            terminal_visuals: TerminalVisuals {
+                image: Some("sample.png".into()),
+                fit: BackgroundFit::Tile,
+                opacity: 45,
+                brightness: 120,
+            },
+            ..Settings::default()
+        };
+        assert_eq!(Settings::parse(&settings.clone().serialize()), settings);
+    }
+
+    #[test]
+    fn extended_settings_round_trip() {
+        let settings = Settings {
+            download_directory: "/tmp/rssh-downloads".into(),
+            ask_download_destination: true,
+            cursor_style: CursorStyle::Beam,
+            cursor_blinking: false,
+            highlights: HighlightSettings {
+                enabled: true,
+                rules: vec![HighlightRule {
+                    pattern: "ERROR|WARN".into(),
+                    note: "Needs attention".into(),
+                    color: "#ff8800".into(),
+                    notify: true,
+                    ..HighlightRule::new("")
+                }],
+            },
+            shortcut_overrides: BTreeMap::from([
+                ("open-settings".into(), None),
+                ("save-file".into(), Some("cmd-alt-s".into())),
+            ]),
+            ..Settings::default()
+        };
+        let serialized = settings.clone().serialize();
+        assert_eq!(Settings::parse(&serialized), settings);
+    }
+
+    #[test]
+    fn legacy_settings_keep_extended_defaults() {
+        let settings = Settings::parse("appearance = \"dark\"\n");
+        assert!(!settings.ask_download_destination);
+        assert_eq!(settings.cursor_style, CursorStyle::Block);
+        assert!(settings.cursor_blinking);
+        assert!(!settings.highlights.enabled);
+        assert_eq!(settings.highlights.rules.len(), 11);
+        assert!(settings.shortcut_overrides.is_empty());
+    }
+
+    #[test]
+    fn highlight_presets_upgrade_empty_legacy_settings_and_preserve_user_edits() {
+        assert_eq!(Settings::default().highlights.rules.len(), 11);
+        let mut upgraded = Settings::parse("highlight_rules = []");
+        assert_eq!(upgraded.highlights.rules.len(), 11);
+        assert!(upgraded.highlights.rules.iter().all(|rule| {
+            rule.enabled && !rule.notify && rule.valid_color() && rule.valid_pattern()
+        }));
+
+        upgraded.highlights.rules.clear();
+        assert!(
+            Settings::parse(&upgraded.serialize())
+                .highlights
+                .rules
+                .is_empty()
+        );
     }
 
     #[test]

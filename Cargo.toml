@@ -29,12 +29,17 @@ alacritty_terminal = "0.26"
 anyhow = "1"
 chrono = "0.4"
 dirs = "6"
-tokio = { version = "1", features = ["rt-multi-thread", "sync"] }
+serde = { version = "1", features = ["derive"] }
+toml = "0.8"
+regex = "1"
+unicode-script = "0.5"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+tempfile = "3"
+tokio = { version = "1", features = ["fs", "process", "rt-multi-thread", "sync"] }
 uuid = { version = "1", features = ["v4"] }
 
 [dev-dependencies]
 gpui-kit = { version = "0.6.1", features = ["test-support"] }
-tempfile = "3"
 
 [profile.dev.package]
 gpui-pre = { opt-level = 3 }

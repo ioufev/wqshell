@@ -1,8 +1,7 @@
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme, IndexPath, Sizable, WindowExt,
+    ActiveTheme, FocusableExt as _, IndexPath, Sizable, WindowExt,
     button::{Button, ButtonVariants as _},
-    dialog::{DialogClose, DialogFooter},
     form::{field, v_form},
     h_flex,
     input::{Input, InputState},
@@ -126,7 +125,7 @@ pub fn open(host: &Host, store: Store, window: &mut Window, cx: &mut App) {
                 let mut form = v_form().child(
                     field()
                         .label(t!("Direction").into_owned())
-                        .child(Select::new(&content_direction)),
+                        .child(Select::new(&content_direction).focus_ring(false)),
                 );
                 if selected_direction == 1 {
                     form = form.child(
@@ -212,11 +211,6 @@ pub fn open(host: &Host, store: Store, window: &mut Window, cx: &mut App) {
                         ),
                 )
             })
-            .footer(
-                DialogFooter::new().child(
-                    DialogClose::new().child(Button::new("done").label(t!("Done")).primary()),
-                ),
-            )
     });
 }
 
@@ -267,6 +261,7 @@ pub fn build_rule(
         listen_port,
         target_host: target_host.to_string(),
         target_port,
+        enabled: true,
     })
 }
 

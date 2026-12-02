@@ -3,7 +3,10 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicU64, Ordering},
+};
 use std::time::Duration;
 
 use anyhow::{Context as _, anyhow, bail};
@@ -80,8 +83,13 @@ enum Command {
         rows: u32,
     },
     StartForward {
+        id: u64,
         forward: Forward,
         reply: oneshot::Sender<anyhow::Result<u16>>,
+    },
+    StopForward {
+        id: u64,
+        reply: oneshot::Sender<anyhow::Result<()>>,
     },
     Exec {
         command: String,
@@ -95,6 +103,7 @@ enum Command {
 #[derive(Debug)]
 pub struct Session {
     cmd_tx: mpsc::UnboundedSender<Command>,
+    next_forward_id: Arc<AtomicU64>,
     pub events: mpsc::UnboundedReceiver<SessionEvent>,
 }
 
@@ -103,6 +112,7 @@ pub struct Session {
 #[derive(Clone, Debug)]
 pub struct SessionWriter {
     cmd_tx: mpsc::UnboundedSender<Command>,
+    next_forward_id: Arc<AtomicU64>,
 }
 
 impl Session {
@@ -110,6 +120,7 @@ impl Session {
         (
             SessionWriter {
                 cmd_tx: self.cmd_tx,
+                next_forward_id: self.next_forward_id,
             },
             self.events,
         )
@@ -135,9 +146,11 @@ impl Session {
     /// (useful when port 0 was requested). The forward lives until the
     /// session closes.
     pub async fn start_forward(&self, forward: Forward) -> anyhow::Result<u16> {
+        let id = self.next_forward_id.fetch_add(1, Ordering::Relaxed);
         let (reply_tx, reply_rx) = oneshot::channel();
         self.cmd_tx
             .send(Command::StartForward {
+                id,
                 forward,
                 reply: reply_tx,
             })
@@ -183,6 +196,33 @@ impl SessionWriter {
         self.cmd_tx
             .send(Command::Exec {
                 command,
+                reply: reply_tx,
+            })
+            .map_err(|_| anyhow!("the session is closed"))?;
+        Ok(reply_rx)
+    }
+
+    pub fn start_forward(
+        &self,
+        forward: Forward,
+    ) -> anyhow::Result<(u64, oneshot::Receiver<anyhow::Result<u16>>)> {
+        let id = self.next_forward_id.fetch_add(1, Ordering::Relaxed);
+        let (reply_tx, reply_rx) = oneshot::channel();
+        self.cmd_tx
+            .send(Command::StartForward {
+                id,
+                forward,
+                reply: reply_tx,
+            })
+            .map_err(|_| anyhow!("the session is closed"))?;
+        Ok((id, reply_rx))
+    }
+
+    pub fn stop_forward(&self, id: u64) -> anyhow::Result<oneshot::Receiver<anyhow::Result<()>>> {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        self.cmd_tx
+            .send(Command::StopForward {
+                id,
                 reply: reply_tx,
             })
             .map_err(|_| anyhow!("the session is closed"))?;
@@ -410,6 +450,7 @@ async fn open_shell_session<H: client::Handler<Error = anyhow::Error> + 'static>
     ));
     Ok(Session {
         cmd_tx,
+        next_forward_id: Arc::new(AtomicU64::new(1)),
         events: event_rx,
     })
 }
@@ -570,9 +611,17 @@ async fn agent_auth<H: client::Handler<Error = anyhow::Error>>(
     handle: &mut Handle<H>,
     username: &str,
 ) -> anyhow::Result<bool> {
-    if let Ok(path) = std::env::var("SSH_AUTH_SOCK")
-        && let Ok(agent) = AgentClient::connect_uds(&path).await
-    {
+    #[cfg(unix)]
+    let agent = AgentClient::connect_env().await.ok();
+    #[cfg(windows)]
+    let agent = tokio::time::timeout(
+        Duration::from_secs(2),
+        AgentClient::connect_named_pipe(r"\\.\pipe\openssh-ssh-agent"),
+    )
+    .await
+    .ok()
+    .and_then(Result::ok);
+    if let Some(agent) = agent {
         let mut agent = agent.dynamic();
         if let Ok(identities) = agent.request_identities().await {
             let hash = handle.best_supported_rsa_hash().await?.flatten();
@@ -592,8 +641,8 @@ async fn agent_auth<H: client::Handler<Error = anyhow::Error>>(
         }
     }
     // Fall back to the usual default key files.
-    if let Some(home) = std::env::var_os("HOME") {
-        let ssh_dir = PathBuf::from(home).join(".ssh");
+    if let Some(home) = std::env::home_dir() {
+        let ssh_dir = home.join(".ssh");
         for name in ["id_ed25519", "id_ecdsa", "id_rsa"] {
             let path = ssh_dir.join(name);
             if !path.exists() {
@@ -652,6 +701,11 @@ async fn exec_command<H: client::Handler<Error = anyhow::Error> + 'static>(
     .map_err(|_| anyhow!("the monitoring command timed out"))?
 }
 
+enum RunningForward {
+    Local(JoinHandle<()>),
+    Remote { host: String, port: u32 },
+}
+
 async fn pump<H: client::Handler<Error = anyhow::Error> + 'static>(
     handle: Handle<H>,
     mut channel: russh::Channel<client::Msg>,
@@ -661,7 +715,7 @@ async fn pump<H: client::Handler<Error = anyhow::Error> + 'static>(
     keep_alive: Vec<Handle<ClientHandler>>,
 ) {
     let handle = Arc::new(handle);
-    let mut forward_tasks: Vec<JoinHandle<()>> = Vec::new();
+    let mut forward_tasks: HashMap<u64, RunningForward> = HashMap::new();
     let mut exit_status: Option<u32> = None;
     let mut reason: Option<String> = None;
     loop {
@@ -676,8 +730,19 @@ async fn pump<H: client::Handler<Error = anyhow::Error> + 'static>(
                 Some(Command::Resize { cols, rows }) => {
                     let _ = channel.window_change(cols, rows, 0, 0).await;
                 }
-                Some(Command::StartForward { forward, reply }) => {
-                    let result = start_forward(&handle, &forwards, forward, &mut forward_tasks).await;
+                Some(Command::StartForward { id, forward, reply }) => {
+                    let result = start_forward(
+                        &handle,
+                        &forwards,
+                        id,
+                        forward,
+                        &mut forward_tasks,
+                    )
+                    .await;
+                    let _ = reply.send(result);
+                }
+                Some(Command::StopForward { id, reply }) => {
+                    let result = stop_forward(&handle, &forwards, id, &mut forward_tasks).await;
                     let _ = reply.send(result);
                 }
                 Some(Command::Exec { command, reply }) => {
@@ -705,8 +770,10 @@ async fn pump<H: client::Handler<Error = anyhow::Error> + 'static>(
             },
         }
     }
-    for task in forward_tasks {
-        task.abort();
+    for (_, forward) in forward_tasks.drain() {
+        if let RunningForward::Local(task) = forward {
+            task.abort();
+        }
     }
     forwards.lock().unwrap_or_else(|e| e.into_inner()).clear();
     if reason.is_none() {
@@ -733,9 +800,13 @@ async fn pump<H: client::Handler<Error = anyhow::Error> + 'static>(
 async fn start_forward<H: client::Handler<Error = anyhow::Error> + 'static>(
     handle: &Arc<Handle<H>>,
     forwards: &ForwardTargets,
+    id: u64,
     forward: Forward,
-    tasks: &mut Vec<JoinHandle<()>>,
+    tasks: &mut HashMap<u64, RunningForward>,
 ) -> anyhow::Result<u16> {
+    if tasks.contains_key(&id) {
+        bail!("the forward is already running");
+    }
     match forward {
         Forward::Local {
             listen_port,
@@ -747,7 +818,7 @@ async fn start_forward<H: client::Handler<Error = anyhow::Error> + 'static>(
                 .with_context(|| format!("cannot listen on 127.0.0.1:{listen_port}"))?;
             let bound = listener.local_addr()?.port();
             let handle = Arc::clone(handle);
-            tasks.push(tokio::spawn(async move {
+            let task = tokio::spawn(async move {
                 loop {
                     let Ok((mut tcp, peer)) = listener.accept().await else {
                         break;
@@ -771,7 +842,8 @@ async fn start_forward<H: client::Handler<Error = anyhow::Error> + 'static>(
                         let _ = copy_bidirectional(&mut tcp, &mut stream).await;
                     });
                 }
-            }));
+            });
+            tasks.insert(id, RunningForward::Local(task));
             Ok(bound)
         }
         Forward::Remote {
@@ -789,22 +861,55 @@ async fn start_forward<H: client::Handler<Error = anyhow::Error> + 'static>(
             forwards
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .insert((listen_host, bound), (target_host, target_port));
-            u16::try_from(bound).context("the server bound an out-of-range port")
+                .insert((listen_host.clone(), bound), (target_host, target_port));
+            let port = u16::try_from(bound).context("the server bound an out-of-range port")?;
+            tasks.insert(
+                id,
+                RunningForward::Remote {
+                    host: listen_host,
+                    port: u32::from(port),
+                },
+            );
+            Ok(port)
+        }
+    }
+}
+
+async fn stop_forward<H: client::Handler<Error = anyhow::Error> + 'static>(
+    handle: &Arc<Handle<H>>,
+    forwards: &ForwardTargets,
+    id: u64,
+    tasks: &mut HashMap<u64, RunningForward>,
+) -> anyhow::Result<()> {
+    let Some(forward) = tasks.remove(&id) else {
+        bail!("the forward is not running");
+    };
+    match forward {
+        RunningForward::Local(task) => {
+            task.abort();
+            Ok(())
+        }
+        RunningForward::Remote { host, port } => {
+            forwards
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&(host.clone(), port));
+            handle
+                .cancel_tcpip_forward(host, port)
+                .await
+                .context("the server could not cancel the remote forward")
         }
     }
 }
 
 fn expand_key_path(path: &Path) -> PathBuf {
     if path == Path::new("~") {
-        return std::env::var_os("HOME")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| path.to_path_buf());
+        return std::env::home_dir().unwrap_or_else(|| path.to_path_buf());
     }
     if let Ok(relative) = path.strip_prefix("~/")
-        && let Some(home) = std::env::var_os("HOME")
+        && let Some(home) = std::env::home_dir()
     {
-        return PathBuf::from(home).join(relative);
+        return home.join(relative);
     }
     path.to_path_buf()
 }
@@ -815,12 +920,12 @@ mod tests {
 
     #[test]
     fn private_key_paths_expand_the_home_directory() {
-        let Some(home) = std::env::var_os("HOME") else {
+        let Some(home) = std::env::home_dir() else {
             return;
         };
         assert_eq!(
             expand_key_path(Path::new("~/.ssh/id_ed25519")),
-            PathBuf::from(home).join(".ssh/id_ed25519")
+            home.join(".ssh/id_ed25519")
         );
         assert_eq!(
             expand_key_path(Path::new("/tmp/key")),
@@ -849,8 +954,25 @@ mod tests {
         let (event_tx, events) = mpsc::unbounded_channel();
         drop(cmd_rx);
         drop(event_tx);
-        let session = Session { cmd_tx, events };
+        let session = Session {
+            cmd_tx,
+            next_forward_id: Arc::new(AtomicU64::new(1)),
+            events,
+        };
         assert!(session.write(b"x".to_vec()).is_err());
         assert!(session.resize(80, 24).is_err());
+        assert!(session.exec("true".into()).is_err());
+        let (writer, _) = session.split();
+        assert!(writer.exec("true".into()).is_err());
+        assert!(
+            writer
+                .start_forward(Forward::Local {
+                    listen_port: 0,
+                    target_host: "127.0.0.1".into(),
+                    target_port: 22,
+                })
+                .is_err()
+        );
+        assert!(writer.stop_forward(1).is_err());
     }
 }

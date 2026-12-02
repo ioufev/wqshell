@@ -1,4 +1,6 @@
 use std::collections::HashSet;
+use std::io::{Read as _, Write as _};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui_kit::TestSupportExt as _;
@@ -9,14 +11,19 @@ use gpui_kit::component::{
     dialog::DialogButtonProps,
     h_flex,
     input::{Input, InputEvent, InputState},
-    menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem},
+    menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem},
     v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use rssh_hosts::{Group, Host, SecretStore, Store, host_key_passphrase_key, host_password_key};
+use rssh_hosts::{
+    ConnectionBackup, Credential, CredentialKind, Group, Host, SecretStore, Store,
+    host_key_passphrase_key, host_password_key,
+};
 
 use crate::{credential_dialog, group_dialog, host_dialog, i18n::t, import_dialog, visual};
+
+const CONNECTION_BACKUP_LIMIT: u64 = 4 * 1024 * 1024;
 
 pub enum HostPanelEvent {
     Activate(Host),
@@ -27,11 +34,19 @@ pub enum HostPanelEvent {
 
 impl EventEmitter<HostPanelEvent> for HostPanel {}
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum PanelPage {
+    Hosts,
+    Credentials,
+}
+
 pub struct HostPanel {
     pub(crate) store: Store,
     pub(crate) secrets: Arc<dyn SecretStore>,
     groups: Vec<Group>,
     hosts: Vec<Host>,
+    credentials: Vec<Credential>,
+    page: PanelPage,
     expanded: HashSet<String>,
     selected_id: Option<String>,
     search: Entity<InputState>,
@@ -55,12 +70,15 @@ impl HostPanel {
 
         let groups = store.groups().unwrap_or_default();
         let hosts = store.hosts().unwrap_or_default();
+        let credentials = store.credentials().unwrap_or_default();
         let expanded = groups.iter().map(|g| g.id.clone()).collect();
         Self {
             store,
             secrets,
             groups,
             hosts,
+            credentials,
+            page: PanelPage::Hosts,
             expanded,
             selected_id: None,
             search,
@@ -71,6 +89,7 @@ impl HostPanel {
     pub fn reload(&mut self, cx: &mut Context<Self>) {
         self.groups = self.store.groups().unwrap_or_default();
         self.hosts = self.store.hosts().unwrap_or_default();
+        self.credentials = self.store.credentials().unwrap_or_default();
         for group in &self.groups {
             self.expanded.insert(group.id.clone());
         }
@@ -81,6 +100,95 @@ impl HostPanel {
         }
         cx.emit(HostPanelEvent::Changed);
         cx.notify();
+    }
+
+    fn export_connections(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let directory = dirs::download_dir()
+            .or_else(dirs::home_dir)
+            .unwrap_or_default();
+        let prompt = cx.prompt_for_new_path(&directory, Some("rssh-connections.toml"));
+        let store = self.store.clone();
+        window
+            .spawn(cx, async move |cx| {
+                let prompt_result = prompt
+                    .await
+                    .map_err(anyhow::Error::from)
+                    .and_then(|result| result);
+                let result = || -> anyhow::Result<bool> {
+                    let Some(path) = prompt_result? else {
+                        return Ok(false);
+                    };
+                    let contents = toml::to_string_pretty(&store.connection_backup()?)?;
+                    anyhow::ensure!(
+                        contents.len() as u64 <= CONNECTION_BACKUP_LIMIT,
+                        "connection backup is larger than 4 MiB"
+                    );
+                    let directory = path
+                        .parent()
+                        .filter(|path| !path.as_os_str().is_empty())
+                        .unwrap_or_else(|| std::path::Path::new("."));
+                    let mut file = tempfile::NamedTempFile::new_in(directory)?;
+                    file.write_all(contents.as_bytes())?;
+                    file.persist(path)?;
+                    Ok(true)
+                };
+                let _ = cx.update(|window, cx| match result() {
+                    Ok(true) => window.push_notification(t!("Connections exported."), cx),
+                    Ok(false) => {}
+                    Err(error) => window.push_notification(
+                        t!("Could not export connections: {error}", error = error),
+                        cx,
+                    ),
+                });
+            })
+            .detach();
+    }
+
+    fn import_connections(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let prompt = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some(t!("Import connections…").into()),
+        });
+        let store = self.store.clone();
+        let panel = cx.entity().downgrade();
+        window
+            .spawn(cx, async move |cx| {
+                let prompt_result = prompt
+                    .await
+                    .map_err(anyhow::Error::from)
+                    .and_then(|result| result);
+                let result = || -> anyhow::Result<Option<usize>> {
+                    let Some(path) = prompt_result?.and_then(|paths| paths.into_iter().next())
+                    else {
+                        return Ok(None);
+                    };
+                    let mut contents = String::new();
+                    std::fs::File::open(path)?
+                        .take(CONNECTION_BACKUP_LIMIT + 1)
+                        .read_to_string(&mut contents)?;
+                    anyhow::ensure!(
+                        contents.len() as u64 <= CONNECTION_BACKUP_LIMIT,
+                        "connection backup is larger than 4 MiB"
+                    );
+                    let backup: ConnectionBackup = toml::from_str(&contents)?;
+                    Ok(Some(store.import_connections(backup)?))
+                };
+                let _ = cx.update(|window, cx| match result() {
+                    Ok(Some(count)) => {
+                        let _ = panel.update(cx, |this, cx| this.reload(cx));
+                        window
+                            .push_notification(t!("Imported {count} host(s).", count = count), cx);
+                    }
+                    Ok(None) => {}
+                    Err(error) => window.push_notification(
+                        t!("Could not import connections: {error}", error = error),
+                        cx,
+                    ),
+                });
+            })
+            .detach();
     }
 
     fn query<'a>(&self, cx: &'a App) -> std::borrow::Cow<'a, str> {
@@ -182,6 +290,10 @@ impl HostPanel {
         let panel_edit = cx.entity().clone();
         let panel_delete = cx.entity().clone();
 
+        // Group headers spend one indent step on their chevron and icon gap.
+        let tree_indent = depth as f32 * 16.;
+        let grouped_host_inset = if depth > 0 { 12. } else { 0. };
+
         h_flex()
             .id(ElementId::Name(format!("host-{}", host.id).into()))
             .test_support()
@@ -189,7 +301,7 @@ impl HostPanel {
             .gap_2()
             .px_2()
             .py_1()
-            .pl(px(8. + depth as f32 * 16.))
+            .pl(px(8. + tree_indent + grouped_host_inset))
             .rounded_md()
             .cursor_pointer()
             .when(selected, |this| this.bg(visual::selected(cx)))
@@ -224,6 +336,8 @@ impl HostPanel {
                 let activate = host_menu.clone();
                 let edit = host_edit.clone();
                 let delete = host_delete.clone();
+                let copy = host_edit.clone();
+                let copy_panel = panel_edit.clone();
                 let panel_activate = panel.clone();
                 let panel_edit = panel_edit.clone();
                 let panel_delete = panel_delete.clone();
@@ -241,6 +355,31 @@ impl HostPanel {
                         .icon(Icon::new(IconName::Pencil))
                         .on_click(move |_, window, cx| {
                             host_dialog::open_for_edit(&edit, window, cx, panel_edit.clone());
+                        }),
+                )
+                .item(
+                    PopupMenuItem::new(t!("Duplicate connection"))
+                        .icon(Icon::new(IconName::Copy))
+                        .on_click(move |_, window, cx| {
+                            copy_panel.update(cx, |panel, cx| {
+                                let name = t!("{name} (copy)", name = &copy.name);
+                                match panel.store.duplicate_connection(&copy.id, &name) {
+                                    Ok(_) => {
+                                        panel.reload(cx);
+                                        window.push_notification(t!("Connection copied. Set its login credentials before connecting."), cx);
+                                    }
+                                    Err(error) => window.push_notification(error.to_string(), cx),
+                                }
+                            });
+                        }),
+                )
+                .item(
+                    PopupMenuItem::new(t!("Move to group…"))
+                        .icon(Icon::new(IconName::FolderInput))
+                        .on_click({
+                            let host = host_edit.clone();
+                            let panel = panel.clone();
+                            move |_, window, cx| host_dialog::open_move(&host, window, cx, panel.clone())
                         }),
                 )
                 .separator()
@@ -303,9 +442,13 @@ impl HostPanel {
                         .xsmall(),
                     )
                     .child(
-                        Icon::new(IconName::Folder)
-                            .small()
-                            .text_color(visual::folder_icon(cx)),
+                        Icon::new(if expanded {
+                            IconName::FolderOpen
+                        } else {
+                            IconName::Folder
+                        })
+                        .small()
+                        .text_color(visual::folder_icon(cx)),
                     )
                     .child(div().flex_1().text_sm().child(group.name.clone()))
                     .child(
@@ -324,7 +467,21 @@ impl HostPanel {
                         let panel_subgroup = panel_subgroup.clone();
                         let panel_rename = panel_rename.clone();
                         let panel_delete = panel_delete.clone();
+                        let create_panel = panel_subgroup.clone();
+                        let group_id = subgroup.id.clone();
                         menu.item(
+                            PopupMenuItem::new(t!("New host in this group…"))
+                                .icon(Icon::new(IconName::Plus))
+                                .on_click(move |_, window, cx| {
+                                    host_dialog::open_new_in_group(
+                                        &group_id,
+                                        window,
+                                        cx,
+                                        create_panel.clone(),
+                                    );
+                                }),
+                        )
+                        .item(
                             PopupMenuItem::new(t!("New subgroup…"))
                                 .icon(Icon::new(IconName::FolderPlus))
                                 .on_click(move |_, window, cx| {
@@ -361,6 +518,158 @@ impl HostPanel {
                     }),
             )
             .children(children)
+            .into_any_element()
+    }
+
+    fn select_page(&mut self, page: PanelPage, window: &mut Window, cx: &mut Context<Self>) {
+        self.page = page;
+        self.search.update(cx, |search, cx| {
+            search.set_value("", window, cx);
+            search.set_placeholder(
+                if page == PanelPage::Hosts {
+                    t!("Search hosts…")
+                } else {
+                    t!("Search credentials…")
+                },
+                window,
+                cx,
+            );
+        });
+        if page == PanelPage::Credentials {
+            self.credentials = self.store.credentials().unwrap_or_default();
+        }
+        cx.notify();
+    }
+
+    fn open_credentials(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let panel = cx.entity().clone();
+        credential_dialog::open_with_callback(
+            self.store.clone(),
+            Arc::clone(&self.secrets),
+            window,
+            cx,
+            Some(Rc::new(move |cx| {
+                panel.update(cx, |panel, cx| panel.reload(cx));
+            })),
+        );
+    }
+
+    fn render_credential_row(&self, credential: &Credential, cx: &mut Context<Self>) -> AnyElement {
+        let edit_credential = credential.clone();
+        let panel = cx.entity().clone();
+        let subtitle = match &credential.kind {
+            CredentialKind::Password => t!("Password").into_owned(),
+            CredentialKind::Key { path } => path.clone(),
+            CredentialKind::Agent => t!("SSH agent").into_owned(),
+        };
+        h_flex()
+            .id(ElementId::Name(
+                format!("credential-row-{}", credential.id).into(),
+            ))
+            .test_support()
+            .w_full()
+            .items_center()
+            .gap_2()
+            .px_2()
+            .py_1p5()
+            .rounded_md()
+            .cursor_pointer()
+            .hover(|this| this.bg(visual::hover(cx)))
+            .child(
+                Icon::new(IconName::KeyRound)
+                    .small()
+                    .text_color(visual::icon(cx)),
+            )
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_0p5()
+                    .child(
+                        div()
+                            .text_sm()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .child(credential.name.clone()),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .child(subtitle),
+                    ),
+            )
+            .child(
+                Button::new(ElementId::Name(
+                    format!("edit-credential-{}", credential.id).into(),
+                ))
+                .ghost()
+                .xsmall()
+                .icon(IconName::Pencil)
+                .tooltip(t!("Edit…"))
+                .on_click(move |_, window, cx| {
+                    panel.update(cx, |panel, cx| {
+                        panel.open_credential_dialog(&edit_credential, window, cx)
+                    });
+                }),
+            )
+            .into_any_element()
+    }
+
+    fn open_credential_dialog(
+        &mut self,
+        credential: &Credential,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let panel = cx.entity().clone();
+        credential_dialog::open_editing(
+            self.store.clone(),
+            Arc::clone(&self.secrets),
+            credential.clone(),
+            window,
+            cx,
+            Some(Rc::new(move |cx| {
+                panel.update(cx, |panel, cx| panel.reload(cx));
+            })),
+        );
+    }
+
+    fn render_credentials(&self, cx: &mut Context<Self>) -> AnyElement {
+        let query = self.query(cx).to_string();
+        let matches: Vec<_> = self
+            .credentials
+            .iter()
+            .filter(|credential| {
+                query.is_empty()
+                    || credential.name.to_lowercase().contains(&query)
+                    || match &credential.kind {
+                        CredentialKind::Key { path } => path.to_lowercase().contains(&query),
+                        _ => false,
+                    }
+            })
+            .collect();
+        if matches.is_empty() {
+            return div()
+                .p_4()
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child(if query.is_empty() {
+                    t!("No shared credentials yet.")
+                } else {
+                    t!("No matching credentials.")
+                })
+                .into_any_element();
+        }
+        v_flex()
+            .w_full()
+            .children(
+                matches
+                    .into_iter()
+                    .map(|credential| self.render_credential_row(credential, cx)),
+            )
             .into_any_element()
     }
 
@@ -409,6 +718,28 @@ impl HostPanel {
     }
 }
 
+fn host_creation_items(menu: PopupMenu, panel: Entity<HostPanel>) -> PopupMenu {
+    let host_panel = panel.clone();
+    menu.item(
+        PopupMenuItem::new(t!("New host"))
+            .icon(Icon::new(IconName::Plus))
+            .on_click(move |_, window, cx| host_dialog::open_new(window, cx, host_panel.clone())),
+    )
+    .item(
+        PopupMenuItem::new(t!("New group"))
+            .icon(Icon::new(IconName::FolderPlus))
+            .on_click(move |_, window, cx| group_dialog::open_new(None, window, cx, panel.clone())),
+    )
+}
+
+fn import_connections_item(panel: Entity<HostPanel>) -> PopupMenuItem {
+    PopupMenuItem::new(t!("Import connections…"))
+        .icon(Icon::new(IconName::FileInput))
+        .on_click(move |_, window, cx| {
+            panel.update(cx, |this, cx| this.import_connections(window, cx))
+        })
+}
+
 fn host_management_menu(
     menu: PopupMenu,
     store: Store,
@@ -416,86 +747,124 @@ fn host_management_menu(
     panel: Entity<HostPanel>,
 ) -> PopupMenu {
     let import_panel = panel.clone();
-    let group_panel = panel;
-    menu.item(
-        PopupMenuItem::new(t!("New host"))
-            .icon(Icon::new(IconName::Plus))
-            .on_click({
-                let panel = group_panel.clone();
-                move |_, window, cx| host_dialog::open_new(window, cx, panel.clone())
-            }),
-    )
-    .item(
-        PopupMenuItem::new(t!("New group"))
-            .icon(Icon::new(IconName::FolderPlus))
-            .on_click({
-                let panel = group_panel.clone();
-                move |_, window, cx| group_dialog::open_new(None, window, cx, panel.clone())
-            }),
-    )
-    .separator()
-    .item(
-        PopupMenuItem::new(t!("Import ~/.ssh/config"))
-            .icon(Icon::new(IconName::FileInput))
-            .on_click({
-                let store = store.clone();
-                let panel = import_panel.clone();
-                move |_, window, cx| import_dialog::open(store.clone(), panel.clone(), window, cx)
-            }),
-    )
-    .item(
-        PopupMenuItem::new(t!("Shared credentials"))
-            .icon(Icon::new(IconName::KeyRound))
-            .on_click({
-                let store = store.clone();
-                let secrets = secrets.clone();
-                move |_, window, cx| {
-                    credential_dialog::open(store.clone(), secrets.clone(), window, cx)
-                }
-            }),
-    )
-    .separator()
-    .item(
-        PopupMenuItem::new(t!("Settings"))
-            .icon(Icon::new(IconName::Settings))
-            .on_click({
-                let panel = import_panel.clone();
-                move |_, _, cx| panel.update(cx, |_, cx| cx.emit(HostPanelEvent::Settings))
-            }),
-    )
+    host_creation_items(menu, panel)
+        .separator()
+        .item(
+            PopupMenuItem::new(t!("Import ~/.ssh/config"))
+                .icon(Icon::new(IconName::FileInput))
+                .on_click({
+                    let store = store.clone();
+                    let panel = import_panel.clone();
+                    move |_, window, cx| {
+                        import_dialog::open(store.clone(), panel.clone(), window, cx)
+                    }
+                }),
+        )
+        .item(
+            PopupMenuItem::new(t!("Shared credentials"))
+                .icon(Icon::new(IconName::KeyRound))
+                .on_click({
+                    let store = store.clone();
+                    let secrets = secrets.clone();
+                    move |_, window, cx| {
+                        credential_dialog::open(store.clone(), secrets.clone(), window, cx)
+                    }
+                }),
+        )
+        .separator()
+        .item(
+            PopupMenuItem::new(t!("Settings"))
+                .icon(Icon::new(IconName::Settings))
+                .on_click({
+                    let panel = import_panel.clone();
+                    move |_, _, cx| panel.update(cx, |_, cx| cx.emit(HostPanelEvent::Settings))
+                }),
+        )
+        .separator()
+        .item(import_connections_item(import_panel.clone()))
+        .item(
+            PopupMenuItem::new(t!("Export connections…"))
+                .icon(Icon::new(IconName::Download))
+                .on_click({
+                    let panel = import_panel.clone();
+                    move |_, window, cx| {
+                        panel.update(cx, |this, cx| this.export_connections(window, cx))
+                    }
+                }),
+        )
 }
 
 fn log_error(err: anyhow::Error, _cx: &mut App) {
     eprintln!("rssh: {err:#}");
 }
 
+impl HostPanel {
+    fn render_page_tab(
+        &self,
+        page: PanelPage,
+        label: std::borrow::Cow<'static, str>,
+        icon: IconName,
+        id: &'static str,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let active = self.page == page;
+        visual::work_tab(active, cx)
+            .id(id)
+            .test_support()
+            .aria_label(label.clone())
+            .child(Icon::new(icon).xsmall().text_color(if active {
+                visual::icon(cx)
+            } else {
+                cx.theme().muted_foreground
+            }))
+            .child(div().text_xs().child(label))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.select_page(page, window, cx);
+            }))
+            .into_any_element()
+    }
+}
+
 impl Render for HostPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let panel_new_host = cx.entity().clone();
-        let panel_management = cx.entity().clone();
+        let create_panel = cx.entity().clone();
+        let panel_hosts = cx.entity().clone();
         let management_store = self.store.clone();
         let management_secrets = Arc::clone(&self.secrets);
+        let hosts_active = self.page == PanelPage::Hosts;
+        let blank_panel = cx.entity().clone();
 
         v_flex()
             .size_full()
-            .gap_3()
+            .gap_2()
             .p_2()
             .bg(visual::sidebar(cx))
             .child(
                 h_flex()
-                    .items_center()
-                    .justify_between()
+                    .h(px(36.))
+                    .flex_none()
+                    .items_end()
+                    .gap_1()
+                    .px_1()
+                    .bg(visual::canvas(cx))
+                    .border_b_1()
+                    .border_color(visual::divider(cx))
                     .child(
-                        div()
+                        h_flex()
                             .id("host-management-menu")
                             .test_support()
-                            .cursor_pointer()
-                            .text_sm()
-                            .child(t!("Hosts"))
+                            .flex_none()
+                            .child(self.render_page_tab(
+                                PanelPage::Hosts,
+                                t!("Hosts"),
+                                IconName::Server,
+                                "hosts-panel-tab",
+                                cx,
+                            ))
                             .context_menu({
                                 let store = management_store.clone();
                                 let secrets = management_secrets.clone();
-                                let panel = panel_management.clone();
+                                let panel = panel_hosts.clone();
                                 move |menu, _, _| {
                                     host_management_menu(
                                         menu,
@@ -506,34 +875,62 @@ impl Render for HostPanel {
                                 }
                             }),
                     )
+                    .child(self.render_page_tab(
+                        PanelPage::Credentials,
+                        t!("Credentials"),
+                        IconName::KeyRound,
+                        "credentials-panel-tab",
+                        cx,
+                    ))
+                    .child(div().flex_1().min_w_0())
                     .child(
                         h_flex()
+                            .flex_none()
+                            .items_center()
                             .gap_1()
+                            .pb_0p5()
                             .child(
                                 Button::new("settings")
                                     .ghost()
-                                    .xsmall()
-                                    .icon(
-                                        Icon::new(IconName::Settings).text_color(visual::icon(cx)),
-                                    )
+                                    .small()
+                                    .size(px(28.))
+                                    .icon(IconName::Settings)
+                                    .accessibility_label(t!("Settings"))
                                     .tooltip(t!("Settings"))
                                     .on_click(cx.listener(|_, _, _, cx| {
                                         cx.emit(HostPanelEvent::Settings);
                                     })),
                             )
-                            .child(
+                            .child(if hosts_active {
                                 Button::new("new-host")
                                     .ghost()
-                                    .xsmall()
-                                    .bg(visual::selected(cx))
-                                    .border_1()
-                                    .border_color(visual::icon(cx).opacity(0.22))
-                                    .icon(Icon::new(IconName::Plus).text_color(visual::icon(cx)))
-                                    .tooltip(t!("New host"))
+                                    .small()
+                                    .size(px(28.))
+                                    .icon(IconName::Plus)
+                                    .accessibility_label(t!("New host or group"))
+                                    .tooltip(t!("New host or group"))
+                                    .dropdown_menu_with_anchor(
+                                        Anchor::TopRight,
+                                        move |menu, _, _| {
+                                            host_creation_items(menu, create_panel.clone())
+                                        },
+                                    )
+                                    .into_any_element()
+                            } else {
+                                Button::new("new-credential")
+                                    .ghost()
+                                    .small()
+                                    .size(px(28.))
+                                    .icon(IconName::Plus)
+                                    .accessibility_label(t!("Add credential"))
+                                    .tooltip(t!("Add credential"))
                                     .on_click(move |_, window, cx| {
-                                        host_dialog::open_new(window, cx, panel_new_host.clone());
-                                    }),
-                            ),
+                                        create_panel.update(cx, |panel, cx| {
+                                            panel.open_credentials(window, cx)
+                                        });
+                                    })
+                                    .into_any_element()
+                            }),
                     ),
             )
             .child(
@@ -549,10 +946,83 @@ impl Render for HostPanel {
             )
             .child(
                 div()
-                    .id("host-tree")
+                    .id(if hosts_active {
+                        "host-tree"
+                    } else {
+                        "credential-tree"
+                    })
+                    .test_support()
                     .flex_1()
+                    .min_h_0()
                     .overflow_y_scroll()
-                    .child(self.render_tree(cx)),
+                    .child(if hosts_active {
+                        v_flex()
+                            .w_full()
+                            .min_h(relative(1.))
+                            .child(self.render_tree(cx))
+                            .child(
+                                div()
+                                    .id("host-tree-blank")
+                                    .test_support()
+                                    .w_full()
+                                    .flex_1()
+                                    .min_h(px(24.))
+                                    .context_menu(move |menu, _, _| {
+                                        host_creation_items(menu, blank_panel.clone())
+                                            .separator()
+                                            .item(import_connections_item(blank_panel.clone()))
+                                    }),
+                            )
+                            .into_any_element()
+                    } else {
+                        self.render_credentials(cx)
+                    }),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rssh_hosts::{AuthMethod, Credential, CredentialKind, Host, Store};
+
+    #[test]
+    fn connection_toml_round_trips_without_key_references() {
+        let source = Store::open_in_memory().unwrap();
+        let mut host = Host::new("SSH server", "server.example", "deploy");
+        host.auth = AuthMethod::Key {
+            path: "/private/key-file".into(),
+        };
+        source.save_host(&host).unwrap();
+        let credential = Credential {
+            id: "private-credential-id".into(),
+            name: "Private key".into(),
+            kind: CredentialKind::Key {
+                path: "/private/another-key".into(),
+            },
+        };
+        source.save_credential(&credential).unwrap();
+        host.id = rssh_hosts::new_id();
+        host.auth = AuthMethod::Credential { id: credential.id };
+        source.save_host(&host).unwrap();
+
+        let serialized = toml::to_string_pretty(&source.connection_backup().unwrap()).unwrap();
+        for private in ["/private/", "private-credential-id", "Private key"] {
+            assert!(!serialized.contains(private));
+        }
+        let target = Store::open_in_memory().unwrap();
+        assert_eq!(
+            target
+                .import_connections(toml::from_str(&serialized).unwrap())
+                .unwrap(),
+            2
+        );
+        assert!(target.credentials().unwrap().is_empty());
+        assert!(
+            target
+                .hosts()
+                .unwrap()
+                .iter()
+                .all(|host| host.auth == AuthMethod::Password)
+        );
     }
 }

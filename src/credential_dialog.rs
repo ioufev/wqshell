@@ -1,13 +1,14 @@
+use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme, IndexPath, Sizable, WindowExt,
+    ActiveTheme, FocusableExt as _, IndexPath, Sizable, WindowExt,
     button::{Button, ButtonVariant, ButtonVariants as _},
-    dialog::{DialogButtonProps, DialogClose, DialogFooter},
+    dialog::{DialogButtonProps, DialogFooter},
     form::{field, v_form},
     h_flex,
-    input::{Input, InputContentType, InputState},
+    input::{InputContentType, InputState},
     select::{Select, SelectState},
     v_flex,
 };
@@ -18,6 +19,7 @@ use rssh_hosts::{
     credential_password_key, key_passphrase_key, saved_key_passphrase,
 };
 
+use crate::dialog_input::form_input;
 use crate::{
     i18n::t,
     key_fields::{key_path_input, watch_saved_passphrase},
@@ -31,6 +33,8 @@ fn kind_items() -> Vec<String> {
     ]
 }
 
+type ChangeCallback = Rc<dyn Fn(&mut App)>;
+
 struct CredentialsModel {
     credentials: Vec<Credential>,
     editing: Option<String>,
@@ -39,20 +43,92 @@ struct CredentialsModel {
 
 /// Manage shared credentials that hosts can reference as their login.
 pub fn open(store: Store, secrets: Arc<dyn SecretStore>, window: &mut Window, cx: &mut App) {
+    open_impl(store, secrets, window, cx, None, None);
+}
+
+pub fn open_with_callback(
+    store: Store,
+    secrets: Arc<dyn SecretStore>,
+    window: &mut Window,
+    cx: &mut App,
+    on_change: Option<ChangeCallback>,
+) {
+    open_impl(store, secrets, window, cx, on_change, None);
+}
+
+pub fn open_editing(
+    store: Store,
+    secrets: Arc<dyn SecretStore>,
+    credential: Credential,
+    window: &mut Window,
+    cx: &mut App,
+    on_change: Option<ChangeCallback>,
+) {
+    open_impl(store, secrets, window, cx, on_change, Some(credential));
+}
+
+fn open_impl(
+    store: Store,
+    secrets: Arc<dyn SecretStore>,
+    window: &mut Window,
+    cx: &mut App,
+    on_change: Option<ChangeCallback>,
+    initial: Option<Credential>,
+) {
     let credentials = store.credentials().unwrap_or_default();
+    let editing = initial.as_ref().map(|credential| credential.id.clone());
+    let stored_password = initial.as_ref().is_some_and(|credential| {
+        credential.kind == CredentialKind::Password
+            && secrets
+                .get(&credential_password_key(&credential.id))
+                .ok()
+                .flatten()
+                .is_some()
+    });
+    let initial_name = initial
+        .as_ref()
+        .map(|credential| credential.name.clone())
+        .unwrap_or_default();
+    let (initial_key_path, kind_index) = initial
+        .as_ref()
+        .map(|credential| match &credential.kind {
+            CredentialKind::Password => (String::new(), 0),
+            CredentialKind::Key { path } => (path.clone(), 1),
+            CredentialKind::Agent => (String::new(), 2),
+        })
+        .unwrap_or_default();
     let model = cx.new(|_| CredentialsModel {
         credentials,
-        editing: None,
-        stored_password: false,
+        editing,
+        stored_password,
     });
 
-    let name = cx.new(|cx| InputState::new(window, cx).placeholder(t!("Credential name")));
-    let key_path = cx.new(|cx| InputState::new(window, cx).placeholder("~/.ssh/id_ed25519"));
-    let (stored_key_passphrase, passphrase_subscription) =
-        watch_saved_passphrase(&key_path, secrets.clone(), None, None, cx);
+    let name = cx.new(|cx| {
+        let mut state = InputState::new(window, cx).placeholder(t!("Credential name"));
+        state.set_value(initial_name, window, cx);
+        state
+    });
+    let key_path = cx.new(|cx| {
+        let mut state = InputState::new(window, cx).placeholder("~/.ssh/id_ed25519");
+        state.set_value(initial_key_path, window, cx);
+        state
+    });
+    let (stored_key_passphrase, passphrase_subscription) = watch_saved_passphrase(
+        &key_path,
+        secrets.clone(),
+        initial
+            .as_ref()
+            .and_then(|credential| match &credential.kind {
+                CredentialKind::Key { .. } => Some(credential.id.clone()),
+                _ => None,
+            }),
+        None,
+        cx,
+    );
     let secret =
         cx.new(|cx| InputState::new(window, cx).placeholder(t!("Stored in the encrypted vault")));
-    let kind = cx.new(|cx| SelectState::new(kind_items(), Some(IndexPath::new(0)), window, cx));
+    let kind =
+        cx.new(|cx| SelectState::new(kind_items(), Some(IndexPath::new(kind_index)), window, cx));
 
     window.open_dialog(cx, move |dialog, _, _| {
         let model = model.clone();
@@ -70,6 +146,7 @@ pub fn open(store: Store, secrets: Arc<dyn SecretStore>, window: &mut Window, cx
         let content_key_path = key_path.clone();
         let content_secret = secret.clone();
         let content_kind = kind.clone();
+        let content_on_change = on_change.clone();
         let content_stored_key_passphrase = stored_key_passphrase.clone();
         let _passphrase_subscription = passphrase_subscription.clone();
 
@@ -80,6 +157,7 @@ pub fn open(store: Store, secrets: Arc<dyn SecretStore>, window: &mut Window, cx
         let save_key_path = key_path.clone();
         let save_secret = secret.clone();
         let save_kind = kind.clone();
+        let save_on_change = content_on_change.clone();
 
         let cancel_model = model.clone();
         let cancel_name = name.clone();
@@ -90,7 +168,7 @@ pub fn open(store: Store, secrets: Arc<dyn SecretStore>, window: &mut Window, cx
         dialog
             .title(t!("Shared credentials"))
             .width(px(560.))
-            .content(move |content, _, cx| {
+            .content(move |content, window, cx| {
                 let credentials = content_model.read(cx).credentials.clone();
                 let editing = content_model.read(cx).editing.is_some();
                 let kind_row = content_kind
@@ -126,6 +204,7 @@ pub fn open(store: Store, secrets: Arc<dyn SecretStore>, window: &mut Window, cx
                     let delete_model = content_model.clone();
                     let delete_store = content_store.clone();
                     let delete_secrets = content_secrets.clone();
+                    let delete_on_change = content_on_change.clone();
                     let delete_credential = credential.clone();
 
                     list = list.child(
@@ -229,10 +308,12 @@ pub fn open(store: Store, secrets: Arc<dyn SecretStore>, window: &mut Window, cx
                                         let store = delete_store.clone();
                                         let secrets = Arc::clone(&delete_secrets);
                                         let model = delete_model.clone();
+                                        let on_change = delete_on_change.clone();
                                         window.open_alert_dialog(cx, move |alert, _, _| {
                                             let store = store.clone();
                                             let secrets = Arc::clone(&secrets);
                                             let model = model.clone();
+                                            let on_change = on_change.clone();
                                             let id = cred.id.clone();
                                             alert
                                                 .title(t!("Delete credential {name}?", name = &cred.name))
@@ -265,6 +346,9 @@ pub fn open(store: Store, secrets: Arc<dyn SecretStore>, window: &mut Window, cx
                                                                 }
                                                                 cx.notify();
                                                             });
+                                                            if let Some(on_change) = on_change.as_ref() {
+                                                                on_change(cx);
+                                                            }
                                                             true
                                                         }),
                                                 )
@@ -278,12 +362,12 @@ pub fn open(store: Store, secrets: Arc<dyn SecretStore>, window: &mut Window, cx
                     .child(
                         field()
                             .label(t!("Name").into_owned())
-                            .child(Input::new(&content_name).id("cred-name")),
+                            .child(form_input(&content_name, window, cx).id("cred-name")),
                     )
                     .child(
                         field()
                             .label(t!("Kind").into_owned())
-                            .child(Select::new(&content_kind).id("cred-kind")),
+                            .child(Select::new(&content_kind).focus_ring(false).id("cred-kind")),
                     );
                 if kind_row == 1 {
                     form = form.child(
@@ -293,6 +377,8 @@ pub fn open(store: Store, secrets: Arc<dyn SecretStore>, window: &mut Window, cx
                                 &content_key_path,
                                 "cred-key-path",
                                 "cred-choose-key",
+                                window,
+                                cx,
                             )),
                     );
                 }
@@ -314,7 +400,7 @@ pub fn open(store: Store, secrets: Arc<dyn SecretStore>, window: &mut Window, cx
                                 .into_owned(),
                             )
                             .child(
-                                Input::new(&content_secret)
+                                form_input(&content_secret, window, cx)
                                     .id("cred-secret")
                                     .content_type(InputContentType::Password)
                                     .mask_toggle(),
@@ -329,6 +415,7 @@ pub fn open(store: Store, secrets: Arc<dyn SecretStore>, window: &mut Window, cx
                 let save_key_path = save_key_path.clone();
                 let save_secret = save_secret.clone();
                 let save_kind = save_kind.clone();
+                let save_on_change = save_on_change.clone();
 
                 let cancel_model = cancel_model.clone();
                 let cancel_name = cancel_name.clone();
@@ -463,6 +550,9 @@ pub fn open(store: Store, secrets: Arc<dyn SecretStore>, window: &mut Window, cx
                                 m.credentials.sort_by(|a, b| a.name.cmp(&b.name));
                                 cx.notify();
                             });
+                            if let Some(on_change) = save_on_change.as_ref() {
+                                on_change(cx);
+                            }
                         });
                 let buttons = if editing {
                     let cancel_button = Button::new("cancel-edit")
@@ -493,7 +583,7 @@ pub fn open(store: Store, secrets: Arc<dyn SecretStore>, window: &mut Window, cx
                         .id("credential-form")
                         .flex_1()
                         .overflow_y_scroll()
-                        .child(list)
+                        .when(!editing, |content| content.child(list))
                         .child(form)
                         .child(
                             div()
@@ -504,10 +594,7 @@ pub fn open(store: Store, secrets: Arc<dyn SecretStore>, window: &mut Window, cx
                         .child(buttons),
                 )
             })
-            .footer(
-                DialogFooter::new()
-                    .child(DialogClose::new().child(Button::new("done").label(t!("Done")).primary())),
-            )
+
     });
 }
 

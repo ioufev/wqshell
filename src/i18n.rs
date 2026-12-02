@@ -99,11 +99,79 @@ mod tests {
     }
 
     #[test]
+    fn interpolates_connection_and_saved_key_names_in_both_languages() {
+        for (locale, expected_copy, expected_key) in [
+            ("zh-CN", "腾讯云 2（副本）", "已保存的密钥：部署密钥"),
+            ("en", "腾讯云 2 (copy)", "Saved key: 部署密钥"),
+        ] {
+            assert_eq!(
+                t!("{name} (copy)", locale = locale, name = "腾讯云 2"),
+                expected_copy
+            );
+            assert_eq!(
+                t!("Saved key: {name}", locale = locale, name = "部署密钥"),
+                expected_key
+            );
+        }
+    }
+
+    #[test]
+    fn remote_rename_title_includes_the_filename_in_both_languages() {
+        assert_eq!(
+            t!("Rename {name}", locale = "zh-CN", name = "1.txt"),
+            "重命名「1.txt」"
+        );
+        assert_eq!(
+            t!("Rename {name}", locale = "en", name = "1.txt"),
+            "Rename “1.txt”"
+        );
+    }
+
+    #[test]
     fn translates_app_strings_and_placeholders() {
         assert_eq!(t!("New host", locale = "zh-CN"), "新建主机");
         assert_eq!(t!("New host", locale = "en"), "New host");
         assert_eq!(t!("Copy path", locale = "zh-CN"), "复制路径");
+        assert_eq!(t!("New file", locale = "zh-CN"), "新建文件");
+        assert_eq!(t!("File created.", locale = "zh-CN"), "文件已创建。");
         assert_eq!(t!("Path copied.", locale = "zh-CN"), "已复制路径。");
+        assert_eq!(t!("Command history", locale = "zh-CN"), "命令历史");
+        assert_eq!(t!("Search commands", locale = "zh-CN"), "搜索命令");
+        assert_eq!(
+            t!("No matching commands.", locale = "zh-CN"),
+            "没有匹配的命令。"
+        );
+        assert_eq!(t!("Go to line", locale = "zh-CN"), "跳转到行");
+        assert_eq!(t!("Word wrap", locale = "zh-CN"), "自动换行");
+        assert_eq!(
+            t!(
+                "Ln {line}, Col {column}",
+                locale = "zh-CN",
+                line = 2,
+                column = 3
+            ),
+            "行 2, 列 3"
+        );
+        assert_eq!(
+            t!(
+                "Line number must be between 1 and {count}.",
+                locale = "zh-CN",
+                count = 4
+            ),
+            "行号必须在 1 到 4 之间。"
+        );
+        assert_eq!(
+            t!("Edit {name}", locale = "zh-CN", name = "main.rs"),
+            "编辑 main.rs"
+        );
+        assert_eq!(
+            t!("Discard unsaved changes?", locale = "zh-CN"),
+            "放弃未保存的修改？"
+        );
+        assert_eq!(
+            t!("Only UTF-8 text files are supported.", locale = "zh-CN"),
+            "仅支持 UTF-8 文本文件。"
+        );
         assert_eq!(
             t!("Imported {count} host(s).", locale = "zh-CN", count = 2),
             "已导入 2 台主机。"
