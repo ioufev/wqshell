@@ -269,6 +269,8 @@ pub struct SettingsExtras {
     pub highlight_presets_initialized: bool,
     #[serde(default)]
     pub shortcut_overrides: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub disabled_shortcut_keys: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -288,6 +290,7 @@ pub struct Settings {
     pub cursor_blinking: bool,
     pub highlights: HighlightSettings,
     pub shortcut_overrides: BTreeMap<String, Option<String>>,
+    pub disabled_shortcut_keys: BTreeMap<String, String>,
 }
 
 impl Default for Settings {
@@ -311,6 +314,7 @@ impl Default for Settings {
                 rules: default_highlight_rules(Language::System),
             },
             shortcut_overrides: BTreeMap::new(),
+            disabled_shortcut_keys: BTreeMap::new(),
         }
     }
 }
@@ -390,6 +394,7 @@ impl Settings {
             .into_iter()
             .map(|(id, key)| (id, (!key.is_empty()).then_some(key)))
             .collect();
+        settings.disabled_shortcut_keys = extras.disabled_shortcut_keys;
         for line in contents.lines() {
             let Some((key, value)) = line.split_once('=') else {
                 continue;
@@ -450,6 +455,7 @@ impl Settings {
                 .iter()
                 .map(|(id, key)| (id.clone(), key.clone().unwrap_or_default()))
                 .collect(),
+            disabled_shortcut_keys: self.disabled_shortcut_keys,
         };
         contents.push_str(&toml::to_string(&extras).expect("settings serialize"));
         contents
@@ -666,6 +672,7 @@ mod tests {
                 ("open-settings".into(), None),
                 ("save-file".into(), Some("cmd-alt-s".into())),
             ]),
+            disabled_shortcut_keys: BTreeMap::from([("open-settings".into(), "cmd-alt-k".into())]),
             ..Settings::default()
         };
         let serialized = settings.clone().serialize();

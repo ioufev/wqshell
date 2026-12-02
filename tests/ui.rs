@@ -1449,6 +1449,26 @@ fn settings_scroll_and_fit_at_the_minimum_window_size(cx: &mut TestAppContext) {
             content.bounds().bottom()
         );
 
+        window.click("settings-shortcuts", cx);
+        window.render_frame(cx);
+        let search = window.find("shortcut-search").bounds();
+        let list = window.find("shortcut-list").bounds();
+        let last_before = window.find("shortcut-row-7").bounds();
+        assert!(last_before.bottom() > list.bottom());
+        window.scroll("shortcut-list", ScrollDelta::Lines(point(0., -400.)), cx);
+        let last_row = window.find("shortcut-row-7");
+        let last_after = last_row.bounds();
+        let list_after = window.find("shortcut-list").bounds();
+        assert!(last_row.visible());
+        assert!(
+            last_after.bottom() <= list_after.bottom() + px(1.),
+            "last row {last_after:?}, list {list_after:?}"
+        );
+        assert_eq!(
+            window.find("shortcut-search").bounds().bottom() - list_after.top(),
+            search.bottom() - list.top()
+        );
+
         window.click("settings-terminal-colors", cx);
         window.render_frame(cx);
         let preview = window.find("terminal-color-preview");
@@ -3116,8 +3136,16 @@ fn extended_settings_pages_apply_and_persist_changes(cx: &mut TestAppContext) {
         window.press("cmd-alt-shift-k", cx);
         window.click("shortcut-apply-0", cx);
         assert!(settings.borrow().shortcut_overrides["open-settings"].is_some());
-        window.click("shortcut-disable-0", cx);
+        let custom = settings.borrow().shortcut_overrides["open-settings"].clone();
+        window.click("shortcut-enabled-0", cx);
         assert_eq!(settings.borrow().shortcut_overrides["open-settings"], None);
+        window.render_frame(cx);
+        window.click("shortcut-enabled-0", cx);
+        assert_eq!(
+            settings.borrow().shortcut_overrides["open-settings"],
+            custom
+        );
+        window.render_frame(cx);
         window.click("shortcut-reset-0", cx);
         assert!(
             !settings

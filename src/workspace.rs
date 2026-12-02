@@ -79,6 +79,7 @@ pub struct Workspace {
     highlights: HighlightSettings,
     terminal_highlights: Rc<HighlightSet>,
     shortcut_overrides: BTreeMap<String, Option<String>>,
+    disabled_shortcut_keys: BTreeMap<String, String>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -430,6 +431,7 @@ impl Workspace {
             terminal_highlights: Rc::new(HighlightSet::new(&settings.highlights.rules)),
             highlights: settings.highlights,
             shortcut_overrides: settings.shortcut_overrides,
+            disabled_shortcut_keys: settings.disabled_shortcut_keys,
             _subscriptions: subscriptions,
         }
     }
@@ -455,6 +457,7 @@ impl Workspace {
             cursor_blinking: self.cursor_blinking,
             highlights: self.highlights.clone(),
             shortcut_overrides: self.shortcut_overrides.clone(),
+            disabled_shortcut_keys: self.disabled_shortcut_keys.clone(),
         })
         .save()
         {
@@ -617,6 +620,7 @@ impl Workspace {
             HighlightSet::default()
         });
         self.shortcut_overrides = next.shortcut_overrides;
+        self.disabled_shortcut_keys = next.disabled_shortcut_keys;
         self.refresh_terminal_interaction(cx);
         for tab in &self.tabs {
             if let TabState::Sftp(view) = &tab.state {
@@ -662,6 +666,7 @@ impl Workspace {
                 cursor_blinking: self.cursor_blinking,
                 highlights: self.highlights.clone(),
                 shortcut_overrides: self.shortcut_overrides.clone(),
+                disabled_shortcut_keys: self.disabled_shortcut_keys.clone(),
             },
             settings_dialog::SettingsCallbacks {
                 language: Rc::new(move |language, window, cx| {

@@ -378,7 +378,11 @@ pub fn open(window: &mut Window, cx: &mut App, settings: Settings, callbacks: Se
                                                 .into_any_element(),
                                         })
                                         .map(|page| {
-                                            if section.get() == SettingsSection::TerminalColors {
+                                            if matches!(
+                                                section.get(),
+                                                SettingsSection::TerminalColors
+                                                    | SettingsSection::KeyboardShortcuts
+                                            ) {
                                                 page.overflow_hidden().into_any_element()
                                             } else {
                                                 page.overflow_y_scrollbar().into_any_element()

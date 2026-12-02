@@ -548,6 +548,15 @@ _version: 2
 "Select a shortcut, press a new key combination, then apply.":
   en: Select a shortcut, press a new key combination, then apply.
   zh-CN: 选择快捷键，按下新的按键组合，然后应用。
+"Tabs":
+  en: Tabs
+  zh-CN: 标签页
+"Editor":
+  en: Editor
+  zh-CN: 编辑器
+"Enable shortcut for {name}":
+  en: "Enable shortcut for %{name}"
+  zh-CN: "启用快捷键：%{name}"
 "Search shortcuts…":
   en: Search shortcuts…
   zh-CN: 搜索快捷键…
