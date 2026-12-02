@@ -57,6 +57,7 @@ impl RemoteTextEditor {
         runtime: Arc<tokio::runtime::Runtime>,
         refresh: RefreshFiles,
     ) -> Entity<Self> {
+        register_syntax();
         let TextFileTarget {
             name,
             path,
@@ -721,7 +722,9 @@ fn language_label(language: &str) -> std::borrow::Cow<'static, str> {
         "yaml" => t!("YAML"),
         "html" => t!("HTML"),
         "css" => t!("CSS"),
-        "shell" => t!("Shell"),
+        "bash" => t!("Shell"),
+        "ini" => "INI".into(),
+        "dockerfile" => "Dockerfile".into(),
         "markdown" => t!("Markdown"),
         "sql" => t!("SQL"),
         "xml" => t!("XML"),
@@ -748,26 +751,86 @@ pub(crate) fn editor_error(error: &anyhow::Error) -> String {
     }
 }
 
-fn language_for_name(name: &str) -> &'static str {
-    let extension = name
-        .rsplit('.')
+fn register_syntax() {
+    use gpui_kit::component::highlighter::{LanguageConfig, LanguageRegistry};
+    static REGISTER: std::sync::Once = std::sync::Once::new();
+    REGISTER.call_once(|| {
+        let registry = LanguageRegistry::singleton();
+        for (name, language, highlights, injections) in [
+            (
+                "xml",
+                tree_sitter_xml::LANGUAGE_XML,
+                tree_sitter_xml::XML_HIGHLIGHT_QUERY,
+                "",
+            ),
+            (
+                "ini",
+                tree_sitter_ini::LANGUAGE,
+                tree_sitter_ini::HIGHLIGHTS_QUERY,
+                "",
+            ),
+            (
+                "dockerfile",
+                tree_sitter_containerfile::LANGUAGE,
+                tree_sitter_containerfile::HIGHLIGHTS_QUERY,
+                tree_sitter_containerfile::INJECTIONS_QUERY,
+            ),
+        ] {
+            registry.register(
+                name,
+                &LanguageConfig::new(
+                    name,
+                    language.into(),
+                    Vec::new(),
+                    highlights,
+                    injections,
+                    "",
+                ),
+            );
+        }
+    });
+}
+
+pub(crate) fn language_for_name(name: &str) -> &'static str {
+    let name = name
+        .rsplit(['/', '\\'])
         .next()
         .unwrap_or_default()
         .to_ascii_lowercase();
-    match extension.as_str() {
+    if name == "dockerfile"
+        || name.starts_with("dockerfile.")
+        || name.ends_with(".dockerfile")
+        || name == "containerfile"
+        || name.starts_with("containerfile.")
+        || name.ends_with(".containerfile")
+    {
+        return "dockerfile";
+    }
+    match name.as_str() {
+        ".bashrc" | ".bash_profile" | ".bash_aliases" | ".profile" | ".zshrc" | ".zprofile"
+        | ".envrc" => return "bash",
+        ".gitconfig" | ".editorconfig" => return "ini",
+        "cargo.lock" | "pipfile" => return "toml",
+        _ => {}
+    }
+    let Some((_, extension)) = name.rsplit_once('.') else {
+        return "plaintext";
+    };
+    match extension {
         "rs" => "rust",
         "py" => "python",
         "js" | "mjs" | "cjs" => "javascript",
         "ts" | "tsx" => "typescript",
-        "json" | "jsonl" => "json",
+        "json" | "jsonl" | "jsonc" => "json",
         "toml" => "toml",
         "yaml" | "yml" => "yaml",
         "html" | "htm" => "html",
         "css" => "css",
-        "sh" | "bash" | "zsh" => "shell",
+        "sh" | "bash" | "zsh" | "ksh" => "bash",
+        "ini" | "cfg" | "cnf" | "repo" | "desktop" | "service" | "socket" | "timer" => "ini",
         "md" | "markdown" => "markdown",
         "sql" => "sql",
-        "xml" | "svg" => "xml",
+        "xml" | "svg" | "xsl" | "xsd" => "xml",
         "go" => "go",
         "java" => "java",
         "c" | "h" => "c",
@@ -786,6 +849,42 @@ mod tests {
         assert_eq!(language_for_name("nginx.conf"), "plaintext");
         assert_eq!(language_for_name("settings.YAML"), "yaml");
         assert_eq!(language_for_name("README"), "plaintext");
+    }
+
+    #[test]
+    fn config_grammars_produce_colored_spans() {
+        use gpui_kit::component::highlighter::{HighlightTheme, SyntaxHighlighter};
+        use gpui_kit::component::input::Rope;
+
+        super::register_syntax();
+        let theme = HighlightTheme::default_light();
+        for (name, language, sample, token) in [
+            ("settings.yaml", "yaml", "name: demo", "name"),
+            ("settings.json", "json", r#"{"name":"demo"}"#, "name"),
+            ("Cargo.lock", "toml", r#"name = "demo""#, "name"),
+            ("layout.xml", "xml", "<root id=\"demo\"/>", "root"),
+            ("app.service", "ini", "[Service]\nExecStart=demo", "Service"),
+            (".bashrc", "bash", "# example\necho demo", "# example"),
+            (
+                "Dockerfile.dev",
+                "dockerfile",
+                "FROM alpine\nRUN echo hello",
+                "FROM",
+            ),
+        ] {
+            assert_eq!(language_for_name(name), language);
+            let mut highlighter = SyntaxHighlighter::new(language);
+            assert_eq!(highlighter.language().as_ref(), language);
+            highlighter.update(None, &Rope::from(sample), None);
+            let offset = sample.find(token).unwrap();
+            assert!(
+                highlighter
+                    .styles(&(0..sample.len()), theme.as_ref())
+                    .iter()
+                    .any(|(range, style)| range.contains(&offset) && style.color.is_some()),
+                "{name} did not highlight {token}"
+            );
+        }
     }
 
     #[test]
