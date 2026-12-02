@@ -537,35 +537,25 @@ fn general_page(
     v_flex()
         .id("settings-general-page")
         .test_support()
-        .gap_5()
+        .gap_4()
         .child(
-            v_flex()
-                .gap_1()
-                .child(
-                    div()
-                        .text_lg()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(t!("General")),
-                )
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(t!("Customize the appearance and language of rssh.")),
-                ),
+            div()
+                .text_lg()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(t!("General")),
         )
         .child(
             v_flex()
                 .id("settings-language-section")
                 .test_support()
-                .gap_3()
+                .gap_2()
                 .child(
                     div()
                         .text_sm()
                         .font_weight(FontWeight::MEDIUM)
                         .child(t!("Interface language")),
                 )
-                .child(h_flex().gap_3().children([
+                .child(h_flex().gap_2().children([
                     language_option(
                         Language::System,
                         t!("Follow system"),
@@ -597,14 +587,14 @@ fn general_page(
         )
         .child(
             v_flex()
-                .gap_3()
+                .gap_2()
                 .child(
                     div()
                         .text_sm()
                         .font_weight(FontWeight::MEDIUM)
                         .child(t!("Appearance")),
                 )
-                .child(h_flex().gap_3().children([
+                .child(h_flex().gap_2().children([
                     appearance_option(
                         Appearance::System,
                         t!("Follow system"),
@@ -642,39 +632,14 @@ fn general_page(
         )
         .child(accent_controls)
         .child(
-            v_flex()
+            div()
                 .id("settings-local-note")
                 .test_support()
-                .p_4()
-                .gap_2()
-                .rounded_lg()
-                .border_1()
-                .border_color(visual::divider(cx))
-                .bg(cx.theme().muted.opacity(0.35))
-                .child(
-                    h_flex()
-                        .gap_2()
-                        .items_center()
-                        .child(
-                            Icon::new(IconName::HardDrive)
-                                .small()
-                                .text_color(cx.theme().primary),
-                        )
-                        .child(
-                            div()
-                                .text_sm()
-                                .font_weight(FontWeight::MEDIUM)
-                                .child(t!("Local settings")),
-                        ),
-                )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(t!(
-                            "Appearance and terminal settings are saved automatically on this device."
-                        )),
-                ),
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(t!(
+                    "Appearance and terminal settings are saved automatically on this device."
+                )),
         )
         .into_any_element()
 }
@@ -703,24 +668,15 @@ fn accent_controls(
                 .map(|(accent, label)| {
                     let settings = settings.clone();
                     let apply = apply.clone();
-                    Button::new(ElementId::Name(
-                        format!("accent-{}", accent.as_str()).into(),
-                    ))
-                    .outline()
-                    .small()
-                    .toggled(selected == accent)
-                    .when(selected == accent, |button| button.bg(visual::selected(cx)))
-                    .accessibility_label(label.clone())
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .size(px(12.))
-                                    .rounded_full()
-                                    .bg(visual::accent_swatch(accent, cx)),
-                            )
-                            .child(label),
+                    preference_option(
+                        format!("accent-{}", accent.as_str()),
+                        label,
+                        div()
+                            .size(px(12.))
+                            .rounded_full()
+                            .bg(visual::accent_swatch(accent, cx)),
+                        selected == accent,
+                        cx,
                     )
                     .on_click(move |_, window, cx| {
                         let mut next = settings.borrow().clone();
@@ -745,7 +701,7 @@ fn language_option(
     preference_option(
         format!("language-{}", language.as_str().to_ascii_lowercase()),
         label,
-        icon,
+        preference_icon(icon, selected == language, cx),
         selected == language,
         cx,
     )
@@ -768,7 +724,7 @@ fn appearance_option(
     preference_option(
         format!("appearance-{}", appearance.as_str()),
         label,
-        icon,
+        preference_icon(icon, selected == appearance, cx),
         selected == appearance,
         cx,
     )
@@ -779,46 +735,64 @@ fn appearance_option(
     .into_any_element()
 }
 
+fn preference_icon(icon: IconName, selected: bool, cx: &App) -> Icon {
+    Icon::new(icon).size(px(16.)).text_color(if selected {
+        visual::icon(cx)
+    } else {
+        cx.theme().muted_foreground
+    })
+}
+
 fn preference_option(
     id: String,
     label: std::borrow::Cow<'static, str>,
-    icon: IconName,
+    leading: impl IntoElement,
     selected: bool,
     cx: &App,
 ) -> Button {
-    let icon_color = match icon {
-        IconName::Globe => rgb(0x0ea5e9).into(),
-        IconName::Languages => rgb(0xef4444).into(),
-        IconName::Sun => rgb(0xf59e0b).into(),
-        IconName::Moon => rgb(0x8b5cf6).into(),
-        _ if selected => cx.theme().primary_foreground,
-        _ => cx.theme().muted_foreground,
-    };
     Button::new(ElementId::Name(id.into()))
-        .h(px(104.))
+        .h(px(48.))
         .flex_1()
         .min_w_0()
-        .when(selected, |button| button.primary())
-        .when(!selected, |button| button.outline())
+        .px_3()
+        .outline()
         .toggled(selected)
+        .when(selected, |button| {
+            button
+                .bg(visual::selected(cx))
+                .border_color(cx.theme().primary.opacity(0.45))
+                .text_color(cx.theme().foreground)
+        })
         .accessibility_label(label.clone())
         .child(
-            v_flex()
+            h_flex()
+                .w_full()
                 .items_center()
                 .gap_2()
                 .child(
                     h_flex()
-                        .size(px(26.))
+                        .size(px(16.))
+                        .flex_none()
+                        .items_center()
                         .justify_center()
-                        .rounded_md()
-                        .bg(if selected {
-                            cx.theme().primary_foreground.opacity(0.14)
-                        } else {
-                            cx.theme().muted
-                        })
-                        .child(Icon::new(icon).size(px(14.)).text_color(icon_color)),
+                        .child(leading),
                 )
-                .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(label)),
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_sm()
+                        .font_weight(FontWeight::MEDIUM)
+                        .truncate()
+                        .child(label),
+                )
+                .child(h_flex().size(px(14.)).flex_none().when(selected, |mark| {
+                    mark.child(
+                        Icon::new(IconName::Check)
+                            .size(px(14.))
+                            .text_color(visual::icon(cx)),
+                    )
+                })),
         )
 }
 

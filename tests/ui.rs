@@ -1084,9 +1084,6 @@ fn settings_switch_interface_language_immediately(cx: &mut TestAppContext) {
         assert!(window.try_find("language-zh-cn").is_some());
         assert_eq!(window.find("settings-general").label(), Some("常规"));
 
-        assert!(window.find("language-en").bounds().size.height >= px(80.));
-        assert!(window.find("appearance-dark").bounds().size.height >= px(80.));
-
         window.click("settings-terminal-interaction", cx);
         window.render_frame(cx);
         assert_eq!(window.find("cursor-Block").label(), Some("方块"));
@@ -1414,13 +1411,36 @@ fn settings_scroll_and_fit_at_the_minimum_window_size(cx: &mut TestAppContext) {
         window.render_frame(cx);
         let content = window.try_find("settings-content").unwrap();
         assert!(content.visible(), "content bounds: {:?}", content.bounds());
-        let note = window.find("settings-local-note");
-        assert!(note.bounds().bottom() > content.bounds().bottom());
-        window.scroll(
-            "settings-general-page",
-            ScrollDelta::Lines(point(0., -400.)),
-            cx,
-        );
+        for id in [
+            "language-system",
+            "language-en",
+            "language-zh-cn",
+            "appearance-system",
+            "appearance-light",
+            "appearance-dark",
+            "accent-blue",
+            "accent-green",
+        ] {
+            let option = window.find(id);
+            assert!(
+                option.visible(),
+                "{id} bounds {:?}, viewport {:?}",
+                option.bounds(),
+                content.bounds()
+            );
+            assert_eq!(option.bounds().size.height, px(48.), "{id}");
+            assert!(
+                option.bounds().right() <= content.bounds().right() + px(1.),
+                "{id}"
+            );
+        }
+        if window.find("settings-local-note").bounds().bottom() > content.bounds().bottom() {
+            window.scroll(
+                "settings-general-page",
+                ScrollDelta::Lines(point(0., -400.)),
+                cx,
+            );
+        }
         let note = window.find("settings-local-note");
         assert!(
             note.bounds().bottom() <= content.bounds().bottom() + px(1.),
