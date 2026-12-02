@@ -450,7 +450,15 @@ fn blank_file_list_context_menu_offers_current_folder_actions() {
     assert!(blank.contains("PopupMenuItem::new(t!(\"New file\"))"));
     assert!(blank.contains("view.new_file(window, cx)"));
     assert!(blank.contains("view.select_upload_folder(cx)"));
-    assert!(blank.contains("TransferSource::PackedUpload"));
+    let packed = blank
+        .split_once("PopupMenuItem::new(t!(\"Upload as Archive…\"))")
+        .unwrap()
+        .1
+        .split_once(".separator()")
+        .unwrap()
+        .0;
+    assert!(packed.contains("view.choose_upload_folder("));
+    assert!(packed.contains("Some(window.window_handle())"));
     assert!(!blank.contains("view.confirm_delete_entry("));
     assert!(blank.contains(".disabled(transferring || loading)"));
 }
@@ -861,29 +869,18 @@ async fn dropped_files_are_direct_or_packed_with_unique_top_level_names() {
         super::inspect_dropped_paths(&direct).await.unwrap(),
         (false, 6)
     );
-    assert_eq!(
-        super::dropped_upload_name(&direct, false).unwrap(),
-        "-config.yaml"
-    );
+    assert_eq!(super::dropped_upload_name(&direct).unwrap(), "-config.yaml");
     let directory = [folder.clone()];
     assert_eq!(
         super::inspect_dropped_paths(&directory).await.unwrap(),
         (true, 0)
     );
-    assert_eq!(
-        super::dropped_upload_name(&directory, true).unwrap(),
-        "logs.tar.gz"
-    );
+    assert_eq!(super::dropped_upload_name(&directory).unwrap(), "logs");
 
     let batch = [file.clone(), folder.clone()];
     assert_eq!(
         super::inspect_dropped_paths(&batch).await.unwrap(),
         (true, 0)
-    );
-    assert!(
-        super::dropped_upload_name(&batch, true)
-            .unwrap()
-            .starts_with("upload-")
     );
     let archive = staging.path().join("upload.tar.gz");
     super::pack_paths(&batch, &archive).await.unwrap();

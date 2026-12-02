@@ -50,6 +50,7 @@ pub struct Entry {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UploadTarget {
     pub regular: bool,
+    pub directory: bool,
     pub stamp: Option<FileStamp>,
 }
 
@@ -312,11 +313,61 @@ impl Sftp {
             .with_context(|| format!("cannot obtain complete metadata for saved file {path}"))
     }
 
+    pub async fn extract_upload(&self, archive: &str, directory: &str) -> anyhow::Result<()> {
+        struct CloseChannel(Option<russh::ChannelWriteHalf<russh::client::Msg>>);
+        impl Drop for CloseChannel {
+            fn drop(&mut self) {
+                if let Some(channel) = self.0.take() {
+                    tokio::spawn(async move {
+                        let _ = channel.close().await;
+                    });
+                }
+            }
+        }
+
+        let (mut reader, writer) = self.handle.channel_open_session().await?.split();
+        let writer = CloseChannel(Some(writer));
+        let command = extract_upload_command(archive, directory);
+        writer.0.as_ref().unwrap().exec(true, command).await?;
+        let mut status = None;
+        let mut errors = Vec::new();
+        while let Some(message) = reader.wait().await {
+            match message {
+                russh::ChannelMsg::ExitStatus { exit_status } => status = Some(exit_status),
+                russh::ChannelMsg::ExtendedData { data, .. } => {
+                    let remaining = 4096usize.saturating_sub(errors.len());
+                    errors.extend(data.iter().take(remaining));
+                }
+                russh::ChannelMsg::Close => break,
+                _ => {}
+            }
+        }
+        anyhow::ensure!(
+            status == Some(0),
+            "remote tar failed ({status:?}): {}",
+            String::from_utf8_lossy(&errors).trim()
+        );
+        Ok(())
+    }
+
     pub async fn create_dir(&self, path: &str) -> anyhow::Result<()> {
         self.session
             .create_dir(path)
             .await
             .map_err(|err| anyhow!("cannot create directory {path}: {err}"))
+    }
+
+    pub async fn restrict_directory(&self, path: &str) -> anyhow::Result<()> {
+        self.session
+            .set_metadata(
+                path,
+                FileAttributes {
+                    permissions: Some(0o700),
+                    ..FileAttributes::default()
+                },
+            )
+            .await
+            .with_context(|| format!("cannot restrict access to {path}"))
     }
 
     pub async fn create_file(&self, path: &str) -> anyhow::Result<()> {
@@ -359,6 +410,7 @@ impl Sftp {
         match self.session.symlink_metadata(path).await {
             Ok(attributes) => Ok(Some(UploadTarget {
                 regular: attributes.file_type().is_file(),
+                directory: attributes.file_type().is_dir(),
                 stamp: file_stamp(&attributes),
             })),
             Err(SftpError::Status(status)) if status.status_code == StatusCode::NoSuchFile => {
@@ -547,6 +599,18 @@ fn display_id(name: Option<&str>, id: Option<u32>) -> Option<String> {
         .or_else(|| id.map(|id| id.to_string()))
 }
 
+fn extract_upload_command(archive: &str, directory: &str) -> String {
+    fn quote(path: &str) -> String {
+        format!("'{}'", path.replace('\'', "'\\''"))
+    }
+
+    format!(
+        "unset TAR_OPTIONS; exec tar -xzof {} -C {}",
+        quote(archive),
+        quote(directory)
+    )
+}
+
 fn format_permissions(
     metadata: &russh_sftp::protocol::FileAttributes,
     file_type: FileType,
@@ -661,6 +725,43 @@ fn encode_text(text: &str, bom: bool, crlf: bool) -> anyhow::Result<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    #[test]
+    fn extraction_handles_spaces_quotes_and_empty_directories() -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let input = temp.path().join("source");
+        let archive = temp.path().join("an 'archive'.tar.gz");
+        let destination = temp.path().join("a 'directory'");
+        std::fs::create_dir_all(input.join("config/empty"))?;
+        std::fs::write(input.join("config/app.yaml"), b"enabled: true")?;
+        std::fs::create_dir(&destination)?;
+        assert!(
+            std::process::Command::new("tar")
+                .arg("-czf")
+                .arg(&archive)
+                .arg("-C")
+                .arg(&input)
+                .arg("config")
+                .status()?
+                .success()
+        );
+        let command =
+            super::extract_upload_command(archive.to_str().unwrap(), destination.to_str().unwrap());
+        assert!(
+            std::process::Command::new("sh")
+                .arg("-c")
+                .arg(command)
+                .status()?
+                .success()
+        );
+        assert_eq!(
+            std::fs::read(destination.join("config/app.yaml"))?,
+            b"enabled: true"
+        );
+        assert!(destination.join("config/empty").is_dir());
+        Ok(())
+    }
+
     use super::*;
 
     #[test]

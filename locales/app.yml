@@ -1491,3 +1491,36 @@ _version: 2
 "Pack and upload {count} items to {path}":
   en: "Pack and upload %{count} items to %{path}"
   zh-CN: "将 %{count} 个项目打包上传到 %{path}"
+"Conflicting items ({count})":
+  en: "Conflicting items ({count})"
+  zh-CN: "同名冲突（{count} 项）"
+"Skip conflicts":
+  en: "Skip conflicts"
+  zh-CN: "跳过同名项"
+"Could not extract the upload on the server.":
+  en: "Could not extract the upload on the server."
+  zh-CN: "服务器无法解包上传内容。"
+"Retry using SFTP":
+  en: "Retry using SFTP"
+  zh-CN: "改用 SFTP 重试"
+"Batch upload ({count} items)":
+  en: "Batch upload ({count} items)"
+  zh-CN: "批量上传（{count} 项）"
+"Packing upload…":
+  en: "Packing upload…"
+  zh-CN: "正在打包…"
+"Uploading archive…":
+  en: "Uploading archive…"
+  zh-CN: "正在上传压缩包…"
+"Extracting on server…":
+  en: "Extracting on server…"
+  zh-CN: "正在服务器上解压…"
+"Moving files into destination…":
+  en: "Moving files into destination…"
+  zh-CN: "正在将文件放入目标目录…"
+"Overwrite files and skip other conflicts":
+  en: "Overwrite files and skip other conflicts"
+  zh-CN: "覆盖文件并跳过其他冲突"
+"Uploading with SFTP…":
+  en: "Uploading with SFTP…"
+  zh-CN: "正在通过 SFTP 上传…"

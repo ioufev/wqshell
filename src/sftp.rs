@@ -1,3 +1,5 @@
+mod packed_upload;
+
 use std::future::Future;
 use std::path::{Path, PathBuf};
 
@@ -38,7 +40,6 @@ enum TransferSource {
     File,
     Folder,
     PackedDownload,
-    PackedUpload,
 }
 
 impl TransferSource {
@@ -112,6 +113,11 @@ struct TreeRow {
     has_children: bool,
 }
 
+enum TransferUpdate {
+    Bytes(u64),
+    Phase(String),
+}
+
 #[derive(Clone)]
 struct TransferProgress {
     id: u64,
@@ -122,6 +128,7 @@ struct TransferProgress {
     total: u64,
     started: Instant,
     speed: f64,
+    phase: Option<String>,
 }
 
 #[derive(Clone)]
@@ -156,6 +163,7 @@ impl TransferLog {
             total,
             started: Instant::now(),
             speed: 0.,
+            phase: None,
         });
         id
     }
@@ -754,6 +762,7 @@ impl SftpView {
                     paths: paths.paths().to_vec(),
                     directory,
                     name: String::new(),
+                    sftp_only: false,
                 },
                 window.window_handle(),
                 cx,
@@ -778,10 +787,25 @@ impl SftpView {
                 let mut plan = plan;
                 let (packed, size) = inspect_dropped_paths(&plan.paths).await?;
                 if plan.name.is_empty() {
-                    plan.name = dropped_upload_name(&plan.paths, packed)?;
+                    plan.name = dropped_upload_name(&plan.paths)?;
                 }
-                let conflict = sftp.upload_target(&plan.remote_path()).await?;
-                Ok::<_, anyhow::Error>((plan, packed, size, conflict))
+                let mut items = Vec::new();
+                let conflict = if packed {
+                    for local in &plan.paths {
+                        items.push(
+                            packed_upload::PackedItem::inspect(
+                                local.clone(),
+                                &sftp,
+                                Some(plan.directory.clone()),
+                            )
+                            .await?,
+                        );
+                    }
+                    None
+                } else {
+                    sftp.upload_target(&plan.remote_path()).await?
+                };
+                Ok::<_, anyhow::Error>((plan, items, size, conflict))
             }
             .await;
             let _ = tx.send(result);
@@ -793,17 +817,15 @@ impl SftpView {
             };
             let _ = cx.update_window(window, |_, window, cx| {
                 let _ = view.update(cx, |this, cx| match result {
-                    Ok((plan, packed, size, Some(conflict))) => {
-                        this.confirm_dropped_upload(plan, packed, size, conflict, window, cx)
+                    Ok((plan, items, _, _)) if !items.is_empty() => {
+                        this.confirm_packed_upload(plan, Arc::new(items), window, cx)
                     }
-                    Ok((plan, packed, size, None)) => this.start_dropped_upload(
-                        plan,
-                        packed,
-                        size,
-                        None,
-                        window.window_handle(),
-                        cx,
-                    ),
+                    Ok((plan, _, size, Some(conflict))) => {
+                        this.confirm_dropped_upload(plan, size, conflict, window, cx)
+                    }
+                    Ok((plan, _, size, None)) => {
+                        this.start_dropped_upload(plan, size, None, window.window_handle(), cx)
+                    }
                     Err(error) => window.push_notification(error.to_string(), cx),
                 });
             });
@@ -811,10 +833,163 @@ impl SftpView {
         .detach();
     }
 
+    fn confirm_packed_upload(
+        &mut self,
+        plan: DroppedUpload,
+        items: Arc<Vec<packed_upload::PackedItem>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut conflicts = Vec::new();
+        for item in items.iter() {
+            item.conflicts(&plan.directory, &mut conflicts);
+        }
+        if conflicts.is_empty() {
+            self.start_packed_upload(plan, items, false, window.window_handle(), cx);
+            return;
+        }
+        let can_overwrite = conflicts.iter().any(|(_, replaceable)| *replaceable);
+        let has_incompatible = conflicts.iter().any(|(_, replaceable)| !replaceable);
+        let view = cx.entity().downgrade();
+        let paths = conflicts
+            .iter()
+            .take(8)
+            .map(|(path, _)| path.as_str())
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        let count = conflicts.len();
+        window.open_dialog(cx, move |dialog, _, _| {
+            let submit = {
+                let view = view.clone();
+                let plan = plan.clone();
+                let items = items.clone();
+                move |overwrite, window: &mut Window, cx: &mut App| {
+                    window.close_dialog(cx);
+                    let _ = view.update(cx, |this, cx| {
+                        this.start_packed_upload(
+                            plan.clone(),
+                            items.clone(),
+                            overwrite,
+                            window.window_handle(),
+                            cx,
+                        );
+                    });
+                }
+            };
+            let skip = submit.clone();
+            let paths = paths.clone();
+            dialog
+                .title(t!("Upload destination already exists"))
+                .width(px(560.))
+                .content(move |content, _, _| {
+                    content
+                        .child(
+                            div()
+                                .text_sm()
+                                .child(t!("Conflicting items ({count})", count = count)),
+                        )
+                        .children(
+                            paths.iter().map(|path| {
+                                div().text_sm().whitespace_normal().child(path.clone())
+                            }),
+                        )
+                })
+                .footer(
+                    DialogFooter::new()
+                        .child(
+                            DialogClose::new()
+                                .child(Button::new("cancel").outline().label(t!("Cancel"))),
+                        )
+                        .child(
+                            Button::new("skip-conflicts")
+                                .outline()
+                                .label(t!("Skip conflicts"))
+                                .on_click(move |_, window, cx| skip(false, window, cx)),
+                        )
+                        .when(can_overwrite, |footer| {
+                            footer.child(
+                                Button::new("overwrite-conflicts")
+                                    .danger()
+                                    .label(if has_incompatible {
+                                        t!("Overwrite files and skip other conflicts")
+                                    } else {
+                                        t!("Overwrite")
+                                    })
+                                    .on_click(move |_, window, cx| submit(true, window, cx)),
+                            )
+                        }),
+                )
+        });
+    }
+
+    fn start_packed_upload(
+        &mut self,
+        plan: DroppedUpload,
+        items: Arc<Vec<packed_upload::PackedItem>>,
+        overwrite: bool,
+        window: AnyWindowHandle,
+        cx: &mut Context<Self>,
+    ) {
+        let sftp = self.sftp.clone();
+        self.run_transfer(
+            plan.name.clone(),
+            true,
+            0,
+            {
+                let plan = plan.clone();
+                move |progress| async move {
+                    packed_upload::upload(&sftp, &plan, &items, overwrite, |update| {
+                        let _ = progress.send(update);
+                    })
+                    .await
+                }
+            },
+            Some((plan, window)),
+            cx,
+        );
+    }
+
+    fn offer_sftp_retry(
+        &self,
+        mut plan: DroppedUpload,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        plan.sftp_only = true;
+        let view = cx.entity().downgrade();
+        window.open_dialog(cx, move |dialog, _, _| {
+            let view = view.clone();
+            let plan = plan.clone();
+            dialog
+                .title(t!("Could not extract the upload on the server."))
+                .footer(
+                    DialogFooter::new()
+                        .child(
+                            DialogClose::new()
+                                .child(Button::new("cancel").outline().label(t!("Cancel"))),
+                        )
+                        .child(
+                            Button::new("retry-sftp")
+                                .primary()
+                                .label(t!("Retry using SFTP"))
+                                .on_click(move |_, window, cx| {
+                                    window.close_dialog(cx);
+                                    let _ = view.update(cx, |this, cx| {
+                                        this.check_dropped_upload(
+                                            plan.clone(),
+                                            window.window_handle(),
+                                            cx,
+                                        )
+                                    });
+                                }),
+                        ),
+                )
+        });
+    }
+
     fn confirm_dropped_upload(
         &self,
         plan: DroppedUpload,
-        packed: bool,
         size: u64,
         conflict: rssh_sftp::UploadTarget,
         window: &mut Window,
@@ -886,7 +1061,6 @@ impl SftpView {
                                         let _ = overwrite_view.update(cx, |this, cx| {
                                             this.start_dropped_upload(
                                                 overwrite.clone(),
-                                                packed,
                                                 size,
                                                 Some(expected.clone()),
                                                 window.window_handle(),
@@ -903,7 +1077,6 @@ impl SftpView {
     fn start_dropped_upload(
         &mut self,
         plan: DroppedUpload,
-        packed: bool,
         size: u64,
         expected: Option<rssh_sftp::UploadTarget>,
         window: AnyWindowHandle,
@@ -922,8 +1095,8 @@ impl SftpView {
             true,
             size,
             move |progress| async move {
-                upload_dropped_paths(&sftp, &plan, packed, expected, |bytes| {
-                    let _ = progress.send(bytes);
+                upload_dropped_paths(&sftp, &plan, expected, |bytes| {
+                    let _ = progress.send(TransferUpdate::Bytes(bytes));
                 })
                 .await
             },
@@ -967,10 +1140,14 @@ impl SftpView {
     }
 
     fn select_upload_folder(&mut self, cx: &mut Context<Self>) {
-        self.choose_upload_folder(TransferSource::Folder, cx);
+        self.choose_upload_folder(None, cx);
     }
 
-    fn choose_upload_folder(&mut self, source: TransferSource, cx: &mut Context<Self>) {
+    fn choose_upload_folder(
+        &mut self,
+        packed_window: Option<AnyWindowHandle>,
+        cx: &mut Context<Self>,
+    ) {
         if self.transfers.read(cx).active.is_some()
             || self.remote.loading
             || self.remote.path.is_empty()
@@ -998,10 +1175,17 @@ impl SftpView {
                         else {
                             return;
                         };
-                        if matches!(source, TransferSource::PackedUpload) {
-                            let name = format!("{name}.tar.gz");
-                            let remote = join_posix(&destination, &name);
-                            this.begin_transfer_task(name, source, 0, local, remote, cx);
+                        if let Some(window) = packed_window {
+                            this.check_dropped_upload(
+                                DroppedUpload {
+                                    paths: vec![local],
+                                    directory: destination,
+                                    name: String::new(),
+                                    sftp_only: false,
+                                },
+                                window,
+                                cx,
+                            );
                         } else {
                             let remote = join_posix(&destination, &name);
                             this.prepare_folder_upload(local, remote, cx);
@@ -1196,31 +1380,25 @@ impl SftpView {
                 match source {
                     TransferSource::Folder => {
                         upload_folder(&sftp, &local, &remote, &mut |bytes| {
-                            let _ = progress_tx.send(bytes);
+                            let _ = progress_tx.send(TransferUpdate::Bytes(bytes));
                         })
                         .await
                     }
                     TransferSource::File => {
                         sftp.upload(&local, &remote, |bytes| {
-                            let _ = progress_tx.send(bytes);
-                        })
-                        .await
-                    }
-                    TransferSource::PackedUpload => {
-                        upload_packed_folder(&sftp, &local, &remote, |bytes| {
-                            let _ = progress_tx.send(bytes);
+                            let _ = progress_tx.send(TransferUpdate::Bytes(bytes));
                         })
                         .await
                     }
                     TransferSource::PackedDownload => {
                         download_packed_folder(&sftp, &remote, &local, |bytes| {
-                            let _ = progress_tx.send(bytes);
+                            let _ = progress_tx.send(TransferUpdate::Bytes(bytes));
                         })
                         .await
                     }
                     TransferSource::Download => {
                         sftp.download(&remote, &local, |bytes| {
-                            let _ = progress_tx.send(bytes);
+                            let _ = progress_tx.send(TransferUpdate::Bytes(bytes));
                         })
                         .await
                     }
@@ -1236,7 +1414,7 @@ impl SftpView {
         name: String,
         upload: bool,
         total: u64,
-        transfer: impl FnOnce(tokio::sync::mpsc::UnboundedSender<u64>) -> F + Send + 'static,
+        transfer: impl FnOnce(tokio::sync::mpsc::UnboundedSender<TransferUpdate>) -> F + Send + 'static,
         retry_drop: Option<(DroppedUpload, AnyWindowHandle)>,
         cx: &mut Context<Self>,
     ) where
@@ -1254,7 +1432,8 @@ impl SftpView {
         });
         self.transfer_id = Some(id);
         self.status = None;
-        let (progress_tx, mut progress_rx) = tokio::sync::mpsc::unbounded_channel::<u64>();
+        let (progress_tx, mut progress_rx) =
+            tokio::sync::mpsc::unbounded_channel::<TransferUpdate>();
         let (tx, rx) = tokio::sync::oneshot::channel();
         let transfer_task = self.runtime.spawn(async move {
             let result = transfer(progress_tx).await;
@@ -1265,12 +1444,21 @@ impl SftpView {
             cx.notify();
         });
         cx.spawn(async move |this, cx| {
-            while let Some(bytes) = progress_rx.recv().await {
+            while let Some(update) = progress_rx.recv().await {
                 let updated = this.update(cx, |this, cx| {
                     let transfers = this.transfers.clone();
                     if this.transfer_id == Some(id) {
                         transfers.update(cx, |log, cx| {
-                            log.progress(id, bytes);
+                            match update {
+                                TransferUpdate::Bytes(bytes) => log.progress(id, bytes),
+                                TransferUpdate::Phase(phase) => {
+                                    if let Some(active) =
+                                        log.active.as_mut().filter(|active| active.id == id)
+                                    {
+                                        active.phase = Some(phase);
+                                    }
+                                }
+                            }
                             cx.notify();
                         });
                     }
@@ -1296,9 +1484,27 @@ impl SftpView {
                     .as_ref()
                     .err()
                     .is_some_and(|error| error.is::<DropUploadConflict>());
-                this.finish_transfer(result, upload, refresh_path, cx);
-                if conflict && let Some((plan, window)) = retry_drop {
-                    this.check_dropped_upload(plan, window, cx);
+                let extraction_failed = result
+                    .as_ref()
+                    .err()
+                    .is_some_and(|error| error.is::<packed_upload::RemoteExtractionFailed>());
+                let refresh_failed_upload =
+                    retry_drop.is_some() && result.is_err() && !conflict && !extraction_failed;
+                this.finish_transfer(result, upload, refresh_path.clone(), cx);
+                if refresh_failed_upload && this.remote.path == refresh_path && !this.remote.loading
+                {
+                    this.load_remote(refresh_path, cx);
+                }
+                if let Some((plan, window)) = retry_drop {
+                    if conflict {
+                        this.check_dropped_upload(plan, window, cx);
+                    } else if extraction_failed {
+                        let view = cx.entity().downgrade();
+                        let _ = cx.update_window(window, |_, window, cx| {
+                            let _ =
+                                view.update(cx, |this, cx| this.offer_sftp_retry(plan, window, cx));
+                        });
+                    }
                 }
             });
         })
@@ -2220,10 +2426,10 @@ impl SftpView {
                                 PopupMenuItem::new(t!("Upload as Archive…"))
                                     .icon(Icon::new(IconName::Upload))
                                     .disabled(transferring || loading)
-                                    .on_click(move |_, _, cx| {
+                                    .on_click(move |_, window, cx| {
                                         pack_view.update(cx, |view, cx| {
                                             view.choose_upload_folder(
-                                                TransferSource::PackedUpload,
+                                                Some(window.window_handle()),
                                                 cx,
                                             );
                                         });
@@ -2260,7 +2466,9 @@ impl SftpView {
             Some(transfer) => {
                 let transferred = format_size(transfer.transferred);
                 let total = format_size(transfer.total);
-                if transfer.upload {
+                if let Some(phase) = &transfer.phase {
+                    phase.clone()
+                } else if transfer.upload {
                     t!(
                         "Uploading {name} — {transferred} / {total}",
                         name = &transfer.name,
@@ -2394,7 +2602,9 @@ impl Render for TransferLog {
             )
             .map(|this| {
                 if let Some(transfer) = active {
-                    let status = if transfer.upload {
+                    let status = if let Some(phase) = &transfer.phase {
+                        phase.to_owned()
+                    } else if transfer.upload {
                         t!(
                             "Uploading {name} — {transferred} / {total}",
                             name = &transfer.name,
@@ -2578,6 +2788,7 @@ fn format_transfer_duration(seconds: u64) -> String {
 
 #[derive(Clone)]
 struct DroppedUpload {
+    sftp_only: bool,
     paths: Vec<PathBuf>,
     directory: String,
     name: String,
@@ -2657,42 +2868,25 @@ async fn inspect_dropped_paths(paths: &[PathBuf]) -> anyhow::Result<(bool, u64)>
     Ok((packed, if packed { 0 } else { size }))
 }
 
-fn dropped_upload_name(paths: &[PathBuf], packed: bool) -> anyhow::Result<String> {
+fn dropped_upload_name(paths: &[PathBuf]) -> anyhow::Result<String> {
     if paths.len() > 1 {
-        return Ok(format!(
-            "upload-{}.tar.gz",
-            Local::now().format("%Y%m%d-%H%M%S")
-        ));
+        return Ok(t!("Batch upload ({count} items)", count = paths.len()).into_owned());
     }
-    let name = paths
+    paths
         .first()
         .and_then(|path| path.file_name())
         .and_then(|name| name.to_str())
-        .context("upload has no file name")?;
-    Ok(if packed {
-        format!("{name}.tar.gz")
-    } else {
-        name.to_owned()
-    })
+        .map(str::to_owned)
+        .context("upload has no file name")
 }
 
 async fn upload_dropped_paths(
     sftp: &Arc<rssh_sftp::Sftp>,
     plan: &DroppedUpload,
-    packed: bool,
     expected: Option<rssh_sftp::UploadTarget>,
     progress: impl FnMut(u64),
 ) -> anyhow::Result<u64> {
-    let archive = if packed {
-        let archive = tempfile::NamedTempFile::new()?;
-        pack_paths(&plan.paths, archive.path()).await?;
-        Some(archive)
-    } else {
-        None
-    };
-    let source = archive
-        .as_ref()
-        .map_or(plan.paths[0].as_path(), |archive| archive.path());
+    let source = &plan.paths[0];
     let temp_path = join_posix(
         &plan.directory,
         &format!(".rssh-{}.part", uuid::Uuid::new_v4()),
@@ -2735,13 +2929,13 @@ async fn pack_paths(paths: &[PathBuf], archive: &Path) -> anyhow::Result<()> {
         .arg("-czf")
         .arg(archive);
     for path in paths {
-        let path = tokio::fs::canonicalize(path).await?;
-        anyhow::ensure!(
-            !archive_dir.starts_with(&path),
-            "cannot create the archive inside the source folder"
-        );
         let parent = path.parent().context("upload item has no parent")?;
         let name = path.file_name().context("upload item has no name")?;
+        let parent = tokio::fs::canonicalize(parent).await?;
+        anyhow::ensure!(
+            !archive_dir.starts_with(parent.join(name)),
+            "cannot create the archive inside the source folder"
+        );
         // Prefix each member with ./ so names starting with a dash are operands.
         tar.arg("-C").arg(parent).arg(Path::new(".").join(name));
     }
@@ -2804,28 +2998,6 @@ impl Drop for RemoteArchiveTemp {
             });
         }
     }
-}
-
-async fn upload_packed_folder(
-    sftp: &Arc<rssh_sftp::Sftp>,
-    local: &Path,
-    remote: &str,
-    progress: impl FnMut(u64),
-) -> anyhow::Result<u64> {
-    let archive = tempfile::NamedTempFile::new()?;
-    pack_directory(local, archive.path()).await?;
-    let directory = remote
-        .rsplit_once('/')
-        .map_or(".", |(directory, _)| directory);
-    let temp_path = join_posix(directory, &format!(".rssh-{}.part", uuid::Uuid::new_v4()));
-    let mut temp = RemoteArchiveTemp {
-        sftp: sftp.clone(),
-        path: Some(temp_path.clone()),
-    };
-    let bytes = sftp.upload(archive.path(), &temp_path, progress).await?;
-    sftp.rename(&temp_path, remote).await?;
-    temp.path = None;
-    Ok(bytes)
 }
 
 fn archive_member(name: &str) -> anyhow::Result<&str> {
