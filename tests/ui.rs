@@ -1459,11 +1459,11 @@ fn settings_scroll_and_fit_at_the_minimum_window_size(cx: &mut TestAppContext) {
         window.render_frame(cx);
         let search = window.find("shortcut-search").bounds();
         let list = window.find("shortcut-list").bounds();
-        let last_before = window.find("shortcut-row-5").bounds();
+        let last_before = window.find("shortcut-row-6").bounds();
         if last_before.bottom() > list.bottom() {
             window.scroll("shortcut-list", ScrollDelta::Lines(point(0., -400.)), cx);
         }
-        let last_row = window.find("shortcut-row-5");
+        let last_row = window.find("shortcut-row-6");
         let last_after = last_row.bounds();
         let list_after = window.find("shortcut-list").bounds();
         assert!(last_row.visible());

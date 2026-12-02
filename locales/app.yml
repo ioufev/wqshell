@@ -1548,3 +1548,15 @@ _version: 2
 "This command cannot be safely inserted in the current terminal mode.":
   en: "This command cannot be safely inserted in the current terminal mode."
   zh-CN: "当前终端模式无法安全填入这条命令。"
+"Terminal fullscreen":
+  en: "Terminal fullscreen"
+  zh-CN: "终端全屏"
+"Restore terminal layout":
+  en: "Restore terminal layout"
+  zh-CN: "还原终端布局"
+"Show bottom panel":
+  en: "Show bottom panel"
+  zh-CN: "显示底栏"
+"Hide bottom panel":
+  en: "Hide bottom panel"
+  zh-CN: "隐藏底栏"

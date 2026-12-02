@@ -15,6 +15,7 @@ use gpui_kit::component::{
     h_flex, h_resizable,
     input::{Input, InputEvent, InputState},
     menu::{ContextMenuExt as _, PopupMenuItem},
+    resizable::ResizableState,
     resizable_panel, v_flex, v_resizable,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -36,7 +37,8 @@ use crate::settings::{
 use crate::settings_dialog;
 use crate::sftp::{SftpView, TransferLog};
 use crate::shortcuts::{
-    CloseTab, CommandHistory, NextTab, OpenSettings, PreviousTab, WORKSPACE_CONTEXT,
+    CloseTab, CommandHistory, NextTab, OpenSettings, PreviousTab, ToggleTerminalFullscreen,
+    WORKSPACE_CONTEXT,
 };
 use crate::terminal::theme::{TerminalScheme, to_hsla};
 use crate::terminal::{Terminal, TerminalView};
@@ -52,6 +54,9 @@ pub struct Workspace {
     selected_host: Option<Host>,
     tabs: Vec<Tab>,
     active_tab: Option<usize>,
+    terminal_fullscreen: bool,
+    workspace_split: Entity<ResizableState>,
+    sidebar_split: Entity<ResizableState>,
     tool_states: HashMap<usize, ToolState>,
     command_library: CommandLibrary,
     next_tab_id: usize,
@@ -293,6 +298,8 @@ struct NetworkGroup {
 
 #[derive(Default)]
 struct ToolState {
+    tools_hidden: bool,
+    session_split: Option<Entity<ResizableState>>,
     active: ToolKind,
     transfers: Option<Entity<TransferLog>>,
     terminal: Option<Entity<Terminal>>,
@@ -399,6 +406,9 @@ impl Workspace {
             selected_host: None,
             tabs: Vec::new(),
             active_tab: None,
+            terminal_fullscreen: false,
+            workspace_split: cx.new(|_| ResizableState::default()),
+            sidebar_split: cx.new(|_| ResizableState::default()),
             tool_states: HashMap::new(),
             command_library: CommandLibrary::load(),
             next_tab_id: 0,
@@ -1095,6 +1105,9 @@ impl Workspace {
     }
 
     fn show_command_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.terminal_fullscreen {
+            return;
+        }
         let Some(tab) = self
             .active_tab
             .and_then(|index| self.tabs.get(index))
@@ -1103,6 +1116,7 @@ impl Workspace {
             return;
         };
         let tab_id = tab.id;
+        self.tool_states.entry(tab_id).or_default().tools_hidden = false;
         self.activate_tool(tab_id, ToolKind::Command, window, cx);
         if let Some(input) = self
             .tool_states
@@ -1505,6 +1519,8 @@ impl Workspace {
                     *state = ToolState {
                         terminal: Some(terminal_for_tools),
                         active: state.active,
+                        tools_hidden: state.tools_hidden,
+                        session_split: state.session_split.take(),
                         transfers: state.transfers.take(),
                         history_filter: state.history_filter.take(),
                         history_subscription: state.history_subscription.take(),
@@ -1672,6 +1688,7 @@ impl Workspace {
             self.tool_states.remove(&tab_id);
         }
         if self.active_tab.is_none() {
+            self.terminal_fullscreen = false;
             self.pending_focus = None;
         } else if active_removed {
             self.pending_focus = self
@@ -1683,21 +1700,93 @@ impl Workspace {
         cx.notify();
     }
 
-    fn render_tab_bar(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn active_terminal_id(&self) -> Option<usize> {
+        self.active_tab
+            .and_then(|index| self.tabs.get(index))
+            .filter(|tab| tab.kind == TabKind::Terminal)
+            .map(|tab| tab.id)
+    }
+
+    fn toggle_terminal_fullscreen(&mut self, cx: &mut Context<Self>) {
+        if let Some(tab_id) = self.active_terminal_id() {
+            self.terminal_fullscreen = !self.terminal_fullscreen;
+            self.pending_focus = Some(tab_id);
+            cx.notify();
+        }
+    }
+
+    fn toggle_terminal_tools(&mut self, cx: &mut Context<Self>) {
+        if !self.terminal_fullscreen
+            && let Some(tab_id) = self.active_terminal_id()
+        {
+            let state = self.tool_states.entry(tab_id).or_default();
+            state.tools_hidden = !state.tools_hidden;
+            self.pending_focus = Some(tab_id);
+            cx.notify();
+        }
+    }
+
+    fn render_terminal_layout_controls(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let fullscreen = self.terminal_fullscreen;
+        let tools_hidden = self
+            .active_terminal_id()
+            .and_then(|id| self.tool_states.get(&id))
+            .is_some_and(|state| state.tools_hidden);
+        let tools_label = if tools_hidden {
+            t!("Show bottom panel")
+        } else {
+            t!("Hide bottom panel")
+        };
+        let fullscreen_label = if fullscreen {
+            t!("Restore terminal layout")
+        } else {
+            t!("Terminal fullscreen")
+        };
         h_flex()
-            .id("tab-bar")
-            .test_support()
-            .h(px(40.))
             .flex_none()
+            .gap_0p5()
+            .px_2()
+            .when(!fullscreen, |toolbar| {
+                toolbar.child(
+                    Button::new("terminal-tools-toggle")
+                        .ghost()
+                        .small()
+                        .icon(if tools_hidden {
+                            IconName::PanelBottomOpen
+                        } else {
+                            IconName::PanelBottom
+                        })
+                        .tooltip(tools_label.clone())
+                        .accessibility_label(tools_label)
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_terminal_tools(cx))),
+                )
+            })
+            .child(
+                Button::new("terminal-fullscreen-toggle")
+                    .ghost()
+                    .small()
+                    .icon(if fullscreen {
+                        IconName::Minimize
+                    } else {
+                        IconName::Maximize
+                    })
+                    .tooltip(fullscreen_label.clone())
+                    .accessibility_label(fullscreen_label)
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_terminal_fullscreen(cx))),
+            )
+    }
+
+    fn render_tab_bar(&self, cx: &mut Context<Self>) -> AnyElement {
+        let tabs = h_flex()
+            .id("terminal-tabs-scroll")
+            .h_full()
+            .min_w_0()
+            .flex_1()
             .items_end()
             .gap_1()
             .px_2()
             .pt_1p5()
-            .pb_0()
             .overflow_x_scroll()
-            .bg(visual::canvas(cx))
-            .border_b_1()
-            .border_color(visual::divider(cx))
             .children(
                 self.tabs
                     .iter()
@@ -1774,7 +1863,18 @@ impl Workspace {
                                     .child(Icon::new(IconName::X).xsmall()),
                             )
                     }),
-            )
+            );
+        h_flex()
+            .id("tab-bar")
+            .test_support()
+            .h(px(40.))
+            .flex_none()
+            .items_center()
+            .bg(visual::canvas(cx))
+            .border_b_1()
+            .border_color(visual::divider(cx))
+            .child(tabs)
+            .child(self.render_terminal_layout_controls(cx))
             .into_any_element()
     }
 
@@ -1788,36 +1888,46 @@ impl Workspace {
         let host = tab.host.clone();
         let terminal_index = Some(active);
         let tab_id = tab.id;
-        let files_index = self.files_tab_index(tab_id);
-        let active_tool = self
-            .tool_states
-            .get(&tab_id)
-            .map(|state| state.active)
-            .unwrap_or_default();
         let terminal = self.render_terminal_panel(terminal_index, &host, window, cx);
-        let tools = self.render_tools_panel(files_index, &host, tab_id, active_tool, cx);
-
+        let state = self.tool_states.entry(tab_id).or_default();
+        let content = if self.terminal_fullscreen || state.tools_hidden {
+            terminal
+        } else {
+            let active_tool = state.active;
+            let split = state
+                .session_split
+                .get_or_insert_with(|| cx.new(|_| ResizableState::default()))
+                .clone();
+            let tools = self.render_tools_panel(
+                self.files_tab_index(tab_id),
+                &host,
+                tab_id,
+                active_tool,
+                cx,
+            );
+            v_resizable("session-split")
+                .with_state(&split)
+                .child(
+                    resizable_panel()
+                        .size(px(360.))
+                        .size_range(px(180.)..px(720.))
+                        .child(terminal),
+                )
+                .child(
+                    resizable_panel()
+                        .size(px(300.))
+                        .size_range(px(200.)..px(600.))
+                        .child(tools),
+                )
+                .into_any_element()
+        };
         div()
             .id("session-workspace")
             .test_support()
             .flex_1()
             .min_h(px(0.))
             .bg(visual::canvas(cx))
-            .child(
-                v_resizable("session-split")
-                    .child(
-                        resizable_panel()
-                            .size(px(360.))
-                            .size_range(px(180.)..px(720.))
-                            .child(terminal),
-                    )
-                    .child(
-                        resizable_panel()
-                            .size(px(300.))
-                            .size_range(px(200.)..px(600.))
-                            .child(tools),
-                    ),
-            )
+            .child(content)
             .into_any_element()
     }
 
@@ -4021,6 +4131,9 @@ impl Render for Workspace {
         let on_previous = cx.listener(|this, _: &PreviousTab, _, cx| this.cycle_tab(-1, cx));
         let on_history = cx
             .listener(|this, _: &CommandHistory, window, cx| this.show_command_history(window, cx));
+        let on_fullscreen = cx.listener(|this, _: &ToggleTerminalFullscreen, _, cx| {
+            this.toggle_terminal_fullscreen(cx);
+        });
         h_flex()
             .size_full()
             .key_context(WORKSPACE_CONTEXT)
@@ -4029,11 +4142,15 @@ impl Render for Workspace {
             .on_action(on_next)
             .on_action(on_previous)
             .on_action(on_history)
+            .on_action(on_fullscreen)
             .items_stretch()
             .bg(visual::canvas(cx))
             .text_color(cx.theme().foreground)
-            .child(
+            .child(if self.terminal_fullscreen {
+                main
+            } else {
                 h_resizable("workspace-horizontal-split")
+                    .with_state(&self.workspace_split)
                     .child(
                         resizable_panel()
                             .flex_none()
@@ -4047,6 +4164,7 @@ impl Render for Workspace {
                                     .bg(visual::sidebar(cx))
                                     .child(
                                         v_resizable("connection-sidebar-split")
+                                            .with_state(&self.sidebar_split)
                                             .child(
                                                 resizable_panel()
                                                     .size(px(440.))
@@ -4072,8 +4190,9 @@ impl Render for Workspace {
                         resizable_panel()
                             .size_range(px(360.)..Pixels::MAX)
                             .child(main),
-                    ),
-            )
+                    )
+                    .into_any_element()
+            })
             .children(Root::render_dialog_layer(window, cx))
             .children(Root::render_sheet_layer(window, cx))
             .children(Root::render_notification_layer(window, cx))
@@ -4236,6 +4355,100 @@ mod tests {
         assert_eq!(snapshot.sockets.len(), 3);
         assert_eq!(snapshot.sockets[0].local, "127.0.0.1:8080");
         assert_eq!(snapshot.sockets[2].state, "UNCONN");
+    }
+
+    #[gpui_kit::test]
+    fn fullscreen_restores_sidebar_and_each_sessions_tools(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::component::Root;
+        use gpui_kit::test::TestWindowExt as _;
+        use gpui_kit::{AppContext as _, point, px, size};
+        use rssh_hosts::{Host, MemorySecretStore, Store};
+        use std::sync::Arc;
+
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::shortcuts::init(cx);
+        });
+        let handle = cx.open_window(size(px(1100.), px(820.)), |window, cx| {
+            let workspace = cx.new(|cx| {
+                let mut workspace = super::Workspace::new(
+                    Store::open_in_memory().unwrap(),
+                    Arc::new(MemorySecretStore::default()),
+                    window,
+                    cx,
+                );
+                for name in ["alpha", "beta"] {
+                    let host = Host::new(name, "localhost", "user");
+                    let terminal = cx.new(|_| crate::terminal::Terminal::new(80, 24));
+                    let view =
+                        cx.new(|cx| crate::terminal::TerminalView::new(host.clone(), terminal, cx));
+                    workspace.insert_terminal_for_layout_test(host, view, cx);
+                }
+                workspace
+            });
+            Root::new(workspace, window, cx)
+        });
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.click("tab-0", cx);
+            window.click("tool-command", cx);
+            let sidebar = window.find("connection-sidebar").bounds();
+            let terminal = window.find("terminal-panel").bounds();
+            let previous_tools = window.find("tools-panel").bounds().size.height;
+            let right_divider = point(sidebar.right(), sidebar.top() + px(100.));
+            window.drag(right_divider, right_divider + point(px(50.), px(0.)), cx);
+            let lower_divider = point(terminal.left() + px(100.), terminal.bottom());
+            window.drag(lower_divider, lower_divider - point(px(0.), px(60.)), cx);
+            window.render_frame(cx);
+            let original_sidebar = window.find("connection-sidebar").bounds().size.width;
+            let original_tools = window.find("tools-panel").bounds().size.height;
+            assert_ne!(original_sidebar, sidebar.size.width);
+            assert_ne!(original_tools, previous_tools);
+
+            window.press(
+                if cfg!(target_os = "macos") {
+                    "cmd-shift-f11"
+                } else {
+                    "ctrl-shift-f11"
+                },
+                cx,
+            );
+            assert!(window.try_find("connection-sidebar").is_none());
+            assert!(window.try_find("tools-panel").is_none());
+            assert!(window.try_find("tab-0").is_some());
+            assert!(window.find("terminal-panel").bounds().size.width > terminal.size.width);
+
+            window.click("terminal-fullscreen-toggle", cx);
+            assert_eq!(
+                window.find("connection-sidebar").bounds().size.width,
+                original_sidebar
+            );
+            assert_eq!(
+                window.find("tools-panel").bounds().size.height,
+                original_tools
+            );
+            assert!(window.try_find("command-panel").is_some());
+
+            window.click("terminal-tools-toggle", cx);
+            assert!(window.try_find("tools-panel").is_none());
+            assert_eq!(
+                window.find("connection-sidebar").bounds().size.width,
+                original_sidebar
+            );
+            window.click("terminal-fullscreen-toggle", cx);
+            window.click("tab-1", cx);
+            window.click("terminal-fullscreen-toggle", cx);
+            assert!(window.try_find("tools-panel").is_some());
+            window.click("tab-0", cx);
+            assert!(window.try_find("tools-panel").is_none());
+            window.click("terminal-tools-toggle", cx);
+            assert_eq!(
+                window.find("tools-panel").bounds().size.height,
+                original_tools
+            );
+            assert!(window.try_find("command-panel").is_some());
+        })
+        .unwrap();
     }
 
     #[gpui_kit::test]

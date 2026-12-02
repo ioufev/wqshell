@@ -10,7 +10,14 @@ pub const WORKSPACE_CONTEXT: &str = "Workspace";
 
 actions!(
     rssh,
-    [OpenSettings, CloseTab, NextTab, PreviousTab, CommandHistory]
+    [
+        OpenSettings,
+        CloseTab,
+        NextTab,
+        PreviousTab,
+        CommandHistory,
+        ToggleTerminalFullscreen
+    ]
 );
 
 pub struct ShortcutSpec {
@@ -23,7 +30,7 @@ pub struct ShortcutSpec {
     pub action: fn() -> Box<dyn Action>,
 }
 
-pub const SHORTCUTS: [ShortcutSpec; 6] = [
+pub const SHORTCUTS: [ShortcutSpec; 7] = [
     ShortcutSpec {
         id: "open-settings",
         label: "Open settings",
@@ -77,6 +84,15 @@ pub const SHORTCUTS: [ShortcutSpec; 6] = [
         mac: "cmd-s",
         other: "ctrl-s",
         action: || Box::new(SaveTextFile),
+    },
+    ShortcutSpec {
+        id: "terminal-fullscreen",
+        label: "Terminal fullscreen",
+        group: "Terminal",
+        context: Some(WORKSPACE_CONTEXT),
+        mac: "cmd-shift-f11",
+        other: "ctrl-shift-f11",
+        action: || Box::new(ToggleTerminalFullscreen),
     },
 ];
 
