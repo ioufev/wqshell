@@ -1330,18 +1330,12 @@ _version: 2
   en: "Change…"
   zh-CN: "更改…"
 
-"Choose a folder…":
-  en: Choose a folder…
-  zh-CN: 选择目录…
-"Enter a path…":
-  en: Enter a path…
-  zh-CN: 输入路径…
+"Choose folder":
+  en: Choose folder
+  zh-CN: 选择目录
 "Restore default directory":
   en: Restore default directory
   zh-CN: 恢复默认目录
-"Enter a download directory.":
-  en: Enter a download directory.
-  zh-CN: 请输入下载目录。
 "Ask where to save":
   en: Ask where to save
   zh-CN: 下载时询问位置

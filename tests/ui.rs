@@ -3009,7 +3009,7 @@ fn extended_settings_pages_apply_and_persist_changes(cx: &mut TestAppContext) {
         assert!(window.try_find("settings-transfers-page").is_some());
         assert!(window.try_find("download-directory-input").is_none());
         let path = window.find("download-directory-path").bounds();
-        let change = window.find("download-directory-change").bounds();
+        let change = window.find("download-directory-choose").bounds();
         let label = window.find("download-directory-label").bounds();
         assert!(label.right() <= path.left() && path.right() <= change.left());
         assert!((path.center().y - change.center().y).abs() <= px(2.));
@@ -3024,63 +3024,36 @@ fn extended_settings_pages_apply_and_persist_changes(cx: &mut TestAppContext) {
     cx.run_until_parked();
 
     cx.update_window(handle.into(), |_, window, cx| {
-        window.click("download-directory-change", cx);
-        window.press("down", cx);
-        window.press("down", cx);
-        window.press("enter", cx);
-    })
-    .unwrap();
-    cx.run_until_parked();
-
-    cx.update_window(handle.into(), |_, window, cx| {
-        window.render_frame(cx);
-        window.click("download-directory-input", cx);
-        window.press("cmd-a", cx);
-        window.input("/tmp/rssh-test-downloads", cx);
-        assert_ne!(
-            settings.borrow().download_directory,
-            std::path::PathBuf::from("/tmp/rssh-test-downloads")
-        );
-        window.click("save-download-directory", cx);
-    })
-    .unwrap();
-    cx.run_until_parked();
-
-    cx.update_window(handle.into(), |_, window, cx| {
-        assert_eq!(
-            settings.borrow().download_directory,
-            std::path::PathBuf::from("/tmp/rssh-test-downloads")
-        );
-        window.click("download-directory-change", cx);
-        window.press("down", cx);
-        window.press("enter", cx);
+        assert!(window.try_find("download-directory-default").is_none());
+        window.click("download-directory-choose", cx);
     })
     .unwrap();
     cx.run_until_parked();
 
     let selected_directory = tempfile::tempdir().unwrap();
+    let long_path = selected_directory
+        .path()
+        .join("long-folder-".repeat(9))
+        .join("downloads");
+    std::fs::create_dir_all(&long_path).unwrap();
     assert!(cx.did_prompt_for_paths());
     cx.simulate_path_prompt_response(|options| {
         assert!(options.directories && !options.files && !options.multiple);
-        Some(vec![selected_directory.path().to_owned()])
+        Some(vec![long_path.clone()])
     });
     cx.run_until_parked();
 
     cx.update_window(handle.into(), |_, window, cx| {
-        assert_eq!(
-            settings.borrow().download_directory,
-            selected_directory.path()
-        );
-        window.click("download-directory-change", cx);
-        for _ in 0..3 {
-            window.press("down", cx);
-        }
-        window.press("enter", cx);
-    })
-    .unwrap();
-    cx.run_until_parked();
-
-    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(settings.borrow().download_directory, long_path);
+        let path = window.find("download-directory-path").bounds();
+        let choose = window.find("download-directory-choose").bounds();
+        let reset = window.find("download-directory-default").bounds();
+        assert!(path.right() <= choose.left());
+        assert!(reset.right() <= window.find("settings-content").bounds().right());
+        window.click("download-directory-default", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("download-directory-default").is_none());
         assert_eq!(
             settings.borrow().download_directory,
             Settings::default().effective_download_directory()
@@ -3130,6 +3103,8 @@ fn extended_settings_pages_apply_and_persist_changes(cx: &mut TestAppContext) {
         window.click("settings-keyword-highlighting", cx);
     })
     .unwrap();
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(300));
     cx.run_until_parked();
 
     cx.update_window(handle.into(), |_, window, cx| {
@@ -3137,6 +3112,7 @@ fn extended_settings_pages_apply_and_persist_changes(cx: &mut TestAppContext) {
         assert!(window.try_find("highlight-pattern-0").is_none());
         assert!(window.try_find("highlight-builtins-list").is_none());
         assert!(window.try_find("highlight-preview-status").is_none());
+        window.hover("highlight-builtins-details", cx);
         window.click("highlight-builtins-details", cx);
         window.render_frame(cx);
         assert!(window.try_find("highlight-builtins-list").is_some());

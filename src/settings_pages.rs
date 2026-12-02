@@ -7,20 +7,18 @@ use gpui_kit::component::{
     ActiveTheme, Disableable, Icon, Sizable, WindowExt,
     button::{Button, ButtonVariants as _},
     checkbox::Checkbox,
-    dialog::{DialogAction, DialogButtonProps, DialogClose, DialogFooter},
     h_flex,
     input::{Input, InputEvent, InputState},
     kbd::Kbd,
-    menu::{DropdownMenu as _, PopupMenuItem},
     scroll::ScrollableElement as _,
     slider::{Slider, SliderEvent, SliderState, SliderValue},
     switch::Switch,
+    tooltip::Tooltip,
     v_flex,
 };
 use gpui_kit::prelude::{FluentBuilder as _, Styled as _};
 use gpui_kit::*;
 
-use crate::dialog_input::{focus_name_on_open, form_input};
 use crate::i18n::t;
 use crate::settings::{
     BackgroundFit, CursorStyle, HighlightRule, Settings, TerminalVisuals, default_highlight_rules,
@@ -370,6 +368,7 @@ pub fn transfer_page(settings: Rc<RefCell<Settings>>, change: Change, cx: &App) 
         )
     };
     let path_display = path.display().to_string();
+    let full_path = path_display.clone();
     let is_default = path == defaults;
     let set_directory = {
         let change = change.clone();
@@ -408,56 +407,43 @@ pub fn transfer_page(settings: Rc<RefCell<Settings>>, change: Change, cx: &App) 
                 .child(
                     div()
                         .id("download-directory-path")
-                        .test_support()
                         .min_w_0()
                         .text_sm()
                         .overflow_hidden()
                         .whitespace_nowrap()
                         .text_ellipsis_middle()
                         .text_color(cx.theme().muted_foreground)
-                        .child(path_display),
+                        .tooltip(move |_, cx| cx.new(|_| Tooltip::new(full_path.clone())).into())
+                        .child(path_display)
+                        .test_support(),
                 )
                 .child(
-                    Button::new("download-directory-change")
+                    Button::new("download-directory-choose")
                         .ghost()
                         .small()
                         .flex_none()
-                        .label(t!("Change…"))
-                        .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                        .label(t!("Choose folder"))
+                        .on_click({
                             let choose = set_directory.clone();
-                            let enter = set_directory.clone();
-                            let restore = set_directory.clone();
-                            let path = path.clone();
-                            let defaults = defaults.clone();
-                            let menu = menu
-                                .item(PopupMenuItem::new(t!("Choose a folder…")).on_click(
-                                    move |_, window, cx| {
-                                        let choose = choose.clone();
-                                        window.defer(cx, move |window, cx| {
-                                            choose_download_directory(choose, window, cx);
-                                        });
-                                    },
-                                ))
-                                .item(PopupMenuItem::new(t!("Enter a path…")).on_click(
-                                    move |_, window, cx| {
-                                        let enter = enter.clone();
-                                        let path = path.clone();
-                                        window.defer(cx, move |window, cx| {
-                                            edit_download_directory(path, enter, window, cx);
-                                        });
-                                    },
-                                ));
-                            if is_default {
-                                menu
-                            } else {
-                                menu.item(
-                                    PopupMenuItem::new(t!("Restore default directory")).on_click(
-                                        move |_, window, cx| restore(defaults.clone(), window, cx),
-                                    ),
-                                )
+                            move |_, window, cx| {
+                                choose_download_directory(choose.clone(), window, cx)
                             }
                         }),
-                ),
+                )
+                .when(!is_default, |row| {
+                    row.child(
+                        Button::new("download-directory-default")
+                            .ghost()
+                            .small()
+                            .flex_none()
+                            .icon(IconName::RotateCcw)
+                            .tooltip(t!("Restore default directory"))
+                            .accessibility_label(t!("Restore default directory"))
+                            .on_click(move |_, window, cx| {
+                                set_directory(defaults.clone(), window, cx)
+                            }),
+                    )
+                }),
         )
         .child(
             h_flex()
@@ -511,57 +497,6 @@ fn choose_download_directory(
             }
         })
         .detach();
-}
-
-fn edit_download_directory(
-    path: PathBuf,
-    apply: impl Fn(PathBuf, &mut Window, &mut App) + 'static,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    let input = cx.new(|cx| InputState::new(window, cx).default_value(path.display().to_string()));
-    let focus = input.clone();
-    let apply = Rc::new(apply);
-    window.open_dialog(cx, move |dialog, _, _| {
-        let content = input.clone();
-        let input = input.clone();
-        let apply = apply.clone();
-        dialog
-            .title(t!("Download directory"))
-            .width(px(460.))
-            .content(move |dialog, window, cx| {
-                dialog.child(form_input(&content, window, cx, |input| {
-                    input.id("download-directory-input")
-                }))
-            })
-            .footer(
-                DialogFooter::new()
-                    .child(
-                        DialogClose::new()
-                            .child(Button::new("cancel").outline().label(t!("Cancel"))),
-                    )
-                    .child(
-                        DialogAction::new().child(
-                            Button::new("save-download-directory")
-                                .primary()
-                                .label(t!("Save")),
-                        ),
-                    ),
-            )
-            .button_props(DialogButtonProps::default().ok_text(t!("Save")).on_ok(
-                move |_, window, cx| {
-                    let value = input.read(cx).value();
-                    let path = value.trim();
-                    if path.is_empty() {
-                        window.push_notification(t!("Enter a download directory."), cx);
-                        return false;
-                    }
-                    apply(path.into(), window, cx);
-                    true
-                },
-            ))
-    });
-    focus_name_on_open(&focus, None, window, cx);
 }
 
 pub fn interaction_page(settings: Settings, change: Change, cx: &mut App) -> AnyElement {
