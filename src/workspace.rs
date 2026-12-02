@@ -2093,8 +2093,10 @@ impl Workspace {
                                 .min_h_0()
                                 .overflow_hidden()
                                 .rounded(px(4.))
-                                .border_1()
-                                .border_color(visual::divider(cx))
+                                .border_2()
+                                .border_color(
+                                    visual::divider(cx).blend(cx.theme().foreground.opacity(0.15)),
+                                )
                                 .child(view.clone()),
                         ),
                     )
