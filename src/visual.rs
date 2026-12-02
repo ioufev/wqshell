@@ -9,27 +9,12 @@ use gpui_kit::{
 
 use gpui_kit::prelude::FluentBuilder as _;
 
-use crate::settings::AccentColor;
-
-fn accent_palette(accent: AccentColor, dark: bool) -> [u32; 5] {
-    match (accent, dark) {
-        (AccentColor::Blue, false) => [0x2563eb, 0x1d4ed8, 0x1e40af, 0xffffff, 0xeaf2ff],
-        (AccentColor::Blue, true) => [0x60a5fa, 0x93c5fd, 0x559afa, 0x0b1627, 0x243850],
-        (AccentColor::Green, false) => [0x047857, 0x065f46, 0x064e3b, 0xffffff, 0xe7f6ee],
-        (AccentColor::Green, true) => [0x4ade80, 0x86efac, 0x38cc70, 0x071c11, 0x203e31],
-    }
-}
-
-pub fn accent_swatch(accent: AccentColor, cx: &App) -> Hsla {
-    rgb(accent_palette(accent, cx.theme().is_dark())[0]).into()
-}
-
-pub fn configure_accent(accent: AccentColor, cx: &mut App) {
+pub fn configure_theme_palettes(cx: &mut App) {
     let theme = Theme::global_mut(cx);
     let light = &mut Rc::make_mut(&mut theme.light_theme).colors;
-    apply_accent_colors(light, accent_palette(accent, false));
+    apply_accent_colors(light, [0x2563eb, 0x1d4ed8, 0x1e40af, 0xffffff, 0xeaf2ff]);
     let dark = &mut Rc::make_mut(&mut theme.dark_theme).colors;
-    apply_accent_colors(dark, accent_palette(accent, true));
+    apply_accent_colors(dark, [0x60a5fa, 0x93c5fd, 0x559afa, 0x0b1627, 0x243850]);
 }
 
 fn apply_accent_colors(

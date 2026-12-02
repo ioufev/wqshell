@@ -1025,9 +1025,7 @@ fn settings_offer_system_light_and_dark_appearance(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn application_accent_updates_component_and_semantic_colors_in_both_modes(cx: &mut TestAppContext) {
-    use rssh::settings::AccentColor;
-
+fn application_theme_provides_component_and_semantic_colors_in_both_modes(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let handle = cx.open_window(size(px(800.), px(600.)), |window, cx| {
         let store = Store::open_in_memory().unwrap();
@@ -1036,14 +1034,14 @@ fn application_accent_updates_component_and_semantic_colors_in_both_modes(cx: &m
         Root::new(workspace, window, cx)
     });
     cx.update_window(handle.into(), |_, window, cx| {
-        for (appearance, green) in [(Appearance::Light, 0x047857), (Appearance::Dark, 0x4ade80)] {
-            appearance.apply(AccentColor::Blue, window, cx);
-            let success = cx.theme().success;
-            let danger = cx.theme().danger;
-            let blue_selection = cx.theme().sidebar_accent;
-            appearance.apply(AccentColor::Green, window, cx);
-            let expected: gpui_kit::Hsla = gpui_kit::rgb(green).into();
+        for (appearance, primary, selection) in [
+            (Appearance::Light, 0x2563eb, 0xeaf2ff),
+            (Appearance::Dark, 0x60a5fa, 0x243850),
+        ] {
+            appearance.apply(window, cx);
+            let expected: gpui_kit::Hsla = gpui_kit::rgb(primary).into();
             let theme = cx.theme();
+            assert_eq!(theme.sidebar_accent, gpui_kit::rgb(selection).into());
             assert_eq!(theme.tokens.primary.color, expected);
             assert!(theme.selection.a >= 0.29);
             assert_eq!(theme.tokens.button_primary.color, expected);
@@ -1053,17 +1051,14 @@ fn application_accent_updates_component_and_semantic_colors_in_both_modes(cx: &m
                 gpui_kit::base::Theme::global(cx).tokens.colors.ring,
                 expected
             );
-            assert_ne!(theme.sidebar_accent, blue_selection);
-            assert_eq!(theme.success, success);
-            assert_eq!(theme.danger, danger);
         }
-        Appearance::System.apply(AccentColor::Green, window, cx);
-        let green = if cx.theme().is_dark() {
-            0x4ade80
+        Appearance::System.apply(window, cx);
+        let primary = if cx.theme().is_dark() {
+            0x60a5fa
         } else {
-            0x047857
+            0x2563eb
         };
-        assert_eq!(cx.theme().primary, gpui_kit::rgb(green).into());
+        assert_eq!(cx.theme().primary, gpui_kit::rgb(primary).into());
     })
     .unwrap();
 }
@@ -1457,8 +1452,8 @@ fn settings_scroll_and_fit_at_the_minimum_window_size(cx: &mut TestAppContext) {
             "appearance-system",
             "appearance-light",
             "appearance-dark",
-            "accent-blue",
-            "accent-green",
+            "export-settings",
+            "import-settings",
         ] {
             let option = window.find(id);
             assert!(option.visible(), "{id}");
@@ -1470,11 +1465,9 @@ fn settings_scroll_and_fit_at_the_minimum_window_size(cx: &mut TestAppContext) {
         }
         let language_picker = window.find("settings-language-select").bounds();
         let light = window.find("appearance-light").bounds();
-        let blue = window.find("accent-blue").bounds();
         assert_eq!(language_picker.left(), light.left());
-        assert_eq!(light.left(), blue.left());
         assert!(language_picker.bottom() <= light.top());
-        assert!(light.bottom() <= blue.top());
+        assert!(window.try_find("settings-accent-options").is_none());
 
         window.click("settings-shortcuts", cx);
         window.render_frame(cx);
@@ -3043,6 +3036,7 @@ fn configuration_backup_requires_confirmation_and_exports_current_preferences(
     assert_eq!(saved["appearance"].as_str(), Some("light"));
     assert_eq!(saved["terminal_font_size"].as_integer(), Some(18));
     assert!(!saved.contains_key("download_directory"));
+    assert!(!saved.contains_key("accent_color"));
 }
 
 #[gpui_kit::test]
@@ -3083,16 +3077,6 @@ fn extended_settings_pages_apply_and_persist_changes(cx: &mut TestAppContext) {
     cx.run_until_parked();
 
     cx.update_window(handle.into(), |_, window, cx| {
-        window.click("accent-green", cx);
-        assert_eq!(
-            settings.borrow().accent_color,
-            rssh::settings::AccentColor::Green
-        );
-        window.click("accent-blue", cx);
-        assert_eq!(
-            settings.borrow().accent_color,
-            rssh::settings::AccentColor::Blue
-        );
         window.click("settings-transfers", cx);
         window.render_frame(cx);
         assert!(window.try_find("settings-transfers-page").is_some());

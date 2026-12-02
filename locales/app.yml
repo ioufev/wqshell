@@ -1420,18 +1420,6 @@ _version: 2
   en: "Clear the selection to use automatic font fallback."
   zh-CN: "清除选择后，缺少的字形由系统自动匹配。"
 
-"Accent color":
-  en: "Accent color"
-  zh-CN: "强调色"
-
-"Blue":
-  en: "Blue"
-  zh-CN: "蓝色"
-
-"Green":
-  en: "Green"
-  zh-CN: "绿色"
-
 "Appearance and terminal settings are saved automatically on this device.":
   en: "Appearance and terminal settings are saved automatically on this device."
   zh-CN: "外观和终端设置会自动保存在本机。"

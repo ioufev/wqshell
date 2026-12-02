@@ -31,9 +31,7 @@ use crate::command_store::CommandLibrary;
 use crate::host_panel::{HostPanel, HostPanelEvent};
 use crate::i18n::{Language, t};
 use crate::monitor::{MonitorPanel, format_bytes};
-use crate::settings::{
-    AccentColor, Appearance, CursorStyle, HighlightSettings, Settings, TerminalVisuals,
-};
+use crate::settings::{Appearance, CursorStyle, HighlightSettings, Settings, TerminalVisuals};
 use crate::settings_dialog;
 use crate::sftp::{SftpView, TransferLog};
 use crate::shortcuts::{
@@ -63,7 +61,6 @@ pub struct Workspace {
     pending_focus: Option<usize>,
     language: Language,
     appearance: Appearance,
-    accent_color: AccentColor,
     terminal_scheme: TerminalScheme,
     terminal_font: String,
     terminal_cjk_font: Option<String>,
@@ -357,7 +354,7 @@ impl Workspace {
     ) -> Self {
         let mut settings = settings;
         crate::shortcuts::apply(&settings.shortcut_overrides, cx);
-        settings.appearance.apply(settings.accent_color, window, cx);
+        settings.appearance.apply(window, cx);
         settings.normalize_terminal_font(cx);
         let host_panel = cx.new(|cx| HostPanel::new(store.clone(), secrets.clone(), window, cx));
         let monitor = cx.new(MonitorPanel::new);
@@ -391,7 +388,7 @@ impl Workspace {
         );
         subscriptions.push(cx.observe_window_appearance(window, |this, window, cx| {
             if this.appearance == Appearance::System {
-                this.appearance.apply(this.accent_color, window, cx);
+                this.appearance.apply(window, cx);
                 this.refresh_terminal_palettes(cx);
                 cx.notify();
             }
@@ -415,7 +412,6 @@ impl Workspace {
             pending_focus: None,
             language: settings.language,
             appearance: settings.appearance,
-            accent_color: settings.accent_color,
             terminal_scheme: settings.terminal_scheme,
             terminal_font: settings.terminal_font,
             terminal_cjk_font: settings.terminal_cjk_font,
@@ -451,7 +447,6 @@ impl Workspace {
         Settings {
             language: self.language,
             appearance: self.appearance,
-            accent_color: self.accent_color,
             terminal_scheme: self.terminal_scheme,
             terminal_font: self.terminal_font.clone(),
             terminal_cjk_font: self.terminal_cjk_font.clone(),
@@ -491,7 +486,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.appearance = appearance;
-        appearance.apply(self.accent_color, window, cx);
+        appearance.apply(window, cx);
         self.refresh_terminal_palettes(cx);
         self.save_settings(window, cx);
         cx.notify();
@@ -594,10 +589,6 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<String> {
-        if self.accent_color != next.accent_color {
-            self.accent_color = next.accent_color;
-            self.appearance.apply(self.accent_color, window, cx);
-        }
         if self.terminal_cjk_font != next.terminal_cjk_font {
             self.terminal_cjk_font = next.terminal_cjk_font;
             self.refresh_terminal_fonts(cx);
@@ -670,8 +661,7 @@ impl Workspace {
         self.language = next.language;
         self.language.apply();
         self.appearance = next.appearance;
-        self.accent_color = next.accent_color;
-        self.appearance.apply(self.accent_color, window, cx);
+        self.appearance.apply(window, cx);
         self.terminal_scheme = next.terminal_scheme;
         self.terminal_font = next.terminal_font.clone();
         self.terminal_cjk_font = next.terminal_cjk_font.clone();
@@ -759,7 +749,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.appearance = appearance;
-        appearance.apply(self.accent_color, window, cx);
+        appearance.apply(window, cx);
         self.refresh_terminal_palettes(cx);
         cx.notify();
     }

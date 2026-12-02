@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::file_icons::FileIconTheme;
 use crate::i18n::Language;
 use crate::settings::{
-    AccentColor, Appearance, BackgroundFit, CursorStyle, HighlightSettings, MAX_TERMINAL_FONT_SIZE,
+    Appearance, BackgroundFit, CursorStyle, HighlightSettings, MAX_TERMINAL_FONT_SIZE,
     MAX_TERMINAL_LINE_HEIGHT, MIN_TERMINAL_FONT_SIZE, MIN_TERMINAL_LINE_HEIGHT, Settings,
     write_settings_file,
 };
@@ -25,7 +25,6 @@ struct BackupFile {
     version: u32,
     language: Option<Language>,
     appearance: Option<Appearance>,
-    accent_color: Option<AccentColor>,
     terminal_scheme: Option<String>,
     terminal_font: Option<String>,
     terminal_cjk_font: Option<String>,
@@ -111,7 +110,6 @@ impl Backup {
             version: VERSION,
             language: Some(settings.language),
             appearance: Some(settings.appearance),
-            accent_color: Some(settings.accent_color),
             terminal_scheme: Some(settings.terminal_scheme.as_str().into()),
             terminal_font: Some(settings.terminal_font),
             terminal_cjk_font: Some(settings.terminal_cjk_font.unwrap_or_default()),
@@ -244,7 +242,7 @@ impl Backup {
         let file = &self.file;
         [
             (
-                file.language.is_some() || file.appearance.is_some() || file.accent_color.is_some(),
+                file.language.is_some() || file.appearance.is_some(),
                 "General",
             ),
             (
@@ -305,7 +303,6 @@ impl Backup {
         restore!(
             language,
             appearance,
-            accent_color,
             terminal_font,
             terminal_font_size,
             terminal_line_height,

@@ -19,9 +19,8 @@ use gpui_kit::*;
 
 use crate::i18n::{Language, t};
 use crate::settings::{
-    AccentColor, Appearance, MAX_TERMINAL_FONT_SIZE, MAX_TERMINAL_LINE_HEIGHT,
-    MIN_TERMINAL_FONT_SIZE, MIN_TERMINAL_LINE_HEIGHT, Settings, installed_chinese_fonts,
-    installed_monospace_fonts,
+    Appearance, MAX_TERMINAL_FONT_SIZE, MAX_TERMINAL_LINE_HEIGHT, MIN_TERMINAL_FONT_SIZE,
+    MIN_TERMINAL_LINE_HEIGHT, Settings, installed_chinese_fonts, installed_monospace_fonts,
 };
 use crate::settings_pages::{self, BackgroundEditor, HighlightRulesEditor, ShortcutsEditor};
 use crate::terminal::theme::{Palette, TerminalScheme};
@@ -343,11 +342,6 @@ pub fn open(window: &mut Window, cx: &mut App, settings: Settings, callbacks: Se
                                                 selected_appearance.get(),
                                                 selected_appearance.clone(),
                                                 change_appearance.clone(),
-                                                accent_controls(
-                                                    extended_settings.clone(),
-                                                    on_extended_change_for_content.clone(),
-                                                    cx,
-                                                ),
                                                 backup_controls(
                                                     extended_settings.clone(),
                                                     callbacks.clone(),
@@ -574,7 +568,6 @@ fn general_page(
     selected: Appearance,
     selected_state: Rc<Cell<Appearance>>,
     change_appearance: Rc<AppearanceCallback>,
-    accent_controls: AnyElement,
     backup_controls: AnyElement,
     cx: &mut App,
 ) -> AnyElement {
@@ -626,7 +619,6 @@ fn general_page(
             ),
         ))
         .child(preference_row(t!("Appearance"), appearance))
-        .child(accent_controls)
         .child(backup_controls)
         .into_any_element()
 }
@@ -649,6 +641,7 @@ fn backup_controls(
                     Button::new("export-settings")
                         .outline()
                         .small()
+                        .w(px(110.))
                         .label(t!("Export settings…"))
                         .on_click(move |_, window, cx| {
                             export_settings(source.borrow().clone(), window, cx)
@@ -658,6 +651,7 @@ fn backup_controls(
                     Button::new("import-settings")
                         .outline()
                         .small()
+                        .w(px(110.))
                         .label(t!("Import settings…"))
                         .on_click(move |_, window, cx| {
                             import_settings(Rc::downgrade(&settings), callbacks.clone(), window, cx)
@@ -832,53 +826,6 @@ fn preference_row(label: impl Into<SharedString>, control: impl IntoElement) -> 
         .min_h(px(36.))
         .child(div().w(px(132.)).flex_none().text_sm().child(label.into()))
         .child(control)
-}
-
-fn accent_controls(
-    settings: Rc<RefCell<Settings>>,
-    apply: Rc<ExtendedCallback>,
-    cx: &App,
-) -> AnyElement {
-    let selected = settings.borrow().accent_color;
-    let colors = ButtonGroup::new("settings-accent-options")
-        .small()
-        .outline()
-        .w(px(152.))
-        .children(
-            [
-                (AccentColor::Blue, t!("Blue")),
-                (AccentColor::Green, t!("Green")),
-            ]
-            .into_iter()
-            .map(|(accent, label)| {
-                let settings = settings.clone();
-                let apply = apply.clone();
-                preference_segment(
-                    format!("accent-{}", accent.as_str()),
-                    selected == accent,
-                    cx,
-                )
-                .accessibility_label(label.clone())
-                .child(
-                    h_flex()
-                        .items_center()
-                        .gap_1p5()
-                        .child(
-                            div()
-                                .size(px(9.))
-                                .rounded_full()
-                                .bg(visual::accent_swatch(accent, cx)),
-                        )
-                        .child(label),
-                )
-                .on_click(move |_, window, cx| {
-                    let mut next = settings.borrow().clone();
-                    next.accent_color = accent;
-                    apply(next, window, cx);
-                })
-            }),
-        );
-    preference_row(t!("Accent color"), colors).into_any_element()
 }
 
 fn preference_segment(id: String, selected: bool, cx: &App) -> Button {

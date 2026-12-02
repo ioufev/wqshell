@@ -43,8 +43,8 @@ impl Appearance {
         }
     }
 
-    pub fn apply(self, accent: AccentColor, window: &mut Window, cx: &mut App) {
-        crate::visual::configure_accent(accent, cx);
+    pub fn apply(self, window: &mut Window, cx: &mut App) {
+        crate::visual::configure_theme_palettes(cx);
         match self {
             Self::System => Theme::sync_system_appearance(Some(window), cx),
             Self::Light => Theme::change(
@@ -60,30 +60,6 @@ impl Appearance {
         }
         configure_editor_gutter(cx);
         window.refresh();
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum AccentColor {
-    #[default]
-    Blue,
-    Green,
-}
-
-impl AccentColor {
-    fn parse(value: &str) -> Self {
-        match value.trim() {
-            "green" => Self::Green,
-            _ => Self::Blue,
-        }
-    }
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Blue => "blue",
-            Self::Green => "green",
-        }
     }
 }
 
@@ -351,7 +327,6 @@ pub struct SettingsExtras {
 pub struct Settings {
     pub language: Language,
     pub appearance: Appearance,
-    pub accent_color: AccentColor,
     pub terminal_scheme: TerminalScheme,
     pub terminal_font: String,
     pub terminal_cjk_font: Option<String>,
@@ -373,7 +348,6 @@ impl Default for Settings {
         Self {
             language: Language::default(),
             appearance: Appearance::default(),
-            accent_color: AccentColor::default(),
             terminal_scheme: TerminalScheme::default(),
             terminal_font: default_terminal_font().to_string(),
             terminal_cjk_font: None,
@@ -491,7 +465,6 @@ impl Settings {
             match key.trim() {
                 "language" => settings.language = Language::parse(value),
                 "appearance" => settings.appearance = Appearance::parse(value),
-                "accent_color" => settings.accent_color = AccentColor::parse(value),
                 "terminal_scheme" => {
                     settings.terminal_scheme = TerminalScheme::parse(value);
                 }
@@ -517,10 +490,9 @@ impl Settings {
 
     pub fn serialize(self) -> String {
         let mut contents = format!(
-            "language = \"{}\"\nappearance = \"{}\"\naccent_color = \"{}\"\nterminal_scheme = \"{}\"\nterminal_font = {}\nterminal_font_size = {}\nterminal_line_height = {:.2}\n",
+            "language = \"{}\"\nappearance = \"{}\"\nterminal_scheme = \"{}\"\nterminal_font = {}\nterminal_font_size = {}\nterminal_line_height = {:.2}\n",
             self.language.as_str(),
             self.appearance.as_str(),
-            self.accent_color.as_str(),
             self.terminal_scheme.as_str(),
             toml::Value::String(self.terminal_font.clone()),
             self.terminal_font_size,
@@ -653,14 +625,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn application_accent_defaults_to_blue_and_persists_green() {
-        let mut settings = Settings::parse("terminal_scheme = \"finallyshell\"");
-        assert_eq!(settings.accent_color, AccentColor::Blue);
-        let scheme = settings.terminal_scheme;
-        settings.accent_color = AccentColor::Green;
-        let parsed = Settings::parse(&settings.serialize());
-        assert_eq!(parsed.accent_color, AccentColor::Green);
-        assert_eq!(parsed.terminal_scheme, scheme);
+    fn application_theme_has_no_independent_accent_setting() {
+        let settings = Settings {
+            appearance: Appearance::Dark,
+            ..Settings::default()
+        };
+        let serialized = settings.serialize();
+        assert!(!serialized.contains("accent_color"));
+        assert_eq!(Settings::parse(&serialized).appearance, Appearance::Dark);
     }
 
     #[test]
