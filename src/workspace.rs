@@ -447,8 +447,8 @@ impl Workspace {
         self.host_panel.clone()
     }
 
-    fn save_settings(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if let Err(err) = (Settings {
+    fn current_settings(&self) -> Settings {
+        Settings {
             language: self.language,
             appearance: self.appearance,
             accent_color: self.accent_color,
@@ -466,9 +466,11 @@ impl Workspace {
             highlights: self.highlights.clone(),
             shortcut_overrides: self.shortcut_overrides.clone(),
             disabled_shortcut_keys: self.disabled_shortcut_keys.clone(),
-        })
-        .save()
-        {
+        }
+    }
+
+    fn save_settings(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if let Err(err) = self.current_settings().save() {
             window.push_notification(format!("{err:#}"), cx);
             return false;
         }
@@ -577,6 +579,21 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let old_image = self.apply_extended_preferences(next, window, cx);
+        if self.save_settings(window, cx)
+            && let Some(name) = old_image
+        {
+            background::remove(&name);
+        }
+        cx.notify();
+    }
+
+    fn apply_extended_preferences(
+        &mut self,
+        next: Settings,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<String> {
         if self.accent_color != next.accent_color {
             self.accent_color = next.accent_color;
             self.appearance.apply(self.accent_color, window, cx);
@@ -640,12 +657,35 @@ impl Workspace {
                 });
             }
         }
-        if self.save_settings(window, cx)
-            && let Some(name) = old_image
-        {
+        old_image
+    }
+
+    fn apply_imported_settings(
+        &mut self,
+        next: Settings,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> anyhow::Result<()> {
+        next.clone().save()?;
+        self.language = next.language;
+        self.language.apply();
+        self.appearance = next.appearance;
+        self.accent_color = next.accent_color;
+        self.appearance.apply(self.accent_color, window, cx);
+        self.terminal_scheme = next.terminal_scheme;
+        self.terminal_font = next.terminal_font.clone();
+        self.terminal_cjk_font = next.terminal_cjk_font.clone();
+        self.terminal_font_size = next.terminal_font_size;
+        self.terminal_line_height = next.terminal_line_height;
+        let old_image = self.apply_extended_preferences(next, window, cx);
+        self.refresh_terminal_fonts(cx);
+        self.refresh_terminal_palettes(cx);
+        crate::shortcuts::apply(&self.shortcut_overrides, cx);
+        if let Some(name) = old_image {
             background::remove(&name);
         }
         cx.notify();
+        Ok(())
     }
 
     fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -654,28 +694,11 @@ impl Workspace {
         let scheme_workspace = cx.entity().clone();
         let font_workspace = cx.entity().clone();
         let extended_workspace = cx.entity().clone();
+        let import_workspace = cx.entity();
         settings_dialog::open(
             window,
             cx,
-            Settings {
-                language: self.language,
-                appearance: self.appearance,
-                accent_color: self.accent_color,
-                terminal_scheme: self.terminal_scheme,
-                terminal_font: self.terminal_font.clone(),
-                terminal_cjk_font: self.terminal_cjk_font.clone(),
-                terminal_font_size: self.terminal_font_size,
-                terminal_line_height: self.terminal_line_height,
-                terminal_visuals: self.terminal_visuals.clone(),
-                download_directory: self.download_directory.clone(),
-                ask_download_destination: self.ask_download_destination,
-                file_icon_theme: self.file_icon_theme,
-                cursor_style: self.cursor_style,
-                cursor_blinking: self.cursor_blinking,
-                highlights: self.highlights.clone(),
-                shortcut_overrides: self.shortcut_overrides.clone(),
-                disabled_shortcut_keys: self.disabled_shortcut_keys.clone(),
-            },
+            self.current_settings(),
             settings_dialog::SettingsCallbacks {
                 language: Rc::new(move |language, window, cx| {
                     language_workspace.update(cx, |workspace, cx| {
@@ -703,6 +726,11 @@ impl Workspace {
                     extended_workspace.update(cx, |workspace, cx| {
                         workspace.apply_extended_settings(next, window, cx);
                     });
+                }),
+                imported: Rc::new(move |next, window, cx| {
+                    import_workspace.update(cx, |workspace, cx| {
+                        workspace.apply_imported_settings(next, window, cx)
+                    })
                 }),
             },
         );

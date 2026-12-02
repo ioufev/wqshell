@@ -17,7 +17,8 @@ pub const DEFAULT_TERMINAL_LINE_HEIGHT: u32 = 140;
 pub const MIN_TERMINAL_LINE_HEIGHT: u32 = 100;
 pub const MAX_TERMINAL_LINE_HEIGHT: u32 = 250;
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Appearance {
     #[default]
     System,
@@ -62,7 +63,8 @@ impl Appearance {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum AccentColor {
     #[default]
     Blue,
@@ -264,7 +266,8 @@ impl HighlightPreset {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct HighlightSettings {
     pub enabled: bool,
     pub builtins_enabled: bool,
@@ -435,8 +438,7 @@ impl Settings {
 
     pub fn save(self) -> anyhow::Result<()> {
         let path = settings_path().context("cannot resolve the settings directory")?;
-        std::fs::create_dir_all(path.parent().expect("settings path has a parent"))?;
-        std::fs::write(path, self.serialize())?;
+        write_settings_file(&path, self.serialize().as_bytes())?;
         Ok(())
     }
 
@@ -494,7 +496,8 @@ impl Settings {
                     settings.terminal_scheme = TerminalScheme::parse(value);
                 }
                 "terminal_font" if !value.is_empty() => {
-                    settings.terminal_font = value.to_string();
+                    settings.terminal_font =
+                        parse_font_name(contents).unwrap_or_else(|| value.to_string());
                 }
                 "terminal_font_size" => {
                     if let Ok(size) = value.parse::<u32>() {
@@ -514,12 +517,12 @@ impl Settings {
 
     pub fn serialize(self) -> String {
         let mut contents = format!(
-            "language = \"{}\"\nappearance = \"{}\"\naccent_color = \"{}\"\nterminal_scheme = \"{}\"\nterminal_font = \"{}\"\nterminal_font_size = {}\nterminal_line_height = {:.2}\n",
+            "language = \"{}\"\nappearance = \"{}\"\naccent_color = \"{}\"\nterminal_scheme = \"{}\"\nterminal_font = {}\nterminal_font_size = {}\nterminal_line_height = {:.2}\n",
             self.language.as_str(),
             self.appearance.as_str(),
             self.accent_color.as_str(),
             self.terminal_scheme.as_str(),
-            self.terminal_font,
+            toml::Value::String(self.terminal_font.clone()),
             self.terminal_font_size,
             self.terminal_line_height(),
         );
@@ -546,6 +549,29 @@ impl Settings {
         contents.push_str(&toml::to_string(&extras).expect("settings serialize"));
         contents
     }
+}
+
+fn parse_font_name(contents: &str) -> Option<String> {
+    contents
+        .parse::<toml::Table>()
+        .ok()?
+        .remove("terminal_font")?
+        .as_str()
+        .map(str::to_owned)
+}
+
+pub(crate) fn write_settings_file(path: &std::path::Path, bytes: &[u8]) -> anyhow::Result<()> {
+    use std::io::Write as _;
+    let directory = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| std::path::Path::new("."));
+    std::fs::create_dir_all(directory)?;
+    let mut temp = tempfile::NamedTempFile::new_in(directory)?;
+    temp.write_all(bytes)?;
+    temp.as_file().sync_all()?;
+    temp.persist(path)?;
+    Ok(())
 }
 
 fn default_download_directory() -> PathBuf {

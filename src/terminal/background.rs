@@ -30,7 +30,7 @@ fn managed_path(directory: &Path, name: &str) -> anyhow::Result<PathBuf> {
     Ok(directory.join(name))
 }
 
-fn decode(path: &Path) -> anyhow::Result<DynamicImage> {
+fn read_image_bytes(path: &Path) -> anyhow::Result<Vec<u8>> {
     const MAX_BYTES: u64 = 32 * 1024 * 1024;
     let mut bytes = Vec::new();
     File::open(path)?
@@ -40,6 +40,18 @@ fn decode(path: &Path) -> anyhow::Result<DynamicImage> {
         bytes.len() as u64 <= MAX_BYTES,
         "background image exceeds 32 MiB"
     );
+    Ok(bytes)
+}
+
+fn decode(path: &Path) -> anyhow::Result<DynamicImage> {
+    decode_bytes(read_image_bytes(path)?)
+}
+
+pub(crate) fn backup_bytes(name: &str) -> anyhow::Result<Vec<u8>> {
+    read_image_bytes(&managed_path(&directory()?, name)?)
+}
+
+pub(crate) fn decode_bytes(bytes: Vec<u8>) -> anyhow::Result<DynamicImage> {
     let format = image::guess_format(&bytes)?;
     ensure!(
         matches!(
@@ -66,18 +78,26 @@ fn render_image(image: DynamicImage) -> Arc<RenderImage> {
 }
 
 pub fn import(source: &Path, directory: &Path) -> anyhow::Result<(String, Arc<RenderImage>)> {
-    let image = decode(source)?;
-    let image = if image.width() > 2048 || image.height() > 2048 {
+    let image = fit_for_storage(decode(source)?);
+    let name = store_image(&image, directory)?;
+    Ok((name, render_image(image)))
+}
+
+pub(crate) fn fit_for_storage(image: DynamicImage) -> DynamicImage {
+    if image.width() > 2048 || image.height() > 2048 {
         image.thumbnail(2048, 2048)
     } else {
         image
-    };
+    }
+}
+
+pub(crate) fn store_image(image: &DynamicImage, directory: &Path) -> anyhow::Result<String> {
     std::fs::create_dir_all(directory)?;
     let name = format!("{}.png", uuid::Uuid::new_v4());
     let mut file = tempfile::NamedTempFile::new_in(directory)?;
     image.write_to(file.as_file_mut(), ImageFormat::Png)?;
     file.persist_noclobber(directory.join(&name))?;
-    Ok((name, render_image(image)))
+    Ok(name)
 }
 
 pub fn load(name: &str) -> anyhow::Result<Arc<RenderImage>> {

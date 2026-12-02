@@ -1,10 +1,13 @@
 pub use rust_i18n::t;
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Language {
     #[default]
     System,
+    #[serde(rename = "en")]
     English,
+    #[serde(rename = "zh-CN")]
     SimplifiedChinese,
 }
 

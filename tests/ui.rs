@@ -134,6 +134,27 @@ impl SettingsHarness {
                     *callback_font.borrow_mut() = (family, size, line_height);
                     cx.refresh_windows();
                 }),
+                imported: Rc::new({
+                    let settings = callback_settings.clone();
+                    let language = self.language.clone();
+                    let appearance = self.appearance.clone();
+                    let scheme = self.terminal_scheme.clone();
+                    let font = self.terminal_font.clone();
+                    move |next, _, cx| {
+                        language.set(next.language);
+                        next.language.apply();
+                        appearance.set(next.appearance);
+                        scheme.set(next.terminal_scheme);
+                        *font.borrow_mut() = (
+                            next.terminal_font.clone(),
+                            next.terminal_font_size,
+                            next.terminal_line_height,
+                        );
+                        *settings.borrow_mut() = next;
+                        cx.refresh_windows();
+                        Ok(())
+                    }
+                }),
                 extended: Rc::new(move |next, _, cx| {
                     *callback_settings.borrow_mut() = next;
                     cx.refresh_windows();
@@ -2930,6 +2951,98 @@ fn search_filters_hosts_by_name_address_and_user(cx: &mut TestAppContext) {
         assert!(window.try_find(group_row.clone()).is_some());
     })
     .unwrap();
+}
+
+#[gpui_kit::test]
+fn configuration_backup_requires_confirmation_and_exports_current_preferences(
+    cx: &mut TestAppContext,
+) {
+    cx.update(gpui_kit::init);
+    let directory = tempfile::tempdir().unwrap();
+    let import = directory.path().join("import.toml");
+    let export = directory.path().join("export.toml");
+    std::fs::write(
+        &import,
+        "version = 1\nappearance = 'dark'\nterminal_font_size = 18\n",
+    )
+    .unwrap();
+    let settings = Rc::new(RefCell::new(Settings {
+        download_directory: directory.path().join("downloads"),
+        ..Settings::default()
+    }));
+    let appearance = Rc::new(Cell::new(Appearance::System));
+    let handle = cx.open_window(size(px(840.), px(660.)), |window, cx| {
+        let harness = cx.new(|_| SettingsHarness {
+            language: Rc::new(Cell::new(Language::English)),
+            appearance: appearance.clone(),
+            terminal_scheme: Rc::new(Cell::new(TerminalScheme::RSSH)),
+            terminal_font: Rc::new(RefCell::new((
+                settings.borrow().terminal_font.clone(),
+                13,
+                140,
+            ))),
+            settings: settings.clone(),
+        });
+        Root::new(harness, window, cx)
+    });
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("open-settings", cx);
+    })
+    .unwrap();
+
+    for confirm in [false, true] {
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.click("import-settings", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert!(cx.did_prompt_for_paths());
+        cx.simulate_path_prompt_response(|options| {
+            assert!(options.files && !options.directories && !options.multiple);
+            Some(vec![import.clone()])
+        });
+        cx.run_until_parked();
+        assert_eq!(appearance.get(), Appearance::System);
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.click(
+                if confirm {
+                    "confirm-settings-import"
+                } else {
+                    "cancel-settings-import"
+                },
+                cx,
+            );
+        })
+        .unwrap();
+        cx.run_until_parked();
+    }
+    assert_eq!(appearance.get(), Appearance::Dark);
+    assert_eq!(settings.borrow().terminal_font_size, 18);
+    assert_eq!(
+        settings.borrow().download_directory,
+        directory.path().join("downloads")
+    );
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("appearance-light", cx);
+        window.click("export-settings", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(cx.did_prompt_for_new_path());
+    cx.simulate_new_path_selection(|_| Some(export.clone()));
+    cx.run_until_parked();
+    let saved = std::fs::read_to_string(export)
+        .unwrap()
+        .parse::<toml::Table>()
+        .unwrap();
+    assert_eq!(saved["version"].as_integer(), Some(1));
+    assert_eq!(saved["appearance"].as_str(), Some("light"));
+    assert_eq!(saved["terminal_font_size"].as_integer(), Some(18));
+    assert!(!saved.contains_key("download_directory"));
 }
 
 #[gpui_kit::test]

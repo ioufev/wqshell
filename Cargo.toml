@@ -19,6 +19,7 @@ members = ["crates/rssh-hosts", "crates/rssh-ssh", "crates/rssh-sftp"]
 resolver = "3"
 
 [dependencies]
+base64 = "0.22"
 rssh-hosts = { path = "crates/rssh-hosts" }
 rssh-ssh = { path = "crates/rssh-ssh" }
 rssh-sftp = { path = "crates/rssh-sftp" }
