@@ -2092,8 +2092,7 @@ impl Workspace {
                                 .flex_1()
                                 .min_h_0()
                                 .overflow_hidden()
-                                .rounded(px(4.))
-                                .border_4()
+                                .border_8()
                                 .border_color(
                                     visual::divider(cx).blend(cx.theme().foreground.opacity(0.15)),
                                 )
