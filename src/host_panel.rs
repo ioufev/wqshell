@@ -137,11 +137,21 @@ impl HostPanel {
         cx.notify();
     }
 
-    fn export_connections(&self, window: &mut Window, cx: &mut Context<Self>) {
+    fn export_connections(
+        &self,
+        group: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let directory = dirs::download_dir()
             .or_else(dirs::home_dir)
             .unwrap_or_default();
-        let prompt = cx.prompt_for_new_path(&directory, Some("rssh-connections.toml"));
+        let filename = if group.is_some() {
+            "rssh-group.toml"
+        } else {
+            "rssh-connections.toml"
+        };
+        let prompt = cx.prompt_for_new_path(&directory, Some(filename));
         let store = self.store.clone();
         window
             .spawn(cx, async move |cx| {
@@ -153,7 +163,11 @@ impl HostPanel {
                     let Some(path) = prompt_result? else {
                         return Ok(false);
                     };
-                    let contents = toml::to_string_pretty(&store.connection_backup()?)?;
+                    let backup = match group.as_deref() {
+                        Some(id) => store.group_backup(id)?,
+                        None => store.connection_backup()?,
+                    };
+                    let contents = toml::to_string_pretty(&backup)?;
                     anyhow::ensure!(
                         contents.len() as u64 <= CONNECTION_BACKUP_LIMIT,
                         "connection backup is larger than 4 MiB"
@@ -179,7 +193,12 @@ impl HostPanel {
             .detach();
     }
 
-    fn import_connections(&self, window: &mut Window, cx: &mut Context<Self>) {
+    fn import_connections(
+        &self,
+        destination: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let prompt = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
@@ -194,7 +213,7 @@ impl HostPanel {
                     .await
                     .map_err(anyhow::Error::from)
                     .and_then(|result| result);
-                let result = || -> anyhow::Result<Option<usize>> {
+                let result = || -> anyhow::Result<Option<(usize, usize)>> {
                     let Some(path) = prompt_result?.and_then(|paths| paths.into_iter().next())
                     else {
                         return Ok(None);
@@ -208,13 +227,21 @@ impl HostPanel {
                         "connection backup is larger than 4 MiB"
                     );
                     let backup: ConnectionBackup = toml::from_str(&contents)?;
-                    Ok(Some(store.import_connections(backup)?))
+                    let groups = backup.group_count();
+                    let hosts = store.import_connections_into(backup, destination.as_deref())?;
+                    Ok(Some((hosts, groups)))
                 };
                 let _ = cx.update(|window, cx| match result() {
-                    Ok(Some(count)) => {
+                    Ok(Some((hosts, groups))) => {
                         let _ = panel.update(cx, |this, cx| this.reload(cx));
-                        window
-                            .push_notification(t!("Imported {count} host(s).", count = count), cx);
+                        window.push_notification(
+                            t!(
+                                "Imported {hosts} host(s) and {groups} group(s).",
+                                hosts = hosts,
+                                groups = groups
+                            ),
+                            cx,
+                        );
                     }
                     Ok(None) => {}
                     Err(error) => window.push_notification(
@@ -599,6 +626,8 @@ impl HostPanel {
                         let panel_delete = panel_delete.clone();
                         let create_panel = panel_subgroup.clone();
                         let group_id = subgroup.id.clone();
+                        let subgroup_id = group_id.clone();
+                        let panel_subgroup_for_backup = panel_subgroup.clone();
                         menu.item(
                             PopupMenuItem::new(t!("New host in this group…"))
                                 .icon(Icon::new(IconName::Plus))
@@ -633,6 +662,33 @@ impl HostPanel {
                                         cx,
                                         panel_rename.clone(),
                                     );
+                                }),
+                        )
+                        .separator()
+                        .item(
+                            PopupMenuItem::new(t!("Import into this group…"))
+                                .icon(Icon::new(IconName::FileInput))
+                                .on_click({
+                                    let panel = panel_subgroup_for_backup.clone();
+                                    let id = subgroup_id.clone();
+                                    move |_, window, cx| {
+                                        panel.update(cx, |this, cx| {
+                                            this.import_connections(Some(id.clone()), window, cx)
+                                        })
+                                    }
+                                }),
+                        )
+                        .item(
+                            PopupMenuItem::new(t!("Export this group…"))
+                                .icon(Icon::new(IconName::Download))
+                                .on_click(move |_, window, cx| {
+                                    panel_subgroup_for_backup.update(cx, |this, cx| {
+                                        this.export_connections(
+                                            Some(subgroup_id.clone()),
+                                            window,
+                                            cx,
+                                        )
+                                    })
                                 }),
                         )
                         .separator()
@@ -870,7 +926,15 @@ fn import_connections_item(panel: Entity<HostPanel>) -> PopupMenuItem {
     PopupMenuItem::new(t!("Import connections…"))
         .icon(Icon::new(IconName::FileInput))
         .on_click(move |_, window, cx| {
-            panel.update(cx, |this, cx| this.import_connections(window, cx))
+            panel.update(cx, |this, cx| this.import_connections(None, window, cx))
+        })
+}
+
+fn export_connections_item(panel: Entity<HostPanel>) -> PopupMenuItem {
+    PopupMenuItem::new(t!("Export connections…"))
+        .icon(Icon::new(IconName::Download))
+        .on_click(move |_, window, cx| {
+            panel.update(cx, |this, cx| this.export_connections(None, window, cx))
         })
 }
 
@@ -916,16 +980,7 @@ fn host_management_menu(
         )
         .separator()
         .item(import_connections_item(import_panel.clone()))
-        .item(
-            PopupMenuItem::new(t!("Export connections…"))
-                .icon(Icon::new(IconName::Download))
-                .on_click({
-                    let panel = import_panel.clone();
-                    move |_, window, cx| {
-                        panel.update(cx, |this, cx| this.export_connections(window, cx))
-                    }
-                }),
-        )
+        .item(export_connections_item(import_panel))
 }
 
 fn log_error(err: anyhow::Error, _cx: &mut App) {
@@ -967,6 +1022,7 @@ impl Render for HostPanel {
         let management_secrets = Arc::clone(&self.secrets);
         let hosts_active = self.page == PanelPage::Hosts;
         let blank_panel = cx.entity().clone();
+        let backup_panel = cx.entity();
 
         v_flex()
             .size_full()
@@ -1035,6 +1091,26 @@ impl Render for HostPanel {
                                         cx.emit(HostPanelEvent::Settings);
                                     })),
                             )
+                            .when(hosts_active, |toolbar| {
+                                toolbar.child(
+                                    Button::new("connection-backup")
+                                        .ghost()
+                                        .small()
+                                        .size(px(28.))
+                                        .icon(IconName::Archive)
+                                        .tooltip(t!("Connection backup"))
+                                        .accessibility_label(t!("Connection backup"))
+                                        .dropdown_menu_with_anchor(
+                                            Anchor::TopRight,
+                                            move |menu, _, _| {
+                                                menu.item(import_connections_item(
+                                                    backup_panel.clone(),
+                                                ))
+                                                .item(export_connections_item(backup_panel.clone()))
+                                            },
+                                        ),
+                                )
+                            })
                             .child(if hosts_active {
                                 Button::new("new-host")
                                     .ghost()
@@ -1116,6 +1192,7 @@ impl Render for HostPanel {
                                         host_creation_items(menu, blank_panel.clone())
                                             .separator()
                                             .item(import_connections_item(blank_panel.clone()))
+                                            .item(export_connections_item(blank_panel.clone()))
                                     }),
                             )
                             .into_any_element()
@@ -1192,6 +1269,67 @@ mod tests {
             assert!(store.host(&host.id).unwrap().unwrap().group_id.is_none());
         })
         .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn backup_menu_exports_and_imports_groups(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::component::Root;
+        use gpui_kit::test::TestWindowExt as _;
+        use gpui_kit::{AppContext as _, px, size};
+        use std::sync::Arc;
+
+        cx.update(gpui_kit::init);
+        let store = Store::open_in_memory().unwrap();
+        let group = store.create_group("Lab", None).unwrap();
+        let mut host = Host::new("server", "example.test", "user");
+        host.group_id = Some(group.id);
+        store.save_host(&host).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("connections.toml");
+        let handle = cx.open_window(size(px(420.), px(540.)), |window, cx| {
+            let panel = cx.new(|cx| {
+                super::HostPanel::new(
+                    store.clone(),
+                    Arc::new(rssh_hosts::MemorySecretStore::default()),
+                    window,
+                    cx,
+                )
+            });
+            Root::new(panel, window, cx)
+        });
+        let open_menu = |cx: &mut gpui_kit::TestAppContext| {
+            cx.update_window(handle.into(), |_, window, cx| {
+                window.render_frame(cx);
+                window.click("connection-backup", cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+        };
+        open_menu(cx);
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.press("down", cx);
+            window.press("down", cx);
+            window.press("enter", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert!(cx.did_prompt_for_new_path());
+        cx.simulate_new_path_selection(|_| Some(path.clone()));
+        cx.run_until_parked();
+        assert!(path.is_file());
+
+        open_menu(cx);
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.press("down", cx);
+            window.press("enter", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert!(cx.did_prompt_for_paths());
+        cx.simulate_path_prompt_response(|_| Some(vec![path.clone()]));
+        cx.run_until_parked();
+        assert_eq!(store.groups().unwrap().len(), 2);
+        assert_eq!(store.hosts().unwrap().len(), 2);
     }
 
     #[test]

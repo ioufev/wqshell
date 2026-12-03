@@ -327,7 +327,61 @@ impl Store {
         })
     }
 
-    pub fn import_connections(&self, mut backup: ConnectionBackup) -> Result<usize> {
+    pub fn group_backup(&self, root: &str) -> Result<ConnectionBackup> {
+        let mut backup = self.connection_backup()?;
+        anyhow::ensure!(
+            backup.groups.iter().any(|group| group.id == root),
+            "group not found"
+        );
+        let mut children: HashMap<&str, Vec<&str>> = HashMap::new();
+        for group in &backup.groups {
+            if let Some(parent) = group.parent_id.as_deref() {
+                children.entry(parent).or_default().push(&group.id);
+            }
+        }
+        let mut pending = vec![root];
+        let mut included = HashSet::new();
+        while let Some(id) = pending.pop() {
+            if included.insert(id.to_owned())
+                && let Some(children) = children.get(id)
+            {
+                pending.extend(children);
+            }
+        }
+        backup.groups.retain(|group| included.contains(&group.id));
+        backup
+            .groups
+            .iter_mut()
+            .filter(|group| group.id == root)
+            .for_each(|group| group.parent_id = None);
+        backup.hosts.retain(|host| {
+            host.group_id
+                .as_ref()
+                .is_some_and(|group| included.contains(group))
+        });
+        let hosts: HashSet<_> = backup.hosts.iter().map(|host| host.id.clone()).collect();
+        for host in &mut backup.hosts {
+            if host
+                .jump_host_id
+                .as_ref()
+                .is_some_and(|jump| !hosts.contains(jump))
+            {
+                host.jump_host_id = None;
+            }
+        }
+        backup.forwards.retain(|rule| hosts.contains(&rule.host_id));
+        Ok(backup)
+    }
+
+    pub fn import_connections(&self, backup: ConnectionBackup) -> Result<usize> {
+        self.import_connections_into(backup, None)
+    }
+
+    pub fn import_connections_into(
+        &self,
+        mut backup: ConnectionBackup,
+        destination: Option<&str>,
+    ) -> Result<usize> {
         anyhow::ensure!(backup.version == 1, "unsupported connection backup version");
         let groups = remap_links(
             backup
@@ -350,7 +404,11 @@ impl Store {
                 rusqlite::params![
                     groups[&group.id],
                     group.name,
-                    group.parent_id.as_ref().map(|id| &groups[id]),
+                    group
+                        .parent_id
+                        .as_ref()
+                        .map(|id| groups[id].as_str())
+                        .or(destination),
                     group.sort_order
                 ],
             )?;
@@ -366,7 +424,8 @@ impl Store {
                         .cloned()
                         .context("connection references a missing group")
                 })
-                .transpose()?;
+                .transpose()?
+                .or_else(|| destination.map(str::to_owned));
             host.auth = portable_auth(&host.auth);
             let jump = host.jump_host_id.take().map(|id| hosts[&id].clone());
             Self::write_host(&tx, host)?;
@@ -640,6 +699,50 @@ mod tests {
 
     fn store() -> Store {
         Store::open_in_memory().unwrap()
+    }
+
+    #[test]
+    fn group_backup_preserves_the_subtree_when_imported_into_another_group() {
+        let source = store();
+        let parent = source.create_group("Parent", None).unwrap();
+        let root = source.create_group("Exported", Some(&parent.id)).unwrap();
+        let nested = source.create_group("Nested", Some(&root.id)).unwrap();
+        let outside = Host::new("outside", "outside.test", "user");
+        source.save_host(&outside).unwrap();
+        let mut host = Host::new("inside", "inside.test", "user");
+        host.group_id = Some(nested.id);
+        host.jump_host_id = Some(outside.id);
+        source.save_host(&host).unwrap();
+
+        let backup = source.group_backup(&root.id).unwrap();
+        assert_eq!(backup.hosts.len(), 1);
+        assert_eq!(backup.groups.len(), 2);
+        let destination = store();
+        let target = destination.create_group("Target", None).unwrap();
+        assert_eq!(
+            destination
+                .import_connections_into(backup, Some(&target.id),)
+                .unwrap(),
+            1
+        );
+        let groups = destination.groups().unwrap();
+        let imported_root = groups
+            .iter()
+            .find(|group| group.name == "Exported")
+            .unwrap();
+        let imported_nested = groups.iter().find(|group| group.name == "Nested").unwrap();
+        assert_eq!(imported_root.parent_id.as_deref(), Some(target.id.as_str()));
+        assert_eq!(
+            imported_nested.parent_id.as_deref(),
+            Some(imported_root.id.as_str())
+        );
+        let hosts = destination.hosts().unwrap();
+        assert_eq!(hosts[0].name, "inside");
+        assert_eq!(
+            hosts[0].group_id.as_deref(),
+            Some(imported_nested.id.as_str())
+        );
+        assert!(hosts[0].jump_host_id.is_none());
     }
 
     #[test]

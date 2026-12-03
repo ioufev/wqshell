@@ -97,3 +97,9 @@ pub struct ConnectionBackup {
     pub(crate) hosts: Vec<Host>,
     pub(crate) forwards: Vec<ForwardRule>,
 }
+
+impl ConnectionBackup {
+    pub fn group_count(&self) -> usize {
+        self.groups.len()
+    }
+}
