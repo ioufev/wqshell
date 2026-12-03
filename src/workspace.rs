@@ -16,7 +16,9 @@ use gpui_kit::component::{
     input::{Input, InputEvent, InputState},
     menu::{ContextMenuExt as _, PopupMenuItem},
     resizable::ResizableState,
-    resizable_panel, v_flex, v_resizable,
+    resizable_panel,
+    tooltip::Tooltip,
+    v_flex, v_resizable,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -2648,21 +2650,37 @@ impl Workspace {
         } else {
             t!("No matching commands.")
         };
+        let timing_hint = t!("Bash history may update when the remote shell exits.");
+        let failed = output.is_some_and(|output| output.error.is_some()) && connected;
+        let status = if loading {
+            Some(t!("Refreshing…"))
+        } else if !connected {
+            Some(t!("Connect a terminal to use this tool."))
+        } else if failed {
+            Some(t!("Could not read remote Bash history."))
+        } else {
+            None
+        };
         v_flex()
             .id("command-panel")
             .test_support()
-            .size_full()
+            .w_full()
+            .max_w(px(720.))
+            .h_full()
             .min_h_0()
+            .px_3()
+            .py_2()
+            .gap_2()
             .child(
                 h_flex()
-                    .px_2()
-                    .py_1()
+                    .flex_none()
                     .gap_2()
                     .items_center()
                     .children(filter.map(|input| {
                         Input::new(input)
                             .id("command-history-search")
                             .small()
+                            .min_w_0()
                             .flex_1()
                     }))
                     .child(
@@ -2670,32 +2688,26 @@ impl Workspace {
                             .ghost()
                             .small()
                             .icon(IconName::RefreshCw)
-                            .tooltip(t!("Refresh"))
+                            .tooltip(format!("{} · {}", t!("Refresh"), timing_hint))
                             .disabled(!connected || loading)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.refresh_remote_tool(tab_id, ToolKind::Command, cx);
                             })),
                     ),
             )
-            .child(
-                div()
-                    .px_2()
-                    .py_1()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(if loading {
-                        t!("Refreshing…")
-                    } else if !connected {
-                        t!("Connect a terminal to use this tool.")
-                    } else if output.is_some_and(|output| output.error.is_some()) {
-                        t!("Could not read remote Bash history.")
-                    } else {
-                        t!("Bash history may update when the remote shell exits.")
-                    }),
-            )
+            .when_some(status, |panel, message| {
+                panel.child(
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(message)
+                        .when(failed, |note| note.child(div().child(timing_hint.clone()))),
+                )
+            })
             .child(
                 div()
                     .id("command-history-list")
+                    .test_support()
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
@@ -2706,16 +2718,26 @@ impl Workspace {
                                 .py_1()
                                 .text_sm()
                                 .text_color(cx.theme().muted_foreground)
-                                .child(empty),
+                                .child(empty)
+                                .when(connected && !failed, |note| {
+                                    note.child(div().pt_1().text_xs().child(timing_hint.clone()))
+                                }),
                         )
                     })
                     .children(commands.into_iter().enumerate().map(|(index, command)| {
                         let to_insert = command.clone();
+                        let full_command = command.clone();
                         let single_line = !command.contains(['\n', '\r']);
                         h_flex()
+                            .id(("command-history-row", index))
+                            .test_support()
+                            .h(px(30.))
                             .px_2()
-                            .gap_1()
+                            .gap_2()
                             .items_center()
+                            .border_b_1()
+                            .border_color(visual::subtle_divider(cx))
+                            .hover(|row| row.bg(visual::hover(cx)))
                             .child(
                                 div()
                                     .id(ElementId::Name(
@@ -2724,35 +2746,49 @@ impl Workspace {
                                     .test_support()
                                     .flex_1()
                                     .min_w_0()
-                                    .px_1()
-                                    .py_1()
+                                    .h_full()
+                                    .flex()
+                                    .items_center()
                                     .text_xs()
                                     .font(font(cx.theme().mono_font_family.clone()))
                                     .whitespace_nowrap()
                                     .text_ellipsis()
                                     .cursor_pointer()
-                                    .hover(|row| row.bg(visual::hover(cx)))
-                                    .child(command.replace('\n', " ↵ "))
+                                    .tooltip(move |_, cx| {
+                                        cx.new(|_| Tooltip::new(full_command.clone())).into()
+                                    })
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .overflow_hidden()
+                                            .whitespace_nowrap()
+                                            .text_ellipsis()
+                                            .child(command.replace('\n', " ↵ ")),
+                                    )
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.use_history_command(
                                             tab_id, &to_insert, false, window, cx,
                                         );
                                     })),
                             )
-                            .child(
-                                Button::new(("command-history-run", index))
-                                    .ghost()
-                                    .xsmall()
-                                    .icon(IconName::Play)
-                                    .tooltip(t!("Run in terminal"))
-                                    .accessibility_label(t!("Run in terminal"))
-                                    .disabled(!connected || !single_line)
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.use_history_command(
-                                            tab_id, &command, true, window, cx,
-                                        );
-                                    })),
-                            )
+                            .child(div().w(px(76.)).flex_none().when(single_line, |actions| {
+                                actions.child(
+                                    Button::new(("command-history-run", index))
+                                        .ghost()
+                                        .xsmall()
+                                        .icon(IconName::Play)
+                                        .label(t!("Run"))
+                                        .w_full()
+                                        .tooltip(t!("Run in terminal"))
+                                        .accessibility_label(t!("Run in terminal"))
+                                        .disabled(!connected)
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.use_history_command(
+                                                tab_id, &command, true, window, cx,
+                                            );
+                                        })),
+                                )
+                            }))
                     })),
             )
             .into_any_element()

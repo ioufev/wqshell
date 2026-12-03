@@ -1843,7 +1843,7 @@ fn shell_tabs_switch_host_scoped_tool_tabs(cx: &mut TestAppContext) {
         workspace_check.update(cx, |workspace, cx| {
             workspace.replace_command_history_for_layout_test(
                 &alpha_id,
-                &["docker ps -a", "df -h", "docker logs -f api"],
+                &["printf first\nprintf second", "docker ps -a", "df -h", "docker logs -f api"],
                 cx,
             );
         });
@@ -1853,7 +1853,15 @@ fn shell_tabs_switch_host_scoped_tool_tabs(cx: &mut TestAppContext) {
         assert!(window.try_find("command-history-item-0").is_some());
         assert!(window.try_find("command-history-item-1").is_some());
         assert!(window.try_find("command-history-item-2").is_some());
-        assert!(window.try_find("command-history-item-3").is_none());
+        let panel = window.find("command-panel").bounds();
+        let list = window.find("command-history-list").bounds();
+        let row = window.find(("command-history-row", 0usize)).bounds();
+        assert!(panel.size.width <= px(720.));
+        assert_eq!(row.size.height, px(30.));
+        assert_eq!(list.left(), window.find("command-history-search").bounds().left());
+        assert!(window.try_find(("command-history-run", 0usize)).is_some());
+        assert!(window.try_find(("command-history-run", 3usize)).is_none());
+        assert!(window.try_find("command-history-item-3").is_some());
     })
     .unwrap();
 
