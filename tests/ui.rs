@@ -1787,6 +1787,10 @@ fn shell_tabs_switch_host_scoped_tool_tabs(cx: &mut TestAppContext) {
         window.click("new-forward-rule", cx);
         assert!(window.try_find("rule-listen-port").is_some());
         assert!(window.try_find("forward-rules").is_none());
+        window.click(("forward-direction", 1usize), cx);
+        assert!(window.try_find("rule-listen-host").is_some());
+        window.click(("forward-direction", 0usize), cx);
+        assert!(window.try_find("rule-listen-host").is_none());
         window.click("rule-listen-port", cx);
         window.input("8080", cx);
         window.click("rule-target-port", cx);

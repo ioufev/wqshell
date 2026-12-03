@@ -1632,3 +1632,18 @@ _version: 2
 "Stop forwarding":
   en: "Stop forwarding"
   zh-CN: "停止转发"
+"Local listener":
+  en: "Local listener"
+  zh-CN: "本机监听"
+"Server listener":
+  en: "Server listener"
+  zh-CN: "服务器监听"
+"Target service":
+  en: "Target service"
+  zh-CN: "目标服务"
+"The server listens and your computer connects to the target service.":
+  en: "The server listens and your computer connects to the target service."
+  zh-CN: "服务器监听端口，由本机连接目标服务。"
+"Your computer listens and the server connects to the target service.":
+  en: "Your computer listens and the server connects to the target service."
+  zh-CN: "本机监听端口，由服务器连接目标服务。"

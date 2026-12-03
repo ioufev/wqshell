@@ -2,7 +2,7 @@ use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme, FocusableExt as _, IndexPath, Sizable, WindowExt,
+    ActiveTheme, FocusableExt as _, Icon, IndexPath, Selectable as _, Sizable, WindowExt,
     button::{Button, ButtonVariants as _},
     form::{field, v_form},
     h_flex,
@@ -55,6 +55,7 @@ fn open_form(
     let rules = store.forward_rules(&host.id).unwrap_or_default();
     let model = cx.new(|_| RulesModel { rules });
     let host_id = host.id.clone();
+    let host_name = host.name.clone();
     let title = if on_added.is_some() {
         t!("New forwarding rule")
     } else {
@@ -81,6 +82,7 @@ fn open_form(
         let model = model.clone();
         let store = store.clone();
         let host_id = host_id.clone();
+        let host_name = host_name.clone();
         let direction = direction.clone();
         let listen_host = listen_host.clone();
         let listen_port = listen_port.clone();
@@ -154,11 +156,14 @@ fn open_form(
                     );
                 }
 
-                let mut form = v_form().child(
-                    field()
-                        .label(t!("Direction").into_owned())
-                        .child(Select::new(&content_direction).focus_ring(false)),
-                );
+                let creating = on_added.is_some();
+                let mut form = v_form().when(!creating, |form| {
+                    form.child(
+                        field()
+                            .label(t!("Direction").into_owned())
+                            .child(Select::new(&content_direction).focus_ring(false)),
+                    )
+                });
                 if selected_direction == 1 {
                     form = form.child(
                         field()
@@ -192,7 +197,6 @@ fn open_form(
                     );
 
                 let on_added = on_added.clone();
-                let creating = on_added.is_some();
                 let add_model = add_model.clone();
                 let add_store = add_store.clone();
                 let host_id = host_id.clone();
@@ -202,51 +206,74 @@ fn open_form(
                 let add_target_host = add_target_host.clone();
                 let add_target_port = add_target_port.clone();
                 content.child(
-                    div()
+                    v_flex()
                         .id("forward-form")
                         .flex_1()
+                        .max_h(px((window.viewport_size().height.as_f32() - 130.).max(160.)))
                         .overflow_y_scroll()
+                        .gap_3()
                         .when(!creating, |pane| pane.child(list))
+                        .when(creating, |pane| {
+                            pane.child(direction_picker(&content_direction, selected_direction, cx))
+                                .child(route_preview(selected_direction == 1, &host_name, cx))
+                        })
                         .child(form)
                         .child(
-                            Button::new("add-rule")
-                                .primary()
-                                .icon(IconName::Plus)
-                                .label(t!("Add rule"))
-                                .on_click(move |_, window, cx| {
-                                    let rule = build_rule(
-                                        &host_id,
-                                        add_direction
-                                            .read(cx)
-                                            .selected_index(cx)
-                                            .map(|p| p.row)
-                                            .unwrap_or(0),
-                                        &add_listen_host.read(cx).value(),
-                                        &add_listen_port.read(cx).value(),
-                                        &add_target_host.read(cx).value(),
-                                        &add_target_port.read(cx).value(),
-                                    );
-                                    let rule = match rule {
-                                        Ok(rule) => rule,
-                                        Err(message) => {
-                                            window.push_notification(message, cx);
-                                            return;
-                                        }
-                                    };
-                                    if let Err(err) = add_store.save_forward_rule(&rule) {
-                                        window.push_notification(format!("{err:#}"), cx);
-                                        return;
-                                    }
-                                    if let Some(on_added) = &on_added {
-                                        window.close_dialog(cx);
-                                        on_added(cx);
-                                        return;
-                                    }
-                                    add_model.update(cx, |model, cx| {
-                                        model.rules.push(rule);
-                                        cx.notify();
-                                    });
-                                }),
+                            h_flex()
+                                .justify_end()
+                                .gap_2()
+                                .when(creating, |actions| {
+                                    actions.child(
+                                        Button::new("cancel-forward-rule")
+                                            .outline()
+                                            .label(t!("Cancel"))
+                                            .on_click(|_, window, cx| window.close_dialog(cx)),
+                                    )
+                                })
+                                .child(
+                                    Button::new("add-rule")
+                                        .primary()
+                                        .icon(IconName::Plus)
+                                        .label(if creating {
+                                            t!("Create")
+                                        } else {
+                                            t!("Add rule")
+                                        })
+                                        .on_click(move |_, window, cx| {
+                                            let rule = build_rule(
+                                                &host_id,
+                                                add_direction
+                                                    .read(cx)
+                                                    .selected_index(cx)
+                                                    .map(|p| p.row)
+                                                    .unwrap_or(0),
+                                                &add_listen_host.read(cx).value(),
+                                                &add_listen_port.read(cx).value(),
+                                                &add_target_host.read(cx).value(),
+                                                &add_target_port.read(cx).value(),
+                                            );
+                                            let rule = match rule {
+                                                Ok(rule) => rule,
+                                                Err(message) => {
+                                                    window.push_notification(message, cx);
+                                                    return;
+                                                }
+                                            };
+                                            if let Err(err) = add_store.save_forward_rule(&rule) {
+                                                window.push_notification(format!("{err:#}"), cx);
+                                                return;
+                                            }
+                                            if let Some(on_added) = &on_added {
+                                                window.close_dialog(cx);
+                                                on_added(cx);
+                                                return;
+                                            }
+                                            add_model.update(cx, |model, cx| {
+                                                model.rules.push(rule);
+                                                cx.notify();
+                                            });
+                                        }),
+                                ),
                         )
                         .child(
                             div()
@@ -259,6 +286,74 @@ fn open_form(
                 )
             })
     });
+}
+
+fn direction_picker(
+    direction: &Entity<SelectState<Vec<String>>>,
+    selected: usize,
+    cx: &App,
+) -> impl IntoElement {
+    h_flex()
+        .gap_2()
+        .children(directions().into_iter().enumerate().map(|(index, label)| {
+            let direction = direction.clone();
+            Button::new(("forward-direction", index))
+                .outline()
+                .flex_1()
+                .selected(index == selected)
+                .when(index == selected, |button| {
+                    button.bg(crate::visual::selected(cx))
+                })
+                .label(label)
+                .on_click(move |_, window, cx| {
+                    direction.update(cx, |direction, cx| {
+                        direction.set_selected_index(Some(IndexPath::new(index)), window, cx);
+                    });
+                    cx.refresh_windows();
+                })
+        }))
+}
+
+fn route_preview(remote: bool, host: &str, cx: &App) -> impl IntoElement {
+    let entry = if remote {
+        t!("Server listener")
+    } else {
+        t!("Local listener")
+    };
+    let note = if remote {
+        t!("The server listens and your computer connects to the target service.")
+    } else {
+        t!("Your computer listens and the server connects to the target service.")
+    };
+    v_flex()
+        .p_3()
+        .gap_2()
+        .rounded_md()
+        .bg(cx.theme().muted)
+        .child(
+            h_flex()
+                .gap_2()
+                .items_center()
+                .child(div().text_sm().child(entry))
+                .child(Icon::new(IconName::ArrowRight).xsmall())
+                .child(
+                    div()
+                        .text_sm()
+                        .px_2()
+                        .py_1()
+                        .rounded_md()
+                        .bg(crate::visual::selected(cx))
+                        .child(format!("SSH · {host}")),
+                )
+                .child(Icon::new(IconName::ArrowRight).xsmall())
+                .child(div().text_sm().child(t!("Target service"))),
+        )
+        .child(
+            div()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(note),
+        )
 }
 
 /// Validate the dialog's raw form values into a rule. Public so it can be
