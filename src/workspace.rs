@@ -2087,7 +2087,8 @@ impl Workspace {
                             .flex_1()
                             .min_h_0()
                             .overflow_hidden()
-                            .pr(px(8.))
+                            .px(px(8.))
+                            .pb(px(8.))
                             .child(view.clone()),
                     )
                     .into_any_element()
