@@ -2477,6 +2477,7 @@ impl Workspace {
         let rules = self.store.forward_rules(&host.id).unwrap_or_default();
         let edit_host = host.clone();
         let edit_store = self.store.clone();
+        let workspace = cx.entity().downgrade();
         let mut list = v_flex()
             .id("forwarding-list")
             .test_support()
@@ -2512,6 +2513,15 @@ impl Workspace {
                     TunnelState::Error(error) => error.to_string(),
                 };
                 let listening = matches!(state, TunnelState::Listening { .. });
+                let toggle_label = if listening {
+                    t!("Stop forwarding")
+                } else {
+                    t!("Start forwarding")
+                };
+                let direction = match rule.direction {
+                    ForwardDirection::Local => t!("Local (-L)"),
+                    ForwardDirection::Remote => t!("Remote (-R)"),
+                };
                 let status_color = match state {
                     TunnelState::Listening { .. } => visual::success_icon(cx),
                     TunnelState::Error(_) => cx.theme().danger,
@@ -2533,27 +2543,36 @@ impl Workspace {
                             .text_color(visual::purple_icon(cx)),
                     )
                     .child(
-                        div()
+                        v_flex()
                             .flex_1()
-                            .min_w(px(0.))
-                            .gap_1()
+                            .min_w_0()
+                            .gap_0p5()
+                            .child(
+                                h_flex()
+                                    .gap_2()
+                                    .items_center()
+                                    .child(div().text_sm().child(direction))
+                                    .child(div().text_xs().text_color(status_color).child(status)),
+                            )
                             .child(
                                 div()
                                     .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
                                     .font(font(cx.theme().mono_font_family.clone()))
                                     .child(forward_rule_label(rule)),
-                            )
-                            .child(div().text_xs().text_color(status_color).child(status)),
+                            ),
                     )
                     .child(
                         Button::new(ElementId::Name(format!("toggle-forward-{index}").into()))
                             .ghost()
                             .xsmall()
                             .icon(if listening {
-                                IconName::X
+                                IconName::Square
                             } else {
                                 IconName::Play
                             })
+                            .tooltip(toggle_label.clone())
+                            .accessibility_label(toggle_label)
                             .disabled(state.busy())
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if listening {
@@ -2573,6 +2592,7 @@ impl Workspace {
                             .ghost()
                             .xsmall()
                             .icon(IconName::Trash)
+                            .tooltip(t!("Delete"))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.delete_tunnel_rule(
                                     tab_id,
@@ -2607,16 +2627,21 @@ impl Workspace {
                     .child(div().text_sm().child(t!("Forwarding")))
                     .child(div().flex_1())
                     .child(
-                        Button::new("edit-forward-rules")
+                        Button::new("new-forward-rule")
                             .outline()
                             .small()
-                            .label(t!("Manage"))
+                            .icon(IconName::Plus)
+                            .label(t!("New forwarding rule"))
                             .on_click(move |_, window, cx| {
-                                crate::forward_dialog::open(
+                                let workspace = workspace.clone();
+                                crate::forward_dialog::open_new(
                                     &edit_host,
                                     edit_store.clone(),
                                     window,
                                     cx,
+                                    Rc::new(move |cx| {
+                                        let _ = workspace.update(cx, |_, cx| cx.notify());
+                                    }),
                                 );
                             }),
                     ),

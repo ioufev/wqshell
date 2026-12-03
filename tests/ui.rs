@@ -1703,12 +1703,10 @@ fn shell_tabs_switch_host_scoped_tool_tabs(cx: &mut TestAppContext) {
     let mut workspace_check = None;
     let handle = cx.open_window(size(px(1100.), px(800.)), |window, cx| {
         let workspace = cx.new(|cx| {
-            let mut workspace = Workspace::new(
-                Store::open_in_memory().unwrap(),
-                Arc::new(MemorySecretStore::default()),
-                window,
-                cx,
-            );
+            let store = Store::open_in_memory().unwrap();
+            store.save_host(&alpha).unwrap();
+            let mut workspace =
+                Workspace::new(store, Arc::new(MemorySecretStore::default()), window, cx);
             workspace.insert_terminal_for_layout_test(alpha.clone(), alpha_view.clone(), cx);
             workspace.insert_tool_tab_for_layout_test(alpha.clone(), cx);
             workspace.insert_terminal_for_layout_test(beta.clone(), beta_view, cx);
@@ -1786,6 +1784,17 @@ fn shell_tabs_switch_host_scoped_tool_tabs(cx: &mut TestAppContext) {
         window.click("tool-forwarding", cx);
         window.render_frame(cx);
         assert!(window.try_find("forwarding-list").is_some());
+        window.click("new-forward-rule", cx);
+        assert!(window.try_find("rule-listen-port").is_some());
+        assert!(window.try_find("forward-rules").is_none());
+        window.click("rule-listen-port", cx);
+        window.input("8080", cx);
+        window.click("rule-target-port", cx);
+        window.input("80", cx);
+        window.click("add-rule", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("rule-listen-port").is_none());
+        assert!(window.try_find("forward-row-0").is_some());
 
         workspace_check.update(cx, |workspace, cx| {
             workspace.insert_network_output_for_layout_test(

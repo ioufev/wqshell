@@ -1623,3 +1623,12 @@ _version: 2
 "{minutes}m":
   en: "%{minutes}m"
   zh-CN: "%{minutes}分钟"
+"New forwarding rule":
+  en: "New forwarding rule"
+  zh-CN: "新建转发规则"
+"Start forwarding":
+  en: "Start forwarding"
+  zh-CN: "启动转发"
+"Stop forwarding":
+  en: "Stop forwarding"
+  zh-CN: "停止转发"

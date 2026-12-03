@@ -1,3 +1,5 @@
+use std::rc::Rc;
+
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme, FocusableExt as _, IndexPath, Sizable, WindowExt,
@@ -8,6 +10,7 @@ use gpui_kit::component::{
     select::{Select, SelectState},
     v_flex,
 };
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use rssh_hosts::{ForwardDirection, ForwardRule, Host, Store};
 
@@ -27,10 +30,37 @@ struct RulesModel {
 
 /// Manage the port forwarding rules applied when this host's terminal connects.
 pub fn open(host: &Host, store: Store, window: &mut Window, cx: &mut App) {
+    open_form(host, store, None, window, cx);
+}
+
+type RuleAdded = Rc<dyn Fn(&mut App)>;
+
+pub(crate) fn open_new(
+    host: &Host,
+    store: Store,
+    window: &mut Window,
+    cx: &mut App,
+    on_added: RuleAdded,
+) {
+    open_form(host, store, Some(on_added), window, cx);
+}
+
+fn open_form(
+    host: &Host,
+    store: Store,
+    on_added: Option<RuleAdded>,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let rules = store.forward_rules(&host.id).unwrap_or_default();
     let model = cx.new(|_| RulesModel { rules });
     let host_id = host.id.clone();
-    let title = t!("Port forwarding — {name}", name = &host.name).into_owned();
+    let title = if on_added.is_some() {
+        t!("New forwarding rule")
+    } else {
+        t!("Port forwarding — {name}", name = &host.name)
+    }
+    .into_owned();
 
     let direction =
         cx.new(|cx| SelectState::new(directions(), Some(IndexPath::new(0)), window, cx));
@@ -65,6 +95,7 @@ pub fn open(host: &Host, store: Store, window: &mut Window, cx: &mut App) {
         let content_target_host = target_host.clone();
         let content_target_port = target_port.clone();
 
+        let on_added = on_added.clone();
         let add_model = model.clone();
         let add_store = store.clone();
         let add_direction = direction.clone();
@@ -160,6 +191,8 @@ pub fn open(host: &Host, store: Store, window: &mut Window, cx: &mut App) {
                             })),
                     );
 
+                let on_added = on_added.clone();
+                let creating = on_added.is_some();
                 let add_model = add_model.clone();
                 let add_store = add_store.clone();
                 let host_id = host_id.clone();
@@ -173,11 +206,11 @@ pub fn open(host: &Host, store: Store, window: &mut Window, cx: &mut App) {
                         .id("forward-form")
                         .flex_1()
                         .overflow_y_scroll()
-                        .child(list)
+                        .when(!creating, |pane| pane.child(list))
                         .child(form)
                         .child(
                             Button::new("add-rule")
-                                .outline()
+                                .primary()
                                 .icon(IconName::Plus)
                                 .label(t!("Add rule"))
                                 .on_click(move |_, window, cx| {
@@ -202,6 +235,11 @@ pub fn open(host: &Host, store: Store, window: &mut Window, cx: &mut App) {
                                     };
                                     if let Err(err) = add_store.save_forward_rule(&rule) {
                                         window.push_notification(format!("{err:#}"), cx);
+                                        return;
+                                    }
+                                    if let Some(on_added) = &on_added {
+                                        window.close_dialog(cx);
+                                        on_added(cx);
                                         return;
                                     }
                                     add_model.update(cx, |model, cx| {
