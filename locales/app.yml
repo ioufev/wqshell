@@ -1115,7 +1115,7 @@ _version: 2
   zh-CN: 内存
 "Swap":
   en: Swap
-  zh-CN: 交换空间
+  zh-CN: 交换
 "Uptime: {value}":
   en: "Uptime: %{value}"
   zh-CN: "运行时间：%{value}"
