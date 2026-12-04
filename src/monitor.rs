@@ -738,12 +738,19 @@ impl MonitorPanel {
         if !metrics.processes.is_empty() {
             children.push(
                 v_flex()
+                    .id("monitor-process-card")
+                    .test_support()
                     .gap_1()
                     .p_2()
                     .rounded_md()
                     .border_1()
                     .border_color(visual::divider(cx))
                     .bg(visual::surface(cx))
+                    .cursor_pointer()
+                    .hover(|card| card.border_color(visual::icon(cx)))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.open_process_details(window, cx);
+                    }))
                     .child(
                         h_flex()
                             .id("monitor-process-header")
@@ -765,9 +772,8 @@ impl MonitorPanel {
                                     .tooltip(t!("View process details"))
                                     .accessibility_label(t!("View process details"))
                                     .on_click(cx.listener(|this, _, window, cx| {
-                                        if let Some(open) = &this.open_processes {
-                                            open(window, cx);
-                                        }
+                                        cx.stop_propagation();
+                                        this.open_process_details(window, cx);
                                     })),
                             )
                             .child(self.process_sort_button(ProcessSort::Memory, cx))
@@ -947,6 +953,12 @@ impl MonitorPanel {
         children
     }
 
+    fn open_process_details(&self, window: &mut Window, cx: &mut App) {
+        if let Some(open) = &self.open_processes {
+            open(window, cx);
+        }
+    }
+
     fn process_sort_button(&self, sort: ProcessSort, cx: &mut Context<Self>) -> Button {
         let (id, label, tooltip, width) = match sort {
             ProcessSort::Memory => (
@@ -973,6 +985,7 @@ impl MonitorPanel {
             .label(label)
             .when(selected, |button| button.icon(IconName::ArrowDown))
             .on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
                 this.process_sort = sort;
                 cx.notify();
             }))
