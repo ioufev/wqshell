@@ -14,7 +14,7 @@ use gpui_kit::component::{
     dialog::DialogButtonProps,
     h_flex, h_resizable,
     input::{Input, InputEvent, InputState},
-    menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem},
+    menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem},
     resizable::ResizableState,
     resizable_panel,
     tooltip::Tooltip,
@@ -1854,6 +1854,200 @@ impl Workspace {
         cx.notify();
     }
 
+    fn terminal_index_by_id(&self, tab_id: usize) -> Option<usize> {
+        self.tabs
+            .iter()
+            .position(|tab| tab.id == tab_id && tab.kind == TabKind::Terminal)
+    }
+
+    fn reconnect_terminal(&mut self, tab_id: usize, cx: &mut Context<Self>) {
+        let Some(index) = self.terminal_index_by_id(tab_id) else {
+            return;
+        };
+        match &self.tabs[index].state {
+            TabState::Connecting => return,
+            TabState::Open(view) => {
+                let terminal = view.read(cx).terminal.clone();
+                terminal.update(cx, |terminal, _| terminal.close());
+            }
+            _ => {}
+        }
+        if let Some(files) = self.files_tab_index(tab_id) {
+            self.close_tab(files, cx);
+        }
+        self.start_connect(tab_id, cx);
+        if let Some(index) = self.terminal_index_by_id(tab_id) {
+            self.activate_tab(index, cx);
+        }
+    }
+
+    fn confirm_terminal_reconnect(
+        &mut self,
+        tab_id: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(index) = self.terminal_index_by_id(tab_id) else {
+            return;
+        };
+        let tab = &self.tabs[index];
+        if !matches!(&tab.state, TabState::Open(view) if view.read(cx).terminal.read(cx).is_connected())
+        {
+            self.reconnect_terminal(tab_id, cx);
+            return;
+        }
+        let name = tab.host.name.clone();
+        let workspace = cx.entity().downgrade();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let workspace = workspace.clone();
+            alert
+                .title(t!("Reconnect to {name}?", name = name))
+                .description(t!("Reconnecting will end the current SSH session."))
+                .button_props(
+                    DialogButtonProps::default()
+                        .show_cancel(true)
+                        .ok_text(t!("Reconnect"))
+                        .on_ok(move |_, _, cx| {
+                            let _ = workspace
+                                .update(cx, |this, cx| this.reconnect_terminal(tab_id, cx));
+                            true
+                        }),
+                )
+        });
+    }
+
+    fn confirm_close_terminal_tabs(
+        &self,
+        tab_id: usize,
+        following_only: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(index) = self.terminal_index_by_id(tab_id) else {
+            return;
+        };
+        let to_close: Vec<_> = self
+            .tabs
+            .iter()
+            .enumerate()
+            .filter(|(position, tab)| {
+                tab.kind == TabKind::Terminal
+                    && *position != index
+                    && (!following_only || *position > index)
+            })
+            .map(|(_, tab)| tab.id)
+            .collect();
+        if to_close.is_empty() {
+            return;
+        }
+        let workspace = cx.entity().downgrade();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let workspace = workspace.clone();
+            let count = to_close.len();
+            let to_close = to_close.clone();
+            alert
+                .title(t!("Close session tabs?"))
+                .description(t!(
+                    "Sessions to close: {count}. Running commands may be interrupted.",
+                    count = count
+                ))
+                .button_props(
+                    DialogButtonProps::default()
+                        .show_cancel(true)
+                        .ok_text(t!("Close"))
+                        .ok_variant(gpui_kit::component::button::ButtonVariant::Danger)
+                        .on_ok(move |_, _, cx| {
+                            let _ = workspace.update(cx, |this, cx| {
+                                let Some(index) = this.terminal_index_by_id(tab_id) else {
+                                    return;
+                                };
+                                this.activate_tab(index, cx);
+                                for &id in &to_close {
+                                    if let Some(index) = this.terminal_index_by_id(id) {
+                                        this.close_tab(index, cx);
+                                    }
+                                }
+                            });
+                            true
+                        }),
+                )
+        });
+    }
+
+    fn terminal_tab_menu(
+        &self,
+        tab_id: usize,
+        menu: PopupMenu,
+        workspace: WeakEntity<Self>,
+    ) -> PopupMenu {
+        let Some(index) = self.terminal_index_by_id(tab_id) else {
+            return menu;
+        };
+        let tab = &self.tabs[index];
+        let has_others = self
+            .tabs
+            .iter()
+            .any(|item| item.kind == TabKind::Terminal && item.id != tab_id);
+        let has_following = self.tabs[index + 1..]
+            .iter()
+            .any(|item| item.kind == TabKind::Terminal);
+        let reconnect = workspace.clone();
+        let new_session = workspace.clone();
+        let close = workspace.clone();
+        let close_others = workspace.clone();
+        menu.item(
+            PopupMenuItem::new(t!("Reconnect"))
+                .icon(Icon::new(IconName::RefreshCw))
+                .disabled(matches!(tab.state, TabState::Connecting))
+                .on_click(move |_, window, cx| {
+                    let _ = reconnect.update(cx, |this, cx| {
+                        this.confirm_terminal_reconnect(tab_id, window, cx)
+                    });
+                }),
+        )
+        .item(
+            PopupMenuItem::new(t!("New session to this host"))
+                .icon(Icon::new(IconName::Plus))
+                .on_click(move |_, _, cx| {
+                    let _ = new_session.update(cx, |this, cx| {
+                        if let Some(index) = this.terminal_index_by_id(tab_id) {
+                            this.open_terminal(this.tabs[index].host.clone(), cx);
+                        }
+                    });
+                }),
+        )
+        .separator()
+        .item(
+            PopupMenuItem::new(t!("Close tab"))
+                .icon(Icon::new(IconName::X))
+                .on_click(move |_, _, cx| {
+                    let _ = close.update(cx, |this, cx| {
+                        if let Some(index) = this.terminal_index_by_id(tab_id) {
+                            this.close_tab(index, cx);
+                        }
+                    });
+                }),
+        )
+        .item(
+            PopupMenuItem::new(t!("Close other tabs"))
+                .disabled(!has_others)
+                .on_click(move |_, window, cx| {
+                    let _ = close_others.update(cx, |this, cx| {
+                        this.confirm_close_terminal_tabs(tab_id, false, window, cx)
+                    });
+                }),
+        )
+        .item(
+            PopupMenuItem::new(t!("Close following tabs"))
+                .disabled(!has_following)
+                .on_click(move |_, window, cx| {
+                    let _ = workspace.update(cx, |this, cx| {
+                        this.confirm_close_terminal_tabs(tab_id, true, window, cx)
+                    });
+                }),
+        )
+    }
+
     fn active_terminal_id(&self) -> Option<usize> {
         self.active_tab
             .and_then(|index| self.tabs.get(index))
@@ -1938,6 +2132,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let tab = &self.tabs[index];
+        let tab_id = tab.id;
+        let workspace = cx.entity().downgrade();
         let active = self.active_tab == Some(index);
         let label = tab.host.name.clone();
         let group = format!("session-tab-{}", tab.id);
@@ -2011,6 +2207,15 @@ impl Workspace {
                     }))
                     .child(Icon::new(IconName::X).xsmall()),
             )
+            .context_menu(move |menu, _, cx| {
+                if let Some(entity) = workspace.upgrade() {
+                    entity
+                        .read(cx)
+                        .terminal_tab_menu(tab_id, menu, workspace.clone())
+                } else {
+                    menu
+                }
+            })
             .into_any_element()
     }
 

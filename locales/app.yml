@@ -1816,3 +1816,27 @@ _version: 2
 "More sessions":
   en: More sessions
   zh-CN: 更多会话
+"Reconnect":
+  en: Reconnect
+  zh-CN: 重新连接
+"Reconnect to {name}?":
+  en: "Reconnect to %{name}?"
+  zh-CN: "重新连接「%{name}」？"
+"Reconnecting will end the current SSH session.":
+  en: Reconnecting will end the current SSH session.
+  zh-CN: 重新连接将中断当前 SSH 会话。
+"New session to this host":
+  en: New session to this host
+  zh-CN: 新建同主机会话
+"Close other tabs":
+  en: Close other tabs
+  zh-CN: 关闭其他标签
+"Close following tabs":
+  en: Close following tabs
+  zh-CN: 关闭后续标签
+"Close session tabs?":
+  en: Close session tabs?
+  zh-CN: 关闭会话标签？
+"Sessions to close: {count}. Running commands may be interrupted.":
+  en: "Sessions to close: %{count}. Running commands may be interrupted."
+  zh-CN: "将关闭 %{count} 个会话，正在运行的命令可能中断。"

@@ -3631,3 +3631,53 @@ fn terminal_tabs_wrap_to_three_rows_and_reveal_overflow_selection(cx: &mut TestA
     })
     .unwrap();
 }
+
+#[gpui_kit::test]
+fn terminal_context_menu_confirms_closing_following_sessions(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let handle = cx.open_window(size(px(960.), px(720.)), |window, cx| {
+        let workspace = cx.new(|cx| {
+            let mut workspace = Workspace::new(
+                Store::open_in_memory().unwrap(),
+                Arc::new(MemorySecretStore::default()),
+                window,
+                cx,
+            );
+            for index in 0..4 {
+                let host = Host::new(format!("Session {index}"), "127.0.0.1", "dev");
+                let terminal = cx.new(|_| Terminal::new(80, 24));
+                let view = cx.new(|cx| TerminalView::new(host.clone(), terminal, cx));
+                workspace.insert_terminal_for_layout_test(host, view, cx);
+            }
+            workspace
+        });
+        Root::new(workspace, window, cx)
+    });
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.right_click("tab-1", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
+        for _ in 0..5 {
+            window.press("down", cx);
+        }
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.find("tab-3").visible());
+        assert!(window.find("cancel").visible());
+        window.click("ok", cx);
+        window.render_frame(cx);
+        assert!(window.find("tab-0").visible());
+        assert!(window.find("tab-1").visible());
+        assert!(window.try_find("tab-2").is_none());
+        assert!(window.try_find("tab-3").is_none());
+        release_context_menu(window, cx, "tab-1");
+    })
+    .unwrap();
+}
