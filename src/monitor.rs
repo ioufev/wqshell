@@ -247,6 +247,7 @@ pub struct MonitorPanel {
     host: Option<Host>,
     terminal: Option<Entity<Terminal>>,
     metrics: Option<SystemMetrics>,
+    cpu_level: UsageLevel,
     process_sort: ProcessSort,
     error: Option<String>,
     request: u64,
@@ -264,6 +265,7 @@ impl MonitorPanel {
             host: None,
             terminal: None,
             metrics: None,
+            cpu_level: UsageLevel::Normal,
             process_sort: ProcessSort::default(),
             error: None,
             request: 0,
@@ -290,7 +292,7 @@ impl MonitorPanel {
                     },
                 );
             }
-            self.metrics = Some(metrics);
+            self.record_metrics(metrics);
         }
         self.error = None;
         cx.notify();
@@ -313,6 +315,7 @@ impl MonitorPanel {
         self.host = host;
         self.terminal = terminal.clone();
         self.metrics = None;
+        self.cpu_level = UsageLevel::Normal;
         self.error = None;
         self.last_network.clear();
         self.network_rate.clear();
@@ -325,6 +328,16 @@ impl MonitorPanel {
         } else {
             cx.notify();
         }
+    }
+
+    fn record_metrics(&mut self, metrics: SystemMetrics) {
+        let previous_cpu = self
+            .metrics
+            .as_ref()
+            .filter(|_| self.error.is_none())
+            .and_then(|previous| previous.cpu);
+        self.cpu_level = cpu_usage_level(metrics.cpu, previous_cpu);
+        self.metrics = Some(metrics);
     }
 
     fn record_network_sample(&mut self, name: String, sample: NetworkSample) {
@@ -416,7 +429,7 @@ impl MonitorPanel {
                         });
                         this.last_network = next_last_network;
                         this.network_rate = next_network_rate;
-                        this.metrics = Some(metrics);
+                        this.record_metrics(metrics);
                         this.error = None;
                     }
                     Err(err) => this.error = Some(format!("{err:#}")),
@@ -678,17 +691,18 @@ impl MonitorPanel {
                 "cpu",
                 t!("CPU"),
                 cpu,
-                visual::cpu_meter(),
+                self.cpu_level.color(visual::cpu_meter(), cx),
                 None,
                 cx,
             ));
         }
         if let Some((used, total)) = metrics.memory {
+            let percent = percentage(used, total);
             children.push(render_usage(
                 "memory",
                 t!("Memory"),
-                percentage(used, total),
-                visual::memory_meter(),
+                percent,
+                UsageLevel::at(percent, 80.).color(visual::memory_meter(), cx),
                 Some(format!(
                     "{}/{}",
                     format_bytes_compact(used),
@@ -1099,6 +1113,41 @@ fn process_cpu_color(cpu: f32, cx: &Context<MonitorPanel>) -> Hsla {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum UsageLevel {
+    Normal,
+    Warning,
+    Critical,
+}
+
+impl UsageLevel {
+    fn at(percent: f32, warning_at: f32) -> Self {
+        if percent >= 90. {
+            Self::Critical
+        } else if percent >= warning_at {
+            Self::Warning
+        } else {
+            Self::Normal
+        }
+    }
+
+    fn color(self, normal: Hsla, cx: &Context<MonitorPanel>) -> Hsla {
+        match self {
+            Self::Normal => normal,
+            Self::Warning => cx.theme().warning,
+            Self::Critical => cx.theme().danger,
+        }
+    }
+}
+
+fn cpu_usage_level(current: Option<f32>, previous: Option<f32>) -> UsageLevel {
+    // A threshold must be reached in both samples before showing its color.
+    let confirmed = current
+        .zip(previous)
+        .map_or(0., |(now, last)| now.min(last));
+    UsageLevel::at(confirmed, 70.)
+}
+
 fn render_usage(
     id: &'static str,
     label: std::borrow::Cow<'static, str>,
@@ -1405,6 +1454,21 @@ fn format_bytes_compact(bytes: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn monitor_usage_thresholds() {
+        use UsageLevel::{Critical, Normal, Warning};
+        assert_eq!(UsageLevel::at(79.9, 80.), Normal);
+        assert_eq!(UsageLevel::at(80., 80.), Warning);
+        assert_eq!(UsageLevel::at(90., 80.), Critical);
+        assert_eq!(cpu_usage_level(Some(95.), None), Normal);
+        assert_eq!(cpu_usage_level(Some(70.), Some(70.)), Warning);
+        assert_eq!(cpu_usage_level(Some(95.), Some(70.)), Warning);
+        assert_eq!(cpu_usage_level(Some(90.), Some(95.)), Critical);
+        assert_eq!(cpu_usage_level(Some(85.), Some(95.)), Warning);
+        assert_eq!(cpu_usage_level(Some(69.9), Some(95.)), Normal);
+        assert_eq!(cpu_usage_level(None, Some(95.)), Normal);
+    }
 
     #[test]
     fn parses_linux_metrics() {
