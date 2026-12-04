@@ -572,6 +572,7 @@ fn file_layout_keeps_headers_outside_the_scrolling_panes() {
     assert!(path_field.contains(".flex_1()"));
     assert!(path_bar.contains("sftp-path-display"));
     assert!(path_bar.contains("sftp-edit-path"));
+    assert!(path_bar.contains("Copy current folder path"));
 
     let render = source
         .split_once("impl Render for SftpView")
@@ -921,8 +922,8 @@ fn remote_breadcrumbs_link_each_directory_to_its_full_path() {
         super::remote_path_segments("/home/ubuntu/my app"),
         [
             ("/".into(), "/".into()),
-            ("home".into(), "/home".into()),
-            ("ubuntu".into(), "/home/ubuntu".into()),
+            ("home/".into(), "/home".into()),
+            ("ubuntu/".into(), "/home/ubuntu".into()),
             ("my app".into(), "/home/ubuntu/my app".into()),
         ]
     );

@@ -1996,51 +1996,69 @@ impl SftpView {
                     .into_any_element()
             } else {
                 let segments = remote_path_segments(&self.remote.path);
+                let last_segment = segments.len().saturating_sub(1);
+                let copy_path = self.remote.path.clone();
+                let view = cx.entity().downgrade();
                 h_flex()
                     .id("sftp-path-display")
+                    .test_support()
+                    .aria_value(copy_path.clone())
                     .flex_1()
                     .min_w_0()
                     .h(px(32.))
                     .items_center()
-                    .px_1()
+                    .px_3()
                     .rounded_md()
                     .border_1()
                     .border_color(visual::divider(cx))
                     .bg(visual::surface(cx))
                     .overflow_x_scroll()
+                    .text_sm()
                     .children(
                         segments
                             .into_iter()
                             .enumerate()
                             .map(|(index, (label, path))| {
-                                let current = path == self.remote.path;
-                                h_flex()
+                                let current = index == last_segment;
+                                div()
+                                    .id(("sftp-path-segment", index))
+                                    .test_support()
                                     .flex_none()
-                                    .items_center()
-                                    .when(index > 0, |row| {
-                                        row.child(
-                                            Icon::new(IconName::ChevronRight)
-                                                .xsmall()
-                                                .text_color(cx.theme().muted_foreground),
-                                        )
+                                    .whitespace_nowrap()
+                                    .text_color(if current {
+                                        cx.theme().foreground
+                                    } else {
+                                        cx.theme().muted_foreground
                                     })
-                                    .child(
-                                        Button::new(("sftp-path-segment", index))
-                                            .ghost()
-                                            .small()
-                                            .label(label)
-                                            .tooltip(path.clone())
-                                            .disabled(!idle)
-                                            .when(current, |button| button.bg(visual::selected(cx)))
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                if !current {
+                                    .child(label)
+                                    .when(!transferring && !self.remote.loading, |part| {
+                                        part.cursor_pointer()
+                                            .hover(|part| {
+                                                part.text_color(visual::icon(cx)).underline()
+                                            })
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                if current {
+                                                    this.open_bookmark_dialog(window, cx);
+                                                } else {
                                                     this.submit_path(path.clone(), cx);
                                                     cx.notify();
                                                 }
-                                            })),
-                                    )
+                                            }))
+                                    })
                             }),
                     )
+                    .context_menu(move |menu, _, _| {
+                        let view = view.clone();
+                        let path = copy_path.clone();
+                        menu.item(
+                            PopupMenuItem::new(t!("Copy current folder path"))
+                                .icon(Icon::new(IconName::Copy))
+                                .on_click(move |_, _, cx| {
+                                    let _ = view
+                                        .update(cx, |this, cx| this.copy_path(path.clone(), cx));
+                                }),
+                        )
+                    })
                     .into_any_element()
             })
             .child(
@@ -3622,12 +3640,18 @@ fn remote_path_segments(path: &str) -> Vec<(String, String)> {
         prefix.push('/');
         segments.push((prefix.clone(), prefix.clone()));
     }
-    for name in path.split('/').filter(|name| !name.is_empty()) {
+    let mut names = path.split('/').filter(|name| !name.is_empty()).peekable();
+    while let Some(name) = names.next() {
         if !prefix.is_empty() && !prefix.ends_with('/') {
             prefix.push('/');
         }
         prefix.push_str(name);
-        segments.push((name.to_owned(), prefix.clone()));
+        let label = if names.peek().is_some() {
+            format!("{name}/")
+        } else {
+            name.to_owned()
+        };
+        segments.push((label, prefix.clone()));
     }
     segments
 }
