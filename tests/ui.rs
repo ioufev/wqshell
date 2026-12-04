@@ -1882,6 +1882,21 @@ fn shell_tabs_switch_host_scoped_tool_tabs(cx: &mut TestAppContext) {
         });
         window.click("command-history-search", cx);
         window.render_frame(cx);
+        assert_eq!(window.find("command-history-search").focused(), Some(true));
+        window.click_at("command-panel", point(px(4.), px(16.)), cx);
+        assert_eq!(window.find("command-history-search").focused(), Some(false));
+        for (tab, search) in [
+            ("tool-processes", "process-search"),
+            ("tool-network", "network-search"),
+        ] {
+            window.click(tab, cx);
+            window.click(search, cx);
+            assert_eq!(window.find(search).focused(), Some(true));
+            window.click_at("remote-tool-toolbar", point(px(4.), px(20.)), cx);
+            assert_eq!(window.find(search).focused(), Some(false));
+        }
+        window.click("tool-command", cx);
+        window.click("command-history-search", cx);
         assert!(window.try_find("command-history-search").is_some());
         assert!(window.try_find("command-history-item-0").is_some());
         assert!(window.try_find("command-history-item-1").is_some());

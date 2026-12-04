@@ -23,6 +23,15 @@ pub(crate) fn form_input(
             let theme = cx.theme();
             input.border_color(theme.input.blend(theme.ring.opacity(0.68)))
         });
+    blur_input_on_outside_click(state, cx, configure(input))
+}
+
+pub(crate) fn blur_input_on_outside_click(
+    state: &Entity<InputState>,
+    cx: &App,
+    input: Input,
+) -> Div {
+    let focus = state.read(cx).focus_handle(cx);
     div()
         .min_w_0()
         .on_mouse_down_out(move |_, window, cx| {
@@ -30,7 +39,7 @@ pub(crate) fn form_input(
                 window.blur(cx);
             }
         })
-        .child(configure(input))
+        .child(input)
 }
 
 pub(crate) fn focus_name(

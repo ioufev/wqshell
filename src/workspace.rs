@@ -30,6 +30,7 @@ use rssh_hosts::{
 use rssh_ssh::Auth;
 
 use crate::command_store::CommandLibrary;
+use crate::dialog_input::blur_input_on_outside_click;
 use crate::host_panel::{HostPanel, HostPanelEvent};
 use crate::i18n::{Language, t};
 use crate::monitor::{MonitorPanel, format_bytes};
@@ -2730,11 +2731,15 @@ impl Workspace {
                     .gap_2()
                     .items_center()
                     .children(filter.map(|input| {
-                        Input::new(input)
-                            .id("command-history-search")
-                            .small()
-                            .min_w_0()
-                            .flex_1()
+                        blur_input_on_outside_click(
+                            input,
+                            cx,
+                            Input::new(input)
+                                .id("command-history-search")
+                                .small()
+                                .w_full(),
+                        )
+                        .flex_1()
                     }))
                     .child(
                         Button::new("command-history-refresh")
@@ -2887,18 +2892,23 @@ impl Workspace {
                         filter
                             .as_ref()
                             .map(|input| {
-                                Input::new(input)
-                                    .id(if kind == ToolKind::Processes {
-                                        "process-search"
-                                    } else {
-                                        "network-search"
-                                    })
-                                    .w(px(if kind == ToolKind::Processes {
-                                        300.
-                                    } else {
-                                        360.
-                                    }))
-                                    .into_any_element()
+                                blur_input_on_outside_click(
+                                    input,
+                                    cx,
+                                    Input::new(input)
+                                        .w_full()
+                                        .id(if kind == ToolKind::Processes {
+                                            "process-search"
+                                        } else {
+                                            "network-search"
+                                        }),
+                                )
+                                .w(px(if kind == ToolKind::Processes {
+                                    300.
+                                } else {
+                                    360.
+                                }))
+                                .into_any_element()
                             })
                             .unwrap_or_else(|| div().into_any_element()),
                     )
