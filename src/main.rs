@@ -14,22 +14,41 @@ fn open_main_window(store: Store, secrets: Arc<EncryptedSecretStore>, cx: &mut A
     cx.spawn(async move |cx| {
         cx.open_window(
             WindowOptions {
-                titlebar: Some(TitlebarOptions {
-                    title: Some("rssh".into()),
-                    ..Default::default()
-                }),
                 window_min_size: Some(gpui_kit::size(px(720.), px(480.))),
-                ..Default::default()
+                ..main_window_options()
             },
             |window, cx| {
-                let view =
-                    cx.new(|cx| Workspace::new_with_settings(store, secrets, settings, window, cx));
+                let view = cx.new(|cx| {
+                    let workspace =
+                        Workspace::new_with_settings(store, secrets, settings, window, cx);
+                    #[cfg(target_os = "macos")]
+                    let workspace = {
+                        let mut workspace = workspace;
+                        workspace.enable_macos_top_bar(window, cx);
+                        workspace
+                    };
+                    workspace
+                });
                 cx.new(|cx| Root::new(view, window, cx))
             },
         )
         .expect("failed to open window");
     })
     .detach();
+}
+
+fn main_window_options() -> WindowOptions {
+    #[cfg(target_os = "macos")]
+    return gpui_kit::component::TitleBar::window_options();
+
+    #[cfg(not(target_os = "macos"))]
+    WindowOptions {
+        titlebar: Some(TitlebarOptions {
+            title: Some("rssh".into()),
+            ..Default::default()
+        }),
+        ..Default::default()
+    }
 }
 
 fn main() {
@@ -48,6 +67,8 @@ fn main() {
         .with_quit_mode(gpui_kit::QuitMode::LastWindowClosed);
     application.run(move |cx| {
         gpui_kit::init(cx);
+        #[cfg(target_os = "macos")]
+        rssh::macos_menu::init(cx);
         rssh::shortcuts::init(cx);
         open_main_window(store, secrets, cx);
     });

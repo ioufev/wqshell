@@ -14,6 +14,8 @@ pub mod i18n;
 pub mod import_dialog;
 pub mod key_fields;
 pub mod logging;
+#[cfg(target_os = "macos")]
+pub mod macos_menu;
 pub mod monitor;
 pub mod remote_editor;
 mod route_trace;

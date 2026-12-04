@@ -147,6 +147,8 @@ pub fn apply(overrides: &BTreeMap<String, Option<String>>, cx: &mut App) {
     cx.clear_key_bindings();
     cx.bind_keys(kit);
     cx.bind_keys(bindings);
+    #[cfg(target_os = "macos")]
+    crate::macos_menu::refresh(cx);
 }
 
 pub fn validate(

@@ -1786,3 +1786,27 @@ _version: 2
 "Queries ipwho.is for public hops. Locations are approximate.":
   en: Queries ipwho.is for public hops. Locations are approximate.
   zh-CN: 通过 ipwho.is 查询公网节点，归属地仅供参考。
+"About rssh":
+  en: About rssh
+  zh-CN: 关于 rssh
+"Hide rssh":
+  en: Hide rssh
+  zh-CN: 隐藏 rssh
+"Hide others":
+  en: Hide others
+  zh-CN: 隐藏其他
+"Show all":
+  en: Show all
+  zh-CN: 全部显示
+"Quit rssh":
+  en: Quit rssh
+  zh-CN: 退出 rssh
+"Window":
+  en: Window
+  zh-CN: 窗口
+"Minimize window":
+  en: Minimize
+  zh-CN: 最小化
+"Zoom window":
+  en: Zoom
+  zh-CN: 缩放

@@ -9,7 +9,7 @@ use std::{
 use anyhow::bail;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme, Disableable, Icon, Root, Sizable, WindowExt,
+    ActiveTheme, Disableable, Icon, Root, Sizable, TitleBar, WindowExt,
     button::{Button, ButtonVariants as _},
     dialog::DialogButtonProps,
     h_flex, h_resizable,
@@ -57,6 +57,7 @@ pub struct Workspace {
     tabs: Vec<Tab>,
     active_tab: Option<usize>,
     terminal_fullscreen: bool,
+    macos_top_bar: bool,
     workspace_split: Entity<ResizableState>,
     sidebar_split: Entity<ResizableState>,
     tool_states: HashMap<usize, ToolState>,
@@ -425,6 +426,7 @@ impl Workspace {
             tabs: Vec::new(),
             active_tab: None,
             terminal_fullscreen: false,
+            macos_top_bar: false,
             workspace_split: cx.new(|_| ResizableState::default()),
             sidebar_split: cx.new(|_| ResizableState::default()),
             tool_states: HashMap::new(),
@@ -485,6 +487,22 @@ impl Workspace {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    pub fn enable_macos_top_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.macos_top_bar = true;
+        let workspace = cx.entity().downgrade();
+        let handle = window.window_handle();
+        App::on_action(cx, move |_: &OpenSettings, cx| {
+            let workspace = workspace.clone();
+            cx.defer(move |cx| {
+                let _ = handle.update(cx, |_, window, cx| {
+                    let _ =
+                        workspace.update(cx, |workspace, cx| workspace.open_settings(window, cx));
+                });
+            });
+        });
+    }
+
     fn save_settings(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if let Err(err) = self.current_settings().save() {
             window.push_notification(format!("{err:#}"), cx);
@@ -496,6 +514,8 @@ impl Workspace {
     fn set_language(&mut self, language: Language, window: &mut Window, cx: &mut Context<Self>) {
         self.language = language;
         language.apply();
+        #[cfg(target_os = "macos")]
+        crate::macos_menu::refresh(cx);
         self.save_settings(window, cx);
         cx.notify();
     }
@@ -1876,6 +1896,7 @@ impl Workspace {
     }
 
     fn render_tab_bar(&self, cx: &mut Context<Self>) -> AnyElement {
+        let inside_titlebar = self.macos_top_bar && self.terminal_fullscreen;
         let tabs = h_flex()
             .id("terminal-tabs-scroll")
             .h_full()
@@ -1884,7 +1905,7 @@ impl Workspace {
             .items_end()
             .gap_1()
             .px_2()
-            .pt_1p5()
+            .when(!self.macos_top_bar, |tabs| tabs.pt_1p5())
             .overflow_x_scroll()
             .children(
                 self.tabs
@@ -1914,8 +1935,16 @@ impl Workspace {
                             .group(group.as_str())
                             .min_w(px(80.))
                             .max_w(px(180.))
+                            .when(inside_titlebar, |tab| {
+                                tab.on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                    cx.stop_propagation()
+                                })
+                            })
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.activate_tab(index, cx);
+                                if inside_titlebar {
+                                    cx.stop_propagation();
+                                }
                             }))
                             .child(
                                 div()
@@ -1966,14 +1995,30 @@ impl Workspace {
         h_flex()
             .id("tab-bar")
             .test_support()
-            .h(px(40.))
+            .w_full()
+            .min_w_0()
+            .h(px(if inside_titlebar {
+                33.
+            } else if self.macos_top_bar {
+                34.
+            } else {
+                40.
+            }))
             .flex_none()
             .items_center()
             .bg(visual::canvas(cx))
-            .border_b_1()
-            .border_color(visual::divider(cx))
+            .when(!inside_titlebar, |bar| {
+                bar.border_b_1().border_color(visual::divider(cx))
+            })
             .child(tabs)
-            .child(self.render_terminal_layout_controls(cx))
+            .child(
+                h_flex()
+                    .flex_none()
+                    .when(inside_titlebar, |toolbar| {
+                        toolbar.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    })
+                    .child(self.render_terminal_layout_controls(cx)),
+            )
             .into_any_element()
     }
 
@@ -4302,6 +4347,15 @@ impl Render for Workspace {
             .h_full()
             .map(|this| {
                 if !self.tabs.iter().any(|tab| tab.kind == TabKind::Terminal) {
+                    let this = this.when(self.macos_top_bar, |main| {
+                        main.child(
+                            div()
+                                .h(px(34.))
+                                .flex_none()
+                                .border_b_1()
+                                .border_color(visual::divider(cx)),
+                        )
+                    });
                     match &self.selected_host {
                         Some(host) => this.child(self.render_host_detail(host, cx)),
                         None => this.child(
@@ -4318,8 +4372,17 @@ impl Render for Workspace {
                         ),
                     }
                 } else {
-                    this.child(self.render_tab_bar(cx))
-                        .child(self.render_tab_content(window, cx))
+                    let tabs = self.render_tab_bar(cx);
+                    let tabs = if self.macos_top_bar && self.terminal_fullscreen {
+                        TitleBar::new()
+                            .bg(visual::canvas(cx))
+                            .border_color(visual::divider(cx))
+                            .child(tabs)
+                            .into_any_element()
+                    } else {
+                        tabs
+                    };
+                    this.child(tabs).child(self.render_tab_content(window, cx))
                 }
             })
             .into_any_element();
@@ -4366,27 +4429,42 @@ impl Render for Workspace {
                                     .test_support()
                                     .size_full()
                                     .bg(visual::sidebar(cx))
+                                    .when(self.macos_top_bar, |sidebar| {
+                                        sidebar.child(
+                                            div()
+                                                .id("sidebar-titlebar")
+                                                .test_support()
+                                                .flex_none()
+                                                .child(
+                                                    TitleBar::new()
+                                                        .bg(visual::canvas(cx))
+                                                        .border_color(visual::divider(cx)),
+                                                ),
+                                        )
+                                    })
                                     .child(
-                                        v_resizable("connection-sidebar-split")
-                                            .with_state(&self.sidebar_split)
-                                            .child(
-                                                resizable_panel()
-                                                    .size(px(440.))
-                                                    .size_range(px(240.)..px(640.))
-                                                    .child(self.monitor.clone()),
-                                            )
-                                            .child(
-                                                resizable_panel()
-                                                    .size(px(360.))
-                                                    .size_range(px(140.)..px(1000.))
-                                                    .child(
-                                                        div()
-                                                            .id("connections-panel")
-                                                            .test_support()
-                                                            .size_full()
-                                                            .child(self.host_panel.clone()),
-                                                    ),
-                                            ),
+                                        div().flex_1().min_h_0().child(
+                                            v_resizable("connection-sidebar-split")
+                                                .with_state(&self.sidebar_split)
+                                                .child(
+                                                    resizable_panel()
+                                                        .size(px(440.))
+                                                        .size_range(px(240.)..px(640.))
+                                                        .child(self.monitor.clone()),
+                                                )
+                                                .child(
+                                                    resizable_panel()
+                                                        .size(px(360.))
+                                                        .size_range(px(140.)..px(1000.))
+                                                        .child(
+                                                            div()
+                                                                .id("connections-panel")
+                                                                .test_support()
+                                                                .size_full()
+                                                                .child(self.host_panel.clone()),
+                                                        ),
+                                                ),
+                                        ),
                                     ),
                             ),
                     )

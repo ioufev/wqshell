@@ -3478,3 +3478,56 @@ fn extended_settings_pages_apply_and_persist_changes(cx: &mut TestAppContext) {
     .unwrap();
     cx.update(|_| Language::System.apply());
 }
+
+#[cfg(target_os = "macos")]
+#[gpui_kit::test]
+fn macos_settings_menu_works_unfocused_with_tabs_attached_to_terminal(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let host = Host::new("Preview", "127.0.0.1", "dev");
+    let terminal = cx.new(|_| Terminal::new(80, 24));
+    let view = cx.new(|cx| TerminalView::new(host.clone(), terminal, cx));
+    let handle = cx.open_window(size(px(720.), px(480.)), |window, cx| {
+        let workspace = cx.new(|cx| {
+            let mut workspace = Workspace::new(
+                Store::open_in_memory().unwrap(),
+                Arc::new(MemorySecretStore::default()),
+                window,
+                cx,
+            );
+            workspace.enable_macos_top_bar(window, cx);
+            workspace.insert_terminal_for_layout_test(host, view, cx);
+            workspace
+        });
+        Root::new(workspace, window, cx)
+    });
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let tabs = window.find("tab-bar").bounds();
+        let titlebar = window.find("sidebar-titlebar").bounds();
+        assert_eq!(tabs.top(), titlebar.top());
+        assert_eq!(tabs.left(), titlebar.right());
+        assert_eq!(tabs.bottom(), window.find("terminal-panel").bounds().top());
+        assert_eq!(tabs.left(), window.find("terminal-panel").bounds().left());
+        let split = point(tabs.left(), px(180.));
+        window.drag(split, point(split.x + px(32.), split.y), cx);
+        let moved_tabs = window.find("tab-bar").bounds();
+        assert!(moved_tabs.left() > tabs.left());
+        assert_eq!(moved_tabs.left(), window.find("terminal-panel").bounds().left());
+        window.click("terminal-tools-toggle", cx);
+        assert!(window.try_find("tools-panel").is_none());
+        window.click("terminal-tools-toggle", cx);
+        assert!(window.find("tools-panel").visible());
+        window.click("terminal-fullscreen-toggle", cx);
+        assert!(window.try_find("sidebar-titlebar").is_none());
+        window.click("terminal-fullscreen-toggle", cx);
+        assert!(window.find("sidebar-titlebar").visible());
+        window.blur(cx);
+        window.dispatch_action(Box::new(rssh::shortcuts::OpenSettings), cx);
+    })
+    .unwrap();
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.find("settings-content").visible());
+    })
+    .unwrap();
+}
