@@ -1854,6 +1854,10 @@ fn shell_tabs_switch_host_scoped_tool_tabs(cx: &mut TestAppContext) {
         assert!(window.try_find("network-row-0").is_some());
         assert!(window.try_find("network-table-header").is_some());
         assert_eq!(
+            window.find("network-connections-header").bounds().size.width,
+            px(88.)
+        );
+        assert_eq!(
             window.find("network-protocol-header").bounds().size.width,
             px(88.)
         );

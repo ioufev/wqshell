@@ -3259,6 +3259,7 @@ impl Workspace {
         error: Option<String>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        const CONNECTIONS_WIDTH: f32 = 88.;
         let Some(state) = self.tool_states.get(&tab_id) else {
             return div().into_any_element();
         };
@@ -3301,7 +3302,7 @@ impl Workspace {
                 .into_any_element()
         } else {
             v_flex()
-                .min_w(px(844.))
+                .min_w(px(868.))
                 .h_full()
                 .child(
                     h_flex()
@@ -3329,7 +3330,15 @@ impl Workspace {
                                 .child(t!("Protocol")),
                         )
                         .child(div().w(px(64.)).child(t!("Remote IPs")))
-                        .child(div().w(px(64.)).child(t!("Connections")))
+                        .child(
+                            div()
+                                .id("network-connections-header")
+                                .test_support()
+                                .w(px(CONNECTIONS_WIDTH))
+                                .flex_none()
+                                .whitespace_nowrap()
+                                .child(t!("Connections")),
+                        )
                         .child(div().w(px(82.)).child(t!("Uploaded")))
                         .child(div().w(px(82.)).child(t!("Downloaded"))),
                 )
@@ -3392,7 +3401,12 @@ impl Workspace {
                                         .text_color(cx.theme().muted_foreground)
                                         .child(group.remote_hosts.len().to_string()),
                                 )
-                                .child(div().w(px(64.)).child(group.connections.to_string()))
+                                .child(
+                                    div()
+                                        .w(px(CONNECTIONS_WIDTH))
+                                        .flex_none()
+                                        .child(group.connections.to_string()),
+                                )
                                 .child(div().w(px(82.)).child(if group.sent == 0 {
                                     "—".into()
                                 } else {
