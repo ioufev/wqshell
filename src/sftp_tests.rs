@@ -568,11 +568,11 @@ fn file_layout_keeps_headers_outside_the_scrolling_panes() {
         .unwrap()
         .0;
     assert!(path_field.contains(".h(px(32.))"));
-    assert!(path_field.contains(".items_center()"));
     assert!(path_field.contains(".flex_1()"));
-    assert!(path_bar.contains("sftp-path-display"));
-    assert!(path_bar.contains("sftp-edit-path"));
-    assert!(path_bar.contains("Copy current folder path"));
+    assert!(path_bar.contains("blur_input_on_outside_click"));
+    assert!(!path_bar.contains("sftp-path-display"));
+    assert!(!path_bar.contains("sftp-edit-path"));
+    assert!(!path_bar.contains("sftp-copy-path"));
     assert!(!path_bar.contains("open_bookmark_dialog("));
 
     let render = source
@@ -586,7 +586,7 @@ fn file_layout_keeps_headers_outside_the_scrolling_panes() {
     assert!(render.contains("self.sync_path_input(window, cx);"));
     assert!(render.find("ensure_path_input").unwrap() < render.find("render_path_bar").unwrap());
     assert!(source.contains("InputEvent::PressEnter"));
-    assert!(source.contains("this.submit_path(path.trim().to_owned(), cx);"));
+    assert!(source.contains("this.submit_path(input.read(cx).value().to_string(), cx);"));
 
     let tree = source
         .split_once("fn render_tree(")
@@ -915,19 +915,4 @@ async fn dropped_files_are_direct_or_packed_with_unique_top_level_names() {
             .to_string()
             .contains("duplicate name")
     );
-}
-
-#[test]
-fn remote_breadcrumbs_link_each_directory_to_its_full_path() {
-    assert_eq!(
-        super::remote_path_segments("/home/ubuntu/my app"),
-        [
-            ("/".into(), "/".into()),
-            ("home/".into(), "/home".into()),
-            ("ubuntu/".into(), "/home/ubuntu".into()),
-            ("my app".into(), "/home/ubuntu/my app".into()),
-        ]
-    );
-    assert_eq!(super::remote_path_segments("/").len(), 1);
-    assert!(super::remote_path_segments("").is_empty());
 }
