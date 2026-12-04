@@ -20,7 +20,6 @@ pub mod monitor;
 pub mod remote_editor;
 mod route_trace;
 pub mod settings;
-mod settings_backup;
 pub mod settings_dialog;
 pub mod settings_pages;
 pub mod sftp;

@@ -1575,33 +1575,6 @@ _version: 2
 "Hide bottom panel":
   en: "Hide bottom panel"
   zh-CN: "隐藏底栏"
-"Configuration":
-  en: "Configuration"
-  zh-CN: "配置"
-"Export settings":
-  en: "Export settings"
-  zh-CN: "导出配置"
-"Import settings":
-  en: "Import settings"
-  zh-CN: "导入配置"
-"Import replaces the settings included in these sections.":
-  en: "Import replaces the settings included in these sections."
-  zh-CN: "以下类别中，备份包含的设置将覆盖当前设置。"
-"Your download directory stays the same.":
-  en: "Your download directory stays the same."
-  zh-CN: "本机下载目录会保留。"
-"Settings exported.":
-  en: "Settings exported."
-  zh-CN: "配置已导出。"
-"Settings imported.":
-  en: "Settings imported."
-  zh-CN: "配置已导入。"
-"Could not export settings: {error}":
-  en: "Could not export settings: {error}"
-  zh-CN: "无法导出配置：{error}"
-"Could not import settings: {error}":
-  en: "Could not import settings: {error}"
-  zh-CN: "无法导入配置：{error}"
 "Path":
   en: "Path"
   zh-CN: "路径"

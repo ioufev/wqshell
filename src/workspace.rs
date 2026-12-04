@@ -707,40 +707,12 @@ impl Workspace {
         old_image
     }
 
-    fn apply_imported_settings(
-        &mut self,
-        next: Settings,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> anyhow::Result<()> {
-        next.clone().save()?;
-        self.language = next.language;
-        self.language.apply();
-        self.appearance = next.appearance;
-        self.appearance.apply(window, cx);
-        self.terminal_scheme = next.terminal_scheme;
-        self.terminal_font = next.terminal_font.clone();
-        self.terminal_cjk_font = next.terminal_cjk_font.clone();
-        self.terminal_font_size = next.terminal_font_size;
-        self.terminal_line_height = next.terminal_line_height;
-        let old_image = self.apply_extended_preferences(next, window, cx);
-        self.refresh_terminal_fonts(cx);
-        self.refresh_terminal_palettes(cx);
-        crate::shortcuts::apply(&self.shortcut_overrides, cx);
-        if let Some(name) = old_image {
-            background::remove(&name);
-        }
-        cx.notify();
-        Ok(())
-    }
-
     fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let language_workspace = cx.entity().clone();
         let appearance_workspace = cx.entity().clone();
         let scheme_workspace = cx.entity().clone();
         let font_workspace = cx.entity().clone();
         let extended_workspace = cx.entity().clone();
-        let import_workspace = cx.entity();
         settings_dialog::open(
             window,
             cx,
@@ -772,11 +744,6 @@ impl Workspace {
                     extended_workspace.update(cx, |workspace, cx| {
                         workspace.apply_extended_settings(next, window, cx);
                     });
-                }),
-                imported: Rc::new(move |next, window, cx| {
-                    import_workspace.update(cx, |workspace, cx| {
-                        workspace.apply_imported_settings(next, window, cx)
-                    })
                 }),
             },
         );

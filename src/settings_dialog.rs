@@ -8,7 +8,6 @@ use gpui_kit::component::{
     ActiveTheme, Disableable, FocusableExt as _, Icon, IndexPath, Selectable as _, Sizable,
     WindowExt,
     button::{Button, ButtonGroup, ButtonVariants as _},
-    dialog::{DialogClose, DialogFooter},
     h_flex,
     input::{Input, InputEvent, InputState},
     select::{Select, SelectEvent, SelectItem, SelectState},
@@ -32,7 +31,6 @@ type AppearanceCallback = dyn Fn(Appearance, &mut Window, &mut App);
 type SchemeCallback = dyn Fn(TerminalScheme, &mut Window, &mut App);
 type FontCallback = dyn Fn(String, u32, u32, &mut Window, &mut App);
 type ExtendedCallback = dyn Fn(Settings, &mut Window, &mut App);
-type ImportCallback = dyn Fn(Settings, &mut Window, &mut App) -> anyhow::Result<()>;
 
 #[derive(Clone)]
 pub struct SettingsCallbacks {
@@ -41,7 +39,6 @@ pub struct SettingsCallbacks {
     pub scheme: Rc<SchemeCallback>,
     pub font: Rc<FontCallback>,
     pub extended: Rc<ExtendedCallback>,
-    pub imported: Rc<ImportCallback>,
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -63,8 +60,7 @@ pub fn open(window: &mut Window, cx: &mut App, settings: Settings, callbacks: Se
         scheme: change_scheme_inner,
         font: change_font_inner,
         extended: change_extended,
-        imported: _,
-    } = callbacks.clone();
+    } = callbacks;
     let section = Rc::new(Cell::new(SettingsSection::General));
     let terminal_expanded = Rc::new(Cell::new(true));
     let language_index = Language::ALL
@@ -302,7 +298,6 @@ pub fn open(window: &mut Window, cx: &mut App, settings: Settings, callbacks: Se
         let shortcut_editor = shortcut_editor.clone();
         let change_appearance = change_appearance.clone();
         let change_scheme = change_scheme.clone();
-        let callbacks = callbacks.clone();
         dialog.title(t!("Settings")).width(px(width)).content({
             let subscriptions = subscriptions.clone();
             let on_extended_change = on_extended_change.clone();
@@ -342,11 +337,6 @@ pub fn open(window: &mut Window, cx: &mut App, settings: Settings, callbacks: Se
                                                 selected_appearance.get(),
                                                 selected_appearance.clone(),
                                                 change_appearance.clone(),
-                                                backup_controls(
-                                                    extended_settings.clone(),
-                                                    callbacks.clone(),
-                                                    cx,
-                                                ),
                                                 cx,
                                             ),
                                             SettingsSection::TerminalFont => font_page(
@@ -569,7 +559,6 @@ fn general_page(
     selected: Appearance,
     selected_state: Rc<Cell<Appearance>>,
     change_appearance: Rc<AppearanceCallback>,
-    backup_controls: AnyElement,
     cx: &mut App,
 ) -> AnyElement {
     let appearance = ButtonGroup::new("settings-appearance-options")
@@ -620,207 +609,7 @@ fn general_page(
             ),
         ))
         .child(preference_row(t!("Appearance"), appearance))
-        .child(backup_controls)
         .into_any_element()
-}
-
-fn backup_controls(
-    settings: Rc<RefCell<Settings>>,
-    callbacks: SettingsCallbacks,
-    cx: &App,
-) -> AnyElement {
-    let source = settings.clone();
-    div()
-        .border_t_1()
-        .border_color(visual::divider(cx))
-        .pt_3()
-        .child(preference_row(
-            t!("Configuration"),
-            h_flex()
-                .flex_1()
-                .min_w_0()
-                .flex_wrap()
-                .gap_2()
-                .child(
-                    Button::new("export-settings")
-                        .outline()
-                        .small()
-                        .flex_none()
-                        .label(t!("Export settings"))
-                        .on_click(move |_, window, cx| {
-                            export_settings(source.borrow().clone(), window, cx)
-                        }),
-                )
-                .child(
-                    Button::new("import-settings")
-                        .outline()
-                        .small()
-                        .flex_none()
-                        .label(t!("Import settings"))
-                        .on_click(move |_, window, cx| {
-                            import_settings(Rc::downgrade(&settings), callbacks.clone(), window, cx)
-                        }),
-                ),
-        ))
-        .into_any_element()
-}
-
-fn export_settings(settings: Settings, window: &mut Window, cx: &mut App) {
-    let directory = dirs::download_dir()
-        .or_else(dirs::home_dir)
-        .unwrap_or_default();
-    let prompt = cx.prompt_for_new_path(&directory, Some("rssh-settings.toml"));
-    let executor = cx.background_executor().clone();
-    window
-        .spawn(cx, async move |cx| {
-            let result = async {
-                let Some(path) = prompt.await?? else {
-                    return Ok(false);
-                };
-                executor
-                    .spawn(async move { crate::settings_backup::Backup::export(settings, &path) })
-                    .await?;
-                Ok::<_, anyhow::Error>(true)
-            }
-            .await;
-            let _ = cx.update(|window, cx| match result {
-                Ok(true) => window.push_notification(t!("Settings exported."), cx),
-                Ok(false) => {}
-                Err(error) => {
-                    backup_error("Could not export settings: {error}", &error, window, cx)
-                }
-            });
-        })
-        .detach();
-}
-
-fn import_settings(
-    settings: std::rc::Weak<RefCell<Settings>>,
-    callbacks: SettingsCallbacks,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    let prompt = cx.prompt_for_paths(PathPromptOptions {
-        files: true,
-        directories: false,
-        multiple: false,
-        prompt: Some(t!("Import settings").into()),
-    });
-    let executor = cx.background_executor().clone();
-    window
-        .spawn(cx, async move |cx| {
-            let result = async {
-                let Some(path) = prompt.await??.and_then(|paths| paths.into_iter().next()) else {
-                    return Ok(None);
-                };
-                executor
-                    .spawn(async move { crate::settings_backup::Backup::read(&path) })
-                    .await
-                    .map(Some)
-            }
-            .await;
-            let _ = cx.update(|window, cx| {
-                let Some(settings) = settings.upgrade() else {
-                    return;
-                };
-                match result {
-                    Ok(Some(backup)) => {
-                        confirm_import(Rc::new(backup), settings, callbacks, window, cx)
-                    }
-                    Ok(None) => {}
-                    Err(error) => {
-                        backup_error("Could not import settings: {error}", &error, window, cx)
-                    }
-                }
-            });
-        })
-        .detach();
-}
-
-fn confirm_import(
-    backup: Rc<crate::settings_backup::Backup>,
-    settings: Rc<RefCell<Settings>>,
-    callbacks: SettingsCallbacks,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    window.open_dialog(cx, move |dialog, _, _| {
-        let categories = backup.categories();
-        let backup = backup.clone();
-        let settings = settings.clone();
-        let callbacks = callbacks.clone();
-        dialog
-            .title(t!("Import settings"))
-            .width(px(480.))
-            .content(move |content, _, _| {
-                content
-                    .child(div().text_sm().child(t!(
-                        "Import replaces the settings included in these sections."
-                    )))
-                    .children(
-                        categories
-                            .iter()
-                            .map(|category| div().text_sm().child(t!(*category).into_owned())),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .child(t!("Your download directory stays the same.")),
-                    )
-            })
-            .footer(
-                DialogFooter::new()
-                    .child(
-                        DialogClose::new().child(
-                            Button::new("cancel-settings-import")
-                                .outline()
-                                .label(t!("Cancel")),
-                        ),
-                    )
-                    .child(
-                        Button::new("confirm-settings-import")
-                            .primary()
-                            .label(t!("Import"))
-                            .on_click(move |_, window, cx| {
-                                let current = settings.borrow().clone();
-                                let result = backup.merge(current.clone()).and_then(|mut next| {
-                                    next.normalize_terminal_font(cx);
-                                    if let Err(error) =
-                                        (callbacks.imported)(next.clone(), window, cx)
-                                    {
-                                        if next.terminal_visuals.image
-                                            != current.terminal_visuals.image
-                                            && let Some(name) = next.terminal_visuals.image
-                                        {
-                                            crate::terminal::background::remove(&name);
-                                        }
-                                        return Err(error);
-                                    }
-                                    Ok(next)
-                                });
-                                match result {
-                                    Ok(next) => {
-                                        window.close_dialog(cx);
-                                        window.close_dialog(cx);
-                                        open(window, cx, next, callbacks.clone());
-                                        window.push_notification(t!("Settings imported."), cx);
-                                    }
-                                    Err(error) => backup_error(
-                                        "Could not import settings: {error}",
-                                        &error,
-                                        window,
-                                        cx,
-                                    ),
-                                }
-                            }),
-                    ),
-            )
-    });
-}
-
-fn backup_error(key: &str, error: &anyhow::Error, window: &mut Window, cx: &mut App) {
-    let error = format!("{error:#}").chars().take(400).collect::<String>();
-    window.push_notification(t!(key, error = error), cx);
 }
 
 fn preference_row(label: impl Into<SharedString>, control: impl IntoElement) -> impl IntoElement {

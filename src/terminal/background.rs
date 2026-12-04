@@ -47,11 +47,7 @@ fn decode(path: &Path) -> anyhow::Result<DynamicImage> {
     decode_bytes(read_image_bytes(path)?)
 }
 
-pub(crate) fn backup_bytes(name: &str) -> anyhow::Result<Vec<u8>> {
-    read_image_bytes(&managed_path(&directory()?, name)?)
-}
-
-pub(crate) fn decode_bytes(bytes: Vec<u8>) -> anyhow::Result<DynamicImage> {
+fn decode_bytes(bytes: Vec<u8>) -> anyhow::Result<DynamicImage> {
     let format = image::guess_format(&bytes)?;
     ensure!(
         matches!(
@@ -83,7 +79,7 @@ pub fn import(source: &Path, directory: &Path) -> anyhow::Result<(String, Arc<Re
     Ok((name, render_image(image)))
 }
 
-pub(crate) fn fit_for_storage(image: DynamicImage) -> DynamicImage {
+fn fit_for_storage(image: DynamicImage) -> DynamicImage {
     if image.width() > 2048 || image.height() > 2048 {
         image.thumbnail(2048, 2048)
     } else {
@@ -91,7 +87,7 @@ pub(crate) fn fit_for_storage(image: DynamicImage) -> DynamicImage {
     }
 }
 
-pub(crate) fn store_image(image: &DynamicImage, directory: &Path) -> anyhow::Result<String> {
+fn store_image(image: &DynamicImage, directory: &Path) -> anyhow::Result<String> {
     std::fs::create_dir_all(directory)?;
     let name = format!("{}.png", uuid::Uuid::new_v4());
     let mut file = tempfile::NamedTempFile::new_in(directory)?;
