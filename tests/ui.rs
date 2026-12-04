@@ -203,6 +203,15 @@ fn creates_a_host_through_the_dialog(cx: &mut TestAppContext) {
             window.try_find("host-name").is_some(),
             "the new-host dialog opens"
         );
+        let address = window.find("host-address").bounds();
+        let port = window.find("host-port").bounds();
+        let username = window.find("host-username").bounds();
+        assert_eq!(address.top(), port.top());
+        assert!(address.right() < port.left());
+        assert!(port.size.width < address.size.width / 3.);
+        assert!(username.top() > address.bottom());
+        assert_eq!(username.left(), address.left());
+        assert_eq!(username.right(), port.right());
 
         // Negative case: saving with empty required fields keeps the dialog open.
         window.click("ok", cx);

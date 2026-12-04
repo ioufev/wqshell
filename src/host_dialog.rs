@@ -379,17 +379,17 @@ fn open(
                     .unwrap_or(0);
                 let content_stored_passphrase = *content_stored_passphrase.read(cx);
                 let mut form = v_form()
-                    .columns(2)
+                    .columns(6)
                     .child(
                         field()
                             .label(t!("Name").into_owned())
-                            .col_span(2)
+                            .col_span(6)
                             .child(form_input(&content_name, window, cx, |input| input.id("host-name"))),
                     )
                     .child(
                         field()
                             .label(t!("Address").into_owned())
-                            .col_span(2)
+                            .col_span(5)
                             .child(form_input(&content_address, window, cx, |input| input.id("host-address"))),
                     )
                     .child(
@@ -400,29 +400,32 @@ fn open(
                     .child(
                         field()
                             .label(t!("Username").into_owned())
+                            .col_span(6)
                             .child(form_input(&content_username, window, cx, |input| input.id("host-username"))),
                     )
                     .child(
                         field()
                             .label(t!("Login").into_owned())
-                            .col_span(2)
+                            .col_span(6)
                             .child(Select::new(&content_auth).focus_ring(false).id("host-auth")),
                     )
                     .child(
                         field()
                             .label(t!("Group").into_owned())
+                            .col_span(3)
                             .child(Select::new(&content_group).focus_ring(false).id("host-group")),
                     )
                     .child(
                         field()
                             .label(t!("Jump host").into_owned())
+                            .col_span(3)
                             .child(Select::new(&content_jump).focus_ring(false)),
                     );
                 if selected_auth == 0 {
                     form = form.child(
                         field()
                             .label(t!("Password").into_owned())
-                            .col_span(2)
+                            .col_span(6)
                             .description(
                                 if content_stored_password {
                                     t!("A password is saved in the encrypted vault. Leave blank to keep it.")
@@ -442,7 +445,7 @@ fn open(
                         .child(
                             field()
                                 .label(t!("Key file").into_owned())
-                                .col_span(2)
+                                .col_span(6)
                                 .child(key_path_input(
                                     &content_key_path,
                                     "host-key-path",
@@ -454,7 +457,7 @@ fn open(
                         .child(
                             field()
                                 .label(t!("Key passphrase").into_owned())
-                                .col_span(2)
+                                .col_span(6)
                                 .description(
                                     if content_stored_passphrase {
                                         t!("A passphrase is saved in the encrypted vault. Leave blank to keep it.")
@@ -473,7 +476,7 @@ fn open(
                     form = form.child(
                         field()
                             .label(t!("Credential").into_owned())
-                            .col_span(2)
+                            .col_span(6)
                             .child(Select::new(&content_credential).focus_ring(false).id("host-credential")),
                     );
                 }
