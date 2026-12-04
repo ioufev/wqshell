@@ -1,7 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
   <title>rssh application icon</title>
   <defs>
-    <clipPath id="frame"><rect x="24" y="24" width="464" height="464" rx="100"/></clipPath>
     <linearGradient id="screen" x2="1" y2="1" gradientUnits="objectBoundingBox">
       <stop stop-color="#292A30"/><stop offset="1" stop-color="#17181C"/>
     </linearGradient>
@@ -20,19 +19,25 @@
       <stop offset=".65" stop-color="#E1FFF5"/>
       <stop offset="1" stop-color="#8BF5D1"/>
     </radialGradient>
+    <linearGradient id="rose" x2="1" y2="1">
+      <stop stop-color="#F9A0DF"/><stop offset="1" stop-color="#B14EF1"/>
+    </linearGradient>
+    <linearGradient id="mint" x2="1" y2="1">
+      <stop stop-color="#86F5CB"/><stop offset="1" stop-color="#30B4AA"/>
+    </linearGradient>
   </defs>
-  <g clip-path="url(#frame)">
-    <rect x="24" y="24" width="464" height="464" fill="url(#screen)"/>
-    <path d="M24 24h126v464H24z" fill="url(#sidebar)"/>
-    <path d="M150 24v464" stroke="#E1C8FF" stroke-opacity=".12" stroke-width="2"/>
+  <rect x="28" y="42" width="350" height="400" rx="82" fill="url(#sidebar)"/>
+  <path d="M162 74 239 29Q246 25 254 27L389 55Q401 58 407 68L426 102H162Z" fill="url(#rose)"/>
+  <path d="m104 379 118 3 55 56-99 41q-8 3-16-1l-74-40q-7-4-4-11z" fill="url(#mint)"/>
+  <rect x="142" y="68" width="342" height="402" rx="77" fill="url(#screen)" stroke="#DED9E8" stroke-opacity=".18" stroke-width="2"/>
+  <g>
     <path d="M65 172v-57h24c25 0 25 32 0 32H65m23 0 21 25"
           transform="matrix(1 0 -.18 1 26 0)" fill="none" stroke="url(#letter)" stroke-width="12" stroke-linejoin="round"/>
     <path d="m210 226 84 53-84 53m120 9h91"
           fill="none" stroke="#A2F9D8" stroke-width="23" stroke-linecap="round" stroke-linejoin="round"/>
-    <g id="glint">
+    <g id="glint" transform="translate(-1 20) scale(1 .92)">
       <circle cx="412" cy="110" r="40" fill="url(#starlight)"/>
       <path d="M412 81q3 25 26 29-23 4-26 29-3-25-26-29 23-4 26-29z" fill="url(#star)"/>
     </g>
   </g>
-  <rect x="25" y="25" width="462" height="462" rx="99" fill="none" stroke="#DED9E8" stroke-opacity=".14" stroke-width="2"/>
 </svg>
