@@ -1083,7 +1083,7 @@ impl Workspace {
             }
             if kind == ToolKind::Command && state.history_filter.is_none() {
                 let input = cx.new(|cx| {
-                    InputState::new(window, cx).placeholder(t!("Search command history…"))
+                    InputState::new(window, cx).placeholder(t!("Search command history"))
                 });
                 state.history_subscription =
                     Some(

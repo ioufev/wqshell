@@ -221,18 +221,18 @@ _version: 2
 "Key: {path}":
   en: "Key: %{path}"
   zh-CN: "私钥：%{path}"
-"Search hosts…":
-  en: Search hosts…
-  zh-CN: 搜索主机…
+"Search hosts":
+  en: Search hosts
+  zh-CN: 搜索主机
 "Hosts":
   en: Hosts
   zh-CN: 主机
 "Credentials":
   en: Credentials
   zh-CN: 密钥
-"Search credentials…":
-  en: Search credentials…
-  zh-CN: 搜索密钥…
+"Search credentials":
+  en: Search credentials
+  zh-CN: 搜索密钥
 "No matching credentials.":
   en: No matching credentials.
   zh-CN: 没有匹配的密钥。
@@ -1536,9 +1536,9 @@ _version: 2
 "Drop here to move to the top level":
   en: "Drop here to move to the top level"
   zh-CN: "拖到这里移至根目录"
-"Search command history…":
-  en: "Search command history…"
-  zh-CN: "搜索历史命令…"
+"Search command history":
+  en: "Search command history"
+  zh-CN: "搜索历史命令"
 "Could not read remote Bash history.":
   en: "Could not read remote Bash history."
   zh-CN: "无法读取远端 Bash 历史。"

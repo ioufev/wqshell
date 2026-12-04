@@ -101,7 +101,7 @@ impl HostPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder(t!("Search hosts…")));
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder(t!("Search hosts")));
         let mut subscriptions = Vec::new();
         subscriptions.push(cx.subscribe_in(&search, window, |_, _, event, _, cx| {
             if matches!(event, InputEvent::Change) {
@@ -721,9 +721,9 @@ impl HostPanel {
             search.set_value("", window, cx);
             search.set_placeholder(
                 if page == PanelPage::Hosts {
-                    t!("Search hosts…")
+                    t!("Search hosts")
                 } else {
-                    t!("Search credentials…")
+                    t!("Search credentials")
                 },
                 window,
                 cx,
