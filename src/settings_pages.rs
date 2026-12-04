@@ -513,7 +513,7 @@ pub fn transfer_page(settings: Rc<RefCell<Settings>>, change: Change, cx: &App) 
         .into_any_element()
 }
 
-fn choose_download_directory(
+pub(crate) fn choose_download_directory(
     apply: impl Fn(PathBuf, &mut Window, &mut App) + 'static,
     window: &mut Window,
     cx: &mut App,

@@ -89,7 +89,7 @@ fn transfer_log_keeps_progress_and_completion_with_the_owning_transfer() {
     assert_eq!(log.history.len(), 1);
     assert_eq!(log.history[0].name, "notes.txt");
     assert_eq!(log.history[0].bytes, 40);
-    let destination = std::path::PathBuf::from("/downloads/chosen");
+    let destination = std::path::PathBuf::from("/downloads/chosen/renamed.tar");
     let id = log.begin(
         "archive.tar".into(),
         "web-1".into(),
@@ -98,9 +98,17 @@ fn transfer_log_keeps_progress_and_completion_with_the_owning_transfer() {
         Some(destination.clone()),
     );
     log.finish(id, Some(0), None);
-    assert_eq!(log.history[0].download_directory, Some(destination));
-    log.clear_history();
-    assert!(log.history.is_empty());
+    assert_eq!(log.history[0].download_path, Some(destination));
+    let failed = log.begin("failed.txt".into(), "web-1".into(), false, 0, None);
+    log.finish(failed, None, Some("failed".into()));
+    let active = log.begin("active.txt".into(), "web-1".into(), true, 0, None);
+    log.clear_completed();
+    assert_eq!(log.history.len(), 1);
+    assert_eq!(log.history[0].name, "failed.txt");
+    assert_eq!(
+        log.active.as_ref().map(|transfer| transfer.id),
+        Some(active)
+    );
 }
 
 #[test]
@@ -289,7 +297,6 @@ fn toolbar_matches_finalshell_order_and_leaves_mutations_to_context_menus() {
         "sftp-upload",
         "sftp-upload-folder",
         "sftp-download",
-        "sftp-download-list",
     ];
     let positions: Vec<_> = actions
         .iter()
@@ -300,6 +307,7 @@ fn toolbar_matches_finalshell_order_and_leaves_mutations_to_context_menus() {
         })
         .collect();
     assert!(positions.windows(2).all(|pair| pair[0] < pair[1]));
+    assert!(toolbar.find("render_transfer_popover(").unwrap() > *positions.last().unwrap());
     assert!(!toolbar.contains("sftp-follow-terminal"));
     assert!(!source.contains("FollowTerminal"));
     for icon in [
@@ -309,13 +317,20 @@ fn toolbar_matches_finalshell_order_and_leaves_mutations_to_context_menus() {
         "IconName::Upload",
         "IconName::FolderInput",
         "IconName::Download",
-        "IconName::List",
     ] {
         assert!(
             toolbar.contains(icon),
             "missing shell-rs toolbar icon {icon}"
         );
     }
+    let popover = source
+        .split_once("fn render_transfer_popover(")
+        .unwrap()
+        .1
+        .split_once("fn download_folder_bar(")
+        .unwrap()
+        .0;
+    assert!(popover.contains("IconName::List"));
     assert!(!toolbar[positions[0]..].contains(".xsmall()"));
     for removed in ["sftp-new-folder", "sftp-rename", "sftp-delete"] {
         assert!(!source.contains(&format!("Button::new(\"{removed}\")")));
@@ -925,4 +940,59 @@ async fn dropped_files_are_direct_or_packed_with_unique_top_level_names() {
             .to_string()
             .contains("duplicate name")
     );
+}
+
+#[gpui_kit::test]
+fn transfer_toolbar_popover_uses_live_session_history(cx: &mut gpui_kit::TestAppContext) {
+    use gpui_kit::component::Root;
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::*;
+
+    struct Harness(Entity<TransferLog>);
+
+    impl Render for Harness {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            super::render_transfer_popover(self.0.clone(), PathBuf::from("/downloads"), None, cx)
+        }
+    }
+
+    use std::path::PathBuf;
+    cx.update(gpui_kit::init);
+    let log = cx.new(|_| TransferLog::default());
+    let window = cx.open_window(size(px(840.), px(660.)), |window, cx| {
+        let view = cx.new(|_| Harness(log.clone()));
+        Root::new(view, window, cx)
+    });
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("sftp-transfer-popover-content").is_none());
+        window.click("sftp-download-list", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("sftp-transfer-popover-content").is_some());
+
+        log.update(cx, |log, cx| {
+            let id = log.begin(
+                "notes.txt".into(),
+                "host".into(),
+                false,
+                10,
+                Some(PathBuf::from("/downloads/renamed.txt")),
+            );
+            log.finish(id, Some(10), None);
+            cx.notify();
+        });
+        window.render_frame(cx);
+        assert!(window.try_find(("open-downloaded-file", 0usize)).is_some());
+        assert!(
+            window
+                .try_find(("open-download-directory", 0usize))
+                .is_some()
+        );
+
+        window.click("clear-transfer-history", cx);
+        window.render_frame(cx);
+        assert!(window.try_find(("open-downloaded-file", 0usize)).is_none());
+        assert!(log.read(cx).history.is_empty());
+    })
+    .unwrap();
 }

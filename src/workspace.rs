@@ -1704,7 +1704,7 @@ impl Workspace {
                     );
                 });
                 let workspace = cx.entity().downgrade();
-                view.update(cx, |view, cx| {
+                view.update(cx, |view, _| {
                     let terminal_workspace = workspace.clone();
                     view.set_open_folder_in_terminal_callback(Arc::new(move |path, window, cx| {
                         let _ = terminal_workspace.update(cx, |workspace, cx| {
@@ -1712,27 +1712,13 @@ impl Workspace {
                             workspace.use_history_command(terminal_id, &command, true, window, cx);
                         });
                     }));
-                    view.set_show_transfers_callback(
-                        Arc::new(move |window, cx| {
-                            let _ = workspace.update(cx, |workspace, cx| {
-                                let Some(index) =
-                                    workspace.tabs.iter().position(|tab| tab.id == terminal_id)
-                                else {
-                                    return;
-                                };
-                                if workspace.active_tab != Some(index) {
-                                    workspace.activate_tab(index, cx);
-                                }
-                                workspace.activate_tool(
-                                    terminal_id,
-                                    ToolKind::Transfers,
-                                    window,
-                                    cx,
-                                );
-                            });
-                        }),
-                        cx,
-                    );
+                    view.set_change_download_directory(Arc::new(move |path, window, cx| {
+                        let _ = workspace.update(cx, |workspace, cx| {
+                            let mut settings = workspace.current_settings();
+                            settings.download_directory = path;
+                            workspace.apply_extended_settings(settings, window, cx);
+                        });
+                    }));
                 });
                 tab.state = TabState::Sftp(view);
             }

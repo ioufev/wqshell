@@ -26,6 +26,7 @@ use gpui_kit::component::{
     h_flex,
     input::{Input, InputEvent, InputState},
     menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem},
+    popover::Popover,
     progress::Progress,
     scroll::ScrollableElement as _,
     tooltip::Tooltip,
@@ -130,7 +131,7 @@ struct TransferProgress {
     started: Instant,
     speed: f64,
     phase: Option<String>,
-    download_directory: Option<PathBuf>,
+    download_path: Option<PathBuf>,
 }
 
 #[derive(Clone)]
@@ -140,7 +141,7 @@ struct TransferRecord {
     upload: bool,
     bytes: u64,
     finished: DateTime<Local>,
-    download_directory: Option<PathBuf>,
+    download_path: Option<PathBuf>,
     error: Option<String>,
 }
 
@@ -175,7 +176,7 @@ impl TransferLog {
         host: String,
         upload: bool,
         total: u64,
-        download_directory: Option<PathBuf>,
+        download_path: Option<PathBuf>,
     ) -> u64 {
         self.next_id += 1;
         let id = self.next_id;
@@ -190,7 +191,7 @@ impl TransferLog {
             started: Instant::now(),
             speed: 0.,
             phase: None,
-            download_directory,
+            download_path,
         });
         id
     }
@@ -217,8 +218,8 @@ impl TransferLog {
         }
     }
 
-    fn clear_history(&mut self) {
-        self.history.clear();
+    fn clear_completed(&mut self) {
+        self.history.retain(|record| record.error.is_some());
     }
 
     fn finish(&mut self, id: u64, bytes: Option<u64>, error: Option<String>) {
@@ -238,7 +239,7 @@ impl TransferLog {
                 upload: active.upload,
                 bytes: bytes.unwrap_or(0),
                 finished: Local::now(),
-                download_directory: active.download_directory.filter(|_| error.is_none()),
+                download_path: active.download_path.filter(|_| error.is_none()),
                 error,
             },
         );
@@ -246,7 +247,7 @@ impl TransferLog {
     }
 }
 
-pub type ShowTransfers = Arc<dyn Fn(&mut Window, &mut App) + Send + Sync>;
+pub type ChangeDownloadDirectory = Arc<dyn Fn(PathBuf, &mut Window, &mut App) + Send + Sync>;
 pub type OpenFolderInTerminal = Arc<dyn Fn(&str, &mut Window, &mut App) + Send + Sync>;
 
 pub struct SftpView {
@@ -267,7 +268,7 @@ pub struct SftpView {
     status: Option<String>,
     listing_request: u64,
     tree_request: u64,
-    show_transfers: Option<ShowTransfers>,
+    change_download_directory: Option<ChangeDownloadDirectory>,
     open_folder_in_terminal: Option<OpenFolderInTerminal>,
     download_directory: std::path::PathBuf,
     ask_download_destination: bool,
@@ -303,7 +304,7 @@ impl SftpView {
             status: None,
             listing_request: 0,
             tree_request: 0,
-            show_transfers: None,
+            change_download_directory: None,
             open_folder_in_terminal: None,
             download_directory: crate::settings::Settings::default().download_directory,
             ask_download_destination: false,
@@ -526,13 +527,8 @@ impl SftpView {
         self.open_remote(path, cx);
     }
 
-    pub fn set_show_transfers_callback(
-        &mut self,
-        show_transfers: ShowTransfers,
-        cx: &mut Context<Self>,
-    ) {
-        self.show_transfers = Some(show_transfers);
-        cx.notify();
+    pub fn set_change_download_directory(&mut self, change: ChangeDownloadDirectory) {
+        self.change_download_directory = Some(change);
     }
 
     pub fn set_open_folder_in_terminal_callback(&mut self, callback: OpenFolderInTerminal) {
@@ -1591,16 +1587,12 @@ impl SftpView {
         cx: &mut Context<Self>,
     ) {
         let sftp = self.sftp.clone();
-        let download_directory = if source.is_upload() {
-            None
-        } else {
-            local.parent().map(Path::to_path_buf)
-        };
+        let download_path = (!source.is_upload()).then(|| local.clone());
         self.run_transfer(
             name,
             source.is_upload(),
             total,
-            download_directory,
+            download_path,
             move |progress_tx| async move {
                 match source {
                     TransferSource::Folder => {
@@ -1639,7 +1631,7 @@ impl SftpView {
         name: String,
         upload: bool,
         total: u64,
-        download_directory: Option<PathBuf>,
+        download_path: Option<PathBuf>,
         transfer: impl FnOnce(tokio::sync::mpsc::UnboundedSender<TransferUpdate>) -> F + Send + 'static,
         retry_drop: Option<(DroppedUpload, AnyWindowHandle)>,
         cx: &mut Context<Self>,
@@ -1652,7 +1644,7 @@ impl SftpView {
         let host = self.host.name.clone();
         let transfers = self.transfers.clone();
         let id = transfers.update(cx, |log, cx| {
-            let id = log.begin(name.clone(), host, upload, total, download_directory);
+            let id = log.begin(name.clone(), host, upload, total, download_path);
             cx.notify();
             id
         });
@@ -2111,25 +2103,12 @@ impl SftpView {
                             .disabled(!can_download)
                             .on_click(cx.listener(|this, _, _, cx| this.choose_download(cx))),
                     )
-                    .child(
-                        Button::new("sftp-download-list")
-                            .ghost()
-                            .small()
-                            .icon(Icon::new(IconName::List).text_color(visual::icon(cx)))
-                            .tooltip(t!("Transfer list"))
-                            .when_some(
-                                self.transfers.read(cx).activity_badge(cx),
-                                |button, badge| button.child(badge),
-                            )
-                            .disabled(self.show_transfers.is_none())
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                if let Some(callback) = this.show_transfers.clone() {
-                                    cx.defer_in(window, move |_, window, cx| {
-                                        callback(window, cx);
-                                    });
-                                }
-                            })),
-                    ),
+                    .child(render_transfer_popover(
+                        self.transfers.clone(),
+                        self.download_directory.clone(),
+                        self.change_download_directory.clone(),
+                        cx,
+                    )),
             )
             .into_any_element()
     }
@@ -2813,47 +2792,178 @@ impl Render for SftpView {
     }
 }
 
+fn render_transfer_popover(
+    transfers: Entity<TransferLog>,
+    directory: PathBuf,
+    change: Option<ChangeDownloadDirectory>,
+    cx: &App,
+) -> Popover {
+    Popover::new("sftp-transfers-popover")
+        .anchor(Anchor::TopRight)
+        .trigger(
+            Button::new("sftp-download-list")
+                .ghost()
+                .small()
+                .icon(Icon::new(IconName::List).text_color(visual::icon(cx)))
+                .tooltip(t!("Transfer list"))
+                .when_some(transfers.read(cx).activity_badge(cx), |button, badge| {
+                    button.child(badge)
+                }),
+        )
+        .content(move |_, window, cx| {
+            let width = (window.viewport_size().width.as_f32() - 40.).clamp(260., 480.);
+            v_flex()
+                .id("sftp-transfer-popover-content")
+                .test_support()
+                .w(px(width))
+                .child(download_folder_bar(&directory, change.clone(), cx))
+                .child(transfers.read(cx).render_list(transfers.clone(), true, cx))
+        })
+}
+
+fn download_folder_bar(
+    folder: &Path,
+    change: Option<ChangeDownloadDirectory>,
+    cx: &App,
+) -> impl IntoElement {
+    let path = folder.display().to_string();
+    let mut chars = path.chars();
+    let summary = if chars.clone().count() > 36 {
+        let start: String = chars.by_ref().take(15).collect();
+        let end: String = chars
+            .rev()
+            .take(20)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect();
+        format!("{start}…{end}")
+    } else {
+        path.clone()
+    };
+    h_flex()
+        .items_center()
+        .gap_2()
+        .px_2()
+        .py_1()
+        .border_b_1()
+        .border_color(visual::divider(cx))
+        .child(
+            Icon::new(IconName::Folder)
+                .xsmall()
+                .text_color(visual::icon(cx)),
+        )
+        .child(
+            div()
+                .id("transfer-default-download-folder")
+                .flex_1()
+                .min_w_0()
+                .text_xs()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .tooltip(move |_, cx| cx.new(|_| Tooltip::new(path.clone())).into())
+                .child(summary),
+        )
+        .when_some(change, |row, change| {
+            row.child(
+                Button::new("change-default-download-folder")
+                    .outline()
+                    .xsmall()
+                    .label(t!("Change"))
+                    .on_click(move |_, window, cx| {
+                        let change = change.clone();
+                        crate::settings_pages::choose_download_directory(
+                            move |path, window, cx| change(path, window, cx),
+                            window,
+                            cx,
+                        );
+                    }),
+            )
+        })
+        .child(open_download_folder_button(
+            "open-default-download-folder",
+            folder.to_path_buf(),
+            true,
+        ))
+}
+
+fn open_download_folder_button(id: impl Into<ElementId>, folder: PathBuf, create: bool) -> Button {
+    Button::new(id)
+        .ghost()
+        .xsmall()
+        .icon(IconName::FolderOpen)
+        .tooltip(t!("Open download folder"))
+        .accessibility_label(t!("Open download folder"))
+        .on_click(move |_, window, cx| {
+            if create && let Err(error) = std::fs::create_dir_all(&folder) {
+                window.push_notification(error.to_string(), cx);
+                return;
+            }
+            if folder.is_dir() {
+                cx.open_with_system(&folder);
+            } else {
+                window.push_notification(t!("Download folder no longer exists."), cx);
+            }
+        })
+}
+
 impl Render for TransferLog {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.render_list(cx.entity(), false, cx)
+    }
+}
+
+impl TransferLog {
+    fn render_list(&self, log: Entity<Self>, compact: bool, cx: &App) -> AnyElement {
         let active = self.active.clone();
         let idle = active.is_none();
         let history = self.history.clone();
+        let can_clear = history.iter().any(|record| record.error.is_none());
+        let clear_log = log.clone();
+        let clear = || {
+            Button::new("clear-transfer-history")
+                .ghost()
+                .xsmall()
+                .icon(IconName::Trash)
+                .label(t!("Clear finished transfers"))
+                .disabled(!can_clear)
+                .on_click({
+                    let log = clear_log.clone();
+                    move |_, _, cx| {
+                        log.update(cx, |this, cx| {
+                            this.clear_completed();
+                            cx.notify();
+                        })
+                    }
+                })
+        };
         let content = v_flex()
             .id("transfer-log")
             .test_support()
-            .size_full()
+            .when(!compact, |list| list.size_full())
             .min_h(px(0.))
             .bg(visual::surface(cx))
-            .child(
-                h_flex()
-                    .h(px(34.))
-                    .flex_none()
-                    .items_center()
-                    .gap_2()
-                    .px_3()
-                    .bg(visual::chrome(cx))
-                    .border_b_1()
-                    .border_color(visual::divider(cx))
-                    .child(
-                        Icon::new(IconName::ArrowDownUp)
-                            .small()
-                            .text_color(cx.theme().primary),
-                    )
-                    .child(div().text_sm().child(t!("Transfers")))
-                    .child(div().flex_1())
-                    .child(
-                        Button::new("clear-transfer-history")
-                            .ghost()
-                            .xsmall()
-                            .icon(IconName::Trash)
-                            .label(t!("Clear finished transfers"))
-                            .disabled(history.is_empty())
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.clear_history();
-                                cx.notify();
-                            })),
-                    ),
-            )
+            .when(!compact, |list| {
+                list.child(
+                    h_flex()
+                        .h(px(34.))
+                        .flex_none()
+                        .items_center()
+                        .gap_2()
+                        .px_3()
+                        .bg(visual::chrome(cx))
+                        .border_b_1()
+                        .border_color(visual::divider(cx))
+                        .child(
+                            Icon::new(IconName::ArrowDownUp)
+                                .small()
+                                .text_color(cx.theme().primary),
+                        )
+                        .child(div().text_sm().child(t!("Transfers")))
+                        .child(div().flex_1())
+                        .child(clear()),
+                )
+            })
             .map(|this| {
                 if let Some(transfer) = active {
                     let status = if let Some(phase) = &transfer.phase {
@@ -2900,32 +3010,36 @@ impl Render for TransferLog {
                                             .xsmall()
                                             .icon(IconName::X)
                                             .label(t!("Cancel"))
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.cancel_active();
-                                                cx.notify();
-                                            })),
+                                            .on_click(move |_, _, cx| {
+                                                log.update(cx, |this, cx| {
+                                                    this.cancel_active();
+                                                    cx.notify();
+                                                });
+                                            }),
                                     ),
                             )
-                            .child(
-                                h_flex()
-                                    .items_center()
-                                    .gap_3()
-                                    .text_xs()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(transfer.host.clone())
-                                    .child(format!(
-                                        "{}/s",
-                                        format_size(transfer.speed.round() as u64)
-                                    ))
-                                    .child(match transfer_eta(&transfer) {
-                                        Some(seconds) => t!(
-                                            "{value} remaining",
-                                            value = format_transfer_duration(seconds)
-                                        )
-                                        .into_owned(),
-                                        None => t!("Calculating…").into_owned(),
-                                    }),
-                            )
+                            .when(!compact, |item| {
+                                item.child(
+                                    h_flex()
+                                        .items_center()
+                                        .gap_3()
+                                        .text_xs()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child(transfer.host.clone())
+                                        .child(format!(
+                                            "{}/s",
+                                            format_size(transfer.speed.round() as u64)
+                                        ))
+                                        .child(match transfer_eta(&transfer) {
+                                            Some(seconds) => t!(
+                                                "{value} remaining",
+                                                value = format_transfer_duration(seconds)
+                                            )
+                                            .into_owned(),
+                                            None => t!("Calculating…").into_owned(),
+                                        }),
+                                )
+                            })
                             .child(
                                 Progress::new("active-transfer")
                                     .small()
@@ -2936,129 +3050,161 @@ impl Render for TransferLog {
                     this
                 }
             })
-            .child(if history.is_empty() {
-                div()
-                    .p_4()
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .when(idle, |empty| empty.child(t!("No transfers yet.")))
-                    .into_any_element()
-            } else {
-                v_flex()
-                    .id("transfer-history")
-                    .test_support()
-                    .flex_1()
-                    .min_h(px(0.))
-                    .overflow_y_scroll()
-                    .children(history.into_iter().enumerate().map(|(index, record)| {
-                        let direction = if record.upload {
-                            t!("Upload")
-                        } else {
-                            t!("Download")
-                        };
-                        let destination = record.download_directory.as_ref().map_or_else(
-                            || record.host.clone(),
-                            |directory| directory.display().to_string(),
-                        );
-                        let status = if record.error.is_some() {
-                            t!("Transfer failed")
-                        } else {
-                            t!("Transfer completed")
-                        };
-                        let detail = record.error.clone().unwrap_or_else(|| {
-                            format!(
-                                "{direction} · {destination} · {} · {}",
-                                format_size(record.bytes),
-                                record.finished.format("%H:%M:%S")
-                            )
-                        });
-                        let tooltip = format!("{}\n{detail}", record.name);
-                        h_flex()
-                            .id(ElementId::Name(format!("transfer-row-{index}").into()))
-                            .tooltip(move |_, cx| cx.new(|_| Tooltip::new(tooltip.clone())).into())
-                            .test_support()
-                            .items_center()
-                            .gap_2()
-                            .px_3()
-                            .py_1()
-                            .border_b_1()
-                            .border_color(visual::subtle_divider(cx))
-                            .child(
-                                Icon::new(if record.upload {
-                                    IconName::Upload
-                                } else {
-                                    IconName::Download
-                                })
-                                .xsmall()
-                                .text_color(
-                                    if record.error.is_some() {
-                                        cx.theme().danger
-                                    } else {
-                                        cx.theme().success
-                                    },
-                                ),
-                            )
-                            .child(
-                                v_flex()
-                                    .flex_1()
-                                    .min_w(px(0.))
-                                    .gap_0p5()
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .overflow_hidden()
-                                            .whitespace_nowrap()
-                                            .text_ellipsis()
-                                            .child(record.name),
-                                    )
-                                    .child(
-                                        h_flex()
-                                            .gap_2()
-                                            .min_w_0()
-                                            .text_xs()
-                                            .text_color(cx.theme().muted_foreground)
-                                            .child(
-                                                div()
-                                                    .flex_none()
-                                                    .text_color(if record.error.is_some() {
-                                                        cx.theme().danger
-                                                    } else {
-                                                        cx.theme().success
-                                                    })
-                                                    .child(status),
-                                            )
-                                            .child(
-                                                div()
-                                                    .min_w_0()
-                                                    .whitespace_nowrap()
-                                                    .text_ellipsis()
-                                                    .child(detail),
-                                            ),
-                                    ),
-                            )
-                            .when_some(record.download_directory, |row, directory| {
-                                row.child(
-                                    Button::new(("open-download-directory", index))
-                                        .ghost()
-                                        .xsmall()
-                                        .icon(IconName::FolderOpen)
-                                        .tooltip(t!("Open download folder"))
-                                        .accessibility_label(t!("Open download folder"))
-                                        .on_click(move |_, window, cx| {
-                                            if directory.is_dir() {
-                                                cx.open_with_system(&directory);
-                                            } else {
-                                                window.push_notification(
-                                                    t!("Download folder no longer exists."),
-                                                    cx,
-                                                );
-                                            }
-                                        }),
+            .when(history.is_empty() && idle, |list| {
+                list.child(
+                    div()
+                        .p_4()
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(t!("No transfers yet.")),
+                )
+            })
+            .when(!history.is_empty(), |list| {
+                list.child(
+                    v_flex()
+                        .id("transfer-history")
+                        .test_support()
+                        .when(!compact, |list| list.flex_1())
+                        .when(compact, |list| list.max_h(px(248.)))
+                        .min_h(px(0.))
+                        .overflow_y_scroll()
+                        .children(history.into_iter().enumerate().map(|(index, record)| {
+                            let direction = if record.upload {
+                                t!("Upload")
+                            } else {
+                                t!("Download")
+                            };
+                            let destination = record
+                                .download_path
+                                .as_deref()
+                                .and_then(Path::parent)
+                                .map_or_else(
+                                    || record.host.clone(),
+                                    |directory| directory.display().to_string(),
+                                );
+                            let status = if record.error.is_some() {
+                                t!("Transfer failed")
+                            } else {
+                                t!("Transfer completed")
+                            };
+                            let detail = record.error.clone().unwrap_or_else(|| {
+                                format!(
+                                    "{direction} · {destination} · {} · {}",
+                                    format_size(record.bytes),
+                                    record.finished.format("%H:%M:%S")
                                 )
-                            })
-                            .into_any_element()
-                    }))
-                    .into_any_element()
+                            });
+                            let tooltip = format!("{}\n{detail}", record.name);
+                            h_flex()
+                                .id(ElementId::Name(format!("transfer-row-{index}").into()))
+                                .tooltip(move |_, cx| {
+                                    cx.new(|_| Tooltip::new(tooltip.clone())).into()
+                                })
+                                .test_support()
+                                .items_center()
+                                .gap_2()
+                                .px_3()
+                                .py_1()
+                                .border_b_1()
+                                .border_color(visual::subtle_divider(cx))
+                                .child(
+                                    Icon::new(if record.upload {
+                                        IconName::Upload
+                                    } else {
+                                        IconName::Download
+                                    })
+                                    .xsmall()
+                                    .text_color(
+                                        if record.error.is_some() {
+                                            cx.theme().danger
+                                        } else {
+                                            cx.theme().success
+                                        },
+                                    ),
+                                )
+                                .child(
+                                    v_flex()
+                                        .flex_1()
+                                        .min_w(px(0.))
+                                        .gap_0p5()
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .overflow_hidden()
+                                                .whitespace_nowrap()
+                                                .text_ellipsis()
+                                                .child(record.name),
+                                        )
+                                        .child(
+                                            h_flex()
+                                                .gap_2()
+                                                .min_w_0()
+                                                .text_xs()
+                                                .text_color(cx.theme().muted_foreground)
+                                                .child(
+                                                    div()
+                                                        .flex_none()
+                                                        .text_color(if record.error.is_some() {
+                                                            cx.theme().danger
+                                                        } else {
+                                                            cx.theme().success
+                                                        })
+                                                        .child(status),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .min_w_0()
+                                                        .whitespace_nowrap()
+                                                        .text_ellipsis()
+                                                        .child(detail),
+                                                ),
+                                        ),
+                                )
+                                .when_some(record.download_path, |row, path| {
+                                    let folder = path.parent().map(Path::to_path_buf);
+                                    row.child(
+                                        Button::new(("open-downloaded-file", index))
+                                            .ghost()
+                                            .xsmall()
+                                            .icon(IconName::ExternalLink)
+                                            .tooltip(t!("Open downloaded file"))
+                                            .accessibility_label(t!("Open downloaded file"))
+                                            .on_click(move |_, window, cx| {
+                                                if path.is_file() {
+                                                    cx.open_with_system(&path);
+                                                } else {
+                                                    window.push_notification(
+                                                        t!("Downloaded file no longer exists."),
+                                                        cx,
+                                                    );
+                                                }
+                                            }),
+                                    )
+                                    .when_some(
+                                        folder,
+                                        |row, folder| {
+                                            row.child(open_download_folder_button(
+                                                ("open-download-directory", index),
+                                                folder,
+                                                false,
+                                            ))
+                                        },
+                                    )
+                                })
+                                .into_any_element()
+                        })),
+                )
+            })
+            .when(compact, |list| {
+                list.child(
+                    h_flex()
+                        .justify_end()
+                        .px_2()
+                        .py_1()
+                        .border_t_1()
+                        .border_color(visual::divider(cx))
+                        .child(clear()),
+                )
             });
         content.into_any_element()
     }
