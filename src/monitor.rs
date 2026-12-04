@@ -1241,11 +1241,20 @@ fn render_usage(
                         .right_0()
                         .bottom_0()
                         .items_center()
-                        .px_1p5()
-                        .gap_0p5()
+                        .px_3()
+                        .justify_between()
+                        .gap_2()
                         .whitespace_nowrap()
                         .text_color(visual::meter_text())
-                        .child(div().w(px(30.)).flex_none().child(format!("{value:.0}%")))
+                        .child(
+                            div()
+                                .id(ElementId::Name(
+                                    format!("monitor-usage-percent-{id}").into(),
+                                ))
+                                .test_support()
+                                .flex_none()
+                                .child(format!("{value:.0}%")),
+                        )
                         .when_some(detail, |row, (used, total)| {
                             row.child(
                                 h_flex()
@@ -1253,6 +1262,7 @@ fn render_usage(
                                         format!("monitor-usage-detail-{id}").into(),
                                     ))
                                     .test_support()
+                                    .flex_none()
                                     .gap_0p5()
                                     .child(format_bytes_compact(used))
                                     .child("/")
