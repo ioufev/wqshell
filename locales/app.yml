@@ -1569,12 +1569,9 @@ _version: 2
 "Configuration":
   en: "Configuration"
   zh-CN: "配置"
-"Export settings…":
-  en: "Export settings…"
+"Export settings":
+  en: "Export settings"
   zh-CN: "导出配置"
-"Import settings…":
-  en: "Import settings…"
-  zh-CN: "导入配置"
 "Import settings":
   en: "Import settings"
   zh-CN: "导入配置"

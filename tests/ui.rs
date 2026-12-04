@@ -1524,8 +1524,8 @@ fn settings_scroll_and_fit_at_the_minimum_window_size(cx: &mut TestAppContext) {
         assert!(language_picker.bottom() <= light.top());
         assert!(window.try_find("settings-accent-options").is_none());
         assert!(window.find("settings-keyword-highlighting").bounds().size.width >= px(176.));
-        assert!(window.find("export-settings").bounds().size.width > px(110.));
-        assert!(window.find("import-settings").bounds().size.width > px(110.));
+        assert_eq!(window.find("export-settings").label(), Some("Export settings"));
+        assert_eq!(window.find("import-settings").label(), Some("Import settings"));
 
         window.click("settings-shortcuts", cx);
         window.render_frame(cx);

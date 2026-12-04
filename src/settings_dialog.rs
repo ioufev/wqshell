@@ -646,7 +646,7 @@ fn backup_controls(
                         .outline()
                         .small()
                         .flex_none()
-                        .label(t!("Export settings…"))
+                        .label(t!("Export settings"))
                         .on_click(move |_, window, cx| {
                             export_settings(source.borrow().clone(), window, cx)
                         }),
@@ -656,7 +656,7 @@ fn backup_controls(
                         .outline()
                         .small()
                         .flex_none()
-                        .label(t!("Import settings…"))
+                        .label(t!("Import settings"))
                         .on_click(move |_, window, cx| {
                             import_settings(Rc::downgrade(&settings), callbacks.clone(), window, cx)
                         }),
@@ -704,7 +704,7 @@ fn import_settings(
         files: true,
         directories: false,
         multiple: false,
-        prompt: Some(t!("Import settings…").into()),
+        prompt: Some(t!("Import settings").into()),
     });
     let executor = cx.background_executor().clone();
     window
