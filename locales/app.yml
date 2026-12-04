@@ -1647,9 +1647,6 @@ _version: 2
 "Your computer listens and the server connects to the target service.":
   en: "Your computer listens and the server connects to the target service."
   zh-CN: "本机监听端口，由服务器连接目标服务。"
-"Connection backup":
-  en: "Connection backup"
-  zh-CN: "连接备份"
 "Import into this group…":
   en: "Import into this group…"
   zh-CN: "导入到此分组"
@@ -1659,3 +1656,7 @@ _version: 2
 "Imported {hosts} host(s) and {groups} group(s).":
   en: "Imported %{hosts} host(s) and %{groups} group(s)."
   zh-CN: "已导入 %{hosts} 台主机和 %{groups} 个分组。"
+
+"Export this connection…":
+  en: "Export this connection…"
+  zh-CN: "导出此连接"

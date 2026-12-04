@@ -327,6 +327,19 @@ impl Store {
         })
     }
 
+    pub fn host_backup(&self, id: &str) -> Result<ConnectionBackup> {
+        let mut host = self.host(id)?.context("host not found")?;
+        host.auth = portable_auth(&host.auth);
+        host.group_id = None;
+        host.jump_host_id = None;
+        Ok(ConnectionBackup {
+            version: 1,
+            groups: Vec::new(),
+            hosts: vec![host],
+            forwards: self.forward_rules(id)?,
+        })
+    }
+
     pub fn group_backup(&self, root: &str) -> Result<ConnectionBackup> {
         let mut backup = self.connection_backup()?;
         anyhow::ensure!(
