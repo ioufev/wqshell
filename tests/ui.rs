@@ -1861,7 +1861,10 @@ fn shell_tabs_switch_host_scoped_tool_tabs(cx: &mut TestAppContext) {
         workspace_check.update(cx, |workspace, cx| {
             workspace.insert_process_output_for_layout_test(
                 &alpha_id,
-                "20 root 3.5 2048 java -jar app.jar\n10 deploy 12.0 4096 python worker.py\n",
+                &format!(
+                    "20 root 3.5 2048 java -jar app.jar\n10 deploy 12.0 4096 python worker.py {}\n",
+                    "--long-argument=value ".repeat(100)
+                ),
                 cx,
             );
         });
@@ -1869,6 +1872,13 @@ fn shell_tabs_switch_host_scoped_tool_tabs(cx: &mut TestAppContext) {
         assert!(window.try_find("process-sort-memory").is_some());
         assert!(window.try_find("process-sort-cpu").is_some());
         assert_eq!(window.find("process-sort-cpu").bounds().size.width, px(72.));
+        let table = window.find("process-table").bounds();
+        let command = window.find(("process-command", 10u32)).bounds();
+        assert!(command.right() <= table.right());
+        assert_eq!(
+            command.size.width,
+            window.find("process-sort-command").bounds().size.width
+        );
         assert!(
             window.find("process-row-10").bounds().origin.y
                 < window.find("process-row-20").bounds().origin.y

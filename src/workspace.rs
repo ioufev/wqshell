@@ -3041,7 +3041,8 @@ impl Workspace {
                 .into_any_element()
         } else {
             v_flex()
-                .min_w(px(560.))
+                .w_full()
+                .min_w(px(368.))
                 .h_full()
                 .child(
                     h_flex()
@@ -3131,10 +3132,11 @@ impl Workspace {
                                 .text_xs()
                                 .border_b_1()
                                 .border_color(visual::divider(cx))
-                                .child(div().w(px(64.)).child(process.pid.to_string()))
+                                .child(div().w(px(64.)).flex_none().child(process.pid.to_string()))
                                 .child(
                                     div()
                                         .w(px(72.))
+                                        .flex_none()
                                         .whitespace_nowrap()
                                         .text_ellipsis()
                                         .child(process.user.clone()),
@@ -3142,6 +3144,7 @@ impl Workspace {
                                 .child(
                                     div()
                                         .w(px(112.))
+                                        .flex_none()
                                         .text_color(if process.memory_percent >= 10. {
                                             cx.theme().danger
                                         } else {
@@ -3152,15 +3155,19 @@ impl Workspace {
                                 .child(
                                     div()
                                         .w(px(72.))
+                                        .flex_none()
                                         .text_color(cpu_color)
                                         .child(format!("{:.1}%", process.cpu)),
                                 )
                                 .child(
                                     div()
+                                        .id(("process-command", pid))
+                                        .test_support()
                                         .flex_1()
-                                        .min_w(px(220.))
+                                        .min_w_0()
+                                        .overflow_hidden()
                                         .whitespace_nowrap()
-                                        .text_ellipsis_middle()
+                                        .text_ellipsis()
                                         .child(process.command.clone()),
                                 )
                                 .context_menu({
@@ -3471,7 +3478,7 @@ impl Workspace {
             ProcessSort::User => px(72.),
             ProcessSort::Memory => px(112.),
             ProcessSort::Cpu => px(72.),
-            ProcessSort::Command => px(220.),
+            ProcessSort::Command => px(0.),
         };
         Button::new(ElementId::Name(
             format!("process-sort-{}", column.id()).into(),
@@ -3494,7 +3501,13 @@ impl Workspace {
         .on_click(cx.listener(move |this, _, _, cx| {
             this.sort_processes(tab_id, column, cx);
         }))
-        .w(width)
+        .map(|button| {
+            if column == ProcessSort::Command {
+                button.flex_1().min_w(px(0.))
+            } else {
+                button.w(width).flex_none()
+            }
+        })
         .into_any_element()
     }
 
