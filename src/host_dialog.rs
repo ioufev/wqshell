@@ -3,7 +3,7 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     dialog::{DialogAction, DialogButtonProps, DialogClose, DialogFooter},
     form::{field, v_form},
-    input::{InputContentType, InputState},
+    input::{InputContentType, InputState, Textarea, TextareaState},
     select::{Select, SelectState},
 };
 use gpui_kit::*;
@@ -12,7 +12,7 @@ use rssh_hosts::{
     key_passphrase_key,
 };
 
-use crate::dialog_input::{focus_name, focus_name_on_open, form_input};
+use crate::dialog_input::{focus_name, form_input};
 use crate::i18n::t;
 
 pub(crate) const HOST_NAME_LIMIT: usize = 64;
@@ -197,7 +197,9 @@ fn open(
         .unwrap_or(false);
     let default = |field: fn(&Host) -> String| existing.as_ref().map(field).unwrap_or_default();
     let name = cx.new(|cx| {
-        InputState::new(window, cx)
+        TextareaState::new(window, cx)
+            .auto_grow(1, 4)
+            .submit_on_enter(true)
             .placeholder(t!("Display name"))
             .default_value(default(|h| h.name.clone()))
     });
@@ -386,7 +388,21 @@ fn open(
                         field()
                             .label(t!("Name").into_owned())
                             .col_span(10)
-                            .child(form_input(&content_name, window, cx, |input| input.id("host-name"))),
+                            .child({
+                                let state = content_name.read(cx);
+                                let focus = state.focus_handle(cx);
+                                div()
+                                    .id("host-name")
+                                    .test_support()
+                                    .aria_value(state.value())
+                                    .track_focus(&focus)
+                                    .on_mouse_down_out(move |_, window, cx| {
+                                        if focus.is_focused(window) {
+                                            window.blur(cx);
+                                        }
+                                    })
+                                    .child(Textarea::new(&content_name).aria_label(t!("Name")).w_full())
+                            }),
                     )
                     .child(
                         field()
@@ -505,13 +521,17 @@ fn open(
             )
             .button_props(DialogButtonProps::default().ok_text(t!("Save")).on_ok(
                 move |_, window, cx| {
-                    let name_value = name.read(cx).value().trim().to_string();
+                    let raw_name = name.read(cx).value();
+                    let name_value = raw_name.trim().replace("\r\n", " ").replace(['\r', '\n'], " ");
                     let address_value = address.read(cx).value().trim().to_string();
                     let username_value = username.read(cx).value().trim().to_string();
                     if name_value.is_empty() || address_value.is_empty() {
                         window.push_notification(t!("Name and address are required."), cx);
-                        let invalid = if name_value.is_empty() { &name } else { &address };
-                        focus_name(invalid, None, window, cx);
+                        if name_value.is_empty() {
+                            name.update(cx, |input, cx| input.focus(window, cx));
+                        } else {
+                            focus_name(&address, None, window, cx);
+                        }
                         return false;
                     }
                     if name_value.chars().count() > HOST_NAME_LIMIT
@@ -521,7 +541,7 @@ fn open(
                             t!("Connection name must be at most {limit} characters.", limit = HOST_NAME_LIMIT),
                             cx,
                         );
-                        focus_name(&name, None, window, cx);
+                        name.update(cx, |input, cx| input.focus(window, cx));
                         return false;
                     }
                     let port_value: u16 = match port.read(cx).value().trim().parse() {
@@ -643,5 +663,15 @@ fn open(
                 },
             ))
     });
-    focus_name_on_open(&initial_focus, initial_selection, window, cx);
+    let initial_focus = initial_focus.downgrade();
+    window.defer(cx, move |window, cx| {
+        if let Some(input) = initial_focus.upgrade() {
+            input.update(cx, |input, cx| {
+                if let Some(selection) = initial_selection {
+                    input.set_selected_range(selection, cx);
+                }
+                input.focus(window, cx);
+            });
+        }
+    });
 }

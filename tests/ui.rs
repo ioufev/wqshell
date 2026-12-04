@@ -206,6 +206,7 @@ fn creates_a_host_through_the_dialog(cx: &mut TestAppContext) {
         let address = window.find("host-address").bounds();
         let port = window.find("host-port").bounds();
         let username = window.find("host-username").bounds();
+        let short_name_height = window.find("host-name").bounds().size.height;
         assert_eq!(address.top(), port.top());
         assert!(address.right() < port.left());
         assert!(port.size.width >= px(80.));
@@ -238,6 +239,9 @@ fn creates_a_host_through_the_dialog(cx: &mut TestAppContext) {
         let select_all = if cfg!(target_os = "macos") { "cmd-a" } else { "ctrl-a" };
         window.press(select_all, cx);
         window.input(&"主".repeat(65), cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert!(window.find("host-name").bounds().size.height > short_name_height);
         window.click("ok", cx);
         window.render_frame(cx);
         assert!(window.find("host-name").visible());
