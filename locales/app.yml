@@ -1708,3 +1708,63 @@ _version: 2
 "Enter directory path":
   en: "Enter directory path"
   zh-CN: "输入目录路径"
+"Route trace":
+  en: Route trace
+  zh-CN: 路由追踪
+"Start trace":
+  en: Start trace
+  zh-CN: 开始追踪
+"Stop trace":
+  en: Stop trace
+  zh-CN: 停止追踪
+"Trace again":
+  en: Trace again
+  zh-CN: 重新追踪
+"This computer → {address}":
+  en: "This computer → %{address}"
+  zh-CN: "本机 → %{address}"
+"SSH uses a jump chain. This trace stops at the first jump host: {name}.":
+  en: "SSH uses a jump chain. This trace stops at the first jump host: %{name}."
+  zh-CN: "此连接使用跳板。追踪目标是 SSH 首先连接的跳板主机：%{name}。"
+"Start a trace to see the hops and round-trip times.":
+  en: Start a trace to see the hops and round-trip times.
+  zh-CN: 开始追踪后可查看各跳节点及往返延迟。
+"Reached {target} in {hops} hops · Target RTT {latency}":
+  en: "Reached %{target} at hop %{hops} · Typical target RTT %{latency}"
+  zh-CN: "第 %{hops} 跳到达 %{target} · 目标典型延迟 %{latency}"
+"Target {target} not confirmed · Probed through hop {hop}":
+  en: "Target %{target} not confirmed · Probed through hop %{hop}"
+  zh-CN: "未确认到达 %{target} · 已探测至第 %{hop} 跳"
+"No route hops were returned.":
+  en: No route hops were returned.
+  zh-CN: 未获得路由节点。
+"Could not resolve the trace target.":
+  en: Could not resolve the trace target.
+  zh-CN: 无法解析追踪目标。
+"The local route tracing tool is unavailable.":
+  en: The local route tracing tool is unavailable.
+  zh-CN: 本机缺少路由追踪工具。
+"The route trace timed out.":
+  en: The route trace timed out.
+  zh-CN: 路由追踪超时。
+"Route trace failed: {error}":
+  en: "Route trace failed: %{error}"
+  zh-CN: "路由追踪失败：%{error}"
+"Tracing route…":
+  en: "Tracing route…"
+  zh-CN: "正在追踪路由…"
+"Route trace stopped.":
+  en: Route trace stopped.
+  zh-CN: 已停止路由追踪。
+"No response":
+  en: No response
+  zh-CN: 无响应
+"Hop":
+  en: Hop
+  zh-CN: 跳数
+"Probe RTTs":
+  en: Probe RTTs
+  zh-CN: 往返延迟采样
+"Median RTT":
+  en: Median RTT
+  zh-CN: 延迟中位数

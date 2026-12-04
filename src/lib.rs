@@ -16,6 +16,7 @@ pub mod key_fields;
 pub mod logging;
 pub mod monitor;
 pub mod remote_editor;
+mod route_trace;
 pub mod settings;
 mod settings_backup;
 pub mod settings_dialog;

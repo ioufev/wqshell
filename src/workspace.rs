@@ -34,6 +34,7 @@ use crate::dialog_input::blur_input_on_outside_click;
 use crate::host_panel::{HostPanel, HostPanelEvent};
 use crate::i18n::{Language, t};
 use crate::monitor::{MonitorPanel, format_bytes};
+use crate::route_trace::RouteTraceView;
 use crate::settings::{Appearance, CursorStyle, HighlightSettings, Settings, TerminalVisuals};
 use crate::settings_dialog;
 use crate::sftp::{SftpView, TransferLog};
@@ -116,16 +117,18 @@ enum ToolKind {
     Forwarding,
     Processes,
     Network,
+    RouteTrace,
     Command,
 }
 
 impl ToolKind {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 7] = [
         Self::Files,
         Self::Transfers,
         Self::Forwarding,
         Self::Processes,
         Self::Network,
+        Self::RouteTrace,
         Self::Command,
     ];
 
@@ -136,6 +139,7 @@ impl ToolKind {
             Self::Forwarding => "forwarding",
             Self::Processes => "processes",
             Self::Network => "network",
+            Self::RouteTrace => "route-trace",
             Self::Command => "command",
         }
     }
@@ -147,6 +151,7 @@ impl ToolKind {
             Self::Forwarding => IconName::ArrowLeftRight,
             Self::Processes => IconName::Activity,
             Self::Network => IconName::Network,
+            Self::RouteTrace => IconName::Route,
             Self::Command => IconName::Terminal,
         }
     }
@@ -158,6 +163,7 @@ impl ToolKind {
             Self::Forwarding => t!("Forwarding"),
             Self::Processes => t!("Processes"),
             Self::Network => t!("Network"),
+            Self::RouteTrace => t!("Route trace"),
             Self::Command => t!("Command history"),
         }
     }
@@ -316,6 +322,7 @@ struct ToolState {
     network_filter: Option<Entity<InputState>>,
     network_filter_subscription: Option<Subscription>,
     network_rows: Vec<SocketInfo>,
+    route_trace: Option<Entity<RouteTraceView>>,
     tunnels: HashMap<String, TunnelState>,
 }
 
@@ -1031,6 +1038,20 @@ impl Workspace {
             cx.notify();
             return;
         }
+        if kind == ToolKind::RouteTrace
+            && self
+                .tool_states
+                .get(&tab_id)
+                .is_none_or(|state| state.route_trace.is_none())
+        {
+            match self.create_route_trace(tab_id, cx) {
+                Ok(view) => self.tool_states.entry(tab_id).or_default().route_trace = Some(view),
+                Err(error) => {
+                    window.push_notification(format!("{error:#}"), cx);
+                    return;
+                }
+            }
+        }
         let terminal = self.tabs.iter().find_map(|tab| {
             if tab.id == tab_id
                 && let TabState::Open(view) = &tab.state
@@ -1470,8 +1491,7 @@ impl Workspace {
         .detach();
     }
 
-    fn prepare_connect(&self, host: &Host) -> anyhow::Result<(Auth, Vec<rssh_ssh::JumpHop>)> {
-        let auth = self.resolve_auth(host)?;
+    fn jump_chain(&self, host: &Host) -> anyhow::Result<Vec<Host>> {
         let mut chain: Vec<Host> = Vec::new();
         let mut visited = std::collections::HashSet::from([host.id.clone()]);
         let mut current = host.clone();
@@ -1485,6 +1505,33 @@ impl Workspace {
             chain.push(jump.clone());
             current = jump;
         }
+        Ok(chain)
+    }
+
+    fn create_route_trace(
+        &self,
+        tab_id: usize,
+        cx: &mut Context<Self>,
+    ) -> anyhow::Result<Entity<RouteTraceView>> {
+        let tab = self
+            .tabs
+            .iter()
+            .find(|tab| tab.id == tab_id)
+            .ok_or_else(|| anyhow::anyhow!(t!("Connect a terminal to use this tool.")))?;
+        let chain = self.jump_chain(&tab.host)?;
+        let target = chain.last().unwrap_or(&tab.host);
+        Ok(cx.new(|_| {
+            RouteTraceView::new(
+                target.address.clone(),
+                chain.last().map(|host| host.name.clone()),
+                self.runtime.clone(),
+            )
+        }))
+    }
+
+    fn prepare_connect(&self, host: &Host) -> anyhow::Result<(Auth, Vec<rssh_ssh::JumpHop>)> {
+        let auth = self.resolve_auth(host)?;
+        let chain = self.jump_chain(host)?;
         // JumpHop order is client-outward: the farthest jump connects first.
         let jumps = chain
             .iter()
@@ -1556,6 +1603,7 @@ impl Workspace {
                         transfers: state.transfers.take(),
                         history_filter: state.history_filter.take(),
                         history_subscription: state.history_subscription.take(),
+                        route_trace: state.route_trace.take(),
                         ..ToolState::default()
                     };
                 }
@@ -2267,6 +2315,11 @@ impl Workspace {
                 .and_then(|state| state.transfers.clone())
                 .map_or_else(|| div().into_any_element(), IntoElement::into_any_element),
             ToolKind::Forwarding => self.render_forwarding_panel(host, tab_id, cx),
+            ToolKind::RouteTrace => self
+                .tool_states
+                .get(&tab_id)
+                .and_then(|state| state.route_trace.clone())
+                .map_or_else(|| div().into_any_element(), IntoElement::into_any_element),
             ToolKind::Command => self.render_command_history(tab_id, host, cx),
             ToolKind::Processes | ToolKind::Network => {
                 self.render_remote_tool_panel(tab_id, active, cx)

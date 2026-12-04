@@ -1866,6 +1866,12 @@ fn shell_tabs_switch_host_scoped_tool_tabs(cx: &mut TestAppContext) {
             px(88.)
         );
 
+        window.click("tool-route-trace", cx);
+        window.render_frame(cx);
+        assert!(window.find("route-trace-panel").visible());
+        assert!(window.find("route-trace-toggle").visible());
+        assert!(window.try_find("network-panel").is_none());
+
         window.click("tool-processes", cx);
         window.render_frame(cx);
         assert!(window.try_find("processes-panel").is_some());
