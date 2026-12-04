@@ -16,7 +16,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, AppContext, ClipboardItem, Context, ElementId, Entity, Hsla,
+    AnyElement, App, AppContext, ClipboardItem, Context, ElementId, Entity, Hsla,
     InteractiveElement as _, IntoElement, ParentElement as _, Render,
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, font, px,
 };
@@ -243,7 +243,10 @@ struct SystemMetrics {
     processes: Vec<MonitorProcess>,
 }
 
+type OpenProcesses = Box<dyn Fn(&mut Window, &mut App)>;
+
 pub struct MonitorPanel {
+    open_processes: Option<OpenProcesses>,
     host: Option<Host>,
     terminal: Option<Entity<Terminal>>,
     metrics: Option<SystemMetrics>,
@@ -262,6 +265,7 @@ pub struct MonitorPanel {
 impl MonitorPanel {
     pub fn new(_: &mut Context<Self>) -> Self {
         Self {
+            open_processes: None,
             host: None,
             terminal: None,
             metrics: None,
@@ -296,6 +300,10 @@ impl MonitorPanel {
         }
         self.error = None;
         cx.notify();
+    }
+
+    pub(crate) fn set_open_processes(&mut self, open: impl Fn(&mut Window, &mut App) + 'static) {
+        self.open_processes = Some(Box::new(open));
     }
 
     pub fn set_host(
@@ -744,8 +752,22 @@ impl MonitorPanel {
                             .bg(visual::icon(cx).opacity(0.10))
                             .text_xs()
                             .text_color(visual::icon(cx))
-                            .child(t!("Top processes"))
-                            .child(div().flex_1())
+                            .child(
+                                Button::new("monitor-open-processes")
+                                    .ghost()
+                                    .xsmall()
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .label(t!("Top processes"))
+                                    .icon(IconName::ArrowRight)
+                                    .tooltip(t!("View process details"))
+                                    .accessibility_label(t!("View process details"))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        if let Some(open) = &this.open_processes {
+                                            open(window, cx);
+                                        }
+                                    })),
+                            )
                             .child(self.process_sort_button(ProcessSort::Memory, cx))
                             .child(self.process_sort_button(ProcessSort::Cpu, cx)),
                     )
@@ -920,9 +942,9 @@ impl MonitorPanel {
                 "monitor-sort-memory",
                 t!("Memory"),
                 t!("Sort by memory"),
-                66.,
+                44.,
             ),
-            ProcessSort::Cpu => ("monitor-sort-cpu", t!("CPU"), t!("Sort by CPU"), 56.),
+            ProcessSort::Cpu => ("monitor-sort-cpu", t!("CPU"), t!("Sort by CPU"), 42.),
         };
         let selected = self.process_sort == sort;
         Button::new(id)

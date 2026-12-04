@@ -825,6 +825,12 @@ fn connected_workspace_has_monitoring_connections_and_split_tools(cx: &mut TestA
         assert_eq!(window.find(("monitor-process-name", 0usize)).label(), Some("python worker.py"));
         window.click("monitor-sort-memory", cx);
         assert_eq!(window.find(("monitor-process-name", 0usize)).label(), Some("java -jar app.jar"));
+        assert!(window.try_find("processes-panel").is_none());
+        window.click("terminal-tools-toggle", cx);
+        assert!(window.try_find("tools-panel").is_none());
+        window.click("monitor-open-processes", cx);
+        window.render_frame(cx);
+        assert!(window.find("processes-panel").visible());
         assert!(
             window.find("monitor-process-header").bounds().origin.y
                 < window.find("network-history").bounds().origin.y

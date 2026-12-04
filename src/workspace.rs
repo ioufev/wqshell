@@ -388,6 +388,17 @@ impl Workspace {
                 },
             ),
         );
+        let workspace = cx.entity().downgrade();
+        monitor.update(cx, |monitor, _| {
+            monitor.set_open_processes(move |window, cx| {
+                let _ = workspace.update(cx, |this, cx| {
+                    if let Some(tab_id) = this.active_terminal_id() {
+                        this.tool_states.entry(tab_id).or_default().tools_hidden = false;
+                        this.activate_tool(tab_id, ToolKind::Processes, window, cx);
+                    }
+                });
+            });
+        });
         subscriptions.push(cx.observe_window_appearance(window, |this, window, cx| {
             if this.appearance == Appearance::System {
                 this.appearance.apply(window, cx);

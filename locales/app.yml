@@ -984,6 +984,9 @@ _version: 2
 "Top processes":
   en: Top processes
   zh-CN: 进程资源占用
+"View process details":
+  en: View process details
+  zh-CN: 查看进程详情
 "Available / size":
   en: Available / size
   zh-CN: 可用/大小
