@@ -1258,6 +1258,7 @@ fn render_usage(
                 .w(px(92.))
                 .flex_none()
                 .whitespace_nowrap()
+                .justify_end()
                 .gap_0p5()
                 .text_color(cx.theme().foreground)
                 .when_some(detail, |row, (used, total)| {
