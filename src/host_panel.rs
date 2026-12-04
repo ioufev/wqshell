@@ -1351,6 +1351,9 @@ mod tests {
         host.auth = AuthMethod::Credential { id: credential.id };
         source.save_host(&host).unwrap();
 
+        source
+            .add_directory_bookmark(&host.id, "/srv/deploy logs")
+            .unwrap();
         let serialized = toml::to_string_pretty(&source.connection_backup().unwrap()).unwrap();
         for private in ["/private/", "private-credential-id", "Private key"] {
             assert!(!serialized.contains(private));
@@ -1361,6 +1364,11 @@ mod tests {
                 .import_connections(toml::from_str(&serialized).unwrap())
                 .unwrap(),
             2
+        );
+        assert!(
+            target.hosts().unwrap().iter().any(|host| {
+                target.directory_bookmarks(&host.id).unwrap() == ["/srv/deploy logs"]
+            })
         );
         assert!(target.credentials().unwrap().is_empty());
         assert!(

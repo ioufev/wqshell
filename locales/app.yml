@@ -1660,3 +1660,21 @@ _version: 2
 "Export this connection…":
   en: "Export this connection…"
   zh-CN: "导出此连接"
+"Directory bookmarks":
+  en: "Directory bookmarks"
+  zh-CN: "目录书签"
+"Add current directory":
+  en: "Add current directory"
+  zh-CN: "添加当前目录"
+"No directory bookmarks.":
+  en: "No directory bookmarks."
+  zh-CN: "暂无目录书签。"
+"Directory bookmarks full (5)":
+  en: "Directory bookmarks full (5)"
+  zh-CN: "目录书签已满（5 个）"
+"Remove directory bookmark":
+  en: "Remove directory bookmark"
+  zh-CN: "移除目录书签"
+"Could not open bookmarked directory: {error}":
+  en: "Could not open bookmarked directory: %{error}"
+  zh-CN: "无法打开书签目录：%{error}"

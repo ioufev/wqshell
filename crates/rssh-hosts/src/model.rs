@@ -91,11 +91,19 @@ pub struct Credential {
 }
 
 #[derive(Debug, Serialize, Deserialize)]
+pub(crate) struct DirectoryBookmark {
+    pub host_id: String,
+    pub path: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
 pub struct ConnectionBackup {
     pub(crate) version: u32,
     pub(crate) groups: Vec<Group>,
     pub(crate) hosts: Vec<Host>,
     pub(crate) forwards: Vec<ForwardRule>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) directory_bookmarks: Vec<DirectoryBookmark>,
 }
 
 impl ConnectionBackup {

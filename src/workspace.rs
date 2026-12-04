@@ -1600,7 +1600,16 @@ impl Workspace {
                     .transfers
                     .get_or_insert_with(|| cx.new(|_| TransferLog::default()))
                     .clone();
-                let view = cx.new(|cx| SftpView::new(host.clone(), sftp, runtime, transfers, cx));
+                let view = cx.new(|cx| {
+                    SftpView::new(
+                        host.clone(),
+                        self.store.clone(),
+                        sftp,
+                        runtime,
+                        transfers,
+                        cx,
+                    )
+                });
                 view.update(cx, |view, cx| {
                     view.set_file_preferences(
                         self.download_directory.clone(),

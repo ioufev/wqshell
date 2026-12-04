@@ -6,11 +6,12 @@ use anyhow::{Context, Result};
 use rusqlite::Connection;
 
 use crate::model::{
-    AuthMethod, ConnectionBackup, Credential, CredentialKind, ForwardDirection, ForwardRule, Group,
-    Host,
+    AuthMethod, ConnectionBackup, Credential, CredentialKind, DirectoryBookmark, ForwardDirection,
+    ForwardRule, Group, Host,
 };
 
-const SCHEMA_VERSION: i64 = 3;
+const SCHEMA_VERSION: i64 = 4;
+pub const DIRECTORY_BOOKMARK_LIMIT: usize = 5;
 
 pub struct Store {
     conn: Arc<Mutex<Connection>>,
@@ -79,7 +80,7 @@ impl Store {
                     enabled INTEGER NOT NULL DEFAULT 1
                 );",
             )?;
-            conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+            conn.pragma_update(None, "user_version", 3)?;
         } else if version == 1 {
             conn.execute_batch(
                 "ALTER TABLE hosts ADD COLUMN jump_host_id TEXT REFERENCES hosts(id) ON DELETE SET NULL;
@@ -94,14 +95,26 @@ impl Store {
                     enabled INTEGER NOT NULL DEFAULT 1
                 );",
             )?;
-            conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+            conn.pragma_update(None, "user_version", 3)?;
         } else if version == 2 {
             conn.execute_batch(
                 "ALTER TABLE forward_rules ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1;",
             )?;
-            conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
-        } else if version != SCHEMA_VERSION {
+            conn.pragma_update(None, "user_version", 3)?;
+        } else if version != 3 && version != SCHEMA_VERSION {
             anyhow::bail!("unsupported database schema version {version}");
+        }
+        if version < SCHEMA_VERSION {
+            let migration = conn.unchecked_transaction()?;
+            migration.execute_batch(
+                "CREATE TABLE directory_bookmarks (
+                    host_id TEXT NOT NULL REFERENCES hosts(id) ON DELETE CASCADE,
+                    path TEXT NOT NULL,
+                    PRIMARY KEY (host_id, path)
+                );",
+            )?;
+            migration.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+            migration.commit()?;
         }
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
@@ -311,11 +324,66 @@ impl Store {
         Ok(host)
     }
 
+    pub fn directory_bookmarks(&self, host_id: &str) -> Result<Vec<String>> {
+        let conn = self.conn();
+        let mut stmt =
+            conn.prepare("SELECT path FROM directory_bookmarks WHERE host_id = ?1 ORDER BY rowid")?;
+        let rows = stmt.query_map([host_id], |row| row.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn add_directory_bookmark(&self, host_id: &str, path: &str) -> Result<()> {
+        Self::write_directory_bookmark(&self.conn(), host_id, path)
+    }
+
+    fn write_directory_bookmark(conn: &Connection, host_id: &str, path: &str) -> Result<()> {
+        anyhow::ensure!(
+            !path.is_empty() && !path.contains('\0'),
+            "invalid directory bookmark"
+        );
+        let changed = conn.execute(
+            "INSERT INTO directory_bookmarks (host_id, path)
+             SELECT ?1, ?2 WHERE (SELECT COUNT(*) FROM directory_bookmarks WHERE host_id = ?1) < ?3
+             ON CONFLICT DO NOTHING",
+            rusqlite::params![host_id, path, DIRECTORY_BOOKMARK_LIMIT as u32],
+        )?;
+        if changed == 0 {
+            let exists: bool = conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM directory_bookmarks WHERE host_id = ?1 AND path = ?2)",
+                rusqlite::params![host_id, path],
+                |row| row.get(0),
+            )?;
+            anyhow::ensure!(exists, "directory bookmark limit reached");
+        }
+        Ok(())
+    }
+
+    pub fn remove_directory_bookmark(&self, host_id: &str, path: &str) -> Result<()> {
+        self.conn().execute(
+            "DELETE FROM directory_bookmarks WHERE host_id = ?1 AND path = ?2",
+            rusqlite::params![host_id, path],
+        )?;
+        Ok(())
+    }
+
+    fn backup_directory_bookmarks(&self, host_id: &str) -> Result<Vec<DirectoryBookmark>> {
+        Ok(self
+            .directory_bookmarks(host_id)?
+            .into_iter()
+            .map(|path| DirectoryBookmark {
+                host_id: host_id.to_owned(),
+                path,
+            })
+            .collect())
+    }
+
     pub fn connection_backup(&self) -> Result<ConnectionBackup> {
         let groups = self.groups()?;
         let mut hosts = self.hosts()?;
         let mut forwards = Vec::new();
+        let mut directory_bookmarks = Vec::new();
         for host in &mut hosts {
+            directory_bookmarks.extend(self.backup_directory_bookmarks(&host.id)?);
             forwards.extend(self.forward_rules(&host.id)?);
             host.auth = portable_auth(&host.auth);
         }
@@ -324,6 +392,7 @@ impl Store {
             groups,
             hosts,
             forwards,
+            directory_bookmarks,
         })
     }
 
@@ -337,6 +406,7 @@ impl Store {
             groups: Vec::new(),
             hosts: vec![host],
             forwards: self.forward_rules(id)?,
+            directory_bookmarks: self.backup_directory_bookmarks(id)?,
         })
     }
 
@@ -383,6 +453,9 @@ impl Store {
             }
         }
         backup.forwards.retain(|rule| hosts.contains(&rule.host_id));
+        backup
+            .directory_bookmarks
+            .retain(|bookmark| hosts.contains(&bookmark.host_id));
         Ok(backup)
     }
 
@@ -456,6 +529,12 @@ impl Store {
                 .context("forwarding rule references a missing host")?;
             rule.id = crate::new_id();
             Self::write_forward_rule(&tx, &rule)?;
+        }
+        for bookmark in backup.directory_bookmarks {
+            let host_id = hosts
+                .get(&bookmark.host_id)
+                .context("bookmark references a missing host")?;
+            Self::write_directory_bookmark(&tx, host_id, &bookmark.path)?;
         }
         tx.commit()?;
         Ok(backup.hosts.len())
@@ -712,6 +791,53 @@ mod tests {
 
     fn store() -> Store {
         Store::open_in_memory().unwrap()
+    }
+
+    #[test]
+    fn directory_bookmarks_are_limited_per_host_and_round_trip_in_backups() {
+        let source = store();
+        let group = source.create_group("Deploy", None).unwrap();
+        let mut host = Host::new("app", "example.test", "user");
+        host.group_id = Some(group.id.clone());
+        source.save_host(&host).unwrap();
+        let other = Host::new("other", "other.test", "user");
+        source.save_host(&other).unwrap();
+        for index in 0..DIRECTORY_BOOKMARK_LIMIT {
+            source
+                .add_directory_bookmark(&host.id, &format!("/srv/app {index}"))
+                .unwrap();
+        }
+        source
+            .add_directory_bookmark(&host.id, "/srv/app 0")
+            .unwrap();
+        assert!(source.add_directory_bookmark(&host.id, "/extra").is_err());
+        source
+            .add_directory_bookmark(&other.id, "/outside")
+            .unwrap();
+        source
+            .remove_directory_bookmark(&host.id, "/srv/app 1")
+            .unwrap();
+        source.add_directory_bookmark(&host.id, "/extra").unwrap();
+        let expected = source.directory_bookmarks(&host.id).unwrap();
+
+        for backup in [
+            source.host_backup(&host.id).unwrap(),
+            source.group_backup(&group.id).unwrap(),
+            source.connection_backup().unwrap(),
+        ] {
+            let target = store();
+            target.import_connections(backup).unwrap();
+            let imported = target
+                .hosts()
+                .unwrap()
+                .into_iter()
+                .find(|item| item.name == host.name)
+                .unwrap();
+            assert_ne!(imported.id, host.id);
+            assert_eq!(target.directory_bookmarks(&imported.id).unwrap(), expected);
+            target.delete_host(&imported.id).unwrap();
+            assert!(target.directory_bookmarks(&imported.id).unwrap().is_empty());
+        }
     }
 
     #[test]

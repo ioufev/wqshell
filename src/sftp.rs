@@ -25,14 +25,14 @@ use gpui_kit::component::{
     dialog::{DialogAction, DialogButtonProps, DialogClose, DialogFooter},
     h_flex,
     input::{Input, InputEvent, InputState},
-    menu::{ContextMenuExt as _, PopupMenuItem},
+    menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem},
     progress::Progress,
     scroll::ScrollableElement as _,
     v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use rssh_hosts::Host;
+use rssh_hosts::{DIRECTORY_BOOKMARK_LIMIT, Host, Store};
 
 #[derive(Clone, Copy)]
 enum TransferSource {
@@ -222,6 +222,7 @@ pub type ShowTransfers = Arc<dyn Fn(&mut Window, &mut App) + Send + Sync>;
 
 pub struct SftpView {
     host: Host,
+    store: Store,
     sftp: Arc<rssh_sftp::Sftp>,
     runtime: Arc<tokio::runtime::Runtime>,
     transfers: Entity<TransferLog>,
@@ -247,6 +248,7 @@ pub struct SftpView {
 impl SftpView {
     pub fn new(
         host: Host,
+        store: Store,
         sftp: rssh_sftp::Sftp,
         runtime: Arc<tokio::runtime::Runtime>,
         transfers: Entity<TransferLog>,
@@ -255,6 +257,7 @@ impl SftpView {
         let sftp = Arc::new(sftp);
         let view = Self {
             host,
+            store,
             sftp: sftp.clone(),
             runtime,
             transfers,
@@ -500,6 +503,10 @@ impl SftpView {
     }
 
     fn load_remote(&mut self, path: String, cx: &mut Context<Self>) {
+        self.load_remote_path(path, false, cx);
+    }
+
+    fn load_remote_path(&mut self, path: String, bookmark: bool, cx: &mut Context<Self>) {
         let sftp = self.sftp.clone();
         let request = self.next_listing_request();
         let error_path = path.clone();
@@ -515,7 +522,23 @@ impl SftpView {
                 let entries = list_remote(&sftp, &path).await?;
                 Ok((request, path, entries))
             },
-            move |this, result, cx| this.set_remote_listing(request, error_path, result, cx),
+            move |this, result, cx| {
+                if bookmark && let Err(error) = &result {
+                    if request == this.listing_request {
+                        this.remote.loading = false;
+                        this.status = Some(
+                            t!(
+                                "Could not open bookmarked directory: {error}",
+                                error = error
+                            )
+                            .into_owned(),
+                        );
+                        cx.notify();
+                    }
+                    return;
+                }
+                this.set_remote_listing(request, error_path, result, cx);
+            },
             cx,
         );
     }
@@ -607,6 +630,92 @@ impl SftpView {
             }
         }
         cx.notify();
+    }
+
+    fn directory_bookmark_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let view = cx.entity().downgrade();
+        Button::new("sftp-directory-bookmarks")
+            .ghost()
+            .small()
+            .icon(IconName::Bookmark)
+            .tooltip(t!("Directory bookmarks"))
+            .accessibility_label(t!("Directory bookmarks"))
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, window, cx| {
+                let Some(view) = view.upgrade() else {
+                    return menu;
+                };
+                let state = view.read(cx);
+                let store = state.store.clone();
+                let host = state.host.id.clone();
+                let current = state.remote.path.clone();
+                let paths = match store.directory_bookmarks(&host) {
+                    Ok(paths) => paths,
+                    Err(error) => {
+                        return menu.item(PopupMenuItem::new(error.to_string()).disabled(true));
+                    }
+                };
+                let can_add =
+                    !state.remote.loading && !current.is_empty() && !paths.contains(&current);
+                let full = paths.len() >= DIRECTORY_BOOKMARK_LIMIT;
+                let add_store = store.clone();
+                let add_host = host.clone();
+                let mut menu = menu.item(
+                    PopupMenuItem::new(if full {
+                        t!("Directory bookmarks full (5)")
+                    } else {
+                        t!("Add current directory")
+                    })
+                    .icon(Icon::new(IconName::Plus))
+                    .disabled(!can_add || full)
+                    .on_click(move |_, window, cx| {
+                        if let Err(error) = add_store.add_directory_bookmark(&add_host, &current) {
+                            window.push_notification(error.to_string(), cx);
+                        }
+                    }),
+                );
+                if paths.is_empty() {
+                    return menu
+                        .item(PopupMenuItem::new(t!("No directory bookmarks.")).disabled(true));
+                }
+                menu = menu.separator();
+                for path in &paths {
+                    let view = view.downgrade();
+                    let path = path.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new(path.clone())
+                            .icon(Icon::new(IconName::Folder))
+                            .on_click(move |_, _, cx| {
+                                let _ = view.update(cx, |view, cx| {
+                                    view.remote.loading = true;
+                                    view.status = None;
+                                    view.load_remote_path(path.clone(), true, cx);
+                                    cx.notify();
+                                });
+                            }),
+                    );
+                }
+                menu.separator().submenu(
+                    t!("Remove directory bookmark"),
+                    window,
+                    cx,
+                    move |menu, _, _| {
+                        paths.iter().fold(menu, |menu, path| {
+                            let path = path.clone();
+                            let store = store.clone();
+                            let host = host.clone();
+                            menu.item(PopupMenuItem::new(path.clone()).on_click(
+                                move |_, window, cx| {
+                                    if let Err(error) =
+                                        store.remove_directory_bookmark(&host, &path)
+                                    {
+                                        window.push_notification(error.to_string(), cx);
+                                    }
+                                },
+                            ))
+                        })
+                    },
+                )
+            })
     }
 
     fn copy_path(&mut self, path: String, cx: &mut Context<Self>) {
@@ -1808,6 +1917,7 @@ impl SftpView {
                     .text_sm()
                     .text_color(cx.theme().foreground),
             )
+            .child(self.directory_bookmark_button(cx))
             .child(
                 h_flex()
                     .flex_none()
