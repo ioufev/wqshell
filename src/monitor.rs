@@ -1212,7 +1212,7 @@ fn render_usage(
         .text_xs()
         .child(
             div()
-                .w(px(46.))
+                .w(px(54.))
                 .flex_none()
                 .whitespace_nowrap()
                 .child(label),

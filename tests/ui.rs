@@ -790,6 +790,7 @@ fn connected_workspace_has_monitoring_connections_and_split_tools(cx: &mut TestA
         let tools = window.find("tools-panel");
         assert!(monitor.visible());
         let cpu_track = window.find("monitor-usage-track-cpu").bounds();
+        assert_eq!(cpu_track.left() - monitor.bounds().left(), px(66.));
         assert_eq!(
             window.find("monitor-usage-percent-cpu").bounds().left() - cpu_track.left(),
             px(12.)
