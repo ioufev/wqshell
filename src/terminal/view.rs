@@ -408,9 +408,6 @@ impl Render for TerminalView {
             .test_support()
             .key_context("Terminal")
             .track_focus(&self.focus_handle)
-            .font(terminal_font)
-            .text_size(px(self.font_size as f32))
-            .line_height(px(self.font_size as f32 * self.line_height as f32 / 100.))
             .bg(terminal_background)
             .text_color(to_hsla(palette.foreground))
             .on_key_down(cx.listener(Self::on_key_down))
@@ -482,12 +479,17 @@ impl Render for TerminalView {
                 |view, image| view.child(background::layer(image, &self.visuals)),
             )
             .child(
-                TermElement {
-                    view: cx.entity(),
-                    terminal: self.terminal.clone(),
-                    line_height: self.line_height as f32 / 100.,
-                }
-                .into_any_element(),
+                v_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .font(terminal_font)
+                    .text_size(px(self.font_size as f32))
+                    .line_height(px(self.font_size as f32 * self.line_height as f32 / 100.))
+                    .child(TermElement {
+                        view: cx.entity(),
+                        terminal: self.terminal.clone(),
+                        line_height: self.line_height as f32 / 100.,
+                    }),
             )
             .when_some(self.selection_toolbar, |this, anchor| {
                 this.child(
