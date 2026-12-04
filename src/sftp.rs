@@ -2440,6 +2440,7 @@ impl SftpView {
             }
         }
         let view = cx.entity().clone();
+        let terminal_action = self.open_folder_in_terminal.clone();
         let current_path = self.remote.path.clone();
         let transferring = self.transfers.read(cx).active.is_some();
         let loading =
@@ -2564,6 +2565,10 @@ impl SftpView {
                                     }),
                             )
                             .separator()
+                            .item(open_in_terminal_item(
+                                current_path.clone(),
+                                terminal_action.clone(),
+                            ))
                             .item(
                                 PopupMenuItem::new(t!("Copy current folder path"))
                                     .icon(Icon::new(IconName::Copy))
@@ -2976,7 +2981,7 @@ fn upload_drop_target(
 fn open_in_terminal_item(path: String, action: Option<OpenFolderInTerminal>) -> PopupMenuItem {
     PopupMenuItem::new(t!("Change terminal directory"))
         .icon(Icon::new(IconName::Terminal))
-        .disabled(action.is_none())
+        .disabled(action.is_none() || path.is_empty())
         .on_click(move |_, window, cx| {
             if let Some(action) = action.clone() {
                 let path = path.clone();

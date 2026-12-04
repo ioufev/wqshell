@@ -460,6 +460,7 @@ fn blank_file_list_context_menu_offers_current_folder_actions() {
         .0;
     assert!(packed.contains("view.choose_upload_folder("));
     assert!(packed.contains("Some(window.window_handle())"));
+    assert!(blank.contains(".item(open_in_terminal_item("));
     assert!(!blank.contains("view.confirm_delete_entry("));
     assert!(blank.contains(".disabled(transferring || loading)"));
 }
