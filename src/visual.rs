@@ -175,6 +175,14 @@ pub fn memory_meter() -> Hsla {
     rgb(0x74bafd).into()
 }
 
+pub fn usage_amber_meter() -> Hsla {
+    rgb(0xdab47c).into()
+}
+
+pub fn memory_high_meter() -> Hsla {
+    rgb(0xce8f91).into()
+}
+
 pub fn swap_meter() -> Hsla {
     rgb(0xfaa560).into()
 }

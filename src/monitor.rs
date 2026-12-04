@@ -252,7 +252,7 @@ pub struct MonitorPanel {
     host: Option<Host>,
     terminal: Option<Entity<Terminal>>,
     metrics: Option<SystemMetrics>,
-    cpu_level: UsageLevel,
+    cpu_busy: bool,
     process_sort: ProcessSort,
     error: Option<String>,
     request: u64,
@@ -271,7 +271,7 @@ impl MonitorPanel {
             host: None,
             terminal: None,
             metrics: None,
-            cpu_level: UsageLevel::Normal,
+            cpu_busy: false,
             process_sort: ProcessSort::default(),
             error: None,
             request: 0,
@@ -325,7 +325,7 @@ impl MonitorPanel {
         self.host = host;
         self.terminal = terminal.clone();
         self.metrics = None;
-        self.cpu_level = UsageLevel::Normal;
+        self.cpu_busy = false;
         self.error = None;
         self.last_network.clear();
         self.network_rate.clear();
@@ -346,7 +346,7 @@ impl MonitorPanel {
             .as_ref()
             .filter(|_| self.error.is_none())
             .and_then(|previous| previous.cpu);
-        self.cpu_level = cpu_usage_level(metrics.cpu, previous_cpu);
+        self.cpu_busy = cpu_usage_is_sustained(metrics.cpu, previous_cpu);
         self.metrics = Some(metrics);
     }
 
@@ -701,7 +701,11 @@ impl MonitorPanel {
                 "cpu",
                 t!("CPU"),
                 cpu,
-                self.cpu_level.color(visual::cpu_meter(), cx),
+                if self.cpu_busy {
+                    visual::usage_amber_meter()
+                } else {
+                    visual::cpu_meter()
+                },
                 None,
                 cx,
             ));
@@ -712,7 +716,7 @@ impl MonitorPanel {
                 "memory",
                 t!("Memory"),
                 percent,
-                UsageLevel::at(percent, 80.).color(visual::memory_meter(), cx),
+                memory_usage_color(percent),
                 Some(format!(
                     "{}/{}",
                     format_bytes_compact(used),
@@ -790,8 +794,8 @@ impl MonitorPanel {
                                     .test_support()
                                     .px_1p5()
                                     .text_xs()
-                                    .when(process.cpu >= PROCESS_CPU_CRITICAL, |this| {
-                                        this.bg(cx.theme().danger.opacity(0.06))
+                                    .when(process.cpu >= PROCESS_CPU_HIGH, |this| {
+                                        this.bg(visual::usage_amber_meter().opacity(0.14))
                                     })
                                     .child(
                                         div()
@@ -1153,12 +1157,10 @@ fn render_network_history(
         .into_any_element()
 }
 
-const PROCESS_CPU_CRITICAL: f32 = 50.;
+const PROCESS_CPU_HIGH: f32 = 50.;
 
 fn process_cpu_color(cpu: f32, cx: &Context<MonitorPanel>) -> Hsla {
-    if cpu >= PROCESS_CPU_CRITICAL {
-        cx.theme().danger
-    } else if cpu >= 20. {
+    if cpu >= 20. {
         cx.theme().warning
     } else if cpu >= 5. {
         visual::success_icon(cx)
@@ -1167,39 +1169,20 @@ fn process_cpu_color(cpu: f32, cx: &Context<MonitorPanel>) -> Hsla {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum UsageLevel {
-    Normal,
-    Warning,
-    Critical,
-}
-
-impl UsageLevel {
-    fn at(percent: f32, warning_at: f32) -> Self {
-        if percent >= 90. {
-            Self::Critical
-        } else if percent >= warning_at {
-            Self::Warning
-        } else {
-            Self::Normal
-        }
-    }
-
-    fn color(self, normal: Hsla, cx: &Context<MonitorPanel>) -> Hsla {
-        match self {
-            Self::Normal => normal,
-            Self::Warning => cx.theme().warning,
-            Self::Critical => cx.theme().danger,
-        }
+fn memory_usage_color(percent: f32) -> Hsla {
+    if percent >= 90. {
+        visual::memory_high_meter()
+    } else if percent >= 80. {
+        visual::usage_amber_meter()
+    } else {
+        visual::memory_meter()
     }
 }
 
-fn cpu_usage_level(current: Option<f32>, previous: Option<f32>) -> UsageLevel {
-    // A threshold must be reached in both samples before showing its color.
-    let confirmed = current
+fn cpu_usage_is_sustained(current: Option<f32>, previous: Option<f32>) -> bool {
+    current
         .zip(previous)
-        .map_or(0., |(now, last)| now.min(last));
-    UsageLevel::at(confirmed, 70.)
+        .is_some_and(|(now, last)| now >= 70. && last >= 70.)
 }
 
 fn render_usage(
@@ -1511,17 +1494,14 @@ mod tests {
 
     #[test]
     fn monitor_usage_thresholds() {
-        use UsageLevel::{Critical, Normal, Warning};
-        assert_eq!(UsageLevel::at(79.9, 80.), Normal);
-        assert_eq!(UsageLevel::at(80., 80.), Warning);
-        assert_eq!(UsageLevel::at(90., 80.), Critical);
-        assert_eq!(cpu_usage_level(Some(95.), None), Normal);
-        assert_eq!(cpu_usage_level(Some(70.), Some(70.)), Warning);
-        assert_eq!(cpu_usage_level(Some(95.), Some(70.)), Warning);
-        assert_eq!(cpu_usage_level(Some(90.), Some(95.)), Critical);
-        assert_eq!(cpu_usage_level(Some(85.), Some(95.)), Warning);
-        assert_eq!(cpu_usage_level(Some(69.9), Some(95.)), Normal);
-        assert_eq!(cpu_usage_level(None, Some(95.)), Normal);
+        assert_eq!(memory_usage_color(79.9), visual::memory_meter());
+        assert_eq!(memory_usage_color(80.), visual::usage_amber_meter());
+        assert_eq!(memory_usage_color(90.), visual::memory_high_meter());
+        assert!(!cpu_usage_is_sustained(Some(100.), None));
+        assert!(cpu_usage_is_sustained(Some(70.), Some(70.)));
+        assert!(cpu_usage_is_sustained(Some(100.), Some(100.)));
+        assert!(!cpu_usage_is_sustained(Some(69.9), Some(100.)));
+        assert!(!cpu_usage_is_sustained(None, Some(100.)));
     }
 
     #[test]
