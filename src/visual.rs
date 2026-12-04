@@ -184,7 +184,7 @@ pub fn memory_high_meter() -> Hsla {
 }
 
 pub fn swap_meter() -> Hsla {
-    rgb(0xfaa560).into()
+    rgb(0xd3a28a).into()
 }
 
 pub fn meter_text() -> Hsla {

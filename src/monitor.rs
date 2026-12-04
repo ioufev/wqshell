@@ -1199,7 +1199,13 @@ fn render_usage(
         .gap_2()
         .min_h(px(22.))
         .text_xs()
-        .child(div().w(px(52.)).child(label))
+        .child(
+            div()
+                .w(px(60.))
+                .flex_none()
+                .whitespace_nowrap()
+                .child(label),
+        )
         .child(
             div()
                 .relative()
