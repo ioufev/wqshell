@@ -2031,20 +2031,19 @@ impl SftpView {
                                         cx.theme().muted_foreground
                                     })
                                     .child(label)
-                                    .when(!transferring && !self.remote.loading, |part| {
-                                        part.cursor_pointer()
-                                            .hover(|part| {
-                                                part.text_color(visual::icon(cx)).underline()
-                                            })
-                                            .on_click(cx.listener(move |this, _, window, cx| {
-                                                if current {
-                                                    this.open_bookmark_dialog(window, cx);
-                                                } else {
+                                    .when(
+                                        !current && !transferring && !self.remote.loading,
+                                        |part| {
+                                            part.cursor_pointer()
+                                                .hover(|part| {
+                                                    part.text_color(visual::icon(cx)).underline()
+                                                })
+                                                .on_click(cx.listener(move |this, _, _, cx| {
                                                     this.submit_path(path.clone(), cx);
                                                     cx.notify();
-                                                }
-                                            }))
-                                    })
+                                                }))
+                                        },
+                                    )
                             }),
                     )
                     .context_menu(move |menu, _, _| {

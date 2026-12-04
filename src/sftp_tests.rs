@@ -573,6 +573,7 @@ fn file_layout_keeps_headers_outside_the_scrolling_panes() {
     assert!(path_bar.contains("sftp-path-display"));
     assert!(path_bar.contains("sftp-edit-path"));
     assert!(path_bar.contains("Copy current folder path"));
+    assert!(!path_bar.contains("open_bookmark_dialog("));
 
     let render = source
         .split_once("impl Render for SftpView")
