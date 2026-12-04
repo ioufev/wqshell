@@ -15,7 +15,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext, ClipboardItem, Context, ElementId, Entity, FontWeight, Hsla,
+    AnyElement, App, AppContext, ClipboardItem, Context, ElementId, Entity, Hsla,
     InteractiveElement as _, IntoElement, ParentElement as _, Render,
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, font, px,
     relative, rgb,
@@ -1235,7 +1235,6 @@ fn render_usage(
                                 ))
                                 .test_support()
                                 .flex_none()
-                                .font_weight(FontWeight::SEMIBOLD)
                                 .child(format!("{}%", value as u32)),
                         )
                         .when_some(detail, |row, (used, total)| {
@@ -1259,7 +1258,6 @@ fn render_usage(
                                             .test_support()
                                             .flex_none()
                                             .text_right()
-                                            .font_weight(FontWeight::SEMIBOLD)
                                             .child(format_bytes_compact(total)),
                                     ),
                             )
