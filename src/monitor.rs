@@ -706,12 +706,11 @@ impl MonitorPanel {
                 .into_any_element(),
         ];
         if let Some(cpu) = metrics.cpu {
-            children.push(render_usage("cpu", t!("CPU"), cpu, None, cx));
+            children.push(render_usage(UsageResource::Cpu, cpu, None, cx));
         }
         if let Some((used, total)) = metrics.memory {
             children.push(render_usage(
-                "memory",
-                t!("Memory"),
+                UsageResource::Memory,
                 percentage(used, total),
                 Some((used, total)),
                 cx,
@@ -719,8 +718,7 @@ impl MonitorPanel {
         }
         if let Some((used, total)) = metrics.swap {
             children.push(render_usage(
-                "swap",
-                t!("Swap"),
+                UsageResource::Swap,
                 percentage(used, total),
                 Some((used, total)),
                 cx,
@@ -1156,32 +1154,39 @@ fn process_cpu_color(cpu: f32, cx: &Context<MonitorPanel>) -> Hsla {
     }
 }
 
-// Track, fill and text share a palette so labels can span the fill boundary.
-fn usage_palette(percent: f32, dark: bool) -> (u32, u32, u32) {
-    if percent >= 90. {
-        (0x68343b, 0xa4414f, 0xffffff)
-    } else if percent >= 70. {
-        if dark {
-            (0x543816, 0x89551b, 0xffffff)
-        } else {
-            (0xffedc7, 0xefbb60, 0x333333)
-        }
-    } else if dark {
-        (0x243850, 0x3468a3, 0xffffff)
-    } else {
-        (0xeaf2ff, 0x8ab4ff, 0x333333)
-    }
+#[derive(Clone, Copy)]
+enum UsageResource {
+    Cpu,
+    Memory,
+    Swap,
+}
+
+// Track and fill use the same text color so labels stay readable across the fill boundary.
+fn usage_palette(resource: UsageResource, dark: bool) -> (u32, u32, u32) {
+    let (track, fill) = match (resource, dark) {
+        (UsageResource::Cpu, false) => (0xeaf2ff, 0x8ab4ff),
+        (UsageResource::Cpu, true) => (0x243850, 0x3468a3),
+        (UsageResource::Memory, false) => (0xffeddc, 0xefb17b),
+        (UsageResource::Memory, true) => (0x553521, 0x945729),
+        (UsageResource::Swap, false) => (0xeeeeee, 0xbcbcbc),
+        (UsageResource::Swap, true) => (0x343434, 0x646464),
+    };
+    (track, fill, if dark { 0xffffff } else { 0x333333 })
 }
 
 fn render_usage(
-    id: &'static str,
-    label: std::borrow::Cow<'static, str>,
+    resource: UsageResource,
     value: f32,
     detail: Option<(u64, u64)>,
     cx: &App,
 ) -> AnyElement {
     let value = value.clamp(0., 100.);
-    let (track, fill, text) = usage_palette(value, cx.theme().is_dark());
+    let (id, label) = match resource {
+        UsageResource::Cpu => ("cpu", t!("CPU")),
+        UsageResource::Memory => ("memory", t!("Memory")),
+        UsageResource::Swap => ("swap", t!("Swap")),
+    };
+    let (track, fill, text) = usage_palette(resource, cx.theme().is_dark());
     h_flex()
         .items_center()
         .gap_1()
@@ -1518,19 +1523,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn monitor_usage_thresholds() {
+    fn monitor_usage_palettes_distinguish_resources_in_both_themes() {
         for dark in [false, true] {
-            let normal = usage_palette(0., dark);
-            let warning = usage_palette(70., dark);
-            let danger = usage_palette(90., dark);
-            assert_eq!(usage_palette(69.9, dark), normal);
-            assert_eq!(usage_palette(89.9, dark), warning);
-            assert_eq!(usage_palette(100., dark), danger);
-            assert_ne!(normal.1, warning.1);
-            assert_ne!(warning.1, danger.1);
-            assert_eq!(normal.2, if dark { 0xffffff } else { 0x333333 });
-            assert_eq!(warning.2, normal.2);
-            assert_eq!(danger.2, 0xffffff);
+            let (_, cpu, cpu_text) = usage_palette(UsageResource::Cpu, dark);
+            let (_, memory, memory_text) = usage_palette(UsageResource::Memory, dark);
+            let (_, swap, swap_text) = usage_palette(UsageResource::Swap, dark);
+            let channels = |color: u32| (color >> 16, (color >> 8) & 255, color & 255);
+            let (r, g, b) = channels(cpu);
+            assert!(b > g && g > r);
+            let (r, g, b) = channels(memory);
+            assert!(r > g && g > b);
+            let (r, g, b) = channels(swap);
+            assert_eq!(r, g);
+            assert_eq!(g, b);
+            let expected_text = if dark { 0xffffff } else { 0x333333 };
+            assert_eq!([cpu_text, memory_text, swap_text], [expected_text; 3]);
         }
     }
 
