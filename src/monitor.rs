@@ -511,13 +511,35 @@ impl MonitorPanel {
                     .border_color(visual::divider(cx))
                     .bg(visual::surface(cx))
                     .child(
-                        div()
+                        h_flex()
+                            .items_center()
+                            .gap_2()
                             .text_xs()
                             .flex_1()
-                            .min_w(px(0.))
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .child(format!("IP {address}")),
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child("IP"),
+                            )
+                            .when(!address.is_empty(), |row| {
+                                row.child(
+                                    div()
+                                        .id("monitor-ip-address")
+                                        .test_support()
+                                        .aria_value(address.clone())
+                                        .min_w_0()
+                                        .px_1p5()
+                                        .py_0p5()
+                                        .rounded_sm()
+                                        .bg(visual::selected(cx))
+                                        .font(font(cx.theme().mono_font_family.clone()))
+                                        .text_color(cx.theme().foreground)
+                                        .truncate()
+                                        .child(address.clone()),
+                                )
+                            }),
                     )
                     .child(
                         Button::new("copy-monitor-ip")

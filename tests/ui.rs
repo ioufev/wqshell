@@ -822,6 +822,10 @@ fn connected_workspace_has_monitoring_connections_and_split_tools(cx: &mut TestA
         assert!(tools.bounds().origin.y < px(850.));
         assert_eq!(tools.bounds().bottom(), px(1000.));
         assert!(window.try_find("copy-monitor-ip").is_some());
+        assert_eq!(
+            window.find("monitor-ip-address").value().as_deref(),
+            Some("203.0.113.10")
+        );
         assert!(window.try_find("show-system-info").is_some());
         assert!(window.try_find("refresh-monitor").is_none());
         assert!(window.try_find("monitor-interface-select").is_some());
