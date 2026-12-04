@@ -794,15 +794,15 @@ fn connected_workspace_has_monitoring_connections_and_split_tools(cx: &mut TestA
             window.find("monitor-usage-percent-cpu").bounds().left() - cpu_track.left(),
             px(12.)
         );
-        for (track_id, detail_id) in [
-            ("monitor-usage-track-memory", "monitor-usage-detail-memory"),
-            ("monitor-usage-track-swap", "monitor-usage-detail-swap"),
+        for (track_id, total_id) in [
+            ("monitor-usage-track-memory", "monitor-usage-total-memory"),
+            ("monitor-usage-track-swap", "monitor-usage-total-swap"),
         ] {
             let track = window.find(track_id).bounds();
             assert_eq!(track.left(), cpu_track.left());
             assert_eq!(track.right(), cpu_track.right());
-            let detail = window.find(detail_id).bounds();
-            assert_eq!(track.right() - detail.right(), px(12.));
+            let total = window.find(total_id).bounds();
+            assert_eq!(cpu_track.right() - total.right(), px(12.));
             assert_eq!(monitor.bounds().right() - track.right(), px(24.));
         }
         assert!(connections.visible());

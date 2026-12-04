@@ -1262,12 +1262,20 @@ fn render_usage(
                                         format!("monitor-usage-detail-{id}").into(),
                                     ))
                                     .test_support()
-                                    .flex_none()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .justify_end()
                                     .gap_0p5()
                                     .child(format_bytes_compact(used))
                                     .child("/")
                                     .child(
                                         div()
+                                            .id(ElementId::Name(
+                                                format!("monitor-usage-total-{id}").into(),
+                                            ))
+                                            .test_support()
+                                            .flex_none()
+                                            .text_right()
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .child(format_bytes_compact(total)),
                                     ),
