@@ -16,7 +16,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext, ClipboardItem, Context, ElementId, Entity, Hsla,
+    AnyElement, App, AppContext, ClipboardItem, Context, ElementId, Entity, FontWeight, Hsla,
     InteractiveElement as _, IntoElement, ParentElement as _, Render,
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, font, px,
 };
@@ -739,11 +739,7 @@ impl MonitorPanel {
                 t!("Memory"),
                 percent,
                 memory_usage_color(percent),
-                Some(format!(
-                    "{}/{}",
-                    format_bytes_compact(used),
-                    format_bytes_compact(total)
-                )),
+                Some((used, total)),
                 cx,
             ));
         }
@@ -753,11 +749,7 @@ impl MonitorPanel {
                 t!("Swap"),
                 percentage(used, total),
                 visual::swap_meter(),
-                Some(format!(
-                    "{}/{}",
-                    format_bytes_compact(used),
-                    format_bytes_compact(total)
-                )),
+                Some((used, total)),
                 cx,
             ));
         }
@@ -1212,7 +1204,7 @@ fn render_usage(
     label: std::borrow::Cow<'static, str>,
     value: f32,
     color: Hsla,
-    detail: Option<String>,
+    detail: Option<(u64, u64)>,
     cx: &mut Context<MonitorPanel>,
 ) -> AnyElement {
     let value = value.clamp(0., 100.);
@@ -1260,14 +1252,23 @@ fn render_usage(
                 ),
         )
         .child(
-            div()
+            h_flex()
                 .id(ElementId::Name(format!("monitor-usage-detail-{id}").into()))
                 .test_support()
                 .w(px(92.))
                 .flex_none()
                 .whitespace_nowrap()
-                .text_color(cx.theme().muted_foreground)
-                .children(detail),
+                .gap_0p5()
+                .text_color(cx.theme().foreground)
+                .when_some(detail, |row, (used, total)| {
+                    row.child(format_bytes_compact(used))
+                        .child(div().text_color(cx.theme().muted_foreground).child("/"))
+                        .child(
+                            div()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(format_bytes_compact(total)),
+                        )
+                }),
         )
         .into_any_element()
 }
