@@ -563,7 +563,6 @@ impl HostPanel {
         let expanded = self.expanded.contains(&group.id);
         let child_groups = self.child_groups(Some(&group.id));
         let hosts = self.hosts_in(Some(&group.id));
-        let count = hosts.len();
 
         let group_toggle = group.clone();
         let group_rename = group.clone();
@@ -615,12 +614,6 @@ impl HostPanel {
                         .text_color(visual::folder_icon(cx)),
                     )
                     .child(div().flex_1().text_sm().child(group.name.clone()))
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(count.to_string()),
-                    )
                     .on_drag(
                         ConnectionDrag {
                             node: ConnectionNode::Group(group.id.clone()),
