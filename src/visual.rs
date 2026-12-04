@@ -167,26 +167,6 @@ pub fn cyan_icon(cx: &App) -> Hsla {
     }
 }
 
-pub fn cpu_meter() -> Hsla {
-    rgb(0xacef86).into()
-}
-
-pub fn memory_meter() -> Hsla {
-    rgb(0x74bafd).into()
-}
-
 pub fn usage_amber_meter() -> Hsla {
     rgb(0xdab47c).into()
-}
-
-pub fn memory_high_meter() -> Hsla {
-    rgb(0xe0abad).into()
-}
-
-pub fn swap_meter() -> Hsla {
-    rgb(0xe5bda8).into()
-}
-
-pub fn meter_text() -> Hsla {
-    rgb(0x172033).into()
 }

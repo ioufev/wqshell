@@ -10,7 +10,6 @@ use gpui_kit::component::{
     dialog::DialogFooter,
     h_flex,
     notification::Notification,
-    progress::Progress,
     select::{Select, SelectEvent, SelectState},
     v_flex,
 };
@@ -19,6 +18,7 @@ use gpui_kit::{
     AnyElement, App, AppContext, ClipboardItem, Context, ElementId, Entity, FontWeight, Hsla,
     InteractiveElement as _, IntoElement, ParentElement as _, Render,
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, font, px,
+    relative, rgb,
 };
 use rssh_hosts::Host;
 
@@ -252,7 +252,6 @@ pub struct MonitorPanel {
     host: Option<Host>,
     terminal: Option<Entity<Terminal>>,
     metrics: Option<SystemMetrics>,
-    cpu_busy: bool,
     process_sort: ProcessSort,
     error: Option<String>,
     request: u64,
@@ -271,7 +270,6 @@ impl MonitorPanel {
             host: None,
             terminal: None,
             metrics: None,
-            cpu_busy: false,
             process_sort: ProcessSort::default(),
             error: None,
             request: 0,
@@ -298,7 +296,7 @@ impl MonitorPanel {
                     },
                 );
             }
-            self.record_metrics(metrics);
+            self.metrics = Some(metrics);
         }
         self.error = None;
         cx.notify();
@@ -325,7 +323,6 @@ impl MonitorPanel {
         self.host = host;
         self.terminal = terminal.clone();
         self.metrics = None;
-        self.cpu_busy = false;
         self.error = None;
         self.last_network.clear();
         self.network_rate.clear();
@@ -338,16 +335,6 @@ impl MonitorPanel {
         } else {
             cx.notify();
         }
-    }
-
-    fn record_metrics(&mut self, metrics: SystemMetrics) {
-        let previous_cpu = self
-            .metrics
-            .as_ref()
-            .filter(|_| self.error.is_none())
-            .and_then(|previous| previous.cpu);
-        self.cpu_busy = cpu_usage_is_sustained(metrics.cpu, previous_cpu);
-        self.metrics = Some(metrics);
     }
 
     fn record_network_sample(&mut self, name: String, sample: NetworkSample) {
@@ -439,7 +426,7 @@ impl MonitorPanel {
                         });
                         this.last_network = next_last_network;
                         this.network_rate = next_network_rate;
-                        this.record_metrics(metrics);
+                        this.metrics = Some(metrics);
                         this.error = None;
                     }
                     Err(err) => this.error = Some(format!("{err:#}")),
@@ -719,26 +706,13 @@ impl MonitorPanel {
                 .into_any_element(),
         ];
         if let Some(cpu) = metrics.cpu {
-            children.push(render_usage(
-                "cpu",
-                t!("CPU"),
-                cpu,
-                if self.cpu_busy {
-                    visual::usage_amber_meter()
-                } else {
-                    visual::cpu_meter()
-                },
-                None,
-                cx,
-            ));
+            children.push(render_usage("cpu", t!("CPU"), cpu, None, cx));
         }
         if let Some((used, total)) = metrics.memory {
-            let percent = percentage(used, total);
             children.push(render_usage(
                 "memory",
                 t!("Memory"),
-                percent,
-                memory_usage_color(percent),
+                percentage(used, total),
                 Some((used, total)),
                 cx,
             ));
@@ -748,7 +722,6 @@ impl MonitorPanel {
                 "swap",
                 t!("Swap"),
                 percentage(used, total),
-                visual::swap_meter(),
                 Some((used, total)),
                 cx,
             ));
@@ -1183,31 +1156,32 @@ fn process_cpu_color(cpu: f32, cx: &Context<MonitorPanel>) -> Hsla {
     }
 }
 
-fn memory_usage_color(percent: f32) -> Hsla {
+// Track, fill and text share a palette so labels can span the fill boundary.
+fn usage_palette(percent: f32, dark: bool) -> (u32, u32, u32) {
     if percent >= 90. {
-        visual::memory_high_meter()
-    } else if percent >= 80. {
-        visual::usage_amber_meter()
+        (0x68343b, 0xa4414f, 0xffffff)
+    } else if percent >= 70. {
+        if dark {
+            (0x543816, 0x89551b, 0xffffff)
+        } else {
+            (0xffedc7, 0xefbb60, 0x333333)
+        }
+    } else if dark {
+        (0x243850, 0x3468a3, 0xffffff)
     } else {
-        visual::memory_meter()
+        (0xeaf2ff, 0x8ab4ff, 0x333333)
     }
-}
-
-fn cpu_usage_is_sustained(current: Option<f32>, previous: Option<f32>) -> bool {
-    current
-        .zip(previous)
-        .is_some_and(|(now, last)| now >= 70. && last >= 70.)
 }
 
 fn render_usage(
     id: &'static str,
     label: std::borrow::Cow<'static, str>,
     value: f32,
-    color: Hsla,
     detail: Option<(u64, u64)>,
     cx: &App,
 ) -> AnyElement {
     let value = value.clamp(0., 100.);
+    let (track, fill, text) = usage_palette(value, cx.theme().is_dark());
     h_flex()
         .items_center()
         .gap_1()
@@ -1231,12 +1205,8 @@ fn render_usage(
                 .h(px(18.))
                 .rounded_sm()
                 .overflow_hidden()
-                .child(
-                    Progress::new(ElementId::Name(id.into()))
-                        .value(value)
-                        .color(color)
-                        .h(px(18.)),
-                )
+                .bg(rgb(track))
+                .child(div().w(relative(value / 100.)).h_full().bg(rgb(fill)))
                 .child(
                     h_flex()
                         .absolute()
@@ -1252,7 +1222,7 @@ fn render_usage(
                         .font(font(cx.theme().mono_font_family.clone()))
                         .text_size(px(13.))
                         .line_height(px(16.))
-                        .text_color(visual::meter_text())
+                        .text_color(rgb(text))
                         .child(
                             div()
                                 .id(ElementId::Name(
@@ -1261,7 +1231,7 @@ fn render_usage(
                                 .test_support()
                                 .flex_none()
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .child(format!("{value:.0}%")),
+                                .child(format!("{}%", value as u32)),
                         )
                         .when_some(detail, |row, (used, total)| {
                             row.child(
@@ -1549,14 +1519,19 @@ mod tests {
 
     #[test]
     fn monitor_usage_thresholds() {
-        assert_eq!(memory_usage_color(79.9), visual::memory_meter());
-        assert_eq!(memory_usage_color(80.), visual::usage_amber_meter());
-        assert_eq!(memory_usage_color(90.), visual::memory_high_meter());
-        assert!(!cpu_usage_is_sustained(Some(100.), None));
-        assert!(cpu_usage_is_sustained(Some(70.), Some(70.)));
-        assert!(cpu_usage_is_sustained(Some(100.), Some(100.)));
-        assert!(!cpu_usage_is_sustained(Some(69.9), Some(100.)));
-        assert!(!cpu_usage_is_sustained(None, Some(100.)));
+        for dark in [false, true] {
+            let normal = usage_palette(0., dark);
+            let warning = usage_palette(70., dark);
+            let danger = usage_palette(90., dark);
+            assert_eq!(usage_palette(69.9, dark), normal);
+            assert_eq!(usage_palette(89.9, dark), warning);
+            assert_eq!(usage_palette(100., dark), danger);
+            assert_ne!(normal.1, warning.1);
+            assert_ne!(warning.1, danger.1);
+            assert_eq!(normal.2, if dark { 0xffffff } else { 0x333333 });
+            assert_eq!(warning.2, normal.2);
+            assert_eq!(danger.2, 0xffffff);
+        }
     }
 
     #[test]
