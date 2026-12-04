@@ -278,14 +278,16 @@ pub(crate) async fn open_handle_shared(
     auth: Auth,
     forwards: ForwardTargets,
 ) -> anyhow::Result<Handle<ClientHandler>> {
-    let handler = ClientHandler {
-        host: host.to_string(),
-        port,
-        forwards,
-    };
-    let mut handle = client::connect(client_config(), (host, port), handler)
-        .await
-        .with_context(|| format!("cannot connect to {host}:{port}"))?;
+    let mut handle = retry_direct_handshake(|| {
+        let handler = ClientHandler {
+            host: host.to_string(),
+            port,
+            forwards: forwards.clone(),
+        };
+        client::connect(client_config(), (host, port), handler)
+    })
+    .await
+    .with_context(|| format!("cannot connect to {host}:{port}"))?;
 
     if !authenticate(&mut handle, username, &auth).await? {
         let _ = handle
@@ -294,6 +296,25 @@ pub(crate) async fn open_handle_shared(
         bail!("authentication failed for {username}@{host}");
     }
     Ok(handle)
+}
+
+async fn retry_direct_handshake<T, F: Future<Output = anyhow::Result<T>>>(
+    mut handshake: impl FnMut() -> F,
+) -> anyhow::Result<T> {
+    let result = handshake().await;
+    if result.as_ref().is_err_and(|err| {
+        err.chain().any(|cause| {
+            let io = match cause.downcast_ref::<russh::Error>() {
+                Some(russh::Error::IO(io)) => Some(io),
+                _ => cause.downcast_ref::<std::io::Error>(),
+            };
+            io.is_some_and(|io| io.kind() == std::io::ErrorKind::ConnectionReset)
+        })
+    }) {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        return handshake().await;
+    }
+    result
 }
 
 fn client_config() -> Arc<client::Config> {
@@ -917,6 +938,30 @@ fn expand_key_path(path: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn direct_handshake_retries_a_reset_only_once() {
+        use std::io::{Error, ErrorKind};
+
+        for (kind, failures, attempts, succeeds) in [
+            (ErrorKind::ConnectionReset, 1, 2, true),
+            (ErrorKind::ConnectionReset, 2, 2, false),
+            (ErrorKind::ConnectionRefused, 1, 1, false),
+        ] {
+            let mut calls = 0;
+            let result = retry_direct_handshake(|| {
+                calls += 1;
+                std::future::ready(if calls <= failures {
+                    Err(russh::Error::from(Error::from(kind)).into())
+                } else {
+                    Ok(())
+                })
+            })
+            .await;
+            assert_eq!(calls, attempts);
+            assert_eq!(result.is_ok(), succeeds);
+        }
+    }
 
     #[test]
     fn private_key_paths_expand_the_home_directory() {
