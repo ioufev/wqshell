@@ -1196,7 +1196,7 @@ fn render_usage(
     let value = value.clamp(0., 100.);
     h_flex()
         .items_center()
-        .gap_2()
+        .gap_1p5()
         .pr_1()
         .min_h(px(22.))
         .text_xs()
@@ -1244,7 +1244,6 @@ fn render_usage(
                 .w(px(92.))
                 .flex_none()
                 .whitespace_nowrap()
-                .text_right()
                 .text_color(cx.theme().muted_foreground)
                 .children(detail),
         )
