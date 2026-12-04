@@ -993,6 +993,24 @@ _version: 2
 "No process information is available.":
   en: No process information is available.
   zh-CN: 暂无进程信息。
+"Copy PID":
+  en: Copy PID
+  zh-CN: 复制 PID
+"Copy command":
+  en: Copy command
+  zh-CN: 复制命令
+"Terminate":
+  en: Terminate
+  zh-CN: 终止进程
+"Force kill":
+  en: Force kill
+  zh-CN: 强制结束进程
+"{label} PID {pid}?":
+  en: "%{label} PID %{pid}?"
+  zh-CN: "确定要%{label}（PID %{pid}）吗？"
+"The process start time is checked again before sending the signal.":
+  en: The process start time is checked again before sending the signal.
+  zh-CN: 发送信号前会再次检查进程的启动时间。
 "PID":
   en: PID
   zh-CN: PID

@@ -131,6 +131,24 @@ mod tests {
     }
 
     #[test]
+    fn translates_process_menu_and_confirmation() {
+        assert_eq!(t!("Copy PID", locale = "zh-CN"), "复制 PID");
+        assert_eq!(t!("Copy command", locale = "zh-CN"), "复制命令");
+        assert_eq!(t!("Terminate", locale = "zh-CN"), "终止进程");
+        assert_eq!(t!("Force kill", locale = "zh-CN"), "强制结束进程");
+        assert_eq!(t!("Force kill", locale = "en"), "Force kill");
+        assert_eq!(
+            t!(
+                "{label} PID {pid}?",
+                locale = "zh-CN",
+                label = "终止进程",
+                pid = 42
+            ),
+            "确定要终止进程（PID 42）吗？"
+        );
+    }
+
+    #[test]
     fn translates_app_strings_and_placeholders() {
         assert_eq!(t!("New host", locale = "zh-CN"), "新建主机");
         assert_eq!(t!("New host", locale = "en"), "New host");
@@ -138,7 +156,7 @@ mod tests {
         assert_eq!(t!("New file", locale = "zh-CN"), "新建文件");
         assert_eq!(t!("File created.", locale = "zh-CN"), "文件已创建。");
         assert_eq!(t!("Path copied.", locale = "zh-CN"), "已复制路径。");
-        assert_eq!(t!("Command history", locale = "zh-CN"), "命令历史");
+        assert_eq!(t!("Command history", locale = "zh-CN"), "历史命令");
         assert_eq!(t!("Search commands", locale = "zh-CN"), "搜索命令");
         assert_eq!(
             t!("No matching commands.", locale = "zh-CN"),
