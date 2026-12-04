@@ -1044,7 +1044,7 @@ impl Workspace {
                 .get(&tab_id)
                 .is_none_or(|state| state.route_trace.is_none())
         {
-            match self.create_route_trace(tab_id, cx) {
+            match self.create_route_trace(tab_id, window, cx) {
                 Ok(view) => self.tool_states.entry(tab_id).or_default().route_trace = Some(view),
                 Err(error) => {
                     window.push_notification(format!("{error:#}"), cx);
@@ -1511,6 +1511,7 @@ impl Workspace {
     fn create_route_trace(
         &self,
         tab_id: usize,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> anyhow::Result<Entity<RouteTraceView>> {
         let tab = self
@@ -1520,11 +1521,13 @@ impl Workspace {
             .ok_or_else(|| anyhow::anyhow!(t!("Connect a terminal to use this tool.")))?;
         let chain = self.jump_chain(&tab.host)?;
         let target = chain.last().unwrap_or(&tab.host);
-        Ok(cx.new(|_| {
+        Ok(cx.new(|cx| {
             RouteTraceView::new(
                 target.address.clone(),
                 chain.last().map(|host| host.name.clone()),
                 self.runtime.clone(),
+                window,
+                cx,
             )
         }))
     }

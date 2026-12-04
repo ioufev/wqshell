@@ -1768,3 +1768,21 @@ _version: 2
 "Median RTT":
   en: Median RTT
   zh-CN: 延迟中位数
+"Estimated IP location":
+  en: Estimated IP location
+  zh-CN: IP 归属地
+"Local or reserved address":
+  en: Local or reserved address
+  zh-CN: 本地或保留地址
+"Location unavailable":
+  en: Location unavailable
+  zh-CN: 归属地不可用
+"Looking up IP locations…":
+  en: "Looking up IP locations…"
+  zh-CN: "正在查询 IP 归属地…"
+"Look up IP locations":
+  en: Look up IP locations
+  zh-CN: 查询 IP 归属地
+"Queries ipwho.is for public hops. Locations are approximate.":
+  en: Queries ipwho.is for public hops. Locations are approximate.
+  zh-CN: 通过 ipwho.is 查询公网节点，归属地仅供参考。

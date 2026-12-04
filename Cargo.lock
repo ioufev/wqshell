@@ -6562,6 +6562,7 @@ dependencies = [
  "rssh-ssh",
  "rust-i18n",
  "serde",
+ "serde_json",
  "sys-locale",
  "tempfile",
  "tokio",
