@@ -28,6 +28,7 @@ use gpui_kit::component::{
     menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem},
     progress::Progress,
     scroll::ScrollableElement as _,
+    tooltip::Tooltip,
     v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -151,7 +152,27 @@ pub struct TransferLog {
     cancel: Option<tokio::task::AbortHandle>,
 }
 
+pub struct TransferActivityChanged;
+
+impl EventEmitter<TransferActivityChanged> for TransferLog {}
+
 impl TransferLog {
+    pub fn activity_badge(&self, cx: &App) -> Option<impl IntoElement + use<>> {
+        let active = self.active.as_ref()?;
+        let (uploading, downloading) = if active.upload { (1, 0) } else { (0, 1) };
+        Some(
+            h_flex()
+                .flex_none()
+                .gap_1()
+                .px_1()
+                .rounded_sm()
+                .bg(visual::selected(cx))
+                .text_xs()
+                .text_color(visual::icon(cx))
+                .child(format!("↑{uploading} ↓{downloading}")),
+        )
+    }
+
     fn begin(
         &mut self,
         name: String,
@@ -322,6 +343,7 @@ impl SftpView {
                     None,
                     Some(t!("the transfer was cancelled").into_owned()),
                 );
+                cx.emit(TransferActivityChanged);
                 cx.notify();
             });
         }
@@ -1636,6 +1658,7 @@ impl SftpView {
         let transfers = self.transfers.clone();
         let id = transfers.update(cx, |log, cx| {
             let id = log.begin(name.clone(), host, upload, total, download_directory);
+            cx.emit(TransferActivityChanged);
             cx.notify();
             id
         });
@@ -1742,6 +1765,7 @@ impl SftpView {
         if let Some(id) = transfer_id {
             self.transfers.update(cx, |log, cx| {
                 log.finish(id, bytes, error);
+                cx.emit(TransferActivityChanged);
                 cx.notify();
             });
         }
@@ -2099,7 +2123,11 @@ impl SftpView {
                             .ghost()
                             .small()
                             .icon(Icon::new(IconName::List).text_color(visual::icon(cx)))
-                            .tooltip(t!("Download list"))
+                            .tooltip(t!("Transfer list"))
+                            .when_some(
+                                self.transfers.read(cx).activity_badge(cx),
+                                |button, badge| button.child(badge),
+                            )
                             .disabled(self.show_transfers.is_none())
                             .on_click(cx.listener(|this, _, window, cx| {
                                 if let Some(callback) = this.show_transfers.clone() {
@@ -2795,6 +2823,7 @@ impl Render for SftpView {
 impl Render for TransferLog {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let active = self.active.clone();
+        let idle = active.is_none();
         let history = self.history.clone();
         let content = v_flex()
             .id("transfer-log")
@@ -2804,7 +2833,7 @@ impl Render for TransferLog {
             .bg(visual::surface(cx))
             .child(
                 h_flex()
-                    .h(px(40.))
+                    .h(px(34.))
                     .flex_none()
                     .items_center()
                     .gap_2()
@@ -2818,13 +2847,14 @@ impl Render for TransferLog {
                             .text_color(cx.theme().primary),
                     )
                     .child(div().text_sm().child(t!("Transfers")))
+                    .children(self.activity_badge(cx))
                     .child(div().flex_1())
                     .child(
                         Button::new("clear-transfer-history")
                             .ghost()
                             .xsmall()
                             .icon(IconName::Trash)
-                            .label(t!("Clear history"))
+                            .label(t!("Clear finished transfers"))
                             .disabled(history.is_empty())
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.clear_history();
@@ -2919,7 +2949,7 @@ impl Render for TransferLog {
                     .p_4()
                     .text_sm()
                     .text_color(cx.theme().muted_foreground)
-                    .child(t!("No transfers yet."))
+                    .when(idle, |empty| empty.child(t!("No transfers yet.")))
                     .into_any_element()
             } else {
                 v_flex()
@@ -2934,17 +2964,31 @@ impl Render for TransferLog {
                         } else {
                             t!("Download")
                         };
-                        let detail = match &record.error {
-                            Some(error) => error.clone(),
-                            None => format_size(record.bytes),
+                        let destination = record.download_directory.as_ref().map_or_else(
+                            || record.host.clone(),
+                            |directory| directory.display().to_string(),
+                        );
+                        let status = if record.error.is_some() {
+                            t!("Transfer failed")
+                        } else {
+                            t!("Transfer completed")
                         };
+                        let detail = record.error.clone().unwrap_or_else(|| {
+                            format!(
+                                "{direction} · {destination} · {} · {}",
+                                format_size(record.bytes),
+                                record.finished.format("%H:%M:%S")
+                            )
+                        });
+                        let tooltip = format!("{}\n{detail}", record.name);
                         h_flex()
                             .id(ElementId::Name(format!("transfer-row-{index}").into()))
+                            .tooltip(move |_, cx| cx.new(|_| Tooltip::new(tooltip.clone())).into())
                             .test_support()
                             .items_center()
                             .gap_2()
                             .px_3()
-                            .py_2()
+                            .py_1()
                             .border_b_1()
                             .border_color(visual::subtle_divider(cx))
                             .child(
@@ -2971,18 +3015,33 @@ impl Render for TransferLog {
                                         div()
                                             .text_xs()
                                             .overflow_hidden()
-                                            .child(format!("{direction} · {}", record.name)),
+                                            .whitespace_nowrap()
+                                            .text_ellipsis()
+                                            .child(record.name),
                                     )
                                     .child(
-                                        div()
+                                        h_flex()
+                                            .gap_2()
+                                            .min_w_0()
                                             .text_xs()
                                             .text_color(cx.theme().muted_foreground)
-                                            .child(format!(
-                                                "{} · {} · {}",
-                                                record.host,
-                                                detail,
-                                                record.finished.format("%H:%M:%S")
-                                            )),
+                                            .child(
+                                                div()
+                                                    .flex_none()
+                                                    .text_color(if record.error.is_some() {
+                                                        cx.theme().danger
+                                                    } else {
+                                                        cx.theme().success
+                                                    })
+                                                    .child(status),
+                                            )
+                                            .child(
+                                                div()
+                                                    .min_w_0()
+                                                    .whitespace_nowrap()
+                                                    .text_ellipsis()
+                                                    .child(detail),
+                                            ),
                                     ),
                             )
                             .when_some(record.download_directory, |row, directory| {

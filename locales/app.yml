@@ -1152,9 +1152,18 @@ _version: 2
 "Upload folder…":
   en: Upload folder…
   zh-CN: 上传文件夹…
-"Download list":
-  en: Download list
-  zh-CN: 下载列表
+"Transfer list":
+  en: Transfer list
+  zh-CN: 传输列表
+"Clear finished transfers":
+  en: Clear finished
+  zh-CN: 清除已结束
+"Transfer completed":
+  en: Completed
+  zh-CN: 已完成
+"Transfer failed":
+  en: Failed
+  zh-CN: 失败
 "Parent directory":
   en: Parent directory
   zh-CN: 上一级目录

@@ -37,7 +37,7 @@ use crate::monitor::{MonitorPanel, format_bytes};
 use crate::route_trace::RouteTraceView;
 use crate::settings::{Appearance, CursorStyle, HighlightSettings, Settings, TerminalVisuals};
 use crate::settings_dialog;
-use crate::sftp::{SftpView, TransferLog};
+use crate::sftp::{SftpView, TransferActivityChanged, TransferLog};
 use crate::shortcuts::{
     CloseTab, CommandHistory, NextTab, OpenSettings, PreviousTab, ToggleTerminalFullscreen,
     WORKSPACE_CONTEXT,
@@ -310,6 +310,7 @@ struct ToolState {
     session_split: Option<Entity<ResizableState>>,
     active: ToolKind,
     transfers: Option<Entity<TransferLog>>,
+    transfer_activity_subscription: Option<Subscription>,
     terminal: Option<Entity<Terminal>>,
     processes: RemoteToolOutput,
     network: RemoteToolOutput,
@@ -1718,6 +1719,15 @@ impl Workspace {
                     .transfers
                     .get_or_insert_with(|| cx.new(|_| TransferLog::default()))
                     .clone();
+                self.tool_states
+                    .entry(terminal_id)
+                    .or_default()
+                    .transfer_activity_subscription = Some(cx.subscribe(
+                    &transfers,
+                    |_, _, _: &TransferActivityChanged, cx| {
+                        cx.notify();
+                    },
+                ));
                 let view = cx.new(|cx| {
                     SftpView::new(
                         host.clone(),
@@ -2561,6 +2571,10 @@ impl Workspace {
         active: ToolKind,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let transfers = self
+            .tool_states
+            .get(&tab_id)
+            .and_then(|state| state.transfers.as_ref());
         let selected_color = visual::icon(cx);
         h_flex()
             .id("tool-tabs")
@@ -2588,6 +2602,9 @@ impl Workspace {
                         cx.theme().muted_foreground
                     }))
                     .child(div().text_xs().child(kind.label()))
+                    .when(kind == ToolKind::Transfers, |tab| {
+                        tab.children(transfers.and_then(|log| log.read(cx).activity_badge(cx)))
+                    })
                     .into_any_element()
             }))
             .into_any_element()
