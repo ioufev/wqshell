@@ -1840,3 +1840,6 @@ _version: 2
 "Sessions to close: {count}. Running commands may be interrupted.":
   en: "Sessions to close: %{count}. Running commands may be interrupted."
   zh-CN: "将关闭 %{count} 个会话，正在运行的命令可能中断。"
+"Connection name must be at most {limit} characters.":
+  en: "Connection name must be at most %{limit} characters."
+  zh-CN: "连接名称最多可输入 %{limit} 个字符。"

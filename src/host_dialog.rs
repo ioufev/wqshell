@@ -14,6 +14,8 @@ use rssh_hosts::{
 
 use crate::dialog_input::{focus_name, focus_name_on_open, form_input};
 use crate::i18n::t;
+
+pub(crate) const HOST_NAME_LIMIT: usize = 64;
 use crate::{
     host_panel::HostPanel,
     key_fields::{key_path_input, watch_saved_passphrase},
@@ -510,6 +512,16 @@ fn open(
                         window.push_notification(t!("Name and address are required."), cx);
                         let invalid = if name_value.is_empty() { &name } else { &address };
                         focus_name(invalid, None, window, cx);
+                        return false;
+                    }
+                    if name_value.chars().count() > HOST_NAME_LIMIT
+                        && !existing.as_ref().is_some_and(|host| host.name == name_value)
+                    {
+                        window.push_notification(
+                            t!("Connection name must be at most {limit} characters.", limit = HOST_NAME_LIMIT),
+                            cx,
+                        );
+                        focus_name(&name, None, window, cx);
                         return false;
                     }
                     let port_value: u16 = match port.read(cx).value().trim().parse() {

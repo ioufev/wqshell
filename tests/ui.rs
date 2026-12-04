@@ -234,6 +234,15 @@ fn creates_a_host_through_the_dialog(cx: &mut TestAppContext) {
         window.input("deploy", cx);
         window.click("host-password", cx);
         window.input("s3cret", cx);
+        window.click("host-name", cx);
+        let select_all = if cfg!(target_os = "macos") { "cmd-a" } else { "ctrl-a" };
+        window.press(select_all, cx);
+        window.input(&"主".repeat(65), cx);
+        window.click("ok", cx);
+        window.render_frame(cx);
+        assert!(window.find("host-name").visible());
+        window.press(select_all, cx);
+        window.input("web-1", cx);
         window.click("ok", cx);
         window.render_frame(cx);
         assert!(

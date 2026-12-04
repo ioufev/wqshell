@@ -535,7 +535,11 @@ impl HostPanel {
                         .icon(Icon::new(IconName::Copy))
                         .on_click(move |_, window, cx| {
                             copy_panel.update(cx, |panel, cx| {
-                                let name = t!("{name} (copy)", name = &copy.name);
+                                let suffix = t!("{name} (copy)", name = "");
+                                let name: String = copy.name.chars()
+                                    .take(host_dialog::HOST_NAME_LIMIT.saturating_sub(suffix.chars().count()))
+                                    .collect();
+                                let name = t!("{name} (copy)", name = name.trim_end());
                                 match panel.store.duplicate_connection(&copy.id, &name) {
                                     Ok(_) => {
                                         panel.reload(cx);
