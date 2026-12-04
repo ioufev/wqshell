@@ -517,7 +517,7 @@ impl MonitorPanel {
                             .min_w(px(0.))
                             .whitespace_nowrap()
                             .text_ellipsis()
-                            .child(format!("{} {address}", t!("Address"))),
+                            .child(format!("IP {address}")),
                     )
                     .child(
                         Button::new("copy-monitor-ip")
