@@ -306,7 +306,7 @@ fn toolbar_matches_finalshell_order_and_leaves_mutations_to_context_menus() {
             "missing shell-rs toolbar icon {icon}"
         );
     }
-    assert!(!toolbar.contains(".xsmall()"));
+    assert!(!toolbar[positions[0]..].contains(".xsmall()"));
     for removed in ["sftp-new-folder", "sftp-rename", "sftp-delete"] {
         assert!(!source.contains(&format!("Button::new(\"{removed}\")")));
     }
@@ -570,8 +570,8 @@ fn file_layout_keeps_headers_outside_the_scrolling_panes() {
     assert!(path_field.contains(".h(px(32.))"));
     assert!(path_field.contains(".items_center()"));
     assert!(path_field.contains(".flex_1()"));
-    assert!(!path_field.contains(".flex_none()"));
-    assert!(!path_bar.contains("sftp-path-display"));
+    assert!(path_bar.contains("sftp-path-display"));
+    assert!(path_bar.contains("sftp-edit-path"));
 
     let render = source
         .split_once("impl Render for SftpView")
@@ -584,7 +584,7 @@ fn file_layout_keeps_headers_outside_the_scrolling_panes() {
     assert!(render.contains("self.sync_path_input(window, cx);"));
     assert!(render.find("ensure_path_input").unwrap() < render.find("render_path_bar").unwrap());
     assert!(source.contains("InputEvent::PressEnter"));
-    assert!(source.contains("this.submit_path(path, cx);"));
+    assert!(source.contains("this.submit_path(path.trim().to_owned(), cx);"));
 
     let tree = source
         .split_once("fn render_tree(")
@@ -913,4 +913,19 @@ async fn dropped_files_are_direct_or_packed_with_unique_top_level_names() {
             .to_string()
             .contains("duplicate name")
     );
+}
+
+#[test]
+fn remote_breadcrumbs_link_each_directory_to_its_full_path() {
+    assert_eq!(
+        super::remote_path_segments("/home/ubuntu/my app"),
+        [
+            ("/".into(), "/".into()),
+            ("home".into(), "/home".into()),
+            ("ubuntu".into(), "/home/ubuntu".into()),
+            ("my app".into(), "/home/ubuntu/my app".into()),
+        ]
+    );
+    assert_eq!(super::remote_path_segments("/").len(), 1);
+    assert!(super::remote_path_segments("").is_empty());
 }

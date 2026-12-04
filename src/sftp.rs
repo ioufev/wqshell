@@ -230,6 +230,7 @@ pub struct SftpView {
     transfer_id: Option<u64>,
     path_input: Option<Entity<InputState>>,
     path_input_path: String,
+    path_editing: bool,
     _path_subscription: Option<Subscription>,
     remote: Pane,
     remote_scroll: ScrollHandle,
@@ -266,6 +267,7 @@ impl SftpView {
             transfer_id: None,
             path_input: None,
             path_input_path: String::new(),
+            path_editing: false,
             _path_subscription: None,
             remote: Pane::new(String::new()),
             remote_scroll: ScrollHandle::new(),
@@ -447,7 +449,11 @@ impl SftpView {
         let subscription = cx.subscribe(&input, move |this, input, event, cx| {
             if matches!(event, InputEvent::PressEnter { .. }) {
                 let path = input.read(cx).value().to_string();
-                this.submit_path(path, cx);
+                if !path.trim().is_empty() {
+                    this.path_editing = false;
+                    this.submit_path(path.trim().to_owned(), cx);
+                    cx.notify();
+                }
             }
         });
         self.path_input = Some(input);
@@ -470,7 +476,6 @@ impl SftpView {
     }
 
     fn submit_path(&mut self, path: String, cx: &mut Context<Self>) {
-        let path = path.trim().to_string();
         crate::logging::info(
             "sftp",
             format!("{} path submitted: {path:?}", self.log_target()),
@@ -1972,12 +1977,12 @@ impl SftpView {
             .bg(visual::chrome(cx))
             .border_b_1()
             .border_color(visual::subtle_divider(cx))
-            .child(
+            .child(if self.path_editing || self.remote.path.is_empty() {
                 Input::new(self.path_input.as_ref().expect("path input is initialized"))
                     .id("sftp-path-input")
                     .appearance(false)
                     .flex_1()
-                    .min_w(px(0.))
+                    .min_w_0()
                     .h(px(32.))
                     .items_center()
                     .px_3()
@@ -1987,7 +1992,83 @@ impl SftpView {
                     .bg(visual::surface(cx))
                     .overflow_hidden()
                     .text_sm()
-                    .text_color(cx.theme().foreground),
+                    .text_color(cx.theme().foreground)
+                    .into_any_element()
+            } else {
+                let segments = remote_path_segments(&self.remote.path);
+                h_flex()
+                    .id("sftp-path-display")
+                    .flex_1()
+                    .min_w_0()
+                    .h(px(32.))
+                    .items_center()
+                    .px_1()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(visual::divider(cx))
+                    .bg(visual::surface(cx))
+                    .overflow_x_scroll()
+                    .children(
+                        segments
+                            .into_iter()
+                            .enumerate()
+                            .map(|(index, (label, path))| {
+                                let current = path == self.remote.path;
+                                h_flex()
+                                    .flex_none()
+                                    .items_center()
+                                    .when(index > 0, |row| {
+                                        row.child(
+                                            Icon::new(IconName::ChevronRight)
+                                                .xsmall()
+                                                .text_color(cx.theme().muted_foreground),
+                                        )
+                                    })
+                                    .child(
+                                        Button::new(("sftp-path-segment", index))
+                                            .ghost()
+                                            .small()
+                                            .label(label)
+                                            .tooltip(path.clone())
+                                            .disabled(!idle)
+                                            .when(current, |button| button.bg(visual::selected(cx)))
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                if !current {
+                                                    this.submit_path(path.clone(), cx);
+                                                    cx.notify();
+                                                }
+                                            })),
+                                    )
+                            }),
+                    )
+                    .into_any_element()
+            })
+            .child(
+                Button::new("sftp-edit-path")
+                    .ghost()
+                    .small()
+                    .icon(if self.path_editing {
+                        IconName::X
+                    } else {
+                        IconName::Pencil
+                    })
+                    .tooltip(if self.path_editing {
+                        t!("Cancel")
+                    } else {
+                        t!("Enter directory path")
+                    })
+                    .disabled(self.remote.path.is_empty())
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.path_editing = !this.path_editing;
+                        if this.path_editing
+                            && let Some(input) = &this.path_input
+                        {
+                            let path = this.remote.path.clone();
+                            input.update(cx, |input, cx| input.set_value(path, window, cx));
+                            focus_name_on_open(input, None, window, cx);
+                        }
+                        cx.notify();
+                    })),
             )
             .child(self.directory_bookmark_button(cx))
             .child(
@@ -3532,6 +3613,23 @@ fn parent_path(path: &str) -> Option<String> {
         0 => "/".into(),
         _ => trimmed[..separator].to_string(),
     })
+}
+
+fn remote_path_segments(path: &str) -> Vec<(String, String)> {
+    let mut prefix = String::new();
+    let mut segments = Vec::new();
+    if path.starts_with('/') {
+        prefix.push('/');
+        segments.push((prefix.clone(), prefix.clone()));
+    }
+    for name in path.split('/').filter(|name| !name.is_empty()) {
+        if !prefix.is_empty() && !prefix.ends_with('/') {
+            prefix.push('/');
+        }
+        prefix.push_str(name);
+        segments.push((name.to_owned(), prefix.clone()));
+    }
+    segments
 }
 
 fn join_posix(base: &str, name: &str) -> String {

@@ -1687,3 +1687,6 @@ _version: 2
 "Add bookmark":
   en: "Add bookmark"
   zh-CN: "添加书签"
+"Enter directory path":
+  en: "Enter directory path"
+  zh-CN: "输入目录路径"
