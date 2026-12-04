@@ -14,7 +14,7 @@ use gpui_kit::component::{
     dialog::DialogButtonProps,
     h_flex, h_resizable,
     input::{Input, InputEvent, InputState},
-    menu::{ContextMenuExt as _, PopupMenuItem},
+    menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem},
     resizable::ResizableState,
     resizable_panel,
     tooltip::Tooltip,
@@ -59,6 +59,7 @@ pub struct Workspace {
     terminal_fullscreen: bool,
     macos_top_bar: bool,
     workspace_split: Entity<ResizableState>,
+    workspace_sidebar_width: Pixels,
     sidebar_split: Entity<ResizableState>,
     tool_states: HashMap<usize, ToolState>,
     command_library: CommandLibrary,
@@ -418,6 +419,15 @@ impl Workspace {
                 cx.notify();
             }
         }));
+        let workspace_split = cx.new(|_| ResizableState::default());
+        subscriptions.push(cx.observe(&workspace_split, |this, split, cx| {
+            if let Some(&width) = split.read(cx).sizes().first()
+                && width != this.workspace_sidebar_width
+            {
+                this.workspace_sidebar_width = width;
+                cx.notify();
+            }
+        }));
         let download_directory = settings.effective_download_directory();
         Self {
             store,
@@ -430,7 +440,8 @@ impl Workspace {
             active_tab: None,
             terminal_fullscreen: false,
             macos_top_bar: false,
-            workspace_split: cx.new(|_| ResizableState::default()),
+            workspace_split,
+            workspace_sidebar_width: px(280.),
             sidebar_split: cx.new(|_| ResizableState::default()),
             tool_states: HashMap::new(),
             command_library: CommandLibrary::load(),
@@ -1919,129 +1930,223 @@ impl Workspace {
             )
     }
 
-    fn render_tab_bar(&self, cx: &mut Context<Self>) -> AnyElement {
-        let inside_titlebar = self.macos_top_bar && self.terminal_fullscreen;
-        let tabs = h_flex()
-            .id("terminal-tabs-scroll")
-            .h_full()
+    fn render_terminal_tab(
+        &self,
+        index: usize,
+        width: Pixels,
+        inside_titlebar: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let tab = &self.tabs[index];
+        let active = self.active_tab == Some(index);
+        let label = tab.host.name.clone();
+        let group = format!("session-tab-{}", tab.id);
+        let status_color = match &tab.state {
+            TabState::Connecting => cx.theme().warning,
+            TabState::Failed(_) => cx.theme().danger,
+            TabState::Open(view) => {
+                if view.read(cx).terminal.read(cx).is_connected() {
+                    cx.theme().success
+                } else {
+                    cx.theme().muted_foreground
+                }
+            }
+            TabState::Sftp(_) => cx.theme().success,
+        };
+        visual::work_tab(active, cx)
+            .id(ElementId::Name(format!("tab-{}", tab.id).into()))
+            .test_support()
+            .aria_label(label.clone())
+            .group(group.as_str())
+            .w(width)
             .min_w_0()
-            .flex_1()
-            .items_end()
-            .gap_1()
-            .px_2()
-            .when(!self.macos_top_bar, |tabs| tabs.pt_1p5())
-            .overflow_x_scroll()
-            .children(
-                self.tabs
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, tab)| tab.kind == TabKind::Terminal)
-                    .map(|(index, tab)| {
-                        let active = self.active_tab == Some(index);
-                        let label = tab.host.name.clone();
-                        let group = format!("session-tab-{}", tab.id);
-                        let status_color = match &tab.state {
-                            TabState::Connecting => cx.theme().warning,
-                            TabState::Failed(_) => cx.theme().danger,
-                            TabState::Open(view) => {
-                                if view.read(cx).terminal.read(cx).is_connected() {
-                                    cx.theme().success
-                                } else {
-                                    cx.theme().muted_foreground
-                                }
-                            }
-                            TabState::Sftp(_) => cx.theme().success,
-                        };
-                        visual::work_tab(active, cx)
-                            .id(ElementId::Name(format!("tab-{}", tab.id).into()))
-                            .test_support()
-                            .aria_label(label.clone())
-                            .group(group.as_str())
-                            .min_w(px(80.))
-                            .max_w(px(180.))
-                            .when(inside_titlebar, |tab| {
-                                tab.on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                    cx.stop_propagation()
-                                })
-                            })
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.activate_tab(index, cx);
-                                if inside_titlebar {
-                                    cx.stop_propagation();
-                                }
-                            }))
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .size(px(16.))
-                                    .rounded_sm()
-                                    .bg(status_color.opacity(0.14))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .child(div().size(px(6.)).rounded_full().bg(status_color)),
-                            )
-                            .child(
-                                div()
-                                    .flex_grow(1.)
-                                    .min_w_0()
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .text_ellipsis()
-                                    .text_sm()
-                                    .child(label),
-                            )
-                            .child(
-                                div()
-                                    .id(ElementId::Name(format!("close-tab-{}", tab.id).into()))
-                                    .test_support()
-                                    .flex_none()
-                                    .size(px(20.))
-                                    .rounded_md()
-                                    .cursor_pointer()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .when(!active, |this| this.opacity(0.))
-                                    .group_hover(group.as_str(), |this| this.opacity(1.))
-                                    .hover(|this| {
-                                        this.bg(visual::hover(cx)).text_color(cx.theme().foreground)
-                                    })
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.close_tab(index, cx);
-                                        cx.stop_propagation();
-                                    }))
-                                    .child(Icon::new(IconName::X).xsmall()),
-                            )
-                    }),
-            );
+            .when(inside_titlebar, |tab| {
+                tab.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            })
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.activate_tab(index, cx);
+                if inside_titlebar {
+                    cx.stop_propagation();
+                }
+            }))
+            .child(
+                div()
+                    .flex_none()
+                    .size(px(16.))
+                    .rounded_sm()
+                    .bg(status_color.opacity(0.14))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(div().size(px(6.)).rounded_full().bg(status_color)),
+            )
+            .child(
+                div()
+                    .flex_grow(1.)
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .text_sm()
+                    .child(label),
+            )
+            .child(
+                div()
+                    .id(ElementId::Name(format!("close-tab-{}", tab.id).into()))
+                    .test_support()
+                    .flex_none()
+                    .size(px(20.))
+                    .rounded_md()
+                    .cursor_pointer()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_color(cx.theme().muted_foreground)
+                    .when(!active, |this| this.opacity(0.))
+                    .group_hover(group.as_str(), |this| this.opacity(1.))
+                    .hover(|this| this.bg(visual::hover(cx)).text_color(cx.theme().foreground))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.close_tab(index, cx);
+                        cx.stop_propagation();
+                    }))
+                    .child(Icon::new(IconName::X).xsmall()),
+            )
+            .into_any_element()
+    }
+
+    fn render_tab_bar(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        const TAB_WIDTH: f32 = 124.;
+        const TAB_GAP: f32 = 4.;
+        const ROW_HEIGHT: f32 = 32.;
+        const MORE_WIDTH: f32 = 28.;
+
+        let inside_titlebar = self.macos_top_bar && self.terminal_fullscreen;
+        let layout_controls_width = if self.terminal_fullscreen { 44. } else { 72. };
+        let panel_offset = if inside_titlebar {
+            if window.is_fullscreen() { 92. } else { 80. }
+        } else if self.terminal_fullscreen {
+            0.
+        } else {
+            self.workspace_sidebar_width.as_f32()
+        };
+        let indices = self
+            .tabs
+            .iter()
+            .enumerate()
+            .filter_map(|(index, tab)| (tab.kind == TabKind::Terminal).then_some(index))
+            .collect::<Vec<_>>();
+        let row_limit = if self.terminal_fullscreen { 1 } else { 3 };
+        let available =
+            window.viewport_size().width.as_f32() - panel_offset - layout_controls_width - 16.;
+        let columns =
+            |width: f32| (((width + TAB_GAP) / (TAB_WIDTH + TAB_GAP)).floor() as usize).max(1);
+        let needs_more = indices.len() > columns(available) * row_limit;
+        let available = available - if needs_more { MORE_WIDTH } else { 0. };
+        let columns = columns(available);
+        let tab_width = px(available.clamp(1., TAB_WIDTH));
+        let visible_count = indices.len().min(columns * row_limit);
+        let (visible, hidden) = indices.split_at(visible_count);
+        let mut visible = visible.to_vec();
+        let mut hidden = hidden.to_vec();
+        if let Some(active) = self.active_tab
+            && let Some(hidden_index) = hidden.iter().position(|&index| index == active)
+            && let Some(last_visible) = visible.last_mut()
+        {
+            std::mem::swap(last_visible, &mut hidden[hidden_index]);
+            hidden.sort_unstable();
+        }
+        let more = hidden
+            .into_iter()
+            .map(|index| {
+                let tab = &self.tabs[index];
+                (tab.id, tab.host.name.clone())
+            })
+            .collect::<Vec<_>>();
+        let row_count = visible.len().div_ceil(columns).max(1);
+        let first_row_height = if inside_titlebar {
+            33.
+        } else if self.macos_top_bar {
+            34.
+        } else {
+            40.
+        };
+        let workspace = cx.entity().downgrade();
         h_flex()
             .id("tab-bar")
             .test_support()
             .w_full()
             .min_w_0()
-            .h(px(if inside_titlebar {
-                33.
-            } else if self.macos_top_bar {
-                34.
-            } else {
-                40.
-            }))
+            .h(px(
+                first_row_height + (row_count - 1) as f32 * (ROW_HEIGHT + TAB_GAP)
+            ))
             .flex_none()
-            .items_center()
+            .items_start()
             .bg(visual::canvas(cx))
             .when(!inside_titlebar, |bar| {
                 bar.border_b_1().border_color(visual::divider(cx))
             })
-            .child(tabs)
+            .child(
+                v_flex()
+                    .id("terminal-tabs-scroll")
+                    .min_w_0()
+                    .flex_1()
+                    .gap_1()
+                    .px_2()
+                    .when(!self.macos_top_bar, |tabs| tabs.pt_1p5())
+                    .children(visible.chunks(columns).enumerate().map(|(row, indices)| {
+                        h_flex()
+                            .id(("terminal-tab-row", row))
+                            .test_support()
+                            .gap_1()
+                            .h(px(ROW_HEIGHT))
+                            .children(indices.iter().map(|&index| {
+                                self.render_terminal_tab(index, tab_width, inside_titlebar, cx)
+                            }))
+                    })),
+            )
             .child(
                 h_flex()
+                    .h(px(first_row_height))
+                    .items_center()
                     .flex_none()
                     .when(inside_titlebar, |toolbar| {
                         toolbar.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     })
-                    .child(self.render_terminal_layout_controls(cx)),
+                    .when(needs_more, |toolbar| {
+                        toolbar.child(
+                            Button::new("more-terminal-tabs")
+                                .ghost()
+                                .small()
+                                .w(px(MORE_WIDTH))
+                                .icon(IconName::ChevronDown)
+                                .tooltip(t!("More sessions"))
+                                .accessibility_label(t!("More sessions"))
+                                .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                                    more.iter().fold(menu, |menu, (id, name)| {
+                                        let id = *id;
+                                        let workspace = workspace.clone();
+                                        menu.item(PopupMenuItem::new(name.clone()).on_click(
+                                            move |_, _, cx| {
+                                                let _ = workspace.update(cx, |this, cx| {
+                                                    if let Some(index) = this
+                                                        .tabs
+                                                        .iter()
+                                                        .position(|tab| tab.id == id)
+                                                    {
+                                                        this.activate_tab(index, cx);
+                                                    }
+                                                });
+                                            },
+                                        ))
+                                    })
+                                }),
+                        )
+                    })
+                    .child(
+                        div()
+                            .w(px(layout_controls_width))
+                            .child(self.render_terminal_layout_controls(cx)),
+                    ),
             )
             .into_any_element()
     }
@@ -4396,7 +4501,7 @@ impl Render for Workspace {
                         ),
                     }
                 } else {
-                    let tabs = self.render_tab_bar(cx);
+                    let tabs = self.render_tab_bar(window, cx);
                     let tabs = if self.macos_top_bar && self.terminal_fullscreen {
                         TitleBar::new()
                             .bg(visual::canvas(cx))

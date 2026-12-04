@@ -3582,3 +3582,52 @@ fn group_menu_connects_nested_hosts_without_duplicate_tabs(cx: &mut TestAppConte
     })
     .unwrap();
 }
+
+#[gpui_kit::test]
+fn terminal_tabs_wrap_to_three_rows_and_reveal_overflow_selection(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let handle = cx.open_window(size(px(720.), px(720.)), |window, cx| {
+        let workspace = cx.new(|cx| {
+            let mut workspace = Workspace::new(
+                Store::open_in_memory().unwrap(),
+                Arc::new(MemorySecretStore::default()),
+                window,
+                cx,
+            );
+            for index in 0..12 {
+                let host = Host::new(format!("Session {index}"), "127.0.0.1", "dev");
+                let terminal = cx.new(|_| Terminal::new(80, 24));
+                let view = cx.new(|cx| TerminalView::new(host.clone(), terminal, cx));
+                workspace.insert_terminal_for_layout_test(host, view, cx);
+            }
+            workspace
+        });
+        Root::new(workspace, window, cx)
+    });
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.find(("terminal-tab-row", 2usize)).visible());
+        assert!(window.try_find(("terminal-tab-row", 3usize)).is_none());
+        assert!(window.find("tab-11").visible());
+        assert!(window.try_find("tab-5").is_none());
+        window.click("more-terminal-tabs", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.press("down", cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.find("tab-5").visible());
+        assert!(window.try_find("tab-11").is_none());
+        window.click("terminal-fullscreen-toggle", cx);
+        assert!(window.find(("terminal-tab-row", 0usize)).visible());
+        assert!(window.try_find(("terminal-tab-row", 1usize)).is_none());
+        assert!(window.find("more-terminal-tabs").visible());
+    })
+    .unwrap();
+}
