@@ -152,12 +152,8 @@ pub struct TransferLog {
     cancel: Option<tokio::task::AbortHandle>,
 }
 
-pub struct TransferActivityChanged;
-
-impl EventEmitter<TransferActivityChanged> for TransferLog {}
-
 impl TransferLog {
-    pub fn activity_badge(&self, cx: &App) -> Option<impl IntoElement + use<>> {
+    fn activity_badge(&self, cx: &App) -> Option<impl IntoElement + use<>> {
         let active = self.active.as_ref()?;
         let (uploading, downloading) = if active.upload { (1, 0) } else { (0, 1) };
         Some(
@@ -343,7 +339,6 @@ impl SftpView {
                     None,
                     Some(t!("the transfer was cancelled").into_owned()),
                 );
-                cx.emit(TransferActivityChanged);
                 cx.notify();
             });
         }
@@ -1658,7 +1653,6 @@ impl SftpView {
         let transfers = self.transfers.clone();
         let id = transfers.update(cx, |log, cx| {
             let id = log.begin(name.clone(), host, upload, total, download_directory);
-            cx.emit(TransferActivityChanged);
             cx.notify();
             id
         });
@@ -1765,7 +1759,6 @@ impl SftpView {
         if let Some(id) = transfer_id {
             self.transfers.update(cx, |log, cx| {
                 log.finish(id, bytes, error);
-                cx.emit(TransferActivityChanged);
                 cx.notify();
             });
         }
@@ -2847,7 +2840,6 @@ impl Render for TransferLog {
                             .text_color(cx.theme().primary),
                     )
                     .child(div().text_sm().child(t!("Transfers")))
-                    .children(self.activity_badge(cx))
                     .child(div().flex_1())
                     .child(
                         Button::new("clear-transfer-history")
