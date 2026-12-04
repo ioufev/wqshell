@@ -10,7 +10,7 @@ use anyhow::Context as _;
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::{App, Window, component::theme::Theme};
 
-pub const DEFAULT_TERMINAL_FONT_SIZE: u32 = 13;
+pub const DEFAULT_TERMINAL_FONT_SIZE: u32 = 14;
 pub const MIN_TERMINAL_FONT_SIZE: u32 = 9;
 pub const MAX_TERMINAL_FONT_SIZE: u32 = 32;
 pub const DEFAULT_TERMINAL_LINE_HEIGHT: u32 = 140;

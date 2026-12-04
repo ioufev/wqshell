@@ -655,6 +655,7 @@ impl Render for RemoteTextEditor {
             )
             .child(
                 Editor::new(&self.input)
+                    .text_size(px(14.))
                     .appearance(false)
                     .bordered(false)
                     .readonly(busy)
