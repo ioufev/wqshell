@@ -219,6 +219,7 @@ impl TransferLog {
 }
 
 pub type ShowTransfers = Arc<dyn Fn(&mut Window, &mut App) + Send + Sync>;
+pub type OpenFolderInTerminal = Arc<dyn Fn(&str, &mut Window, &mut App) + Send + Sync>;
 
 pub struct SftpView {
     host: Host,
@@ -239,6 +240,7 @@ pub struct SftpView {
     listing_request: u64,
     tree_request: u64,
     show_transfers: Option<ShowTransfers>,
+    open_folder_in_terminal: Option<OpenFolderInTerminal>,
     download_directory: std::path::PathBuf,
     ask_download_destination: bool,
     file_icon_theme: crate::file_icons::FileIconTheme,
@@ -274,6 +276,7 @@ impl SftpView {
             listing_request: 0,
             tree_request: 0,
             show_transfers: None,
+            open_folder_in_terminal: None,
             download_directory: crate::settings::Settings::default().download_directory,
             ask_download_destination: false,
             file_icon_theme: Default::default(),
@@ -495,6 +498,10 @@ impl SftpView {
     ) {
         self.show_transfers = Some(show_transfers);
         cx.notify();
+    }
+
+    pub fn set_open_folder_in_terminal_callback(&mut self, callback: OpenFolderInTerminal) {
+        self.open_folder_in_terminal = Some(callback);
     }
 
     fn next_listing_request(&mut self) -> u64 {
@@ -2014,6 +2021,7 @@ impl SftpView {
         let open_path = row.path.clone();
         let menu_open_path = row.path.clone();
         let copy_path = row.path.clone();
+        let terminal_action = self.open_folder_in_terminal.clone();
         let menu_loading = row.loading;
         h_flex()
             .id(ElementId::Name(format!("remote-tree-row-{index}").into()))
@@ -2038,6 +2046,8 @@ impl SftpView {
                 let open_path = menu_open_path.clone();
                 let copy_view = view.clone();
                 let copy_path = copy_path.clone();
+                let terminal_item =
+                    open_in_terminal_item(copy_path.clone(), terminal_action.clone());
                 menu.item(
                     PopupMenuItem::new(t!("Open"))
                         .icon(Icon::new(IconName::FolderOpen))
@@ -2048,6 +2058,7 @@ impl SftpView {
                             });
                         }),
                 )
+                .item(terminal_item)
                 .item(
                     PopupMenuItem::new(t!("Copy folder path"))
                         .icon(Icon::new(IconName::Copy))
@@ -2148,6 +2159,7 @@ impl SftpView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let selected = self.remote.selected == Some(index);
+        let terminal_action = self.open_folder_in_terminal.clone();
         let view = cx.entity().clone();
         let menu_entry = entry.clone();
         let transferring = self.transfers.read(cx).active.is_some();
@@ -2316,6 +2328,12 @@ impl SftpView {
                                 });
                             }),
                     )
+                })
+                .when(menu_entry.is_dir, |menu| {
+                    menu.item(open_in_terminal_item(
+                        menu_entry.path.clone(),
+                        terminal_action.clone(),
+                    ))
                 })
                 .item(
                     PopupMenuItem::new(if menu_entry.is_dir {
@@ -2953,6 +2971,18 @@ fn upload_drop_target(
             cx.stop_propagation();
             view.drop_upload(paths, directory.clone(), window, cx);
         }))
+}
+
+fn open_in_terminal_item(path: String, action: Option<OpenFolderInTerminal>) -> PopupMenuItem {
+    PopupMenuItem::new(t!("Change terminal directory"))
+        .icon(Icon::new(IconName::Terminal))
+        .disabled(action.is_none())
+        .on_click(move |_, window, cx| {
+            if let Some(action) = action.clone() {
+                let path = path.clone();
+                window.defer(cx, move |window, cx| action(&path, window, cx));
+            }
+        })
 }
 
 async fn inspect_dropped_paths(paths: &[PathBuf]) -> anyhow::Result<(bool, u64)> {

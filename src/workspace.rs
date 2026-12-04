@@ -1620,6 +1620,13 @@ impl Workspace {
                 });
                 let workspace = cx.entity().downgrade();
                 view.update(cx, |view, cx| {
+                    let terminal_workspace = workspace.clone();
+                    view.set_open_folder_in_terminal_callback(Arc::new(move |path, window, cx| {
+                        let _ = terminal_workspace.update(cx, |workspace, cx| {
+                            let command = terminal_directory_command(path);
+                            workspace.use_history_command(terminal_id, &command, true, window, cx);
+                        });
+                    }));
                     view.set_show_transfers_callback(
                         Arc::new(move |window, cx| {
                             let _ = workspace.update(cx, |workspace, cx| {
@@ -3711,6 +3718,10 @@ fn shell_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
 
+fn terminal_directory_command(path: &str) -> String {
+    format!("cd -- {}", shell_quote(path))
+}
+
 fn process_signal_command(process: &ProcessInfo, signal: &str) -> String {
     let signal = match signal {
         "KILL" => "KILL",
@@ -4298,6 +4309,14 @@ mod tests {
         process_signal_command, remote_tool_command, shell_quote, socket_host, socket_port,
     };
     #[cfg(unix)]
+    #[test]
+    fn folder_action_quotes_the_remote_path_as_one_argument() {
+        assert_eq!(
+            super::terminal_directory_command("/srv/it's a test; $(pwd)"),
+            "cd -- '/srv/it'\\''s a test; $(pwd)'"
+        );
+    }
+
     #[test]
     fn remote_process_and_network_commands_produce_output() {
         for kind in [ToolKind::Processes, ToolKind::Network] {

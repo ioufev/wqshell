@@ -339,6 +339,7 @@ fn context_menus_copy_file_and_directory_paths() {
     assert!(tree_row.contains("event.standard_click()"));
     assert!(tree_row.contains("PopupMenuItem::new(t!(\"Open\"))"));
     assert!(tree_row.contains("PopupMenuItem::new(t!(\"Copy folder path\"))"));
+    assert!(tree_row.contains(".item(terminal_item)"));
 
     let remote_row = source
         .split_once("fn render_remote_row")
