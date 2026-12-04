@@ -1206,13 +1206,13 @@ fn render_usage(
     let value = value.clamp(0., 100.);
     h_flex()
         .items_center()
-        .gap_1p5()
-        .pr_1()
+        .gap_1()
+        .pr_4()
         .min_h(px(22.))
         .text_xs()
         .child(
             div()
-                .w(px(60.))
+                .w(px(46.))
                 .flex_none()
                 .whitespace_nowrap()
                 .child(label),
@@ -1242,10 +1242,10 @@ fn render_usage(
                         .bottom_0()
                         .items_center()
                         .px_1p5()
-                        .gap_1()
+                        .gap_0p5()
                         .whitespace_nowrap()
                         .text_color(visual::meter_text())
-                        .child(div().w(px(32.)).flex_none().child(format!("{value:.0}%")))
+                        .child(div().w(px(30.)).flex_none().child(format!("{value:.0}%")))
                         .when_some(detail, |row, (used, total)| {
                             row.child(
                                 h_flex()
