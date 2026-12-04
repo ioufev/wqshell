@@ -27,15 +27,16 @@
     </linearGradient>
   </defs>
   <rect x="28" y="42" width="350" height="400" rx="82" fill="url(#sidebar)"/>
-  <path d="M162 74 239 29Q246 25 254 27L389 55Q401 58 407 68L426 102H162Z" fill="url(#rose)"/>
+  <path d="M162 100 291 36Q302 30 314 34L439 61Q458 65 462 83L479 159H163Z" fill="url(#rose)"/>
   <path d="m104 379 118 3 55 56-99 41q-8 3-16-1l-74-40q-7-4-4-11z" fill="url(#mint)"/>
-  <rect x="142" y="68" width="342" height="402" rx="77" fill="url(#screen)" stroke="#DED9E8" stroke-opacity=".18" stroke-width="2"/>
+  <path d="M334 117 401 48a14 14 0 0 1 16-3l51 20a17 17 0 0 1 10 16v61H334Z" fill="url(#sidebar)"/>
+  <rect x="142" y="130" width="342" height="342" rx="77" fill="url(#screen)" stroke="#DED9E8" stroke-opacity=".18" stroke-width="2"/>
   <g>
     <path d="M65 172v-57h24c25 0 25 32 0 32H65m23 0 21 25"
           transform="matrix(1 0 -.18 1 26 0)" fill="none" stroke="url(#letter)" stroke-width="12" stroke-linejoin="round"/>
-    <path d="m210 226 84 53-84 53m120 9h91"
+    <path d="m210 245 84 53-84 53m120 9h91"
           fill="none" stroke="#A2F9D8" stroke-width="23" stroke-linecap="round" stroke-linejoin="round"/>
-    <g id="glint" transform="translate(-1 20) scale(1 .92)">
+    <g id="glint" transform="translate(14 -4) scale(1 .92)">
       <circle cx="412" cy="110" r="40" fill="url(#starlight)"/>
       <path d="M412 81q3 25 26 29-23 4-26 29-3-25-26-29 23-4 26-29z" fill="url(#star)"/>
     </g>
