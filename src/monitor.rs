@@ -1197,6 +1197,7 @@ fn render_usage(
     h_flex()
         .items_center()
         .gap_2()
+        .pr_1()
         .min_h(px(22.))
         .text_xs()
         .child(
@@ -1208,8 +1209,11 @@ fn render_usage(
         )
         .child(
             div()
+                .id(ElementId::Name(format!("monitor-usage-track-{id}").into()))
+                .test_support()
                 .relative()
                 .flex_1()
+                .min_w_0()
                 .h(px(18.))
                 .rounded_sm()
                 .overflow_hidden()
@@ -1233,15 +1237,17 @@ fn render_usage(
                         .child(format!("{value:.0}%")),
                 ),
         )
-        .when_some(detail, |this, detail| {
-            this.child(
-                div()
-                    .w(px(104.))
-                    .text_right()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(detail),
-            )
-        })
+        .child(
+            div()
+                .id(ElementId::Name(format!("monitor-usage-detail-{id}").into()))
+                .test_support()
+                .w(px(92.))
+                .flex_none()
+                .whitespace_nowrap()
+                .text_right()
+                .text_color(cx.theme().muted_foreground)
+                .children(detail),
+        )
         .into_any_element()
 }
 

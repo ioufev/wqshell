@@ -789,6 +789,17 @@ fn connected_workspace_has_monitoring_connections_and_split_tools(cx: &mut TestA
         let terminal = window.find("terminal-panel");
         let tools = window.find("tools-panel");
         assert!(monitor.visible());
+        let cpu_track = window.find("monitor-usage-track-cpu").bounds();
+        for (track_id, detail_id) in [
+            ("monitor-usage-track-memory", "monitor-usage-detail-memory"),
+            ("monitor-usage-track-swap", "monitor-usage-detail-swap"),
+        ] {
+            let track = window.find(track_id).bounds();
+            assert_eq!(track.left(), cpu_track.left());
+            assert_eq!(track.right(), cpu_track.right());
+            let detail = window.find(detail_id).bounds();
+            assert_eq!(monitor.bounds().right() - detail.right(), px(12.));
+        }
         assert!(connections.visible());
         assert!(terminal.visible());
         let screen = window.find("terminal-screen").bounds();
