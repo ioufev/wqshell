@@ -1023,6 +1023,10 @@ fn connected_workspace_has_monitoring_connections_and_split_tools(cx: &mut TestA
         window.render_frame(cx);
         assert!(window.try_find("command-panel").is_none());
         assert!(terminal_view.read(cx).focus_handle().is_focused(window));
+        window.press("tab", cx);
+        assert!(terminal_view.read(cx).focus_handle().is_focused(window));
+        window.press("shift-tab", cx);
+        assert!(terminal_view.read(cx).focus_handle().is_focused(window));
     });
     cx.update(|window, cx| {
         window.click("tool-command", cx);

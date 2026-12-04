@@ -16,7 +16,9 @@ actions!(
         NextTab,
         PreviousTab,
         CommandHistory,
-        ToggleTerminalFullscreen
+        ToggleTerminalFullscreen,
+        TerminalTab,
+        TerminalBackTab
     ]
 );
 
@@ -146,6 +148,10 @@ pub fn apply(overrides: &BTreeMap<String, Option<String>>, cx: &mut App) {
         .collect::<Vec<_>>();
     cx.clear_key_bindings();
     cx.bind_keys(kit);
+    cx.bind_keys([
+        KeyBinding::new("tab", TerminalTab, Some("Terminal")),
+        KeyBinding::new("shift-tab", TerminalBackTab, Some("Terminal")),
+    ]);
     cx.bind_keys(bindings);
     #[cfg(target_os = "macos")]
     crate::macos_menu::refresh(cx);

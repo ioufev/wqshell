@@ -365,11 +365,18 @@ impl TerminalView {
         }
         let mode = self.mode(cx);
         if let Some(bytes) = encode_key(keystroke, mode) {
-            self.selection = None;
-            self.terminal
-                .update(cx, |terminal, _| terminal.send_input(bytes));
+            self.send_key_input(bytes, cx);
             cx.stop_propagation();
         }
+    }
+
+    fn send_key_input(&mut self, bytes: Vec<u8>, cx: &mut Context<Self>) {
+        self.cursor_visible = true;
+        self.selection = None;
+        self.selection_toolbar = None;
+        self.terminal
+            .update(cx, |terminal, _| terminal.send_input(bytes));
+        cx.notify();
     }
 
     fn on_scroll_wheel(
@@ -411,6 +418,16 @@ impl Render for TerminalView {
             .bg(terminal_background)
             .text_color(to_hsla(palette.foreground))
             .on_key_down(cx.listener(Self::on_key_down))
+            .on_action(
+                cx.listener(|this, _: &crate::shortcuts::TerminalTab, _, cx| {
+                    this.send_key_input(vec![b'\t'], cx);
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::shortcuts::TerminalBackTab, _, cx| {
+                    this.send_key_input(b"\x1b[Z".to_vec(), cx);
+                }),
+            )
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
