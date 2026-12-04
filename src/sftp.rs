@@ -649,7 +649,7 @@ impl SftpView {
         Button::new("sftp-directory-bookmarks")
             .ghost()
             .small()
-            .icon(IconName::Bookmark)
+            .icon(Icon::new(IconName::Bookmark).text_color(visual::icon(cx)))
             .tooltip(t!("Directory bookmarks"))
             .accessibility_label(t!("Directory bookmarks"))
             .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| {
@@ -2065,7 +2065,7 @@ impl SftpView {
                 Button::new("sftp-copy-path")
                     .ghost()
                     .small()
-                    .icon(IconName::Copy)
+                    .icon(Icon::new(IconName::Copy).text_color(visual::icon(cx)))
                     .tooltip(t!("Copy current folder path"))
                     .disabled(self.remote.path.is_empty())
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -2076,11 +2076,14 @@ impl SftpView {
                 Button::new("sftp-edit-path")
                     .ghost()
                     .small()
-                    .icon(if self.path_editing {
-                        IconName::X
-                    } else {
-                        IconName::Pencil
-                    })
+                    .icon(
+                        Icon::new(if self.path_editing {
+                            IconName::X
+                        } else {
+                            IconName::Pencil
+                        })
+                        .text_color(visual::icon(cx)),
+                    )
                     .tooltip(if self.path_editing {
                         t!("Cancel")
                     } else {
@@ -2105,6 +2108,7 @@ impl SftpView {
                     .flex_none()
                     .items_center()
                     .gap_0p5()
+                    .child(div().w(px(1.)).h(px(16.)).mx_1().bg(visual::divider(cx)))
                     .child(
                         Button::new("sftp-up")
                             .ghost()
@@ -2144,7 +2148,7 @@ impl SftpView {
                         Button::new("sftp-upload")
                             .ghost()
                             .small()
-                            .icon(Icon::new(IconName::Upload).text_color(visual::success_icon(cx)))
+                            .icon(Icon::new(IconName::Upload).text_color(visual::icon(cx)))
                             .tooltip(t!("Upload"))
                             .disabled(!can_upload)
                             .on_click(cx.listener(|this, _, _, cx| this.select_upload(cx))),
@@ -2153,10 +2157,7 @@ impl SftpView {
                         Button::new("sftp-upload-folder")
                             .ghost()
                             .small()
-                            .icon(
-                                Icon::new(IconName::FolderInput)
-                                    .text_color(visual::success_icon(cx)),
-                            )
+                            .icon(Icon::new(IconName::FolderInput).text_color(visual::icon(cx)))
                             .tooltip(t!("Upload folder"))
                             .disabled(!can_upload)
                             .on_click(cx.listener(|this, _, _, cx| this.select_upload_folder(cx))),
