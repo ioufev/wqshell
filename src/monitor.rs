@@ -729,6 +729,7 @@ impl MonitorPanel {
                     visual::cpu_meter()
                 },
                 None,
+                cx,
             ));
         }
         if let Some((used, total)) = metrics.memory {
@@ -739,6 +740,7 @@ impl MonitorPanel {
                 percent,
                 memory_usage_color(percent),
                 Some((used, total)),
+                cx,
             ));
         }
         if let Some((used, total)) = metrics.swap {
@@ -748,6 +750,7 @@ impl MonitorPanel {
                 percentage(used, total),
                 visual::swap_meter(),
                 Some((used, total)),
+                cx,
             ));
         }
         if !metrics.processes.is_empty() {
@@ -1202,6 +1205,7 @@ fn render_usage(
     value: f32,
     color: Hsla,
     detail: Option<(u64, u64)>,
+    cx: &App,
 ) -> AnyElement {
     let value = value.clamp(0., 100.);
     h_flex()
@@ -1245,6 +1249,9 @@ fn render_usage(
                         .justify_between()
                         .gap_2()
                         .whitespace_nowrap()
+                        .font(font(cx.theme().mono_font_family.clone()))
+                        .text_size(px(13.))
+                        .line_height(px(16.))
                         .text_color(visual::meter_text())
                         .child(
                             div()
@@ -1253,6 +1260,7 @@ fn render_usage(
                                 ))
                                 .test_support()
                                 .flex_none()
+                                .font_weight(FontWeight::SEMIBOLD)
                                 .child(format!("{value:.0}%")),
                         )
                         .when_some(detail, |row, (used, total)| {

@@ -180,11 +180,11 @@ pub fn usage_amber_meter() -> Hsla {
 }
 
 pub fn memory_high_meter() -> Hsla {
-    rgb(0xce8f91).into()
+    rgb(0xe0abad).into()
 }
 
 pub fn swap_meter() -> Hsla {
-    rgb(0xd3a28a).into()
+    rgb(0xe5bda8).into()
 }
 
 pub fn meter_text() -> Hsla {
