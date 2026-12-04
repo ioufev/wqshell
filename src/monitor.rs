@@ -729,7 +729,6 @@ impl MonitorPanel {
                     visual::cpu_meter()
                 },
                 None,
-                cx,
             ));
         }
         if let Some((used, total)) = metrics.memory {
@@ -740,7 +739,6 @@ impl MonitorPanel {
                 percent,
                 memory_usage_color(percent),
                 Some((used, total)),
-                cx,
             ));
         }
         if let Some((used, total)) = metrics.swap {
@@ -750,7 +748,6 @@ impl MonitorPanel {
                 percentage(used, total),
                 visual::swap_meter(),
                 Some((used, total)),
-                cx,
             ));
         }
         if !metrics.processes.is_empty() {
@@ -1205,7 +1202,6 @@ fn render_usage(
     value: f32,
     color: Hsla,
     detail: Option<(u64, u64)>,
-    cx: &mut Context<MonitorPanel>,
 ) -> AnyElement {
     let value = value.clamp(0., 100.);
     h_flex()
@@ -1238,38 +1234,36 @@ fn render_usage(
                         .h(px(18.)),
                 )
                 .child(
-                    div()
+                    h_flex()
                         .absolute()
                         .top_0()
                         .left_0()
                         .right_0()
                         .bottom_0()
-                        .flex()
                         .items_center()
-                        .justify_center()
+                        .px_1p5()
+                        .gap_1()
+                        .whitespace_nowrap()
                         .text_color(visual::meter_text())
-                        .child(format!("{value:.0}%")),
+                        .child(div().w(px(32.)).flex_none().child(format!("{value:.0}%")))
+                        .when_some(detail, |row, (used, total)| {
+                            row.child(
+                                h_flex()
+                                    .id(ElementId::Name(
+                                        format!("monitor-usage-detail-{id}").into(),
+                                    ))
+                                    .test_support()
+                                    .gap_0p5()
+                                    .child(format_bytes_compact(used))
+                                    .child("/")
+                                    .child(
+                                        div()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .child(format_bytes_compact(total)),
+                                    ),
+                            )
+                        }),
                 ),
-        )
-        .child(
-            h_flex()
-                .id(ElementId::Name(format!("monitor-usage-detail-{id}").into()))
-                .test_support()
-                .w(px(92.))
-                .flex_none()
-                .whitespace_nowrap()
-                .justify_end()
-                .gap_0p5()
-                .text_color(cx.theme().foreground)
-                .when_some(detail, |row, (used, total)| {
-                    row.child(format_bytes_compact(used))
-                        .child(div().text_color(cx.theme().muted_foreground).child("/"))
-                        .child(
-                            div()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(format_bytes_compact(total)),
-                        )
-                }),
         )
         .into_any_element()
 }

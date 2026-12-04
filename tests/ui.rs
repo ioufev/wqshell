@@ -798,8 +798,9 @@ fn connected_workspace_has_monitoring_connections_and_split_tools(cx: &mut TestA
             assert_eq!(track.left(), cpu_track.left());
             assert_eq!(track.right(), cpu_track.right());
             let detail = window.find(detail_id).bounds();
-            assert_eq!(detail.left() - track.right(), px(6.));
-            assert_eq!(monitor.bounds().right() - detail.right(), px(12.));
+            assert!(detail.left() > track.left());
+            assert!(detail.right() <= track.right());
+            assert_eq!(monitor.bounds().right() - track.right(), px(12.));
         }
         assert!(connections.visible());
         assert!(terminal.visible());
