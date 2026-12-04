@@ -1681,3 +1681,9 @@ _version: 2
 "Change terminal directory":
   en: "Change terminal directory"
   zh-CN: "在终端进入此目录"
+"Open directory or bookmark…":
+  en: "Open directory or bookmark…"
+  zh-CN: "打开目录／书签"
+"Add bookmark":
+  en: "Add bookmark"
+  zh-CN: "添加书签"

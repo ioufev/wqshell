@@ -647,82 +647,147 @@ impl SftpView {
             .icon(IconName::Bookmark)
             .tooltip(t!("Directory bookmarks"))
             .accessibility_label(t!("Directory bookmarks"))
-            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, window, cx| {
-                let Some(view) = view.upgrade() else {
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| {
+                let manage = view.clone();
+                let menu = menu.item(
+                    PopupMenuItem::new(t!("Open directory or bookmark…"))
+                        .icon(Icon::new(IconName::Bookmark))
+                        .on_click(move |_, window, cx| {
+                            let manage = manage.clone();
+                            window.defer(cx, move |window, cx| {
+                                let _ = manage
+                                    .update(cx, |this, cx| this.open_bookmark_dialog(window, cx));
+                            });
+                        }),
+                );
+                let Some(entity) = view.upgrade() else {
                     return menu;
                 };
-                let state = view.read(cx);
-                let store = state.store.clone();
-                let host = state.host.id.clone();
-                let current = state.remote.path.clone();
-                let paths = match store.directory_bookmarks(&host) {
-                    Ok(paths) => paths,
-                    Err(error) => {
-                        return menu.item(PopupMenuItem::new(error.to_string()).disabled(true));
-                    }
+                let state = entity.read(cx);
+                let Ok(paths) = state.store.directory_bookmarks(&state.host.id) else {
+                    return menu;
                 };
-                let can_add =
-                    !state.remote.loading && !current.is_empty() && !paths.contains(&current);
-                let full = paths.len() >= DIRECTORY_BOOKMARK_LIMIT;
-                let add_store = store.clone();
-                let add_host = host.clone();
-                let mut menu = menu.item(
-                    PopupMenuItem::new(if full {
-                        t!("Directory bookmarks full (5)")
-                    } else {
-                        t!("Add current directory")
-                    })
-                    .icon(Icon::new(IconName::Plus))
-                    .disabled(!can_add || full)
-                    .on_click(move |_, window, cx| {
-                        if let Err(error) = add_store.add_directory_bookmark(&add_host, &current) {
-                            window.push_notification(error.to_string(), cx);
-                        }
-                    }),
-                );
                 if paths.is_empty() {
-                    return menu
-                        .item(PopupMenuItem::new(t!("No directory bookmarks.")).disabled(true));
+                    return menu;
                 }
-                menu = menu.separator();
-                for path in &paths {
-                    let view = view.downgrade();
-                    let path = path.clone();
-                    menu = menu.item(
+                paths.into_iter().fold(menu.separator(), |menu, path| {
+                    let target = view.clone();
+                    menu.item(
                         PopupMenuItem::new(path.clone())
                             .icon(Icon::new(IconName::Folder))
                             .on_click(move |_, _, cx| {
-                                let _ = view.update(cx, |view, cx| {
-                                    view.remote.loading = true;
-                                    view.status = None;
-                                    view.load_remote_path(path.clone(), true, cx);
-                                    cx.notify();
+                                let _ = target.update(cx, |this, cx| {
+                                    this.open_bookmarked_path(path.clone(), cx)
                                 });
                             }),
-                    );
-                }
-                menu.separator().submenu(
-                    t!("Remove directory bookmark"),
-                    window,
-                    cx,
-                    move |menu, _, _| {
-                        paths.iter().fold(menu, |menu, path| {
-                            let path = path.clone();
-                            let store = store.clone();
-                            let host = host.clone();
-                            menu.item(PopupMenuItem::new(path.clone()).on_click(
-                                move |_, window, cx| {
-                                    if let Err(error) =
-                                        store.remove_directory_bookmark(&host, &path)
-                                    {
-                                        window.push_notification(error.to_string(), cx);
-                                    }
-                                },
-                            ))
-                        })
-                    },
-                )
+                    )
+                })
             })
+    }
+
+    fn open_bookmarked_path(&mut self, path: String, cx: &mut Context<Self>) {
+        self.remote.loading = true;
+        self.status = None;
+        self.load_remote_path(path, true, cx);
+        cx.notify();
+    }
+
+    fn open_bookmark_dialog(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let store = self.store.clone();
+        let host = self.host.id.clone();
+        let current = self.remote.path.clone();
+        let input = cx.new(|cx| InputState::new(window, cx).default_value(current.clone()));
+        let view = cx.entity().downgrade();
+        let focus = input.clone();
+        let input_subscription = std::rc::Rc::new(cx.subscribe(&input, |_, _, event, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.refresh_windows();
+            }
+        }));
+        window.open_dialog(cx, move |dialog, _, _| {
+            let store = store.clone();
+            let host = host.clone();
+            let field = input.clone();
+            let open = view.clone();
+            let row_open = view.clone();
+            let open_input = input.clone();
+            let input_subscription = input_subscription.clone();
+            dialog.title(t!("Open directory or bookmark…")).width(px(500.))
+                .content(move |content, window, cx| {
+                    let _subscription = &input_subscription;
+                    let paths = store.directory_bookmarks(&host).unwrap_or_default();
+                    let add_store = store.clone();
+                    let add_host = host.clone();
+                    let add_input = field.clone();
+                    let current = field.read(cx).value().to_string();
+                    let selected = current.trim();
+                    let cannot_add = !selected.starts_with('/') || paths.len() >= DIRECTORY_BOOKMARK_LIMIT
+                        || paths.iter().any(|path| path == selected);
+                    let remove_store = store.clone();
+                    let remove_host = host.clone();
+                    let remove_path = selected.to_owned();
+                    content.child(v_flex().gap_3()
+                        .child(form_input(&field, window, cx, |input| input.id("bookmark-directory-path")))
+                        .child(v_flex().gap_1()
+                            .child(h_flex().items_center().justify_between()
+                                .child(div().text_sm().child(t!("Directory bookmarks")))
+                                .child(h_flex().gap_1()
+                                    .child(Button::new("remove-directory-bookmark").ghost().small()
+                                        .icon(IconName::Trash).tooltip(t!("Remove directory bookmark"))
+                                        .disabled(!paths.iter().any(|path| path == selected))
+                                        .on_click(move |_, window, cx| {
+                                            if let Err(error) = remove_store.remove_directory_bookmark(&remove_host, &remove_path) {
+                                                window.push_notification(error.to_string(), cx);
+                                            }
+                                            window.refresh();
+                                        }))
+                                    .child(Button::new("add-directory-bookmark").outline().small()
+                                        .icon(IconName::Plus).label(if paths.len() >= DIRECTORY_BOOKMARK_LIMIT {
+                                            t!("Directory bookmarks full (5)")
+                                        } else { t!("Add bookmark") })
+                                        .disabled(cannot_add)
+                                        .on_click(move |_, window, cx| {
+                                            let path = add_input.read(cx).value().trim().to_owned();
+                                            if let Err(error) = add_store.add_directory_bookmark(&add_host, &path) {
+                                                window.push_notification(error.to_string(), cx);
+                                            }
+                                            window.refresh();
+                                        }))))
+                            .child(v_flex().id("directory-bookmark-list")
+                                .border_1().border_color(visual::divider(cx)).rounded_md().overflow_hidden()
+                                .when(paths.is_empty(), |list| list.child(
+                                    div().p_2().text_sm().text_color(cx.theme().muted_foreground)
+                                        .child(t!("No directory bookmarks."))))
+                                .children(paths.into_iter().enumerate().map(|(index, path)| {
+                                    let field = field.clone();
+                                    let row_open = row_open.clone();
+                                    h_flex().id(("directory-bookmark", index)).gap_2().px_2().h(px(30.))
+                                        .cursor_pointer().items_center()
+                                        .when(path == selected, |row| row.bg(visual::selected(cx)))
+                                        .hover(|row| row.bg(visual::hover(cx)))
+                                        .child(Icon::new(IconName::Bookmark).xsmall())
+                                        .child(div().min_w_0().text_sm().whitespace_nowrap().text_ellipsis().child(path.clone()))
+                                        .on_click(move |event, window, cx| {
+                                            field.update(cx, |field, cx| field.set_value(path.clone(), window, cx));
+                                            if event.click_count() >= 2 {
+                                                let _ = row_open.update(cx, |this, cx| this.open_bookmarked_path(path.clone(), cx));
+                                                window.close_dialog(cx);
+                                            }
+                                            window.refresh();
+                                        })
+                                })))))
+                })
+                .footer(DialogFooter::new()
+                    .child(DialogClose::new().child(Button::new("cancel").outline().label(t!("Cancel"))))
+                    .child(DialogAction::new().child(Button::new("open-bookmarked-directory").primary().label(t!("Open")))))
+                .button_props(DialogButtonProps::default().ok_text(t!("Open")).on_ok(move |_, _, cx| {
+                    let path = open_input.read(cx).value().trim().to_owned();
+                    if path.is_empty() { return false; }
+                    let _ = open.update(cx, |this, cx| this.open_bookmarked_path(path, cx));
+                    true
+                }))
+        });
+        focus_name_on_open(&focus, None, window, cx);
     }
 
     fn copy_path(&mut self, path: String, cx: &mut Context<Self>) {
