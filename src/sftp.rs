@@ -2062,6 +2062,17 @@ impl SftpView {
                     .into_any_element()
             })
             .child(
+                Button::new("sftp-copy-path")
+                    .ghost()
+                    .small()
+                    .icon(IconName::Copy)
+                    .tooltip(t!("Copy current folder path"))
+                    .disabled(self.remote.path.is_empty())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.copy_path(this.remote.path.clone(), cx);
+                    })),
+            )
+            .child(
                 Button::new("sftp-edit-path")
                     .ghost()
                     .small()
