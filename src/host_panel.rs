@@ -28,6 +28,7 @@ const CONNECTION_BACKUP_LIMIT: u64 = 4 * 1024 * 1024;
 pub enum HostPanelEvent {
     Activate(Host),
     Connect(Host),
+    ConnectGroup(Vec<Host>),
     Settings,
     Changed,
 }
@@ -270,6 +271,27 @@ impl HostPanel {
         self.hosts
             .iter()
             .filter(|h| h.group_id.as_deref() == group_id)
+            .collect()
+    }
+
+    fn hosts_in_group_tree(&self, group_id: &str) -> Vec<Host> {
+        let mut group_ids = HashSet::from([group_id]);
+        let mut pending = vec![group_id];
+        while let Some(parent_id) = pending.pop() {
+            for child in self.child_groups(Some(parent_id)) {
+                if group_ids.insert(child.id.as_str()) {
+                    pending.push(&child.id);
+                }
+            }
+        }
+        self.hosts
+            .iter()
+            .filter(|host| {
+                host.group_id
+                    .as_deref()
+                    .is_some_and(|id| group_ids.contains(id))
+            })
+            .cloned()
             .collect()
     }
 
@@ -625,7 +647,7 @@ impl HostPanel {
                         this.toggle_group(&group_toggle.id, cx);
                     }))
                     .map(|row| Self::connection_drop_target(row, Some(group.id.clone()), cx))
-                    .context_menu(move |menu, _, _| {
+                    .context_menu(move |menu, _, cx| {
                         let subgroup = group_subgroup.clone();
                         let rename = group_rename.clone();
                         let delete = group_delete.clone();
@@ -636,6 +658,22 @@ impl HostPanel {
                         let group_id = subgroup.id.clone();
                         let subgroup_id = group_id.clone();
                         let panel_subgroup_for_backup = panel_subgroup.clone();
+                        let hosts = panel_subgroup.read(cx).hosts_in_group_tree(&group_id);
+                        let connect_panel = panel_subgroup.clone();
+                        let menu = if hosts.is_empty() {
+                            menu
+                        } else {
+                            menu.item(
+                                PopupMenuItem::new(t!("Connect all in group"))
+                                    .icon(Icon::new(IconName::Terminal))
+                                    .on_click(move |_, _, cx| {
+                                        connect_panel.update(cx, |_, cx| {
+                                            cx.emit(HostPanelEvent::ConnectGroup(hosts.clone()));
+                                        });
+                                    }),
+                            )
+                            .separator()
+                        };
                         menu.item(
                             PopupMenuItem::new(t!("New host in this group…"))
                                 .icon(Icon::new(IconName::Plus))

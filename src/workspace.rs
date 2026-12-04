@@ -387,6 +387,9 @@ impl Workspace {
                     HostPanelEvent::Connect(host) => {
                         this.open_terminal(host.clone(), cx);
                     }
+                    HostPanelEvent::ConnectGroup(hosts) => {
+                        this.open_group_terminals(hosts, cx);
+                    }
                     HostPanelEvent::Settings => this.open_settings(window, cx),
                     HostPanelEvent::Changed => {
                         if let Some(selected) = &this.selected_host {
@@ -1388,6 +1391,27 @@ impl Workspace {
         self.start_connect(id, cx);
         self.sync_monitor(cx);
         cx.notify();
+    }
+
+    fn open_group_terminals(&mut self, hosts: &[Host], cx: &mut Context<Self>) {
+        for host in hosts {
+            let existing = self
+                .tabs
+                .iter()
+                .enumerate()
+                .filter(|(_, tab)| tab.kind == TabKind::Terminal && tab.host.id == host.id)
+                .min_by_key(|(_, tab)| matches!(tab.state, TabState::Failed(_)));
+            match existing {
+                Some((index, tab)) if matches!(tab.state, TabState::Failed(_)) => {
+                    let id = tab.id;
+                    self.tabs[index].host = host.clone();
+                    self.start_connect(id, cx);
+                    self.activate_tab(index, cx);
+                }
+                Some(_) => {}
+                None => self.open_terminal(host.clone(), cx),
+            }
+        }
     }
 
     fn resolve_auth(&self, host: &Host) -> anyhow::Result<Auth> {

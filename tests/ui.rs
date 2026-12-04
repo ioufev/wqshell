@@ -3531,3 +3531,54 @@ fn macos_settings_menu_works_unfocused_with_tabs_attached_to_terminal(cx: &mut T
     })
     .unwrap();
 }
+
+#[gpui_kit::test]
+fn group_menu_connects_nested_hosts_without_duplicate_tabs(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let store = Store::open_in_memory().unwrap();
+    let group = store.create_group("Production", None).unwrap();
+    let nested = store.create_group("Nested", Some(&group.id)).unwrap();
+    for (name, group_id) in [
+        ("Direct", Some(group.id.clone())),
+        ("Nested host", Some(nested.id)),
+        ("Outside", None),
+    ] {
+        let mut host = Host::new(name, "127.0.0.1", "dev");
+        host.group_id = group_id;
+        // A missing password exercises tab creation without opening a socket.
+        host.auth = AuthMethod::Password;
+        store.save_host(&host).unwrap();
+    }
+    let handle = cx.open_window(size(px(960.), px(800.)), |window, cx| {
+        let workspace = cx.new(|cx| {
+            Workspace::new(store, Arc::new(MemorySecretStore::default()), window, cx)
+        });
+        Root::new(workspace, window, cx)
+    });
+    for _ in 0..2 {
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.right_click(format!("group-{}", group.id), cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.press("down", cx);
+            window.press("enter", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            let names = [window.find("tab-0"), window.find("tab-1")];
+            assert!(names.iter().any(|tab| tab.label() == Some("Direct")));
+            assert!(names.iter().any(|tab| tab.label() == Some("Nested host")));
+            assert!(window.try_find("tab-2").is_none());
+        })
+        .unwrap();
+    }
+    cx.update_window(handle.into(), |_, window, cx| {
+        release_context_menu(window, cx, &format!("group-{}", group.id));
+    })
+    .unwrap();
+}
