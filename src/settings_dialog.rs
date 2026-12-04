@@ -429,7 +429,7 @@ fn settings_navigation(
     let expanded = terminal_expanded.get();
     v_flex()
         .id("settings-navigation")
-        .w(px(164.))
+        .w(px(196.))
         .h_full()
         .flex_none()
         .p_2()
@@ -523,6 +523,7 @@ fn navigation_button(
         .w_full()
         .when(selected, |button| button.bg(visual::selected(cx)))
         .accessibility_label(label.clone())
+        .tooltip(label.clone())
         .child(
             h_flex()
                 .w_full()
@@ -636,12 +637,15 @@ fn backup_controls(
         .child(preference_row(
             t!("Configuration"),
             h_flex()
+                .flex_1()
+                .min_w_0()
+                .flex_wrap()
                 .gap_2()
                 .child(
                     Button::new("export-settings")
                         .outline()
                         .small()
-                        .w(px(110.))
+                        .flex_none()
                         .label(t!("Export settings…"))
                         .on_click(move |_, window, cx| {
                             export_settings(source.borrow().clone(), window, cx)
@@ -651,7 +655,7 @@ fn backup_controls(
                     Button::new("import-settings")
                         .outline()
                         .small()
-                        .w(px(110.))
+                        .flex_none()
                         .label(t!("Import settings…"))
                         .on_click(move |_, window, cx| {
                             import_settings(Rc::downgrade(&settings), callbacks.clone(), window, cx)

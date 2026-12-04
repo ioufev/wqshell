@@ -1494,6 +1494,7 @@ fn settings_scroll_and_fit_at_the_minimum_window_size(cx: &mut TestAppContext) {
     .unwrap();
 
     cx.update_window(handle.into(), |_, window, cx| {
+        Language::English.apply();
         window.render_frame(cx);
         let content = window.try_find("settings-content").unwrap();
         assert!(content.visible(), "content bounds: {:?}", content.bounds());
@@ -1518,6 +1519,9 @@ fn settings_scroll_and_fit_at_the_minimum_window_size(cx: &mut TestAppContext) {
         assert_eq!(language_picker.left(), light.left());
         assert!(language_picker.bottom() <= light.top());
         assert!(window.try_find("settings-accent-options").is_none());
+        assert!(window.find("settings-keyword-highlighting").bounds().size.width >= px(176.));
+        assert!(window.find("export-settings").bounds().size.width > px(110.));
+        assert!(window.find("import-settings").bounds().size.width > px(110.));
 
         window.click("settings-shortcuts", cx);
         window.render_frame(cx);
