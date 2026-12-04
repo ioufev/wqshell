@@ -759,7 +759,7 @@ impl MonitorPanel {
                                     .id(ElementId::Name(format!("monitor-process-{index}").into()))
                                     .test_support()
                                     .text_xs()
-                                    .when(process.cpu >= 20., |this| {
+                                    .when(process.cpu >= PROCESS_CPU_CRITICAL, |this| {
                                         this.bg(cx.theme().danger.opacity(0.06))
                                     })
                                     .child(
@@ -1101,8 +1101,10 @@ fn render_network_history(
         .into_any_element()
 }
 
+const PROCESS_CPU_CRITICAL: f32 = 50.;
+
 fn process_cpu_color(cpu: f32, cx: &Context<MonitorPanel>) -> Hsla {
-    if cpu >= 50. {
+    if cpu >= PROCESS_CPU_CRITICAL {
         cx.theme().danger
     } else if cpu >= 20. {
         cx.theme().warning
