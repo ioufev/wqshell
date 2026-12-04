@@ -208,7 +208,9 @@ fn creates_a_host_through_the_dialog(cx: &mut TestAppContext) {
         let username = window.find("host-username").bounds();
         assert_eq!(address.top(), port.top());
         assert!(address.right() < port.left());
+        assert!(port.size.width >= px(80.));
         assert!(port.size.width < address.size.width / 3.);
+        assert_eq!(window.find("host-port").value().as_deref(), Some("22"));
         assert!(username.top() > address.bottom());
         assert_eq!(username.left(), address.left());
         assert_eq!(username.right(), port.right());
@@ -225,6 +227,9 @@ fn creates_a_host_through_the_dialog(cx: &mut TestAppContext) {
         window.input("web-1", cx);
         window.click("host-address", cx);
         window.input("10.0.0.5", cx);
+        window.click("host-port", cx);
+        window.press(if cfg!(target_os = "macos") { "cmd-a" } else { "ctrl-a" }, cx);
+        window.input("10220", cx);
         window.click("host-username", cx);
         window.input("deploy", cx);
         window.click("host-password", cx);
@@ -243,7 +248,7 @@ fn creates_a_host_through_the_dialog(cx: &mut TestAppContext) {
     assert_eq!(hosts[0].name, "web-1");
     assert_eq!(hosts[0].address, "10.0.0.5");
     assert_eq!(hosts[0].username, "deploy");
-    assert_eq!(hosts[0].port, 22);
+    assert_eq!(hosts[0].port, 10220);
     assert_eq!(
         secrets_check
             .get(&host_password_key(&hosts[0].id))
