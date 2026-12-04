@@ -77,7 +77,7 @@ fn remote_names_reject_path_segments_and_empty_values() {
 #[test]
 fn transfer_log_keeps_progress_and_completion_with_the_owning_transfer() {
     let mut log = TransferLog::default();
-    let id = log.begin("notes.txt".into(), "web-1".into(), true, 100);
+    let id = log.begin("notes.txt".into(), "web-1".into(), true, 100, None);
     log.progress(id + 1, 90);
     assert_eq!(log.active.as_ref().unwrap().transferred, 0);
     log.progress(id, 40);
@@ -89,6 +89,16 @@ fn transfer_log_keeps_progress_and_completion_with_the_owning_transfer() {
     assert_eq!(log.history.len(), 1);
     assert_eq!(log.history[0].name, "notes.txt");
     assert_eq!(log.history[0].bytes, 40);
+    let destination = std::path::PathBuf::from("/downloads/chosen");
+    let id = log.begin(
+        "archive.tar".into(),
+        "web-1".into(),
+        false,
+        0,
+        Some(destination.clone()),
+    );
+    log.finish(id, Some(0), None);
+    assert_eq!(log.history[0].download_directory, Some(destination));
     log.clear_history();
     assert!(log.history.is_empty());
 }
@@ -96,7 +106,7 @@ fn transfer_log_keeps_progress_and_completion_with_the_owning_transfer() {
 #[test]
 fn transfer_progress_calculates_percentage_speed_and_eta() {
     let mut log = TransferLog::default();
-    let id = log.begin("archive.tar".into(), "web-1".into(), false, 1000);
+    let id = log.begin("archive.tar".into(), "web-1".into(), false, 1000, None);
     let active = log.active.as_mut().unwrap();
     active.started = std::time::Instant::now() - std::time::Duration::from_secs(2);
     log.progress(id, 250);

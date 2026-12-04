@@ -1843,3 +1843,9 @@ _version: 2
 "Connection name must be at most {limit} characters.":
   en: "Connection name must be at most %{limit} characters."
   zh-CN: "连接名称最多可输入 %{limit} 个字符。"
+"Open download folder":
+  en: Open download folder
+  zh-CN: 打开下载目录
+"Download folder no longer exists.":
+  en: Download folder no longer exists.
+  zh-CN: 下载目录已不存在。

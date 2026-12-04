@@ -129,6 +129,7 @@ struct TransferProgress {
     started: Instant,
     speed: f64,
     phase: Option<String>,
+    download_directory: Option<PathBuf>,
 }
 
 #[derive(Clone)]
@@ -138,6 +139,7 @@ struct TransferRecord {
     upload: bool,
     bytes: u64,
     finished: DateTime<Local>,
+    download_directory: Option<PathBuf>,
     error: Option<String>,
 }
 
@@ -150,7 +152,14 @@ pub struct TransferLog {
 }
 
 impl TransferLog {
-    fn begin(&mut self, name: String, host: String, upload: bool, total: u64) -> u64 {
+    fn begin(
+        &mut self,
+        name: String,
+        host: String,
+        upload: bool,
+        total: u64,
+        download_directory: Option<PathBuf>,
+    ) -> u64 {
         self.next_id += 1;
         let id = self.next_id;
         self.cancel = None;
@@ -164,6 +173,7 @@ impl TransferLog {
             started: Instant::now(),
             speed: 0.,
             phase: None,
+            download_directory,
         });
         id
     }
@@ -211,6 +221,7 @@ impl TransferLog {
                 upload: active.upload,
                 bytes: bytes.unwrap_or(0),
                 finished: Local::now(),
+                download_directory: active.download_directory.filter(|_| error.is_none()),
                 error,
             },
         );
@@ -1124,6 +1135,7 @@ impl SftpView {
             plan.name.clone(),
             true,
             0,
+            None,
             {
                 let plan = plan.clone();
                 move |progress| async move {
@@ -1283,6 +1295,7 @@ impl SftpView {
             plan.name.clone(),
             true,
             size,
+            None,
             move |progress| async move {
                 upload_dropped_paths(&sftp, &plan, expected, |bytes| {
                     let _ = progress.send(TransferUpdate::Bytes(bytes));
@@ -1561,10 +1574,16 @@ impl SftpView {
         cx: &mut Context<Self>,
     ) {
         let sftp = self.sftp.clone();
+        let download_directory = if source.is_upload() {
+            None
+        } else {
+            local.parent().map(Path::to_path_buf)
+        };
         self.run_transfer(
             name,
             source.is_upload(),
             total,
+            download_directory,
             move |progress_tx| async move {
                 match source {
                     TransferSource::Folder => {
@@ -1603,6 +1622,7 @@ impl SftpView {
         name: String,
         upload: bool,
         total: u64,
+        download_directory: Option<PathBuf>,
         transfer: impl FnOnce(tokio::sync::mpsc::UnboundedSender<TransferUpdate>) -> F + Send + 'static,
         retry_drop: Option<(DroppedUpload, AnyWindowHandle)>,
         cx: &mut Context<Self>,
@@ -1615,7 +1635,7 @@ impl SftpView {
         let host = self.host.name.clone();
         let transfers = self.transfers.clone();
         let id = transfers.update(cx, |log, cx| {
-            let id = log.begin(name.clone(), host, upload, total);
+            let id = log.begin(name.clone(), host, upload, total, download_directory);
             cx.notify();
             id
         });
@@ -2965,6 +2985,26 @@ impl Render for TransferLog {
                                             )),
                                     ),
                             )
+                            .when_some(record.download_directory, |row, directory| {
+                                row.child(
+                                    Button::new(("open-download-directory", index))
+                                        .ghost()
+                                        .xsmall()
+                                        .icon(IconName::FolderOpen)
+                                        .tooltip(t!("Open download folder"))
+                                        .accessibility_label(t!("Open download folder"))
+                                        .on_click(move |_, window, cx| {
+                                            if directory.is_dir() {
+                                                cx.open_with_system(&directory);
+                                            } else {
+                                                window.push_notification(
+                                                    t!("Download folder no longer exists."),
+                                                    cx,
+                                                );
+                                            }
+                                        }),
+                                )
+                            })
                             .into_any_element()
                     }))
                     .into_any_element()
