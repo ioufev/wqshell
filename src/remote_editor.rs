@@ -662,8 +662,6 @@ impl Render for RemoteTextEditor {
                     .w_full()
                     .flex_1()
                     .min_h_0()
-                    .text_size(px(13.))
-                    .font_family("monospace")
                     .bg(cx.theme().background),
             )
             .child(
