@@ -27,6 +27,8 @@ use crate::terminal::Terminal;
 use crate::visual;
 
 const LATENCY_COMMAND: &str = "printf rssh-latency";
+const PROCESS_MEMORY_COLUMN_WIDTH: f32 = 74.;
+const PROCESS_CPU_COLUMN_WIDTH: f32 = 54.;
 const MONITOR_COMMAND: &str = r#"
 export LC_ALL=C
 printf 'hostname=%s\n' "$(hostname 2>/dev/null || uname -n)"
@@ -758,8 +760,8 @@ impl MonitorPanel {
                                     .xsmall()
                                     .flex_1()
                                     .min_w(px(0.))
+                                    .justify_start()
                                     .label(t!("Top processes"))
-                                    .icon(IconName::ArrowRight)
                                     .tooltip(t!("View process details"))
                                     .accessibility_label(t!("View process details"))
                                     .on_click(cx.listener(|this, _, window, cx| {
@@ -780,6 +782,7 @@ impl MonitorPanel {
                                 h_flex()
                                     .id(ElementId::Name(format!("monitor-process-{index}").into()))
                                     .test_support()
+                                    .px_1p5()
                                     .text_xs()
                                     .when(process.cpu >= PROCESS_CPU_CRITICAL, |this| {
                                         this.bg(cx.theme().danger.opacity(0.06))
@@ -795,14 +798,22 @@ impl MonitorPanel {
                                             .text_ellipsis()
                                             .child(process.name.clone()),
                                     )
-                                    .child(div().w(px(66.)).child(format_bytes(process.memory)))
+                                    .child(
+                                        div()
+                                            .id(("monitor-process-memory", index))
+                                            .test_support()
+                                            .flex_none()
+                                            .w(px(PROCESS_MEMORY_COLUMN_WIDTH))
+                                            .child(format_bytes(process.memory)),
+                                    )
                                     .child(
                                         div()
                                             .id(ElementId::Name(
                                                 format!("process-cpu-{index}").into(),
                                             ))
                                             .test_support()
-                                            .w(px(56.))
+                                            .flex_none()
+                                            .w(px(PROCESS_CPU_COLUMN_WIDTH))
                                             .text_color(cpu_color)
                                             .child(format!("{:.1}%", process.cpu)),
                                     )
@@ -942,14 +953,20 @@ impl MonitorPanel {
                 "monitor-sort-memory",
                 t!("Memory"),
                 t!("Sort by memory"),
-                44.,
+                PROCESS_MEMORY_COLUMN_WIDTH,
             ),
-            ProcessSort::Cpu => ("monitor-sort-cpu", t!("CPU"), t!("Sort by CPU"), 42.),
+            ProcessSort::Cpu => (
+                "monitor-sort-cpu",
+                t!("CPU"),
+                t!("Sort by CPU"),
+                PROCESS_CPU_COLUMN_WIDTH,
+            ),
         };
         let selected = self.process_sort == sort;
         Button::new(id)
             .ghost()
             .xsmall()
+            .flex_none()
             .w(px(width))
             .accessibility_label(tooltip.clone())
             .tooltip(tooltip)

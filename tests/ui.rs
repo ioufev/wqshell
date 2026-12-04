@@ -820,6 +820,19 @@ fn connected_workspace_has_monitoring_connections_and_split_tools(cx: &mut TestA
         assert!(window.try_find(("monitor-mount", 0usize)).is_some());
         assert!(window.try_find("monitor-process-header").is_some());
         assert!(window.try_find("process-cpu-0").is_some());
+        for (header, cell) in [
+            (
+                window.find("monitor-sort-memory").bounds(),
+                window.find(("monitor-process-memory", 0usize)).bounds(),
+            ),
+            (
+                window.find("monitor-sort-cpu").bounds(),
+                window.find("process-cpu-0").bounds(),
+            ),
+        ] {
+            assert_eq!(header.left(), cell.left());
+            assert_eq!(header.size.width, cell.size.width);
+        }
         assert_eq!(window.find(("monitor-process-name", 0usize)).label(), Some("java -jar app.jar"));
         window.click("monitor-sort-cpu", cx);
         assert_eq!(window.find(("monitor-process-name", 0usize)).label(), Some("python worker.py"));
