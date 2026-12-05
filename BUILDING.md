@@ -4,36 +4,44 @@
 
 | 平台 | Rust 目标 | 当前验证范围 | 发布产物 |
 | --- | --- | --- | --- |
-| macOS Apple Silicon | `aarch64-apple-darwin` | 已验证发布构建、打包和签名 | `dist/rssh.app` |
-| macOS Intel | `x86_64-apple-darwin` | 原生构建流程，待在 Intel Mac 上验证 | `dist/rssh.app` |
-| Windows x64 | `x86_64-pc-windows-msvc` | 依赖解析通过，原生编译和运行待验证 | `rssh.exe`，可制成 ZIP |
+| macOS Apple Silicon | `aarch64-apple-darwin` | 发布构建、打包和签名已验证 | `dist/rssh-macos-arm64.zip` |
+| macOS Intel | `x86_64-apple-darwin` | 已在 Apple Silicon Mac 上验证交叉构建、打包和签名，Intel 实机运行待验证 | `dist/rssh-macos-x86_64.zip` |
+| Windows x64 | `x86_64-pc-windows-msvc` | 已验证交叉编译及 ZIP 完整性，Windows 运行待验证 | `rssh.exe`，可制成 ZIP |
 | Linux ARM64 | `aarch64-unknown-linux-gnu` | Debian 13 ARM64 容器中 `cargo check` 通过，发布链接和桌面运行待验证 | ELF 可执行文件，可制成 `.tar.gz` |
 | Linux x64 | `x86_64-unknown-linux-gnu` | 依赖解析通过，原生编译和运行待验证 | ELF 可执行文件，可制成 `.tar.gz` |
 
-在目标操作系统及目标架构上执行下面的命令。示例以仓库根目录为起点，保留 `Cargo.lock`，使用 `--locked` 构建。Apple Silicon 验证使用 Rust 1.99.1，可用 `rustc -Vv` 检查当前工具链与目标。
+示例以仓库根目录为起点，保留 `Cargo.lock`，使用 `--locked` 构建。macOS 构建机可通过显式选择目标生成两种架构的应用包。Windows 和 Linux 以下演示原生构建。可用 `rustc -Vv` 检查当前工具链。
 
 rssh 当前自带 macOS 应用包脚本。Windows 和 Linux 的步骤生成便携压缩包。Linux ARM64 验证命令为 `cargo check --locked --bin rssh`，使用 Debian 13 ARM64 和 Rust 1.99.1。
 
 ## macOS
 
-在 macOS 15 或更新版本的构建机上准备 Xcode Command Line Tools，并安装 Rust。GPUI Kit 的构建机要求见下方上游指南。当前包的 plist 和 Apple Silicon 二进制均声明 macOS 11.0 为最低版本，旧版本上的实际运行仍需验证。 [GPUI Kit 0.6.6 安装指南](https://gpui-kit.com/versions/v0.6.6/docs/installation/)
+在 macOS 15 或更新版本的构建机上准备 Xcode Command Line Tools 和 Rust。以同一台 Mac 构建 Apple Silicon 和 Intel 包时，安装这两个 Rust 目标即可分别执行脚本。构建机要求见上游安装指南。 [GPUI Kit 0.6.6 安装指南](https://gpui-kit.com/versions/v0.6.6/docs/installation/)
 
 ```sh
 xcode-select --install
 xcode-select -p
-cargo build --release --locked --bin rssh
-./scripts/package-macos.sh
-codesign --verify --deep --strict dist/rssh.app
-open dist/rssh.app
+rustup target add aarch64-apple-darwin x86_64-apple-darwin
+./scripts/package-macos.sh arm64
+./scripts/package-macos.sh x86_64
 ```
 
-原始可执行文件在 `target/release/rssh`。打包脚本按当前 Rust 工具链架构生成 `.app`，添加应用图标，并执行 ad-hoc 签名和签名检查。分别在 Intel 和 Apple Silicon 构建时，请将两份产物分开保存。
+省略参数时，脚本使用 `uname -m` 返回的架构。原始可执行文件在 `target/<Rust 目标>/release/rssh`，应用包和 ZIP 按架构分别保存。
 
-可用 `RSSH_BUNDLE_ID=com.example.rssh ./scripts/package-macos.sh` 指定 Bundle ID。需要便携 ZIP 时，在 macOS 上执行：
+| 架构 | 应用包 | ZIP |
+| --- | --- | --- |
+| Apple Silicon | `dist/rssh-macos-arm64/rssh.app` | `dist/rssh-macos-arm64.zip` |
+| Intel | `dist/rssh-macos-x86_64/rssh.app` | `dist/rssh-macos-x86_64.zip` |
+
+脚本根据 `Info.plist` 声明设定构建的最低 macOS 版本（当前为 11.0），核对二进制架构和最低系统版本，并做临时签名和签名检查。声明版本上的实际运行仍需验证。在对应机器上打开应用前，可执行以下检查（将 `arm64` 换成相应架构）。
 
 ```sh
-ditto -c -k --keepParent dist/rssh.app "dist/rssh-macos-$(uname -m).zip"
+codesign --verify --deep --strict dist/rssh-macos-arm64/rssh.app
+unzip -t dist/rssh-macos-arm64.zip
+open dist/rssh-macos-arm64/rssh.app
 ```
+
+可用 `RSSH_BUNDLE_ID=com.example.rssh ./scripts/package-macos.sh arm64` 指定 Bundle ID。
 
 公开分发需另行完成 Developer ID 签名与 Apple 公证。
 
