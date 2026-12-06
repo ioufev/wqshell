@@ -1841,3 +1841,13 @@ _version: 2
 "Change":
   en: Change
   zh-CN: 更改
+
+"Reconnecting…":
+  en: Reconnecting…
+  zh-CN: 正在重新连接…
+"Press Enter to reconnect":
+  en: Press Enter to reconnect
+  zh-CN: 按 Enter 重新连接
+"SSH session reconnected":
+  en: SSH session reconnected
+  zh-CN: SSH 会话已重新连接

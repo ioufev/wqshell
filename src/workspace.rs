@@ -43,7 +43,7 @@ use crate::shortcuts::{
     WORKSPACE_CONTEXT,
 };
 use crate::terminal::theme::{TerminalScheme, to_hsla};
-use crate::terminal::{Terminal, TerminalView};
+use crate::terminal::{Terminal, TerminalStatus, TerminalView};
 use crate::terminal::{background, highlight::HighlightSet};
 use crate::visual;
 
@@ -97,6 +97,22 @@ struct Tab {
 enum TabKind {
     Terminal,
     Sftp { terminal_id: usize },
+}
+
+impl Tab {
+    fn connection_failed(&mut self, reason: String, cx: &mut App) {
+        if let TabState::Open(view) = &self.state {
+            let terminal = view.read(cx).terminal.clone();
+            terminal.update(cx, |terminal, cx| {
+                terminal.status = TerminalStatus::Disconnected {
+                    reason: Some(reason),
+                };
+                cx.notify();
+            });
+        } else {
+            self.state = TabState::Failed(reason);
+        }
+    }
 }
 
 enum TabState {
@@ -1310,7 +1326,10 @@ impl Workspace {
         let active_tab = self.active_tab.and_then(|index| self.tabs.get(index));
         let active_host = active_tab.map(|tab| tab.host.clone());
         let terminal = active_tab.and_then(|tab| match &tab.state {
-            TabState::Open(view) => Some(view.read(cx).terminal.clone()),
+            TabState::Open(view) => {
+                let terminal = &view.read(cx).terminal;
+                terminal.read(cx).is_connected().then(|| terminal.clone())
+            }
             _ => None,
         });
         self.monitor.update(cx, |monitor, cx| {
@@ -1461,7 +1480,17 @@ impl Workspace {
                 host.username, host.address, host.port
             ),
         );
-        self.tabs[index].state = TabState::Connecting;
+        if let TabState::Open(view) = &self.tabs[index].state {
+            let terminal = view.read(cx).terminal.clone();
+            terminal.update(cx, |terminal, cx| {
+                terminal.close();
+                terminal.status = TerminalStatus::Reconnecting;
+                cx.notify();
+            });
+        } else {
+            self.tabs[index].state = TabState::Connecting;
+        }
+        self.sync_monitor(cx);
         // Resolve secrets, the jump chain and forward rules up front so local
         // errors fail the tab immediately instead of after a network round trip.
         let prepared = self.prepare_connect(&host);
@@ -1475,7 +1504,7 @@ impl Workspace {
                         host.username, host.address, host.port
                     ),
                 );
-                self.tabs[index].state = TabState::Failed(format!("{err:#}"));
+                self.tabs[index].connection_failed(format!("{err:#}"), cx);
                 cx.notify();
                 return;
             }
@@ -1607,32 +1636,50 @@ impl Workspace {
         );
         match result {
             Ok(ConnectOutcome::Shell(session)) => {
-                let terminal = cx.new(|_| {
-                    let mut terminal = Terminal::new(80, 24);
-                    terminal.set_palette(self.terminal_scheme.palette());
+                let retained_view = match &tab.state {
+                    TabState::Open(view) => Some(view.clone()),
+                    _ => None,
+                };
+                let terminal = if let Some(view) = &retained_view {
+                    let terminal = view.read(cx).terminal.clone();
+                    terminal.update(cx, |terminal, _| terminal.prepare_reconnected_output());
+                    view.update(cx, |view, _| view.reset_session_input());
                     terminal
-                });
+                } else {
+                    cx.new(|_| {
+                        let mut terminal = Terminal::new(80, 24);
+                        terminal.set_palette(self.terminal_scheme.palette());
+                        terminal
+                    })
+                };
                 Terminal::attach(&terminal, session, cx);
                 let host = tab.host.clone();
                 let terminal_tab_id = tab.id;
-                let terminal_for_tools = terminal.clone();
                 let state = self.tool_states.entry(terminal_tab_id).or_default();
-                if state.terminal.as_ref().map(Entity::entity_id)
-                    != Some(terminal_for_tools.entity_id())
-                {
-                    *state = ToolState {
-                        terminal: Some(terminal_for_tools),
-                        active: state.active,
-                        tools_hidden: state.tools_hidden,
-                        session_split: state.session_split.take(),
-                        transfers: state.transfers.take(),
-                        history_filter: state.history_filter.take(),
-                        history_subscription: state.history_subscription.take(),
-                        route_trace: state.route_trace.take(),
-                        ..ToolState::default()
-                    };
-                }
-                let view = cx.new(|cx| TerminalView::new(host.clone(), terminal, cx));
+                *state = ToolState {
+                    terminal: Some(terminal.clone()),
+                    active: state.active,
+                    tools_hidden: state.tools_hidden,
+                    session_split: state.session_split.take(),
+                    transfers: state.transfers.take(),
+                    history_filter: state.history_filter.take(),
+                    history_subscription: state.history_subscription.take(),
+                    route_trace: state.route_trace.take(),
+                    ..ToolState::default()
+                };
+                let is_reconnect = retained_view.is_some();
+                let view = retained_view.unwrap_or_else(|| {
+                    let workspace = cx.entity().downgrade();
+                    cx.new(|cx| {
+                        let mut view = TerminalView::new(host.clone(), terminal, cx);
+                        view.set_reconnect(Rc::new(move |cx| {
+                            let _ = workspace.update(cx, |workspace, cx| {
+                                workspace.reconnect_terminal(terminal_tab_id, cx);
+                            });
+                        }));
+                        view
+                    })
+                });
                 view.update(cx, |view, cx| {
                     view.set_terminal_font(
                         terminal_font.0.clone(),
@@ -1657,7 +1704,7 @@ impl Workspace {
                 if state.active == ToolKind::Command {
                     self.refresh_remote_tool(terminal_tab_id, ToolKind::Command, cx);
                 }
-                if activate {
+                if activate && !is_reconnect {
                     self.pending_focus = Some(terminal_tab_id);
                 }
                 self.ensure_files_tab(terminal_tab_id, cx);
@@ -1730,7 +1777,7 @@ impl Workspace {
                         tab_host.username, tab_host.address, tab_host.port
                     ),
                 );
-                tab.state = TabState::Failed(format!("{err:#}"));
+                tab.connection_failed(format!("{err:#}"), cx);
             }
         }
         self.sync_monitor(cx);
@@ -1819,9 +1866,10 @@ impl Workspace {
         };
         match &self.tabs[index].state {
             TabState::Connecting => return,
-            TabState::Open(view) => {
-                let terminal = view.read(cx).terminal.clone();
-                terminal.update(cx, |terminal, _| terminal.close());
+            TabState::Open(view)
+                if view.read(cx).terminal.read(cx).status == TerminalStatus::Reconnecting =>
+            {
+                return;
             }
             _ => {}
         }
@@ -1932,6 +1980,7 @@ impl Workspace {
         tab_id: usize,
         menu: PopupMenu,
         workspace: WeakEntity<Self>,
+        cx: &App,
     ) -> PopupMenu {
         let Some(index) = self.terminal_index_by_id(tab_id) else {
             return menu;
@@ -1951,7 +2000,8 @@ impl Workspace {
         menu.item(
             PopupMenuItem::new(t!("Reconnect"))
                 .icon(Icon::new(IconName::RefreshCw))
-                .disabled(matches!(tab.state, TabState::Connecting))
+                .disabled(matches!(tab.state, TabState::Connecting)
+                    || matches!(&tab.state, TabState::Open(view) if view.read(cx).terminal.read(cx).status == TerminalStatus::Reconnecting))
                 .on_click(move |_, window, cx| {
                     let _ = reconnect.update(cx, |this, cx| {
                         this.confirm_terminal_reconnect(tab_id, window, cx)
@@ -2093,13 +2143,11 @@ impl Workspace {
         let status_color = match &tab.state {
             TabState::Connecting => cx.theme().warning,
             TabState::Failed(_) => cx.theme().danger,
-            TabState::Open(view) => {
-                if view.read(cx).terminal.read(cx).is_connected() {
-                    cx.theme().success
-                } else {
-                    cx.theme().muted_foreground
-                }
-            }
+            TabState::Open(view) => match view.read(cx).terminal.read(cx).status {
+                TerminalStatus::Connected => cx.theme().success,
+                TerminalStatus::Reconnecting => cx.theme().warning,
+                TerminalStatus::Disconnected { .. } => cx.theme().muted_foreground,
+            },
             TabState::Sftp(_) => cx.theme().success,
         };
         visual::work_tab(active, cx)
@@ -2164,7 +2212,7 @@ impl Workspace {
                 if let Some(entity) = workspace.upgrade() {
                     entity
                         .read(cx)
-                        .terminal_tab_menu(tab_id, menu, workspace.clone())
+                        .terminal_tab_menu(tab_id, menu, workspace.clone(), cx)
                 } else {
                     menu
                 }

@@ -57,6 +57,7 @@ impl EventListener for EventProxy {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TerminalStatus {
     Connected,
+    Reconnecting,
     Disconnected { reason: Option<String> },
 }
 
@@ -66,6 +67,7 @@ pub struct Terminal {
     event_rx: std::sync::mpsc::Receiver<Event>,
     size: TermSize,
     writer: Option<SessionWriter>,
+    session_generation: u64,
     pub status: TerminalStatus,
     pub title: Option<String>,
     pending_clipboard: Vec<String>,
@@ -87,6 +89,7 @@ impl Terminal {
             event_rx,
             size,
             writer: None,
+            session_generation: 0,
             status: TerminalStatus::Connected,
             title: None,
             pending_clipboard: Vec::new(),
@@ -106,23 +109,33 @@ impl Terminal {
     /// app executor.
     pub fn attach(entity: &Entity<Self>, session: Session, cx: &mut gpui_kit::App) {
         let (writer, mut events) = session.split();
-        entity.update(cx, |terminal, _| {
+        let generation = entity.update(cx, |terminal, cx| {
+            terminal.session_generation += 1;
+            let _ = writer.resize(terminal.size.columns as u32, terminal.size.rows as u32);
             terminal.writer = Some(writer);
+            terminal.status = TerminalStatus::Connected;
+            cx.notify();
+            terminal.session_generation
         });
         let entity = entity.downgrade();
         cx.spawn(async move |cx| {
             while let Some(event) = events.recv().await {
                 let updated = entity.update(cx, |terminal, cx| {
+                    if terminal.session_generation != generation {
+                        return false;
+                    }
                     match event {
                         SessionEvent::Output(bytes) => terminal.feed(&bytes),
                         SessionEvent::Disconnected { reason } => {
+                            terminal.writer = None;
                             terminal.status = TerminalStatus::Disconnected { reason };
                         }
                     }
                     terminal.flush_clipboard(cx);
                     cx.notify();
+                    true
                 });
-                if updated.is_err() {
+                if !matches!(updated, Ok(true)) {
                     break;
                 }
             }
@@ -325,7 +338,31 @@ impl Terminal {
         }
     }
 
+    pub(super) fn prepare_reconnected_output(&mut self) {
+        let mut fresh = Self::new(self.size.columns, self.size.rows);
+        {
+            let mut previous = self.term.lock();
+            if previous.mode().contains(TermMode::ALT_SCREEN) {
+                previous.swap_alt();
+            }
+            let mut next = fresh.term.lock();
+            std::mem::swap(previous.grid_mut(), next.grid_mut());
+            next.grid_mut().saved_cursor = Default::default();
+            next.grid_mut().cursor = Default::default();
+            next.grid_mut().cursor.point.line = Line(self.size.rows as i32 - 1);
+            next.scroll_display(Scroll::Bottom);
+        }
+        let message = crate::i18n::t!("SSH session reconnected");
+        fresh.feed(format!("\r\n── {message} ──\r\n").as_bytes());
+        self.term = fresh.term;
+        self.processor = fresh.processor;
+        self.event_rx = fresh.event_rx;
+        self.title = None;
+        self.pending_clipboard.clear();
+    }
+
     pub fn close(&mut self) {
+        self.session_generation += 1;
         if let Some(writer) = self.writer.take() {
             writer.close();
         }
@@ -468,6 +505,29 @@ mod tests {
             terminal.selected_text(start, end).as_deref(),
             Some("fullscreen\nstatus")
         );
+    }
+
+    #[test]
+    fn reconnect_preserves_shell_scrollback_and_resets_terminal_modes() {
+        let mut terminal = Terminal::new(80, 4);
+        terminal.feed(b"old history\r\nsecond\r\nthird\r\nfourth\r\nold shell prompt");
+        terminal.feed(b"\x1b[?1049h\x1b[?2004hfullscreen");
+        terminal.prepare_reconnected_output();
+        terminal.feed(b"new shell prompt");
+
+        let term = terminal.term().lock();
+        assert!(
+            !term
+                .mode()
+                .intersects(TermMode::ALT_SCREEN | TermMode::BRACKETED_PASTE)
+        );
+        drop(term);
+        let (start, end) = terminal.select_all_range();
+        let output = terminal.selected_text(start, end).unwrap();
+        assert!(output.contains("old history"));
+        assert!(output.contains("old shell prompt"));
+        assert!(output.contains(crate::i18n::t!("SSH session reconnected").as_ref()));
+        assert!(output.ends_with("new shell prompt"));
     }
 
     #[test]

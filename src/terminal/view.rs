@@ -25,11 +25,11 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, Bounds, ClipboardItem, ContentMask, Context, Element, ElementId, Entity,
     EntityInputHandler, FocusHandle, Font, FontStyle, FontWeight, GlobalElementId, Hsla,
-    InputHandler, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Point, Render, ScrollDelta,
-    ScrollWheelEvent, ShapedLine, StrikethroughStyle, Style, Styled as _, Subscription, Task,
-    TestSupportExt as _, TextAlign, TextInputConfiguration, TextRun, UTF16Selection,
-    UnderlineStyle, Window, fill, font, point, px, relative, rgb, size,
+    InputHandler, InteractiveElement as _, IntoElement, KeyDownEvent, Modifiers, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Point, Render,
+    ScrollDelta, ScrollWheelEvent, ShapedLine, StrikethroughStyle, Style, Styled as _,
+    Subscription, Task, TestSupportExt as _, TextAlign, TextInputConfiguration, TextRun,
+    UTF16Selection, UnderlineStyle, Window, div, fill, font, point, px, relative, rgb, size,
 };
 use rssh_hosts::Host;
 use unicode_script::{Script, UnicodeScript};
@@ -44,10 +44,13 @@ use crate::settings::{CursorStyle, Settings, TerminalVisuals};
 const TERMINAL_PADDING_X: f32 = 24.;
 const TERMINAL_PADDING_Y: f32 = 12.;
 
+type Reconnect = Rc<dyn Fn(&mut App)>;
+
 pub struct TerminalView {
     pub host: Host,
     pub terminal: Entity<Terminal>,
     focus_handle: FocusHandle,
+    reconnect: Option<Reconnect>,
     font_family: String,
     chinese_font_family: Option<gpui_kit::SharedString>,
     font_size: u32,
@@ -76,6 +79,7 @@ impl TerminalView {
             host,
             terminal: terminal.clone(),
             focus_handle: cx.focus_handle(),
+            reconnect: None,
             font_family: settings.terminal_font,
             chinese_font_family: None,
             font_size: settings.terminal_font_size,
@@ -95,6 +99,29 @@ impl TerminalView {
             highlights: Rc::new(HighlightSet::default()),
             notification_history: NotificationHistory::default(),
             _subscription: cx.observe(&terminal, |_, _, cx| cx.notify()),
+        }
+    }
+
+    pub(crate) fn set_reconnect(&mut self, reconnect: Reconnect) {
+        self.reconnect = Some(reconnect);
+    }
+
+    pub(crate) fn reset_session_input(&mut self) {
+        self.marked_text.clear();
+        self.marked_selection = 0..0;
+        self.selection = None;
+        self.selection_toolbar = None;
+        self.notification_history = NotificationHistory::default();
+    }
+
+    fn request_reconnect(&self, cx: &mut Context<Self>) {
+        if let Some(reconnect) = self.reconnect.clone()
+            && matches!(
+                self.terminal.read(cx).status,
+                TerminalStatus::Disconnected { .. }
+            )
+        {
+            cx.defer(move |cx| reconnect(cx));
         }
     }
 
@@ -349,6 +376,15 @@ impl TerminalView {
             cx.notify();
         }
         let keystroke = &event.keystroke;
+        if self.reconnect.is_some()
+            && self.focus_handle.is_focused(window)
+            && self.marked_text.is_empty()
+            && reconnect_on_enter(event, &self.terminal.read(cx).status)
+        {
+            self.request_reconnect(cx);
+            cx.stop_propagation();
+            return;
+        }
         if keystroke.modifiers.platform && keystroke.key == "c" {
             self.copy(window, cx);
             return;
@@ -555,26 +591,53 @@ impl Render for TerminalView {
                         ),
                 )
             })
-            .when(
-                matches!(status, TerminalStatus::Disconnected { .. }),
-                |this| {
-                    let message = match &status {
-                        TerminalStatus::Disconnected {
-                            reason: Some(reason),
-                        } => t!("Disconnected: {reason}", reason = reason).into_owned(),
-                        _ => t!("Disconnected").into_owned(),
-                    };
-                    this.child(
-                        h_flex()
-                            .px_3()
-                            .py_1p5()
-                            .bg(cx.theme().danger.opacity(0.15))
-                            .text_color(cx.theme().danger)
-                            .child(message),
-                    )
-                },
-            )
+            .when(!matches!(status, TerminalStatus::Connected), |this| {
+                let (message, color) = match &status {
+                    TerminalStatus::Reconnecting => (t!("Reconnecting…"), cx.theme().warning),
+                    TerminalStatus::Disconnected { reason } => (
+                        match reason {
+                            Some(reason) => t!("Disconnected: {reason}", reason = reason),
+                            None => t!("Disconnected"),
+                        },
+                        cx.theme().danger,
+                    ),
+                    TerminalStatus::Connected => unreachable!(),
+                };
+                this.child(
+                    h_flex()
+                        .gap_2()
+                        .px_3()
+                        .py_1p5()
+                        .bg(color.opacity(0.15))
+                        .text_xs()
+                        .child(div().flex_1().min_w_0().text_color(color).child(message))
+                        .when(
+                            self.reconnect.is_some()
+                                && matches!(status, TerminalStatus::Disconnected { .. }),
+                            |row| {
+                                row.child(t!("Press Enter to reconnect")).child(
+                                    Button::new("terminal-reconnect")
+                                        .outline()
+                                        .xsmall()
+                                        .label(t!("Reconnect"))
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.focus(window, cx);
+                                            this.request_reconnect(cx);
+                                        })),
+                                )
+                            },
+                        ),
+                )
+            })
     }
+}
+
+fn reconnect_on_enter(event: &KeyDownEvent, status: &TerminalStatus) -> bool {
+    matches!(status, TerminalStatus::Disconnected { .. })
+        && event.keystroke.key == "enter"
+        && event.keystroke.modifiers == Modifiers::default()
+        && !event.is_held
+        && !event.prefer_character_input
 }
 
 impl EntityInputHandler for TerminalView {
@@ -1342,6 +1405,40 @@ impl InputHandler for RepeatingKeys {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reconnect_only_accepts_a_fresh_plain_enter_after_disconnect() {
+        let disconnected = TerminalStatus::Disconnected { reason: None };
+        let event = KeyDownEvent {
+            keystroke: gpui_kit::Keystroke::parse("enter").unwrap(),
+            is_held: false,
+            prefer_character_input: false,
+        };
+        assert!(reconnect_on_enter(&event, &disconnected));
+        assert!(!reconnect_on_enter(&event, &TerminalStatus::Connected));
+        assert!(!reconnect_on_enter(&event, &TerminalStatus::Reconnecting));
+        for key in ["shift-enter", "ctrl-enter", "space"] {
+            let other = KeyDownEvent {
+                keystroke: gpui_kit::Keystroke::parse(key).unwrap(),
+                ..event.clone()
+            };
+            assert!(!reconnect_on_enter(&other, &disconnected));
+        }
+        assert!(!reconnect_on_enter(
+            &KeyDownEvent {
+                is_held: true,
+                ..event.clone()
+            },
+            &disconnected
+        ));
+        assert!(!reconnect_on_enter(
+            &KeyDownEvent {
+                prefer_character_input: true,
+                ..event
+            },
+            &disconnected
+        ));
+    }
 
     #[test]
     fn chinese_font_override_applies_to_han_characters() {
