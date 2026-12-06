@@ -344,8 +344,19 @@ fn host_dialog_saves_a_private_key_passphrase(cx: &mut TestAppContext) {
         window.input("10.0.0.8", cx);
         window.click("host-username", cx);
         window.input("deploy", cx);
-        window.click("host-key-path", cx);
-        window.input("/tmp/id_ed25519", cx);
+        assert!(window.try_find("host-key-path").is_none());
+        window.click("host-choose-key", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(cx.did_prompt_for_paths());
+    cx.simulate_path_prompt_response(|options| {
+        assert!(options.files && !options.directories && !options.multiple);
+        Some(vec!["/tmp/id_ed25519".into()])
+    });
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
         window.click("host-passphrase", cx);
         window.input("key-secret", cx);
         window.click("ok", cx);
@@ -2372,10 +2383,8 @@ fn host_and_credential_tabs_manage_saved_credentials(cx: &mut TestAppContext) {
             window.find("cred-name").value().as_deref(),
             Some("deploy-key")
         );
-        assert_eq!(
-            window.find("cred-key-path").value().as_deref(),
-            Some("/tmp/deploy_key")
-        );
+        assert!(window.try_find("cred-key-path").is_none());
+        assert!(window.try_find("cred-choose-key").is_some());
         assert!(window.try_find("done").is_none());
         window.within("dialog-close").click("close", cx);
         window.click("hosts-panel-tab", cx);
@@ -2586,15 +2595,21 @@ fn key_credentials_store_passphrases_and_warn_about_usage(cx: &mut TestAppContex
     // another control before that would cancel the pending selection.
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
-        assert!(
-            window.try_find("cred-key-path").is_some(),
-            "the key kind shows the path field"
-        );
-
         window.click("cred-name", cx);
         window.input("beta", cx);
-        window.click("cred-key-path", cx);
-        window.input("/tmp/beta_key", cx);
+        assert!(window.try_find("cred-key-path").is_none());
+        window.click("cred-choose-key", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(cx.did_prompt_for_paths());
+    cx.simulate_path_prompt_response(|options| {
+        assert!(options.files && !options.directories && !options.multiple);
+        Some(vec!["/tmp/beta_key".into()])
+    });
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
         window.click("cred-secret", cx);
         window.input("pp", cx);
         window.click("save-credential", cx);
@@ -2639,9 +2654,19 @@ fn key_credentials_store_passphrases_and_warn_about_usage(cx: &mut TestAppContex
         window.render_frame(cx);
         window.click("edit-cred-0", cx);
         window.render_frame(cx);
-        window.click("cred-key-path", cx);
-        window.press("cmd-a", cx);
-        window.input("/tmp/beta_key_2", cx);
+        assert!(window.try_find("cred-key-path").is_none());
+        window.click("cred-choose-key", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(cx.did_prompt_for_paths());
+    cx.simulate_path_prompt_response(|options| {
+        assert!(options.files && !options.directories && !options.multiple);
+        Some(vec!["/tmp/beta_key_2".into()])
+    });
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
         window.click("save-credential", cx);
         window.render_frame(cx);
     })

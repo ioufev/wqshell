@@ -3965,7 +3965,7 @@ impl Workspace {
         let auth = match &host.auth {
             AuthMethod::Password => t!("Password (encrypted vault)").into_owned(),
             AuthMethod::None => t!("No password: agent / default keys").into_owned(),
-            AuthMethod::Key { path } => t!("Private key: {path}", path = path).into_owned(),
+            AuthMethod::Key { .. } => t!("Private key configured").into_owned(),
             AuthMethod::Credential { id } => t!("Credential: {id}", id = id).into_owned(),
         };
         let group = host

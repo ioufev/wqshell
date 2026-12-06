@@ -2,21 +2,20 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui_kit::component::{
-    Sizable as _,
+    ActiveTheme as _, Sizable as _,
     button::Button,
     h_flex,
     input::{InputEvent, InputState},
 };
 use gpui_kit::{
-    IntoElement, ParentElement, Styled,
+    IntoElement, ParentElement, Styled, div,
     gpui::{App, AppContext, Entity, PathPromptOptions, Subscription, Window},
 };
 use rssh_hosts::{SecretStore, key_passphrase_key};
 
-use crate::dialog_input::form_input;
 use crate::i18n::t;
 
-pub fn choose_key_path(key_path: &Entity<InputState>, window: &mut Window, cx: &mut App) {
+fn choose_key_path(key_path: &Entity<InputState>, window: &mut Window, cx: &mut App) {
     let key_path = key_path.clone();
     let receiver = cx.prompt_for_paths(PathPromptOptions {
         files: true,
@@ -42,21 +41,35 @@ pub fn choose_key_path(key_path: &Entity<InputState>, window: &mut Window, cx: &
     .detach();
 }
 
-pub fn key_path_input(
+pub fn key_file_picker(
     key_path: &Entity<InputState>,
-    input_id: &'static str,
     choose_id: &'static str,
-    window: &Window,
     cx: &App,
 ) -> impl IntoElement + use<> {
     let choose_path = key_path.clone();
+    let configured = !key_path.read(cx).value().trim().is_empty();
     h_flex()
         .w_full()
         .gap_2()
-        .child(form_input(key_path, window, cx, |input| input.id(input_id).small()).flex_1())
+        .items_center()
+        .child(
+            div()
+                .flex_1()
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child(if configured {
+                    t!("Private key configured")
+                } else {
+                    t!("No key file selected")
+                }),
+        )
         .child(
             Button::new(choose_id)
-                .label(t!("Choose…"))
+                .label(if configured {
+                    t!("Replace key file")
+                } else {
+                    t!("Choose…")
+                })
                 .small()
                 .on_click(move |_, window, cx| choose_key_path(&choose_path, window, cx)),
         )

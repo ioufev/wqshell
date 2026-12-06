@@ -212,15 +212,9 @@ _version: 2
 "No password: agent / default keys":
   en: "No password: agent / default keys"
   zh-CN: 无密码：SSH agent / 默认私钥
-"Private key: {path}":
-  en: "Private key: %{path}"
-  zh-CN: "私钥：%{path}"
 "Credential: {id}":
   en: "Credential: %{id}"
   zh-CN: "凭据：%{id}"
-"Key: {path}":
-  en: "Key: %{path}"
-  zh-CN: "私钥：%{path}"
 "Search hosts":
   en: Search hosts
   zh-CN: 搜索主机
@@ -365,9 +359,18 @@ _version: 2
 "Port must be a number between 1 and 65535.":
   en: Port must be a number between 1 and 65535.
   zh-CN: 端口必须是 1 到 65535 之间的数字。
-"Enter the private key file path.":
-  en: Enter the private key file path.
-  zh-CN: 请输入私钥文件路径。
+"Select a private key file.":
+  en: Select a private key file.
+  zh-CN: 请选择私钥文件。
+"Private key configured":
+  en: Private key configured
+  zh-CN: 已配置私钥
+"No key file selected":
+  en: No key file selected
+  zh-CN: 尚未选择私钥文件
+"Replace key file":
+  en: Replace key file
+  zh-CN: 重新选择
 "Select a shared credential, or create one via the Credentials button in the Hosts panel.":
   en: Select a shared credential, or create one via the Credentials button in the Hosts panel.
   zh-CN: 请选择共享凭据，或在主机面板中点击“共享凭据”按钮创建。

@@ -22,7 +22,7 @@ use rssh_hosts::{
 use crate::dialog_input::form_input;
 use crate::{
     i18n::t,
-    key_fields::{key_path_input, watch_saved_passphrase},
+    key_fields::{key_file_picker, watch_saved_passphrase},
 };
 
 fn kind_items() -> Vec<String> {
@@ -109,7 +109,7 @@ fn open_impl(
         state
     });
     let key_path = cx.new(|cx| {
-        let mut state = InputState::new(window, cx).placeholder("~/.ssh/id_ed25519");
+        let mut state = InputState::new(window, cx);
         state.set_value(initial_key_path, window, cx);
         state
     });
@@ -373,11 +373,9 @@ fn open_impl(
                     form = form.child(
                         field()
                             .label(t!("Key file").into_owned())
-                            .child(key_path_input(
+                            .child(key_file_picker(
                                 &content_key_path,
-                                "cred-key-path",
                                 "cred-choose-key",
-                                window,
                                 cx,
                             )),
                     );
@@ -449,7 +447,7 @@ fn open_impl(
                                         save_key_path.read(cx).value().trim().to_string();
                                     if path.is_empty() {
                                         window.push_notification(
-                                            t!("Enter the private key file path."),
+                                            t!("Select a private key file."),
                                             cx,
                                         );
                                         return;
@@ -622,7 +620,7 @@ fn reset_form(
 fn kind_label(kind: &CredentialKind) -> String {
     match kind {
         CredentialKind::Password => t!("Password").into_owned(),
-        CredentialKind::Key { path } => t!("Key: {path}", path = path).into_owned(),
+        CredentialKind::Key { .. } => t!("Private key configured").into_owned(),
         CredentialKind::Agent => t!("SSH agent").into_owned(),
     }
 }

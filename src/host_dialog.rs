@@ -18,7 +18,7 @@ use crate::i18n::t;
 pub(crate) const HOST_NAME_LIMIT: usize = 64;
 use crate::{
     host_panel::HostPanel,
-    key_fields::{key_path_input, watch_saved_passphrase},
+    key_fields::{key_file_picker, watch_saved_passphrase},
 };
 
 pub fn open_new(window: &mut Window, cx: &mut App, panel: Entity<HostPanel>) {
@@ -224,12 +224,10 @@ fn open(
     let password =
         cx.new(|cx| InputState::new(window, cx).placeholder(t!("Stored in the encrypted vault")));
     let key_path = cx.new(|cx| {
-        InputState::new(window, cx)
-            .placeholder("~/.ssh/id_ed25519")
-            .default_value(match existing.as_ref().map(|h| &h.auth) {
-                Some(AuthMethod::Key { path }) => path.clone(),
-                _ => String::new(),
-            })
+        InputState::new(window, cx).default_value(match existing.as_ref().map(|h| &h.auth) {
+            Some(AuthMethod::Key { path }) => path.clone(),
+            _ => String::new(),
+        })
     });
     let legacy_passphrase = existing
         .as_ref()
@@ -465,11 +463,9 @@ fn open(
                             field()
                                 .label(t!("Key file").into_owned())
                                 .col_span(10)
-                                .child(key_path_input(
+                                .child(key_file_picker(
                                     &content_key_path,
-                                    "host-key-path",
                                     "host-choose-key",
-                                    window,
                                     cx,
                                 )),
                         )
@@ -562,7 +558,7 @@ fn open(
                         2 => {
                             let path = key_path.read(cx).value().trim().to_string();
                             if path.is_empty() {
-                                window.push_notification(t!("Enter the private key file path."), cx);
+                                window.push_notification(t!("Select a private key file."), cx);
                                 return false;
                             }
                             AuthMethod::Key { path }

@@ -795,7 +795,7 @@ impl HostPanel {
         let panel = cx.entity().clone();
         let subtitle = match &credential.kind {
             CredentialKind::Password => t!("Password").into_owned(),
-            CredentialKind::Key { path } => path.clone(),
+            CredentialKind::Key { .. } => t!("Private key configured").into_owned(),
             CredentialKind::Agent => t!("SSH agent").into_owned(),
         };
         h_flex()
@@ -879,12 +879,7 @@ impl HostPanel {
             .credentials
             .iter()
             .filter(|credential| {
-                query.is_empty()
-                    || credential.name.to_lowercase().contains(&query)
-                    || match &credential.kind {
-                        CredentialKind::Key { path } => path.to_lowercase().contains(&query),
-                        _ => false,
-                    }
+                query.is_empty() || credential.name.to_lowercase().contains(&query)
             })
             .collect();
         if matches.is_empty() {

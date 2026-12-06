@@ -568,7 +568,9 @@ async fn authenticate<H: client::Handler<Error = anyhow::Error>>(
                 if matches!(err, russh::keys::Error::KeyIsEncrypted) {
                     anyhow!("the private key is encrypted; a passphrase is required")
                 } else {
-                    anyhow!("cannot load the private key {}: {err}", path.display())
+                    anyhow!(
+                        "cannot load the private key; check the selected file and its passphrase"
+                    )
                 }
             })?;
             publickey_auth(handle, username, key).await
