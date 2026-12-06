@@ -9,6 +9,7 @@ use gpui_kit::component::{
     dialog::{DialogAction, DialogButtonProps, DialogClose, DialogFooter},
     h_flex,
     input::{Editor, EditorState, InputEvent, InputState, Position, Redo, Undo},
+    tooltip::Tooltip,
     v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -49,6 +50,46 @@ pub struct RemoteTextEditor {
 
 impl RemoteTextEditor {
     pub fn open(
+        window: &mut Window,
+        cx: &mut App,
+        target: TextFileTarget,
+        file: TextFile,
+        sftp: Arc<Sftp>,
+        runtime: Arc<tokio::runtime::Runtime>,
+        refresh: RefreshFiles,
+    ) -> Entity<Self> {
+        let editor = Self::create(window, cx, target, file, sftp, runtime, refresh);
+        let tabs = cx.new(|_| RemoteEditorTabs {
+            editors: vec![editor.clone()],
+            active: 0,
+            opening: false,
+        });
+        window.open_dialog(cx, move |dialog, window, cx| {
+            let viewport = window.viewport_size();
+            let width = (viewport.width.as_f32() - 64.).clamp(680., 1100.);
+            let height = (viewport.height.as_f32() - 180.).clamp(360., 720.);
+            let current = tabs.read(cx).current().read(cx);
+            let title = format!("{}:{}", current.session, current.path);
+            let body = tabs.clone();
+            let close = tabs.clone();
+            dialog
+                .title(title)
+                .width(px(width))
+                .margin_top(px(24.))
+                .footer(Empty)
+                .content(move |content, _, _| {
+                    content.child(div().w_full().h(px(height)).child(body.clone()))
+                })
+                .button_props(
+                    DialogButtonProps::default().on_cancel(move |_, window, cx| {
+                        close.update(cx, |tabs, cx| tabs.request_close(None, window, cx))
+                    }),
+                )
+        });
+        editor
+    }
+
+    fn create(
         window: &mut Window,
         cx: &mut App,
         target: TextFileTarget,
@@ -99,47 +140,6 @@ impl RemoteTextEditor {
             }
         });
         editor.update(cx, |this, _| this._subscription = Some(subscription));
-        let dialog_editor = editor.clone();
-        window.open_dialog(cx, move |dialog, window, cx| {
-            let viewport = window.viewport_size();
-            let width = (viewport.width.as_f32() - 64.).clamp(680., 1100.);
-            let height = (viewport.height.as_f32() - 180.).clamp(360., 720.);
-            let action_editor = dialog_editor.clone();
-            let cancel_editor = dialog_editor.clone();
-            let title = format!(
-                "{}:{}",
-                dialog_editor.read(cx).session,
-                dialog_editor.read(cx).path
-            );
-            dialog
-                .title(title)
-                .width(px(width))
-                .margin_top(px(24.))
-                .footer(Empty)
-                .content(move |content, window, _| {
-                    let on_save = window.listener_for(
-                        &action_editor,
-                        |this, _: &SaveTextFile, window, cx| {
-                            this.save(window, cx);
-                        },
-                    );
-                    content.child(
-                        v_flex()
-                            .id("remote-text-editor")
-                            .test_support()
-                            .w_full()
-                            .h(px(height))
-                            .key_context(CONTEXT)
-                            .on_action(on_save)
-                            .child(action_editor.clone()),
-                    )
-                })
-                .button_props(
-                    DialogButtonProps::default().on_cancel(move |_, window, cx| {
-                        cancel_editor.update(cx, |this, cx| this.request_close(window, cx))
-                    }),
-                )
-        });
         editor
     }
 
@@ -369,32 +369,6 @@ impl RemoteTextEditor {
         });
     }
 
-    fn request_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.busy {
-            window.push_notification(t!("Wait for the current operation to finish."), cx);
-            return false;
-        }
-        if !self.dirty(cx) {
-            return true;
-        }
-        window.open_alert_dialog(cx, move |alert, _, _| {
-            alert
-                .title(t!("Discard unsaved changes?"))
-                .description(t!("Your unsaved edits will be lost."))
-                .button_props(
-                    DialogButtonProps::default()
-                        .ok_text(t!("Discard"))
-                        .ok_variant(ButtonVariant::Danger)
-                        .on_ok(move |_, window, cx| {
-                            window.close_dialog(cx);
-                            window.close_dialog(cx);
-                            false
-                        }),
-                )
-        });
-        false
-    }
-
     fn spawn<T, F, A>(&self, operation: F, apply: A, window: &Window, cx: &mut Context<Self>)
     where
         T: Send + 'static,
@@ -413,6 +387,293 @@ impl RemoteTextEditor {
             let _ = this.update_in(cx, |this, window, cx| apply(this, result, window, cx));
         })
         .detach();
+    }
+}
+
+struct RemoteEditorTabs {
+    editors: Vec<Entity<RemoteTextEditor>>,
+    active: usize,
+    opening: bool,
+}
+
+impl RemoteEditorTabs {
+    fn current(&self) -> &Entity<RemoteTextEditor> {
+        &self.editors[self.active]
+    }
+
+    fn activate(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.active = index;
+        let input = self.current().read(cx).input.clone();
+        input.update(cx, |input, cx| input.focus(window, cx));
+        cx.notify();
+    }
+
+    fn ask_open(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let current = self.current().read(cx);
+        let directory =
+            current.path.rsplit_once('/').map_or(
+                "/",
+                |(parent, _)| {
+                    if parent.is_empty() { "/" } else { parent }
+                },
+            );
+        let directory = directory.to_owned();
+        let path = cx.new(|cx| InputState::new(window, cx).placeholder(t!("Remote file path")));
+        let tabs = cx.entity().downgrade();
+        let focus_path = path.clone();
+        window.open_dialog(cx, move |dialog, _, _| {
+            let content_path = path.clone();
+            let path = path.clone();
+            let directory = directory.clone();
+            let tabs = tabs.clone();
+            dialog
+                .title(t!("Open remote file"))
+                .width(px(480.))
+                .content(move |content, window, cx| {
+                    content.child(form_input(&content_path, window, cx, |input| {
+                        input
+                            .id("editor-open-path")
+                            .aria_label(t!("Remote file path"))
+                    }))
+                })
+                .footer(
+                    DialogFooter::new()
+                        .gap_2()
+                        .child(
+                            DialogClose::new()
+                                .child(Button::new("cancel").label(t!("Cancel")).outline()),
+                        )
+                        .child(
+                            DialogAction::new()
+                                .child(Button::new("open").label(t!("Open")).primary()),
+                        ),
+                )
+                .button_props(DialogButtonProps::default().ok_text(t!("Open")).on_ok(
+                    move |_, window, cx| {
+                        let value = path.read(cx).value();
+                        let value = value.trim();
+                        if value.is_empty() {
+                            return false;
+                        }
+                        let path = if value.starts_with('/') {
+                            value.to_owned()
+                        } else {
+                            format!("{}/{value}", directory.trim_end_matches('/'))
+                        };
+                        window.close_dialog(cx);
+                        let _ = tabs.update(cx, |tabs, cx| tabs.open_path(path, window, cx));
+                        false
+                    },
+                ))
+        });
+        crate::dialog_input::focus_name_on_open(&focus_path, None, window, cx);
+    }
+
+    fn open_path(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(index) = self
+            .editors
+            .iter()
+            .position(|editor| editor.read(cx).path == path)
+        {
+            self.activate(index, window, cx);
+            return;
+        }
+        if self.opening {
+            return;
+        }
+        let current = self.current().read(cx);
+        let sftp = current.sftp.clone();
+        let read_sftp = sftp.clone();
+        let runtime = current.runtime.clone();
+        let refresh = current.refresh.clone();
+        let session = current.session.clone();
+        let read_path = path.clone();
+        let pending = runtime.spawn(async move { read_sftp.read_text(&read_path).await });
+        self.opening = true;
+        cx.notify();
+        cx.spawn_in(window, async move |tabs, cx| {
+            let result = pending
+                .await
+                .map_err(|error| anyhow::anyhow!("text editor task failed: {error}"))
+                .and_then(|result| result);
+            let _ = tabs.update_in(cx, |tabs, window, cx| {
+                tabs.opening = false;
+                match result {
+                    Ok(file) => {
+                        let name = path.rsplit('/').next().unwrap_or(&path).to_owned();
+                        let target = TextFileTarget {
+                            name,
+                            path,
+                            session,
+                        };
+                        let editor = RemoteTextEditor::create(
+                            window, cx, target, file, sftp, runtime, refresh,
+                        );
+                        tabs.editors.push(editor);
+                        tabs.activate(tabs.editors.len() - 1, window, cx);
+                    }
+                    Err(error) => window.push_notification(editor_error(&error), cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn close_editor(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editors.len() == 1 {
+            window.close_dialog(cx);
+            return;
+        }
+        self.editors.remove(index);
+        if index < self.active || self.active == self.editors.len() {
+            self.active -= 1;
+        }
+        self.activate(self.active, window, cx);
+    }
+
+    // None closes the dialog and checks every document.
+    fn request_close(
+        &mut self,
+        editor: Option<Entity<RemoteTextEditor>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let editors = editor
+            .as_ref()
+            .map(std::slice::from_ref)
+            .unwrap_or(&self.editors);
+        if editors.iter().any(|editor| editor.read(cx).busy) {
+            window.push_notification(t!("Wait for the current operation to finish."), cx);
+            return false;
+        }
+        if !editors.iter().any(|editor| editor.read(cx).dirty(cx)) {
+            return true;
+        }
+        let tabs = cx.entity().downgrade();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let tabs = tabs.clone();
+            let editor = editor.clone();
+            alert
+                .title(t!("Discard unsaved changes?"))
+                .description(t!("Your unsaved edits will be lost."))
+                .button_props(
+                    DialogButtonProps::default()
+                        .ok_text(t!("Discard"))
+                        .ok_variant(ButtonVariant::Danger)
+                        .on_ok(move |_, window, cx| {
+                            window.close_dialog(cx);
+                            if let Some(editor) = &editor {
+                                let _ = tabs.update(cx, |tabs, cx| {
+                                    if let Some(index) =
+                                        tabs.editors.iter().position(|item| item == editor)
+                                    {
+                                        tabs.close_editor(index, window, cx);
+                                    }
+                                });
+                            } else {
+                                window.close_dialog(cx);
+                            }
+                            false
+                        }),
+                )
+        });
+        false
+    }
+}
+
+impl Render for RemoteEditorTabs {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let current = self.current().clone();
+        v_flex()
+            .id("remote-text-editor")
+            .test_support()
+            .size_full()
+            .min_h_0()
+            .key_context(CONTEXT)
+            .on_action(cx.listener(|this, _: &SaveTextFile, window, cx| {
+                this.current()
+                    .update(cx, |editor, cx| editor.save(window, cx));
+            }))
+            .child(
+                h_flex()
+                    .id("remote-editor-tabs")
+                    .w_full()
+                    .flex_none()
+                    .h(px(40.))
+                    .items_end()
+                    .px_2()
+                    .pt_1p5()
+                    .bg(visual::canvas(cx))
+                    .border_b_1()
+                    .border_color(visual::divider(cx))
+                    .overflow_x_scroll()
+                    .children(self.editors.iter().enumerate().map(|(index, editor)| {
+                        let document = editor.read(cx);
+                        let path = document.path.clone();
+                        let close = editor.clone();
+                        visual::work_tab(index == self.active, cx)
+                            .id(("remote-editor-tab", index))
+                            .test_support()
+                            .aria_label(document.name.clone())
+                            .max_w(px(240.))
+                            .tooltip(move |_, cx| cx.new(|_| Tooltip::new(path.clone())).into())
+                            .on_click(cx.listener(move |tabs, _, window, cx| {
+                                tabs.activate(index, window, cx)
+                            }))
+                            .child(
+                                Icon::new(IconName::FileText)
+                                    .small()
+                                    .text_color(visual::icon(cx)),
+                            )
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_sm()
+                                    .child(document.name.clone()),
+                            )
+                            .when(document.dirty(cx), |tab| {
+                                tab.child(
+                                    div()
+                                        .size(px(6.))
+                                        .rounded_full()
+                                        .bg(cx.theme().muted_foreground),
+                                )
+                            })
+                            .child(
+                                Button::new(("close-file-tab", index))
+                                    .ghost()
+                                    .flex_none()
+                                    .size(px(22.))
+                                    .p_0()
+                                    .tooltip(t!("Close"))
+                                    .icon(Icon::new(IconName::X).small())
+                                    .disabled(document.busy)
+                                    .on_click(cx.listener(move |tabs, _, window, cx| {
+                                        cx.stop_propagation();
+                                        if tabs.request_close(Some(close.clone()), window, cx) {
+                                            tabs.close_editor(index, window, cx);
+                                        }
+                                    })),
+                            )
+                    }))
+                    .child(
+                        Button::new("open-remote-editor-tab")
+                            .ghost()
+                            .small()
+                            .icon(IconName::Plus)
+                            .tooltip(t!("Open remote file"))
+                            .label(if self.opening {
+                                t!("Loading file…")
+                            } else {
+                                t!("Open file")
+                            })
+                            .disabled(self.opening)
+                            .on_click(cx.listener(|tabs, _, window, cx| tabs.ask_open(window, cx))),
+                    ),
+            )
+            .child(div().flex_1().min_h_0().child(current))
     }
 }
 
@@ -452,7 +713,6 @@ impl Render for RemoteTextEditor {
         let line_editor = cx.entity().clone();
         let wrap_editor = cx.entity().clone();
         let reload_editor = cx.entity().clone();
-        let close_editor = cx.entity().clone();
         let cursor = self.input.read(cx).cursor_position();
         let format = match (self.bom, self.crlf) {
             (true, true) => "UTF-8 BOM · CRLF",
@@ -474,79 +734,6 @@ impl Render for RemoteTextEditor {
             .size_full()
             .min_h_0()
             .bg(cx.theme().background)
-            .child(
-                h_flex()
-                    .w_full()
-                    .flex_none()
-                    .h(px(40.))
-                    .items_end()
-                    .px_2()
-                    .pt_1p5()
-                    .bg(visual::canvas(cx))
-                    .border_b_1()
-                    .border_color(visual::divider(cx))
-                    .child(
-                        visual::work_tab(true, cx)
-                            .cursor_default()
-                            .max_w(px(240.))
-                            .child(
-                                Icon::new(IconName::FileText)
-                                    .small()
-                                    .text_color(visual::icon(cx)),
-                            )
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .text_ellipsis()
-                                    .text_sm()
-                                    .child(self.name.clone()),
-                            )
-                            .when(dirty, |this| {
-                                this.child(
-                                    div()
-                                        .w(px(6.))
-                                        .h(px(6.))
-                                        .rounded_full()
-                                        .bg(cx.theme().muted_foreground),
-                                )
-                            })
-                            .child(
-                                Button::new("close-file-tab")
-                                    .ghost()
-                                    .flex_none()
-                                    .w(px(22.))
-                                    .h(px(22.))
-                                    .p_0()
-                                    .tooltip(t!("Close"))
-                                    .icon(
-                                        Icon::new(IconName::X).small().text_color(visual::icon(cx)),
-                                    )
-                                    .disabled(busy)
-                                    .on_click(move |_, window, cx| {
-                                        close_editor.update(cx, |this, cx| {
-                                            if this.request_close(window, cx) {
-                                                window.close_dialog(cx);
-                                            }
-                                        });
-                                    }),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .px_3()
-                            .pb_2()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .whitespace_nowrap()
-                            .child(self.path.clone()),
-                    ),
-            )
             .child(
                 h_flex()
                     .w_full()
