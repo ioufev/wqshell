@@ -4,7 +4,7 @@ use std::sync::Arc;
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme, Disableable, Icon, Sizable, WindowExt,
+    ActiveTheme, Disableable, Icon, Root, Sizable, WindowExt,
     button::{Button, ButtonVariant, ButtonVariants as _},
     dialog::{DialogAction, DialogButtonProps, DialogClose, DialogFooter},
     h_flex,
@@ -49,46 +49,6 @@ pub struct RemoteTextEditor {
 }
 
 impl RemoteTextEditor {
-    pub fn open(
-        window: &mut Window,
-        cx: &mut App,
-        target: TextFileTarget,
-        file: TextFile,
-        sftp: Arc<Sftp>,
-        runtime: Arc<tokio::runtime::Runtime>,
-        refresh: RefreshFiles,
-    ) -> Entity<Self> {
-        let editor = Self::create(window, cx, target, file, sftp, runtime, refresh);
-        let tabs = cx.new(|_| RemoteEditorTabs {
-            editors: vec![editor.clone()],
-            active: 0,
-            opening: false,
-        });
-        window.open_dialog(cx, move |dialog, window, cx| {
-            let viewport = window.viewport_size();
-            let width = (viewport.width.as_f32() - 64.).clamp(680., 1100.);
-            let height = (viewport.height.as_f32() - 180.).clamp(360., 720.);
-            let current = tabs.read(cx).current().read(cx);
-            let title = format!("{}:{}", current.session, current.path);
-            let body = tabs.clone();
-            let close = tabs.clone();
-            dialog
-                .title(title)
-                .width(px(width))
-                .margin_top(px(24.))
-                .footer(Empty)
-                .content(move |content, _, _| {
-                    content.child(div().w_full().h(px(height)).child(body.clone()))
-                })
-                .button_props(
-                    DialogButtonProps::default().on_cancel(move |_, window, cx| {
-                        close.update(cx, |tabs, cx| tabs.request_close(None, window, cx))
-                    }),
-                )
-        });
-        editor
-    }
-
     fn create(
         window: &mut Window,
         cx: &mut App,
@@ -390,10 +350,110 @@ impl RemoteTextEditor {
     }
 }
 
+pub(crate) struct RemoteEditorWindow {
+    handle: WindowHandle<Root>,
+    tabs: WeakEntity<RemoteEditorTabs>,
+}
+
+impl RemoteEditorWindow {
+    pub(crate) fn activate_path(&self, path: &str, cx: &mut App) -> bool {
+        self.handle
+            .update(cx, |_, window, cx| {
+                self.tabs
+                    .update(cx, |tabs, cx| {
+                        let Some(index) = tabs
+                            .editors
+                            .iter()
+                            .position(|editor| editor.read(cx).path == path)
+                        else {
+                            return false;
+                        };
+                        window.activate_window();
+                        tabs.activate(index, window, cx);
+                        true
+                    })
+                    .unwrap_or(false)
+            })
+            .unwrap_or(false)
+    }
+
+    pub(crate) fn open_file(
+        destination: &mut Option<Self>,
+        cx: &mut App,
+        target: TextFileTarget,
+        file: TextFile,
+        sftp: Arc<Sftp>,
+        runtime: Arc<tokio::runtime::Runtime>,
+        refresh: RefreshFiles,
+    ) -> anyhow::Result<()> {
+        if destination
+            .as_ref()
+            .is_some_and(|editor| editor.activate_path(&target.path, cx))
+        {
+            return Ok(());
+        }
+        // Leave the document available for a new window if the previous one closed.
+        let mut document = Some((target, file, sftp, runtime, refresh));
+        if let Some(editor) = destination.as_ref() {
+            let _ = editor.handle.update(cx, |_, window, cx| {
+                let _ = editor.tabs.update(cx, |tabs, cx| {
+                    let (target, file, sftp, runtime, refresh) = document.take().unwrap();
+                    let editor =
+                        RemoteTextEditor::create(window, cx, target, file, sftp, runtime, refresh);
+                    tabs.editors.push(editor);
+                    window.activate_window();
+                    tabs.activate(tabs.editors.len() - 1, window, cx);
+                });
+            });
+        }
+        let Some((target, file, sftp, runtime, refresh)) = document else {
+            return Ok(());
+        };
+        let title = format!("{}:{}", target.session, target.path);
+        let mut tabs_handle = None;
+        let handle = cx.open_window(
+            WindowOptions {
+                titlebar: Some(TitlebarOptions {
+                    title: Some(title.into()),
+                    ..Default::default()
+                }),
+                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                    None,
+                    size(px(900.), px(640.)),
+                    cx,
+                ))),
+                window_min_size: Some(size(px(480.), px(320.))),
+                ..Default::default()
+            },
+            |window, cx| {
+                let editor =
+                    RemoteTextEditor::create(window, cx, target, file, sftp, runtime, refresh);
+                editor.update(cx, |editor, cx| editor.focus_input(window, cx));
+                let tabs = cx.new(|_| RemoteEditorTabs {
+                    editors: vec![editor],
+                    active: 0,
+                });
+                let close = tabs.downgrade();
+                window.on_window_should_close(cx, move |window, cx| {
+                    close
+                        .update(cx, |tabs, cx| tabs.request_close(None, window, cx))
+                        .unwrap_or(true)
+                });
+                tabs_handle = Some(tabs.downgrade());
+                cx.new(|cx| Root::new(tabs, window, cx))
+            },
+        )?;
+        *destination = Some(Self {
+            handle,
+            tabs: tabs_handle.expect("editor window created its tab view"),
+        });
+        Ok(())
+    }
+}
+
 struct RemoteEditorTabs {
     editors: Vec<Entity<RemoteTextEditor>>,
     active: usize,
-    opening: bool,
 }
 
 impl RemoteEditorTabs {
@@ -403,126 +463,16 @@ impl RemoteEditorTabs {
 
     fn activate(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.active = index;
-        let input = self.current().read(cx).input.clone();
+        let document = self.current().read(cx);
+        window.set_window_title(&format!("{}:{}", document.session, document.path));
+        let input = document.input.clone();
         input.update(cx, |input, cx| input.focus(window, cx));
         cx.notify();
     }
 
-    fn ask_open(&self, window: &mut Window, cx: &mut Context<Self>) {
-        let current = self.current().read(cx);
-        let directory =
-            current.path.rsplit_once('/').map_or(
-                "/",
-                |(parent, _)| {
-                    if parent.is_empty() { "/" } else { parent }
-                },
-            );
-        let directory = directory.to_owned();
-        let path = cx.new(|cx| InputState::new(window, cx).placeholder(t!("Remote file path")));
-        let tabs = cx.entity().downgrade();
-        let focus_path = path.clone();
-        window.open_dialog(cx, move |dialog, _, _| {
-            let content_path = path.clone();
-            let path = path.clone();
-            let directory = directory.clone();
-            let tabs = tabs.clone();
-            dialog
-                .title(t!("Open remote file"))
-                .width(px(480.))
-                .content(move |content, window, cx| {
-                    content.child(form_input(&content_path, window, cx, |input| {
-                        input
-                            .id("editor-open-path")
-                            .aria_label(t!("Remote file path"))
-                    }))
-                })
-                .footer(
-                    DialogFooter::new()
-                        .gap_2()
-                        .child(
-                            DialogClose::new()
-                                .child(Button::new("cancel").label(t!("Cancel")).outline()),
-                        )
-                        .child(
-                            DialogAction::new()
-                                .child(Button::new("open").label(t!("Open")).primary()),
-                        ),
-                )
-                .button_props(DialogButtonProps::default().ok_text(t!("Open")).on_ok(
-                    move |_, window, cx| {
-                        let value = path.read(cx).value();
-                        let value = value.trim();
-                        if value.is_empty() {
-                            return false;
-                        }
-                        let path = if value.starts_with('/') {
-                            value.to_owned()
-                        } else {
-                            format!("{}/{value}", directory.trim_end_matches('/'))
-                        };
-                        window.close_dialog(cx);
-                        let _ = tabs.update(cx, |tabs, cx| tabs.open_path(path, window, cx));
-                        false
-                    },
-                ))
-        });
-        crate::dialog_input::focus_name_on_open(&focus_path, None, window, cx);
-    }
-
-    fn open_path(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(index) = self
-            .editors
-            .iter()
-            .position(|editor| editor.read(cx).path == path)
-        {
-            self.activate(index, window, cx);
-            return;
-        }
-        if self.opening {
-            return;
-        }
-        let current = self.current().read(cx);
-        let sftp = current.sftp.clone();
-        let read_sftp = sftp.clone();
-        let runtime = current.runtime.clone();
-        let refresh = current.refresh.clone();
-        let session = current.session.clone();
-        let read_path = path.clone();
-        let pending = runtime.spawn(async move { read_sftp.read_text(&read_path).await });
-        self.opening = true;
-        cx.notify();
-        cx.spawn_in(window, async move |tabs, cx| {
-            let result = pending
-                .await
-                .map_err(|error| anyhow::anyhow!("text editor task failed: {error}"))
-                .and_then(|result| result);
-            let _ = tabs.update_in(cx, |tabs, window, cx| {
-                tabs.opening = false;
-                match result {
-                    Ok(file) => {
-                        let name = path.rsplit('/').next().unwrap_or(&path).to_owned();
-                        let target = TextFileTarget {
-                            name,
-                            path,
-                            session,
-                        };
-                        let editor = RemoteTextEditor::create(
-                            window, cx, target, file, sftp, runtime, refresh,
-                        );
-                        tabs.editors.push(editor);
-                        tabs.activate(tabs.editors.len() - 1, window, cx);
-                    }
-                    Err(error) => window.push_notification(editor_error(&error), cx),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
     fn close_editor(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         if self.editors.len() == 1 {
-            window.close_dialog(cx);
+            window.remove_window();
             return;
         }
         self.editors.remove(index);
@@ -532,7 +482,7 @@ impl RemoteEditorTabs {
         self.activate(self.active, window, cx);
     }
 
-    // None closes the dialog and checks every document.
+    // None closes the editor window and checks every document.
     fn request_close(
         &mut self,
         editor: Option<Entity<RemoteTextEditor>>,
@@ -572,7 +522,7 @@ impl RemoteEditorTabs {
                                     }
                                 });
                             } else {
-                                window.close_dialog(cx);
+                                window.remove_window();
                             }
                             false
                         }),
@@ -657,21 +607,7 @@ impl Render for RemoteEditorTabs {
                                         }
                                     })),
                             )
-                    }))
-                    .child(
-                        Button::new("open-remote-editor-tab")
-                            .ghost()
-                            .small()
-                            .icon(IconName::Plus)
-                            .tooltip(t!("Open remote file"))
-                            .label(if self.opening {
-                                t!("Loading file…")
-                            } else {
-                                t!("Open file")
-                            })
-                            .disabled(self.opening)
-                            .on_click(cx.listener(|tabs, _, window, cx| tabs.ask_open(window, cx))),
-                    ),
+                    })),
             )
             .child(div().flex_1().min_h_0().child(current))
     }

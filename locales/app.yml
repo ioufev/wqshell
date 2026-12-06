@@ -1854,15 +1854,3 @@ _version: 2
 "SSH session reconnected":
   en: SSH session reconnected
   zh-CN: SSH 会话已重新连接
-
-"Open remote file":
-  en: Open remote file
-  zh-CN: 打开远程文件
-
-"Remote file path":
-  en: Remote file path
-  zh-CN: 远程文件路径
-
-"Open file":
-  en: Open file
-  zh-CN: 打开文件

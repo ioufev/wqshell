@@ -11,7 +11,7 @@ use crate::{
     dialog_input::{blur_input_on_outside_click, focus_name, focus_name_on_open, form_input},
     i18n::t,
     logging,
-    remote_editor::{RemoteTextEditor, TextFileTarget, editor_error},
+    remote_editor::{RemoteEditorWindow, TextFileTarget, editor_error},
     visual,
 };
 use chrono::{DateTime, Local, Utc};
@@ -257,6 +257,7 @@ pub struct SftpView {
     runtime: Arc<tokio::runtime::Runtime>,
     transfers: Entity<TransferLog>,
     transfer_id: Option<u64>,
+    editor_window: Option<RemoteEditorWindow>,
     path_input: Option<Entity<InputState>>,
     path_input_path: Option<String>,
     _path_subscription: Option<Subscription>,
@@ -293,6 +294,7 @@ impl SftpView {
             runtime,
             transfers,
             transfer_id: None,
+            editor_window: None,
             path_input: None,
             path_input_path: None,
             _path_subscription: None,
@@ -849,6 +851,13 @@ impl SftpView {
         if entry.is_dir || self.remote.loading || self.transfers.read(cx).active.is_some() {
             return;
         }
+        if self
+            .editor_window
+            .as_ref()
+            .is_some_and(|editor| editor.activate_path(&entry.path, cx))
+        {
+            return;
+        }
         let view = cx.entity().clone();
         let sftp = self.sftp.clone();
         let read_sftp = sftp.clone();
@@ -856,9 +865,9 @@ impl SftpView {
         let operation_runtime = runtime.clone();
         let operation_path = entry.path.clone();
         let log_path = entry.path.clone();
-        let refresh_view = view.clone();
+        let refresh_view = view.downgrade();
         let refresh = Arc::new(move |cx: &mut App| {
-            refresh_view.update(cx, |view, cx| view.refresh(cx));
+            let _ = refresh_view.update(cx, |view, cx| view.refresh(cx));
         });
         self.status = Some(t!("Loading file…").into_owned());
         cx.notify();
@@ -870,12 +879,12 @@ impl SftpView {
                     .await
                     .map_err(|err| anyhow::anyhow!("text editor task failed: {err}"))
                     .and_then(|result| result);
-                let _ = cx.update(|window, cx| {
+                let _ = cx.update(|_, cx| {
                     view.update(cx, |this, cx| match result {
                         Ok(file) => {
                             this.status = None;
-                            let _ = RemoteTextEditor::open(
-                                window,
+                            if let Err(error) = RemoteEditorWindow::open_file(
+                                &mut this.editor_window,
                                 cx,
                                 TextFileTarget {
                                     name: entry.name,
@@ -886,7 +895,10 @@ impl SftpView {
                                 sftp,
                                 runtime,
                                 refresh,
-                            );
+                            ) {
+                                this.status = Some(editor_error(&error));
+                            }
+                            cx.notify();
                         }
                         Err(err) => {
                             logging::warn("editor", format!("open {log_path:?} failed: {err:#}"));

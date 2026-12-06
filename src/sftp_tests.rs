@@ -403,7 +403,8 @@ fn text_editor_entry_reuses_the_sftp_session_and_refreshes_after_save() {
     assert!(open.contains("operation_runtime"));
     assert!(open.contains("read_sftp.read_text(&operation_path).await"));
     assert!(!open.contains("let result = sftp.read_text("));
-    assert!(open.contains("RemoteTextEditor::open("));
+    assert!(open.contains("RemoteEditorWindow::open_file("));
+    assert!(open.contains("editor.activate_path(&entry.path, cx)"));
     assert!(open.contains("view.refresh(cx)"));
     assert!(open.contains("editor_error(&err)"));
 }
@@ -527,16 +528,18 @@ fn editor_binds_save_and_guards_dirty_close_operations() {
     assert!(shortcuts.contains("context: Some(\"RemoteEditor\")"));
     assert!(shortcuts.contains("mac: \"cmd-s\""));
     assert!(shortcuts.contains("other: \"ctrl-s\""));
-    let open = source.split_once("pub fn open(").unwrap().1;
+    let open = source.split_once("pub(crate) fn open_file(").unwrap().1;
     assert!(
         !open
-            .split_once("fn dirty(")
+            .split_once("struct RemoteEditorTabs")
             .unwrap()
             .0
             .contains("bind_keys")
     );
     assert!(include_str!("main.rs").contains("rssh::shortcuts::init(cx);"));
     assert!(source.contains(".key_context(CONTEXT)"));
+    assert!(source.contains("window.on_window_should_close("));
+    assert!(!source.contains("open-remote-editor-tab"));
     assert!(source.contains("let save_enabled = !busy && dirty;"));
     assert!(source.contains("if self.busy {"));
     assert!(source.contains(".description(t!(\"Your unsaved edits will be lost.\"))"));
