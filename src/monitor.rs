@@ -1163,16 +1163,16 @@ enum UsageResource {
 
 // Track and fill use the same text color so labels stay readable across the fill boundary.
 fn usage_palette(resource: UsageResource, dark: bool) -> (u32, u32, u32) {
-    let track = if dark { 0x323438 } else { 0xe7e8eb };
+    let track = if dark { 0x2a2a2f } else { 0xe5e7eb };
     let fill = match (resource, dark) {
         (UsageResource::Cpu, false) => 0x8ab4ff,
         (UsageResource::Cpu, true) => 0x3468a3,
-        (UsageResource::Memory, false) => 0xefb17b,
+        (UsageResource::Memory, false) => 0xf2b986,
         (UsageResource::Memory, true) => 0x945729,
         (UsageResource::Swap, false) => 0xbcbcbc,
         (UsageResource::Swap, true) => 0x646464,
     };
-    (track, fill, if dark { 0xffffff } else { 0x333333 })
+    (track, fill, if dark { 0xf5f5f5 } else { 0x2f333b })
 }
 
 fn render_usage(
@@ -1222,8 +1222,10 @@ fn render_usage(
                         .bottom_0()
                         .items_center()
                         .px_3()
-                        .gap_1p5()
+                        .justify_between()
+                        .gap_2()
                         .whitespace_nowrap()
+                        .font(font(cx.theme().mono_font_family.clone()))
                         .text_size(px(13.))
                         .line_height(px(16.))
                         .text_color(rgb(text))
@@ -1234,7 +1236,6 @@ fn render_usage(
                                 ))
                                 .test_support()
                                 .flex_none()
-                                .w(px(36.))
                                 .child(format!("{}%", value as u32)),
                         )
                         .when_some(detail, |row, (used, total)| {
@@ -1244,12 +1245,22 @@ fn render_usage(
                                         format!("monitor-usage-detail-{id}").into(),
                                     ))
                                     .test_support()
-                                    .flex_none()
-                                    .child(format!(
-                                        "{}/{}",
-                                        format_bytes_compact(used),
-                                        format_bytes_compact(total),
-                                    )),
+                                    .flex_1()
+                                    .min_w_0()
+                                    .justify_end()
+                                    .gap_0p5()
+                                    .child(format_bytes_compact(used))
+                                    .child("/")
+                                    .child(
+                                        div()
+                                            .id(ElementId::Name(
+                                                format!("monitor-usage-total-{id}").into(),
+                                            ))
+                                            .test_support()
+                                            .flex_none()
+                                            .text_right()
+                                            .child(format_bytes_compact(total)),
+                                    ),
                             )
                         }),
                 ),
@@ -1525,7 +1536,7 @@ mod tests {
             let (r, g, b) = channels(swap);
             assert_eq!(r, g);
             assert_eq!(g, b);
-            let expected_text = if dark { 0xffffff } else { 0x333333 };
+            let expected_text = if dark { 0xf5f5f5 } else { 0x2f333b };
             assert_eq!([cpu_text, memory_text, swap_text], [expected_text; 3]);
         }
     }
