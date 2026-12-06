@@ -4,11 +4,19 @@ use gpui_kit::component::{
     ActiveTheme as _,
     input::{Input, InputState},
 };
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, Div, Entity, Focusable as _, InteractiveElement as _, ParentElement as _, Styled as _,
-    Window, div,
+    App, Div, Entity, Focusable as _, Hsla, InteractiveElement as _, ParentElement as _,
+    Styled as _, Window, div,
 };
+
+pub(crate) fn form_border_color(focused: bool, cx: &App) -> Hsla {
+    let theme = cx.theme();
+    if focused {
+        theme.input.blend(theme.ring.opacity(0.68))
+    } else {
+        theme.input
+    }
+}
 
 pub(crate) fn form_input(
     state: &Entity<InputState>,
@@ -19,10 +27,7 @@ pub(crate) fn form_input(
     let focus = state.read(cx).focus_handle(cx);
     let input = Input::new(state)
         .focus_bordered(false)
-        .when(focus.is_focused(window), |input| {
-            let theme = cx.theme();
-            input.border_color(theme.input.blend(theme.ring.opacity(0.68)))
-        });
+        .border_color(form_border_color(focus.is_focused(window), cx));
     blur_input_on_outside_click(state, cx, configure(input))
 }
 

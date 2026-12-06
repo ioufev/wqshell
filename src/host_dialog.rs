@@ -1,5 +1,5 @@
 use gpui_kit::component::{
-    FocusableExt as _, IndexPath, WindowExt,
+    ActiveTheme as _, FocusableExt as _, IndexPath, WindowExt,
     button::{Button, ButtonVariants as _},
     dialog::{DialogAction, DialogButtonProps, DialogClose, DialogFooter},
     form::{field, v_form},
@@ -12,7 +12,7 @@ use rssh_hosts::{
     key_passphrase_key,
 };
 
-use crate::dialog_input::{focus_name, form_input};
+use crate::dialog_input::{focus_name, form_border_color, form_input};
 use crate::i18n::t;
 
 pub(crate) const HOST_NAME_LIMIT: usize = 64;
@@ -394,12 +394,20 @@ fn open(
                                     .test_support()
                                     .aria_value(state.value())
                                     .track_focus(&focus)
+                                    .border_1()
+                                    .rounded(cx.theme().radius)
+                                    .border_color(form_border_color(focus.is_focused(window), cx))
                                     .on_mouse_down_out(move |_, window, cx| {
                                         if focus.is_focused(window) {
                                             window.blur(cx);
                                         }
                                     })
-                                    .child(Textarea::new(&content_name).aria_label(t!("Name")).w_full())
+                                    .child(
+                                        Textarea::new(&content_name)
+                                            .bordered(false)
+                                            .aria_label(t!("Name"))
+                                            .w_full(),
+                                    )
                             }),
                     )
                     .child(
