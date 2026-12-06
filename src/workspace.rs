@@ -4773,7 +4773,18 @@ impl Render for Workspace {
                                                 .child(
                                                     TitleBar::new()
                                                         .bg(visual::canvas(cx))
-                                                        .border_color(visual::divider(cx)),
+                                                        .border_color(visual::divider(cx))
+                                                        .child(
+                                                            div()
+                                                                .id("sidebar-app-name")
+                                                                .test_support()
+                                                                .aria_label("rssh")
+                                                                .text_sm()
+                                                                .text_color(
+                                                                    cx.theme().muted_foreground,
+                                                                )
+                                                                .child("rssh"),
+                                                        ),
                                                 ),
                                         )
                                     })

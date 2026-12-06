@@ -3444,6 +3444,10 @@ fn macos_settings_menu_works_unfocused_with_tabs_attached_to_terminal(cx: &mut T
         window.render_frame(cx);
         let tabs = window.find("tab-bar").bounds();
         let titlebar = window.find("sidebar-titlebar").bounds();
+        let app_name = window.find("sidebar-app-name");
+        assert_eq!(app_name.label(), Some("rssh"));
+        assert!(app_name.visible());
+        assert!(app_name.bounds().right() <= titlebar.right());
         assert_eq!(tabs.top(), titlebar.top());
         assert_eq!(tabs.left(), titlebar.right());
         assert_eq!(tabs.bottom(), window.find("terminal-panel").bounds().top());
