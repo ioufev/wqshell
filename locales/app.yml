@@ -1866,3 +1866,15 @@ _version: 2
 "Current session host":
   en: Current session host
   zh-CN: 当前会话主机
+
+"Open-source licenses":
+  en: "Open-source licenses"
+  zh-CN: "开源许可证"
+
+"View licenses":
+  en: "View licenses"
+  zh-CN: "查看许可证"
+
+"Copy license text":
+  en: "Copy license text"
+  zh-CN: "复制许可文本"

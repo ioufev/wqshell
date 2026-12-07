@@ -74,6 +74,7 @@ impl Render for SettingsView {
             .size_full()
             .bg(cx.theme().background)
             .child((self.0)(window, cx, true))
+            .children(Root::render_dialog_layer(window, cx))
     }
 }
 
@@ -738,7 +739,57 @@ fn general_page(
             ),
         ))
         .child(preference_row(t!("Appearance"), appearance))
+        .child(preference_row(
+            t!("Open-source licenses"),
+            Button::new("open-source-licenses")
+                .outline()
+                .small()
+                .label(t!("View licenses"))
+                .on_click(|_, window, cx| open_source_licenses(window, cx)),
+        ))
         .into_any_element()
+}
+
+fn open_source_licenses(window: &mut Window, cx: &mut App) {
+    const NOTICES: &str = include_str!(concat!(env!("OUT_DIR"), "/open-source-notices.txt"));
+
+    window.open_dialog(cx, |dialog, window, _| {
+        let viewport = window.viewport_size();
+        let width = (viewport.width - px(48.)).min(px(680.));
+        let height = (viewport.height - px(152.)).clamp(px(160.), px(440.));
+        dialog
+            .title(t!("Open-source licenses"))
+            .width(width)
+            .content(move |body, _, _| {
+                body.child(
+                    v_flex()
+                        .gap_3()
+                        .child(
+                            div()
+                                .id("open-source-notices")
+                                .test_support()
+                                .h(height)
+                                .p_3()
+                                .overflow_y_scroll()
+                                .text_sm()
+                                .child(NOTICES),
+                        )
+                        .child(
+                            h_flex().justify_end().child(
+                                Button::new("copy-open-source-notices")
+                                    .outline()
+                                    .small()
+                                    .label(t!("Copy license text"))
+                                    .on_click(|_, _, cx| {
+                                        cx.write_to_clipboard(ClipboardItem::new_string(
+                                            NOTICES.to_owned(),
+                                        ));
+                                    }),
+                            ),
+                        ),
+                )
+            })
+    });
 }
 
 fn preference_row(label: impl Into<SharedString>, control: impl IntoElement) -> impl IntoElement {

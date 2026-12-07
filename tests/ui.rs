@@ -1135,6 +1135,15 @@ fn settings_offer_system_light_and_dark_appearance(cx: &mut TestAppContext) {
             rssh::settings::Appearance::Dark
         );
 
+        window.click("open-source-licenses", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("open-source-notices").is_some());
+        assert!(window.try_find("copy-open-source-notices").is_some());
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("open-source-notices").is_none());
+        assert!(window.try_find("settings-general-page").is_some());
+
         assert!(window.try_find("settings-done").is_none());
         window.remove_window();
     })
