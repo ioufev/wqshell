@@ -10,7 +10,7 @@ use anyhow::Context as _;
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::{App, Window, component::theme::Theme};
 
-pub const DEFAULT_TERMINAL_FONT_SIZE: u32 = 14;
+pub const DEFAULT_TERMINAL_FONT_SIZE: u32 = if cfg!(target_os = "windows") { 15 } else { 14 };
 pub const MIN_TERMINAL_FONT_SIZE: u32 = 9;
 pub const MAX_TERMINAL_FONT_SIZE: u32 = 32;
 pub const DEFAULT_TERMINAL_LINE_HEIGHT: u32 = 140;
@@ -350,7 +350,7 @@ impl Default for Settings {
             appearance: Appearance::default(),
             terminal_scheme: TerminalScheme::default(),
             terminal_font: default_terminal_font().to_string(),
-            terminal_cjk_font: None,
+            terminal_cjk_font: cfg!(target_os = "windows").then(|| "Microsoft YaHei UI".into()),
             terminal_font_size: DEFAULT_TERMINAL_FONT_SIZE,
             terminal_line_height: DEFAULT_TERMINAL_LINE_HEIGHT,
             terminal_visuals: TerminalVisuals::default(),
@@ -422,9 +422,9 @@ impl Settings {
         if !extras.download_directory.as_os_str().is_empty() {
             settings.download_directory = extras.download_directory;
         }
-        settings.terminal_cjk_font = extras
-            .terminal_cjk_font
-            .filter(|font| !font.trim().is_empty());
+        if let Some(font) = extras.terminal_cjk_font {
+            settings.terminal_cjk_font = Some(font).filter(|font| !font.trim().is_empty());
+        }
         settings.terminal_visuals = extras.terminal_visuals;
         settings.terminal_visuals.opacity = settings.terminal_visuals.opacity.min(100);
         settings.terminal_visuals.brightness = settings.terminal_visuals.brightness.clamp(50, 150);
@@ -499,7 +499,9 @@ impl Settings {
             self.terminal_line_height(),
         );
         let extras = SettingsExtras {
-            terminal_cjk_font: self.terminal_cjk_font,
+            terminal_cjk_font: self
+                .terminal_cjk_font
+                .or_else(|| cfg!(target_os = "windows").then(String::new)),
             terminal_visuals: self.terminal_visuals,
             download_directory: self.download_directory,
             ask_download_destination: self.ask_download_destination,
@@ -585,6 +587,19 @@ pub fn resolve_terminal_font(saved: &str, cx: &App) -> String {
     fonts
         .iter()
         .find(|font| font.eq_ignore_ascii_case(saved))
+        .or_else(|| {
+            if cfg!(target_os = "windows") {
+                ["Cascadia Mono", "Consolas"]
+                    .into_iter()
+                    .find_map(|fallback| {
+                        fonts
+                            .iter()
+                            .find(|font| font.eq_ignore_ascii_case(fallback))
+                    })
+            } else {
+                None
+            }
+        })
         .cloned()
         .unwrap_or_else(|| cx.theme().mono_font_family.to_string())
 }
@@ -610,7 +625,7 @@ fn default_terminal_font() -> &'static str {
     if cfg!(target_os = "macos") {
         "Menlo"
     } else if cfg!(target_os = "windows") {
-        "Cascadia Mono"
+        "DejaVu Sans Mono"
     } else {
         "Noto Sans Mono"
     }
@@ -711,7 +726,15 @@ mod tests {
     #[test]
     fn chinese_font_is_optional_and_persisted() {
         let mut settings = Settings::parse("terminal_font = \"Menlo\"");
-        assert_eq!(settings.terminal_cjk_font, None);
+        assert_eq!(
+            settings.terminal_cjk_font,
+            Settings::default().terminal_cjk_font
+        );
+        settings.terminal_cjk_font = None;
+        assert_eq!(
+            Settings::parse(&settings.clone().serialize()).terminal_cjk_font,
+            None
+        );
         settings.terminal_cjk_font = Some("Sample CJK".into());
         let parsed = Settings::parse(&settings.serialize());
         assert_eq!(parsed.terminal_cjk_font.as_deref(), Some("Sample CJK"));
