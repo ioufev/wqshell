@@ -1940,3 +1940,11 @@ _version: 2
 "SSH host key was not trusted.":
   en: "SSH host key was not trusted."
   zh-CN: "未信任 SSH 主机密钥。"
+
+"Resume transfer":
+  en: "Resume transfer"
+  zh-CN: "继续传输"
+
+"Discard progress":
+  en: "Discard progress"
+  zh-CN: "丢弃进度"

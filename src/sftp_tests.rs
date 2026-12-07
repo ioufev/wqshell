@@ -662,7 +662,7 @@ fn file_layout_keeps_headers_outside_the_scrolling_panes() {
         .0;
     assert!(
         initial.find("let entries = list_remote").unwrap()
-            < initial.find("Ok((home, entries))").unwrap()
+            < initial.find("Ok((home.clone(), home, entries))").unwrap()
     );
     assert!(!initial.contains("build_remote_tree(&sftp, &home, &entries)"));
 }

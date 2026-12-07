@@ -1,5 +1,8 @@
 //! SFTP file operations over an authenticated SSH connection.
 
+mod resumable;
+pub use resumable::{DownloadCheckpoint, TransferChanged, UploadCheckpoint};
+
 use std::path::Path;
 use std::time::Duration;
 
@@ -577,6 +580,10 @@ impl Sftp {
             .await
             .map_err(|err| anyhow!("cannot close {remote}: {err}"))?;
         Ok(transferred)
+    }
+
+    pub fn is_closed(&self) -> bool {
+        self.handle.is_closed()
     }
 
     /// Close the SFTP session and disconnect.

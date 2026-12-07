@@ -352,6 +352,7 @@ struct ToolState {
     tunnels: HashMap<String, TunnelState>,
     reconnect_tunnels: Option<BTreeSet<String>>,
     reconnect_files_path: Option<String>,
+    resume_file_transfer: bool,
 }
 
 #[derive(Clone)]
@@ -1987,6 +1988,7 @@ impl Workspace {
                     .get_or_insert_with(|| cx.new(|_| TransferLog::default()))
                     .clone();
                 let previous_path = state.reconnect_files_path.take();
+                let resume = std::mem::take(&mut state.resume_file_transfer);
                 let view = cx.new(|cx| {
                     SftpView::new(
                         host.clone(),
@@ -2007,7 +2009,10 @@ impl Workspace {
                     );
                 });
                 Self::bind_files_workspace(&view, terminal_id, cx.entity().downgrade(), cx);
-                tab.state = TabState::Sftp(view);
+                tab.state = TabState::Sftp(view.clone());
+                if resume {
+                    view.update(cx, SftpView::resume_pending_file);
+                }
             }
             Err(err) => {
                 crate::logging::error(
@@ -2031,6 +2036,23 @@ impl Workspace {
         cx: &mut App,
     ) {
         view.update(cx, |view, _| {
+            let reconnect_workspace = workspace.clone();
+            view.set_reconnect_files(Rc::new(move |cx| {
+                let _ = reconnect_workspace.update(cx, |this, cx| {
+                    let Some(index) = this.files_tab_index(terminal_id) else {
+                        return;
+                    };
+                    let TabState::Sftp(view) = &this.tabs[index].state else {
+                        return;
+                    };
+                    let state = this.tool_states.entry(terminal_id).or_default();
+                    state.reconnect_files_path =
+                        view.read(cx).current_directory().map(str::to_owned);
+                    state.resume_file_transfer = true;
+                    this.close_tab(index, cx);
+                    this.ensure_files_tab(terminal_id, cx);
+                });
+            }));
             let terminal_workspace = workspace.clone();
             view.set_open_folder_in_terminal_callback(Arc::new(move |path, window, cx| {
                 let _ = terminal_workspace.update(cx, |workspace, cx| {
