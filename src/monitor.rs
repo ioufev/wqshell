@@ -930,24 +930,61 @@ impl MonitorPanel {
                             .child(t!("Available / size")),
                     )
                     .children(metrics.mounts.iter().enumerate().map(|(index, mount)| {
-                        h_flex()
+                        let used =
+                            percentage(mount.total.saturating_sub(mount.available), mount.total);
+                        let (track, fill, text) =
+                            usage_palette(UsageResource::Cpu, cx.theme().is_dark());
+                        v_flex()
                             .id(("monitor-mount", index))
                             .test_support()
-                            .gap_2()
+                            .gap_0p5()
                             .text_xs()
                             .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .whitespace_nowrap()
-                                    .text_ellipsis()
-                                    .child(mount.path.clone()),
+                                h_flex()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .whitespace_nowrap()
+                                            .text_ellipsis()
+                                            .child(mount.path.clone()),
+                                    )
+                                    .child(div().flex_none().text_right().child(format!(
+                                        "{} / {}",
+                                        format_bytes(mount.available),
+                                        format_bytes(mount.total)
+                                    ))),
                             )
-                            .child(div().flex_none().text_right().child(format!(
-                                "{} / {}",
-                                format_bytes(mount.available),
-                                format_bytes(mount.total)
-                            )))
+                            .when(mount.total > 0, |row| {
+                                row.child(
+                                    div()
+                                        .id(("monitor-mount-usage", index))
+                                        .test_support()
+                                        .relative()
+                                        .h(px(16.))
+                                        .rounded(px(1.))
+                                        .overflow_hidden()
+                                        .bg(rgb(track))
+                                        .child(
+                                            div()
+                                                .w(relative(used / 100.))
+                                                .h_full()
+                                                .rounded(px(1.))
+                                                .bg(Hsla::from(rgb(fill)).opacity(0.65)),
+                                        )
+                                        .child(
+                                            h_flex()
+                                                .absolute()
+                                                .inset_0()
+                                                .justify_end()
+                                                .items_center()
+                                                .px_1p5()
+                                                .text_color(rgb(text))
+                                                .child(format!("{}%", used as u32)),
+                                        ),
+                                )
+                            })
                     }))
                     .into_any_element(),
             );
