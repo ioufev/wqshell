@@ -919,7 +919,7 @@ impl Element for TermElement {
         let highlight_colors = if alt_screen {
             Vec::new()
         } else {
-            highlights.rows(&logical_lines)
+            highlights.rows_for_background(&logical_lines, text_outline)
         };
         let keyword_notification = if alt_screen {
             None

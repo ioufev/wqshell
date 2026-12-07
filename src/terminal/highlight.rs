@@ -10,6 +10,7 @@ use crate::settings::{HighlightRule, HighlightSettings, parse_hex_color};
 pub struct CompiledRule {
     regex: Regex,
     color: Rgb,
+    dark_color: Rgb,
     note: String,
     notify: bool,
 }
@@ -31,7 +32,28 @@ impl HighlightSet {
                 .rules(language)
                 .map(|(rule, _)| rule)
                 .collect();
-            active.rules.extend(Self::new(&builtins).rules);
+            let mut compiled = Self::new(&builtins);
+            for rule in &mut compiled.rules {
+                rule.dark_color = match rule.color {
+                    Rgb {
+                        r: 0x18,
+                        g: 0x88,
+                        b: 0xa3,
+                    } => rgb(0x80deef),
+                    Rgb {
+                        r: 0xaf,
+                        g: 0x70,
+                        b: 0x07,
+                    } => rgb(0xffd18a),
+                    Rgb {
+                        r: 0x5f,
+                        g: 0x74,
+                        b: 0xe8,
+                    } => rgb(0xbdc9ff),
+                    color => color,
+                };
+            }
+            active.rules.extend(compiled.rules);
         }
         active
     }
@@ -42,9 +64,11 @@ impl HighlightSet {
                 .iter()
                 .filter(|rule| rule.enabled && rule.valid_pattern() && rule.valid_color())
                 .filter_map(|rule| {
+                    let color = rgb(parse_hex_color(&rule.color)?);
                     Some(CompiledRule {
                         regex: Regex::new(&rule.pattern).ok()?,
-                        color: rgb(parse_hex_color(&rule.color)?),
+                        color,
+                        dark_color: color,
                         note: rule.note.clone(),
                         notify: rule.notify,
                     })
@@ -58,6 +82,14 @@ impl HighlightSet {
     }
 
     pub fn rows(&self, lines: &[String]) -> Vec<Vec<Option<Rgb>>> {
+        self.rows_for_background(lines, false)
+    }
+
+    pub(crate) fn rows_for_background(
+        &self,
+        lines: &[String],
+        dark_background: bool,
+    ) -> Vec<Vec<Option<Rgb>>> {
         let mut colors: Vec<_> = lines
             .iter()
             .map(|line| vec![None; line.chars().count()])
@@ -67,8 +99,13 @@ impl HighlightSet {
         }
         let text = lines.join("\n");
         for rule in self.rules.iter().rev() {
+            let color = if dark_background {
+                rule.dark_color
+            } else {
+                rule.color
+            };
             for found in rule.regex.find_iter(&text) {
-                paint_range(lines, &mut colors, found.start(), found.end(), rule.color);
+                paint_range(lines, &mut colors, found.start(), found.end(), color);
             }
         }
         colors
@@ -159,6 +196,32 @@ impl NotificationHistory {
 mod tests {
     use super::*;
     use crate::settings::HighlightRule;
+
+    #[test]
+    fn dark_background_lightens_builtin_colors_only() {
+        let mut settings = HighlightSettings {
+            enabled: true,
+            builtins_enabled: true,
+            ..HighlightSettings::default()
+        };
+        let lines = ["192.0.2.10 09:12:03 8080".into()];
+        let active = HighlightSet::from_settings(&settings, Language::English);
+        let dark = active.rows_for_background(&lines, true);
+        assert_eq!(dark[0][0], Some(rgb(0x80deef)));
+        assert_eq!(dark[0][11], Some(rgb(0xffd18a)));
+        assert_eq!(dark[0][20], Some(rgb(0xbdc9ff)));
+        assert_eq!(active.rows(&lines)[0][0], Some(rgb(0x1888a3)));
+
+        settings.rules.push(HighlightRule {
+            color: "#1888a3".into(),
+            ..HighlightRule::new("192")
+        });
+        let active = HighlightSet::from_settings(&settings, Language::English);
+        assert_eq!(
+            active.rows_for_background(&lines, true)[0][0],
+            Some(rgb(0x1888a3))
+        );
+    }
 
     #[test]
     fn earlier_rules_win_overlaps() {
