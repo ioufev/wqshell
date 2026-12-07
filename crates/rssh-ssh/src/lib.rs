@@ -74,6 +74,7 @@ pub enum SessionEvent {
     /// `None` for a clean exit or local close.
     Disconnected {
         reason: Option<String>,
+        transport_lost: bool,
     },
 }
 
@@ -269,7 +270,7 @@ pub async fn open_handle(
         ),
     )
     .await
-    .map_err(|_| anyhow!("connection to {host}:{port} timed out"))?
+    .with_context(|| format!("connection to {host}:{port} timed out"))?
 }
 
 pub(crate) async fn open_handle_shared(
@@ -318,6 +319,35 @@ async fn retry_direct_handshake<T, F: Future<Output = anyhow::Result<T>>>(
     result
 }
 
+/// Whether a failed recovery attempt may succeed after the network settles.
+pub fn is_transient_connection_error(error: &anyhow::Error) -> bool {
+    use std::io::ErrorKind::*;
+    error.chain().any(|cause| {
+        if cause.is::<tokio::time::error::Elapsed>() {
+            return true;
+        }
+        let io = match cause.downcast_ref::<russh::Error>() {
+            Some(russh::Error::ConnectionTimeout | russh::Error::KeepaliveTimeout) => return true,
+            Some(russh::Error::IO(io)) => Some(io),
+            _ => cause.downcast_ref::<std::io::Error>(),
+        };
+        io.is_some_and(|io| {
+            matches!(
+                io.kind(),
+                ConnectionReset
+                    | ConnectionAborted
+                    | ConnectionRefused
+                    | BrokenPipe
+                    | TimedOut
+                    | NotConnected
+                    | NetworkDown
+                    | NetworkUnreachable
+                    | HostUnreachable
+            )
+        })
+    })
+}
+
 fn client_config() -> Arc<client::Config> {
     Arc::new(client::Config {
         keepalive_interval: Some(Duration::from_secs(30)),
@@ -358,7 +388,7 @@ pub async fn connect_jumps(
         connect_jumps_inner(jumps, host, port, username, auth, cols, rows),
     )
     .await
-    .map_err(|_| anyhow!("connection to {host}:{port} timed out"))?
+    .with_context(|| format!("connection to {host}:{port} timed out"))?
 }
 
 async fn connect_jumps_inner(
@@ -413,7 +443,7 @@ pub async fn open_handle_through(
         ),
     )
     .await
-    .map_err(|_| anyhow!("connection to {host}:{port} via the jump host timed out"))?
+    .with_context(|| format!("connection to {host}:{port} via the jump host timed out"))?
 }
 
 async fn open_handle_through_shared(
@@ -728,12 +758,16 @@ async fn pump<H: client::Handler<Error = anyhow::Error> + 'static>(
     let mut forward_tasks: HashMap<u64, RunningForward> = HashMap::new();
     let mut exit_status: Option<u32> = None;
     let mut reason: Option<String> = None;
+    let mut transport_lost = false;
     loop {
         tokio::select! {
             cmd = cmd_rx.recv() => match cmd {
                 Some(Command::Write(bytes)) => {
                     if channel.data_bytes(bytes).await.is_err() {
-                        reason = Some("the connection was lost".into());
+                        transport_lost = handle.is_closed();
+                        if !transport_lost {
+                            reason = Some("the remote shell channel closed".into());
+                        }
                         break;
                     }
                 }
@@ -775,7 +809,11 @@ async fn pump<H: client::Handler<Error = anyhow::Error> + 'static>(
                 Some(ChannelMsg::ExitSignal { signal_name, .. }) => {
                     reason = Some(format!("terminated by signal {signal_name:?}"));
                 }
-                Some(ChannelMsg::Eof | ChannelMsg::Close) | None => break,
+                Some(ChannelMsg::Eof | ChannelMsg::Close) => break,
+                None => {
+                    transport_lost = exit_status.is_none() && reason.is_none();
+                    break;
+                }
                 Some(_) => {}
             },
         }
@@ -789,7 +827,7 @@ async fn pump<H: client::Handler<Error = anyhow::Error> + 'static>(
     if reason.is_none() {
         if let Some(status) = exit_status.filter(|s| *s != 0) {
             reason = Some(format!("the remote process exited with status {status}"));
-        } else if handle.is_closed() && exit_status.is_none() {
+        } else if transport_lost {
             reason = Some("the connection was lost".into());
         }
     }
@@ -803,7 +841,10 @@ async fn pump<H: client::Handler<Error = anyhow::Error> + 'static>(
             .disconnect(Disconnect::ByApplication, "session closed", "en")
             .await;
     }
-    let _ = event_tx.send(SessionEvent::Disconnected { reason });
+    let _ = event_tx.send(SessionEvent::Disconnected {
+        reason,
+        transport_lost,
+    });
 }
 
 /// Set up one forward on a live handle. Returns the bound listen port.
@@ -950,6 +991,16 @@ mod tests {
             assert_eq!(calls, attempts);
             assert_eq!(result.is_ok(), succeeds);
         }
+    }
+
+    #[test]
+    fn recovery_retries_network_errors_but_not_authentication_failures() {
+        let refused = std::io::Error::from(std::io::ErrorKind::ConnectionRefused);
+        let network = anyhow::Error::new(refused).context("cannot connect");
+        assert!(is_transient_connection_error(&network));
+        assert!(!is_transient_connection_error(&anyhow!(
+            "authentication failed"
+        )));
     }
 
     #[test]

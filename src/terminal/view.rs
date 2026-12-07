@@ -44,13 +44,14 @@ use crate::settings::{CursorStyle, Settings, TerminalVisuals};
 const TERMINAL_PADDING_X: f32 = 24.;
 const TERMINAL_PADDING_Y: f32 = 12.;
 
-type Reconnect = Rc<dyn Fn(&mut App)>;
+type Reconnect = Rc<dyn Fn(bool, &mut App)>;
 
 pub struct TerminalView {
     pub host: Host,
     pub terminal: Entity<Terminal>,
     focus_handle: FocusHandle,
     reconnect: Option<Reconnect>,
+    last_auto_recovery: Option<std::time::Instant>,
     font_family: String,
     chinese_font_family: Option<gpui_kit::SharedString>,
     font_size: u32,
@@ -81,6 +82,7 @@ impl TerminalView {
             terminal: terminal.clone(),
             focus_handle: cx.focus_handle(),
             reconnect: None,
+            last_auto_recovery: None,
             font_family: settings.terminal_font,
             chinese_font_family: None,
             font_size: settings.terminal_font_size,
@@ -100,7 +102,18 @@ impl TerminalView {
             blink_task: None,
             highlights: Rc::new(HighlightSet::default()),
             notification_history: NotificationHistory::default(),
-            _subscription: cx.observe(&terminal, |_, _, cx| cx.notify()),
+            _subscription: cx.observe(&terminal, |view, terminal, cx| {
+                if terminal.update(cx, |terminal, _| terminal.take_transport_loss())
+                    && view
+                        .last_auto_recovery
+                        .is_none_or(|last| last.elapsed() >= Duration::from_secs(60))
+                    && let Some(reconnect) = view.reconnect.clone()
+                {
+                    view.last_auto_recovery = Some(std::time::Instant::now());
+                    cx.defer(move |cx| reconnect(true, cx));
+                }
+                cx.notify();
+            }),
         }
     }
 
@@ -124,7 +137,7 @@ impl TerminalView {
                 TerminalStatus::Disconnected { .. }
             )
         {
-            cx.defer(move |cx| reconnect(cx));
+            cx.defer(move |cx| reconnect(false, cx));
         }
     }
 

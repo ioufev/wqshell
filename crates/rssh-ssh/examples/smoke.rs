@@ -50,7 +50,7 @@ async fn main() -> anyhow::Result<()> {
         tokio::select! {
             event = events.recv() => match event {
                 Some(SessionEvent::Output(bytes)) => output.extend_from_slice(&bytes),
-                Some(SessionEvent::Disconnected { reason: r }) => { reason = r; break; }
+                Some(SessionEvent::Disconnected { reason: r, .. }) => { reason = r; break; }
                 None => break,
             },
             _ = &mut deadline => anyhow::bail!("timed out waiting for the shell to exit"),

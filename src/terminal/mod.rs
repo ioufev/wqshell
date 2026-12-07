@@ -68,6 +68,7 @@ pub struct Terminal {
     size: TermSize,
     writer: Option<SessionWriter>,
     session_generation: u64,
+    transport_lost: bool,
     pub status: TerminalStatus,
     pub title: Option<String>,
     pending_clipboard: Vec<String>,
@@ -90,6 +91,7 @@ impl Terminal {
             size,
             writer: None,
             session_generation: 0,
+            transport_lost: false,
             status: TerminalStatus::Connected,
             title: None,
             pending_clipboard: Vec::new(),
@@ -114,6 +116,7 @@ impl Terminal {
             let _ = writer.resize(terminal.size.columns as u32, terminal.size.rows as u32);
             terminal.writer = Some(writer);
             terminal.status = TerminalStatus::Connected;
+            terminal.transport_lost = false;
             cx.notify();
             terminal.session_generation
         });
@@ -126,7 +129,11 @@ impl Terminal {
                     }
                     match event {
                         SessionEvent::Output(bytes) => terminal.feed(&bytes),
-                        SessionEvent::Disconnected { reason } => {
+                        SessionEvent::Disconnected {
+                            reason,
+                            transport_lost,
+                        } => {
+                            terminal.transport_lost = transport_lost;
                             terminal.writer = None;
                             terminal.status = TerminalStatus::Disconnected { reason };
                         }
@@ -361,7 +368,12 @@ impl Terminal {
         self.pending_clipboard.clear();
     }
 
+    pub(super) fn take_transport_loss(&mut self) -> bool {
+        std::mem::take(&mut self.transport_lost)
+    }
+
     pub fn close(&mut self) {
+        self.transport_lost = false;
         self.session_generation += 1;
         if let Some(writer) = self.writer.take() {
             writer.close();

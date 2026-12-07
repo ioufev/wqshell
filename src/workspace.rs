@@ -96,6 +96,7 @@ struct Tab {
     host: Host,
     kind: TabKind,
     state: TabState,
+    connection_task: Option<tokio::task::AbortHandle>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -349,6 +350,8 @@ struct ToolState {
     network_rows: Vec<SocketInfo>,
     route_trace: Option<Entity<RouteTraceView>>,
     tunnels: HashMap<String, TunnelState>,
+    reconnect_tunnels: Option<BTreeSet<String>>,
+    reconnect_files_path: Option<String>,
 }
 
 #[derive(Clone)]
@@ -982,6 +985,7 @@ impl Workspace {
             host,
             kind: TabKind::Terminal,
             state: TabState::Open(view),
+            connection_task: None,
         });
         self.active_tab = Some(self.tabs.len() - 1);
         self.pending_focus = Some(id);
@@ -1481,6 +1485,7 @@ impl Workspace {
             host,
             kind,
             state: TabState::Connecting,
+            connection_task: None,
         });
         id
     }
@@ -1572,18 +1577,22 @@ impl Workspace {
     }
 
     fn start_connect(&mut self, tab_id: usize, cx: &mut Context<Self>) {
-        self.start_connect_with_trust(tab_id, None, cx);
+        self.start_connect_with_trust(tab_id, None, false, cx);
     }
 
     fn start_connect_with_trust(
         &mut self,
         tab_id: usize,
         trust: Option<HostKeyChallenge>,
+        automatic: bool,
         cx: &mut Context<Self>,
     ) {
         let Some(index) = self.tabs.iter().position(|tab| tab.id == tab_id) else {
             return;
         };
+        if self.tabs[index].connection_task.is_some() {
+            return;
+        }
         let host = self.tabs[index].host.clone();
         let kind = self.tabs[index].kind;
         crate::logging::info(
@@ -1623,12 +1632,24 @@ impl Workspace {
             }
         };
         let (tx, rx) = tokio::sync::oneshot::channel();
-        self.runtime.spawn(async move {
+        let task = self.runtime.spawn(async move {
             let started = std::time::Instant::now();
             crate::logging::debug("workspace", format!("connection task started tab={tab_id}"));
             let result = async {
                 if let Some(key) = trust {
                     key.remember()?;
+                }
+                if automatic {
+                    for seconds in [1, 2] {
+                        tokio::time::sleep(Duration::from_secs(seconds)).await;
+                        match connect_host(&host, auth.clone(), &jumps, kind).await {
+                            Err(error) if rssh_ssh::is_transient_connection_error(&error) => {
+                                continue;
+                            }
+                            result => return result,
+                        }
+                    }
+                    tokio::time::sleep(Duration::from_secs(4)).await;
                 }
                 connect_host(&host, auth, &jumps, kind).await
             }
@@ -1651,12 +1672,22 @@ impl Workspace {
             }
             let _ = tx.send(result);
         });
+        if let Some(previous) = self.tabs[index]
+            .connection_task
+            .replace(task.abort_handle())
+        {
+            previous.abort();
+        }
         cx.spawn(async move |this, cx| {
             let result = rx
                 .await
                 .map_err(|_| anyhow::anyhow!(t!("the connection attempt was cancelled")))
                 .and_then(|r| r);
             let _ = this.update(cx, |this, cx| {
+                let Some(tab) = this.tabs.iter_mut().find(|tab| tab.id == tab_id) else {
+                    return;
+                };
+                tab.connection_task = None;
                 if let Some(key) = result
                     .as_ref()
                     .err()
@@ -1741,7 +1772,7 @@ impl Workspace {
                             .on_ok(move |_, _, cx| {
                                 accepted_for_ok.set(true);
                                 let _ = trust_workspace.update(cx, |this, cx| {
-                                    this.start_connect_with_trust(tab_id, Some(key.clone()), cx);
+                                    this.start_connect_with_trust(tab_id, Some(key.clone()), false, cx);
                                 });
                                 true
                             }))
@@ -1875,6 +1906,7 @@ impl Workspace {
                 let host = tab.host.clone();
                 let terminal_tab_id = tab.id;
                 let state = self.tool_states.entry(terminal_tab_id).or_default();
+                let previous_tunnels = state.reconnect_tunnels.take();
                 *state = ToolState {
                     terminal: Some(terminal.clone()),
                     active: state.active,
@@ -1884,6 +1916,7 @@ impl Workspace {
                     history_filter: state.history_filter.take(),
                     history_subscription: state.history_subscription.take(),
                     route_trace: state.route_trace.take(),
+                    reconnect_files_path: state.reconnect_files_path.take(),
                     ..ToolState::default()
                 };
                 let is_reconnect = retained_view.is_some();
@@ -1891,9 +1924,9 @@ impl Workspace {
                     let workspace = cx.entity().downgrade();
                     cx.new(|cx| {
                         let mut view = TerminalView::new(host.clone(), terminal, cx);
-                        view.set_reconnect(Rc::new(move |cx| {
+                        view.set_reconnect(Rc::new(move |automatic, cx| {
                             let _ = workspace.update(cx, |workspace, cx| {
-                                workspace.reconnect_terminal(terminal_tab_id, cx);
+                                workspace.reconnect_terminal_inner(terminal_tab_id, automatic, cx);
                             });
                         }));
                         view
@@ -1932,7 +1965,11 @@ impl Workspace {
                     .forward_rules(&host.id)
                     .unwrap_or_default()
                     .into_iter()
-                    .filter(|rule| rule.enabled)
+                    .filter(|rule| {
+                        previous_tunnels
+                            .as_ref()
+                            .map_or(rule.enabled, |running| running.contains(&rule.id))
+                    })
                     .collect::<Vec<_>>();
                 for rule in enabled_rules {
                     self.start_tunnel(tab_id, &host, rule.id.clone(), cx);
@@ -1944,13 +1981,12 @@ impl Workspace {
                 let TabKind::Sftp { terminal_id } = tab.kind else {
                     return;
                 };
-                let transfers = self
-                    .tool_states
-                    .entry(terminal_id)
-                    .or_default()
+                let state = self.tool_states.entry(terminal_id).or_default();
+                let transfers = state
                     .transfers
                     .get_or_insert_with(|| cx.new(|_| TransferLog::default()))
                     .clone();
+                let previous_path = state.reconnect_files_path.take();
                 let view = cx.new(|cx| {
                     SftpView::new(
                         host.clone(),
@@ -1958,6 +1994,7 @@ impl Workspace {
                         sftp,
                         runtime,
                         transfers,
+                        previous_path,
                         cx,
                     )
                 });
@@ -2039,6 +2076,9 @@ impl Workspace {
             if !removed_ids.contains(&tab.id) {
                 continue;
             }
+            if let Some(task) = &tab.connection_task {
+                task.abort();
+            }
             match &tab.state {
                 TabState::Open(view) => {
                     let terminal = view.read(cx).terminal.clone();
@@ -2088,6 +2128,10 @@ impl Workspace {
     }
 
     fn reconnect_terminal(&mut self, tab_id: usize, cx: &mut Context<Self>) {
+        self.reconnect_terminal_inner(tab_id, false, cx);
+    }
+
+    fn reconnect_terminal_inner(&mut self, tab_id: usize, automatic: bool, cx: &mut Context<Self>) {
         let Some(index) = self.terminal_index_by_id(tab_id) else {
             return;
         };
@@ -2100,11 +2144,29 @@ impl Workspace {
             }
             _ => {}
         }
-        if let Some(files) = self.files_tab_index(tab_id) {
+        let files_tab = self.files_tab_index(tab_id);
+        let state = self.tool_states.entry(tab_id).or_default();
+        state.reconnect_tunnels.get_or_insert_with(|| {
+            state
+                .tunnels
+                .iter()
+                .filter(|(_, tunnel)| {
+                    matches!(
+                        tunnel,
+                        TunnelState::Listening { .. } | TunnelState::Starting
+                    )
+                })
+                .map(|(id, _)| id.clone())
+                .collect()
+        });
+        if let Some(files) = files_tab {
+            if let TabState::Sftp(view) = &self.tabs[files].state {
+                state.reconnect_files_path = view.read(cx).current_directory().map(str::to_owned);
+            }
             self.close_tab(files, cx);
         }
-        self.start_connect(tab_id, cx);
-        if let Some(index) = self.terminal_index_by_id(tab_id) {
+        self.start_connect_with_trust(tab_id, None, automatic, cx);
+        if !automatic && let Some(index) = self.terminal_index_by_id(tab_id) {
             self.activate_tab(index, cx);
         }
     }
@@ -2273,9 +2335,10 @@ impl Workspace {
         if let TabState::Open(view) = &session.terminal.state {
             let destination = destination.clone();
             view.update(cx, |view, _| {
-                view.set_reconnect(Rc::new(move |cx| {
-                    let _ = destination
-                        .update(cx, |workspace, cx| workspace.reconnect_terminal(id, cx));
+                view.set_reconnect(Rc::new(move |automatic, cx| {
+                    let _ = destination.update(cx, |workspace, cx| {
+                        workspace.reconnect_terminal_inner(id, automatic, cx);
+                    });
                 }));
             });
         }

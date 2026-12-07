@@ -76,7 +76,7 @@ pub async fn connect(host: &str, port: u16, username: &str, auth: Auth) -> anyho
         connect_inner(host, port, username, auth),
     )
     .await
-    .map_err(|_| anyhow!("connection to {host}:{port} timed out"))?
+    .with_context(|| format!("connection to {host}:{port} timed out"))?
 }
 
 async fn connect_inner(host: &str, port: u16, username: &str, auth: Auth) -> anyhow::Result<Sftp> {
@@ -99,7 +99,7 @@ pub async fn connect_jumps(
         connect_jumps_inner(jumps, host, port, username, auth),
     )
     .await
-    .map_err(|_| anyhow!("connection to {host}:{port} timed out"))?
+    .with_context(|| format!("connection to {host}:{port} timed out"))?
 }
 
 async fn connect_jumps_inner(

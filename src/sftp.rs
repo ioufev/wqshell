@@ -284,6 +284,7 @@ impl SftpView {
         sftp: rssh_sftp::Sftp,
         runtime: Arc<tokio::runtime::Runtime>,
         transfers: Entity<TransferLog>,
+        previous_path: Option<String>,
         cx: &mut Context<Self>,
     ) -> Self {
         let sftp = Arc::new(sftp);
@@ -323,13 +324,22 @@ impl SftpView {
         view.spawn(
             async move {
                 let home = sftp.canonicalize(".").await?;
+                if let Some(path) = previous_path.filter(|path| path != &home)
+                    && let Ok(entries) = list_remote(&sftp, &path).await
+                {
+                    return Ok((home, path, entries));
+                }
                 let entries = list_remote(&sftp, &home).await?;
-                Ok((home, entries))
+                Ok((home.clone(), home, entries))
             },
             Self::set_initial_listing,
             cx,
         );
         view
+    }
+
+    pub(crate) fn current_directory(&self) -> Option<&str> {
+        (!self.remote.path.is_empty()).then_some(self.remote.path.as_str())
     }
 
     /// Gracefully close the SFTP connection in the background.
@@ -374,12 +384,12 @@ impl SftpView {
 
     fn set_initial_listing(
         &mut self,
-        result: anyhow::Result<(String, Vec<FileEntry>)>,
+        result: anyhow::Result<(String, String, Vec<FileEntry>)>,
         cx: &mut Context<Self>,
     ) {
         self.remote.loading = false;
         match result {
-            Ok((path, entries)) => {
+            Ok((home, path, entries)) => {
                 crate::logging::info(
                     "sftp",
                     format!(
@@ -393,7 +403,7 @@ impl SftpView {
                 self.remote.selected = None;
                 self.remote.error = None;
                 self.tree = Some(fallback_tree(&path, &entries));
-                self.home_path = Some(path.clone());
+                self.home_path = Some(home);
                 self.rebuild_remote_tree(path, entries, cx);
             }
             Err(err) => {
