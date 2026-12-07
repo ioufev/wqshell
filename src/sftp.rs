@@ -916,7 +916,14 @@ impl SftpView {
         window
             .spawn(cx, async move |cx| {
                 let result = operation_runtime
-                    .spawn(async move { read_sftp.read_text(&operation_path).await })
+                    .spawn(async move {
+                        read_sftp
+                            .open_editor_text(
+                                &operation_path,
+                                crate::remote_editor::language_for_name(&operation_path) == "log",
+                            )
+                            .await
+                    })
                     .await
                     .map_err(|err| anyhow::anyhow!("text editor task failed: {err}"))
                     .and_then(|result| result);
@@ -931,6 +938,13 @@ impl SftpView {
                                     name: entry.name,
                                     path: entry.path,
                                     session: this.host.name.clone(),
+                                    host_identity: format!(
+                                        "{}:{}@{}:{}",
+                                        this.host.id,
+                                        this.host.username,
+                                        this.host.address,
+                                        this.host.port
+                                    ),
                                 },
                                 file,
                                 sftp,

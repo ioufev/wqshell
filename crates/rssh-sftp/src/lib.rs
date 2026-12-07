@@ -13,7 +13,7 @@ use russh::Disconnect;
 use russh::client::Handle;
 use russh_sftp::client::{RawSftpSession, SftpSession, error::Error as SftpError};
 use russh_sftp::protocol::{FileAttributes, FileType, OpenFlags, Packet, StatusCode};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 
 const CHUNK: usize = 64 * 1024;
 const MAX_TEXT_SIZE: u64 = 5 * 1024 * 1024;
@@ -26,6 +26,36 @@ pub struct FileStamp {
     pub modified: Option<u64>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TextEncoding {
+    #[default]
+    Utf8,
+    Utf8Bom,
+    Utf16Le,
+    Utf16Be,
+    Gb18030,
+}
+
+impl TextEncoding {
+    pub const ALL: [Self; 5] = [
+        Self::Utf8,
+        Self::Utf8Bom,
+        Self::Utf16Le,
+        Self::Utf16Be,
+        Self::Gb18030,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Utf8 => "UTF-8",
+            Self::Utf8Bom => "UTF-8 BOM",
+            Self::Utf16Le => "UTF-16 LE",
+            Self::Utf16Be => "UTF-16 BE",
+            Self::Gb18030 => "GB18030",
+        }
+    }
+}
+
 /// A decoded remote text file and its on-disk format.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TextFile {
@@ -33,6 +63,8 @@ pub struct TextFile {
     pub stamp: FileStamp,
     pub bom: bool,
     pub crlf: bool,
+    pub preview: bool,
+    pub encoding: TextEncoding,
 }
 
 /// One remote directory entry, ready for display.
@@ -190,12 +222,34 @@ impl Sftp {
 
     /// Read a UTF-8 text file, following symlinks and normalizing uniform CRLF.
     pub async fn read_text(&self, path: &str) -> anyhow::Result<TextFile> {
-        tokio::time::timeout(Duration::from_secs(30), self.read_text_inner(path))
-            .await
-            .map_err(|_| anyhow!("reading text from {path} timed out"))?
+        tokio::time::timeout(
+            Duration::from_secs(30),
+            self.read_text_inner(path, false, false),
+        )
+        .await
+        .map_err(|_| anyhow!("reading text from {path} timed out"))?
     }
 
-    async fn read_text_inner(&self, path: &str) -> anyhow::Result<TextFile> {
+    /// Open large logs as a bounded, read-only tail.
+    pub async fn open_editor_text(
+        &self,
+        path: &str,
+        allow_preview: bool,
+    ) -> anyhow::Result<TextFile> {
+        tokio::time::timeout(
+            Duration::from_secs(30),
+            self.read_text_inner(path, allow_preview, true),
+        )
+        .await
+        .context("reading remote text timed out")?
+    }
+
+    async fn read_text_inner(
+        &self,
+        path: &str,
+        allow_preview: bool,
+        allow_legacy_encoding: bool,
+    ) -> anyhow::Result<TextFile> {
         // SFTP STAT follows symlinks, unlike LSTAT.
         let metadata = self
             .session
@@ -205,7 +259,8 @@ impl Sftp {
         if metadata.is_dir() {
             bail!("cannot read {path}: path is a directory");
         }
-        if metadata.size.is_some_and(|size| size > MAX_TEXT_SIZE) {
+        let preview = allow_preview && metadata.size.is_some_and(|size| size > MAX_TEXT_SIZE);
+        if !preview && metadata.size.is_some_and(|size| size > MAX_TEXT_SIZE) {
             bail!("cannot read {path}: file exceeds the maximum text size of 5 MiB");
         }
 
@@ -214,14 +269,26 @@ impl Sftp {
             .open(path)
             .await
             .map_err(|err| anyhow!("cannot open {path} for reading: {err}"))?;
+        let limit = if preview { 256 * 1024 } else { MAX_TEXT_SIZE };
+        let mut signature = [0; 2];
+        if preview {
+            remote_file.read_exact(&mut signature).await?;
+            let start = metadata.size.unwrap() - limit;
+            remote_file.seek(std::io::SeekFrom::Start(start)).await?;
+        }
         let mut bytes = Vec::new();
         if let Some(size) = metadata.size {
-            bytes.reserve(size.min(MAX_TEXT_SIZE) as usize);
+            bytes.reserve(size.min(limit) as usize);
         }
         let mut buffer = vec![0u8; CHUNK];
         loop {
+            let remaining = (limit + u64::from(!preview)).saturating_sub(bytes.len() as u64);
+            if remaining == 0 {
+                break;
+            }
+            let chunk = remaining.min(buffer.len() as u64) as usize;
             let read = remote_file
-                .read(&mut buffer)
+                .read(&mut buffer[..chunk])
                 .await
                 .map_err(|err| anyhow!("cannot read {path}: {err}"))?;
             if read == 0 {
@@ -237,8 +304,56 @@ impl Sftp {
             .await
             .map_err(|err| anyhow!("cannot close {path} after reading: {err}"))?;
 
-        let (text, bom, crlf) =
-            decode_text(&bytes).with_context(|| format!("cannot decode {path}"))?;
+        let utf16 = if preview {
+            &signature
+        } else {
+            bytes.get(..2).unwrap_or(&[])
+        };
+        let wide_encoding = match utf16 {
+            [0xff, 0xfe] => Some(TextEncoding::Utf16Le),
+            [0xfe, 0xff] => Some(TextEncoding::Utf16Be),
+            _ => None,
+        };
+        let start = if preview && wide_encoding.is_none() {
+            bytes.iter().position(|&byte| byte == b'\n').map_or_else(
+                || {
+                    bytes
+                        .iter()
+                        .take_while(|&&byte| byte & 0xc0 == 0x80)
+                        .count()
+                },
+                |index| index + 1,
+            )
+        } else {
+            0
+        };
+        let bytes_to_decode = &bytes[start..];
+        let encoding = wide_encoding.unwrap_or_else(|| {
+            if bytes_to_decode.starts_with(&[0xef, 0xbb, 0xbf]) {
+                TextEncoding::Utf8Bom
+            } else if allow_legacy_encoding && std::str::from_utf8(bytes_to_decode).is_err() {
+                TextEncoding::Gb18030
+            } else {
+                TextEncoding::Utf8
+            }
+        });
+        let bytes_to_decode = if preview && wide_encoding.is_some() {
+            let newline = if encoding == TextEncoding::Utf16Le {
+                [10, 0]
+            } else {
+                [0, 10]
+            };
+            let start = bytes_to_decode
+                .chunks_exact(2)
+                .position(|word| word == newline)
+                .map_or(0, |index| (index + 1) * 2);
+            &bytes_to_decode[start..]
+        } else {
+            bytes_to_decode
+        };
+        let (text, crlf) = decode_with_encoding(bytes_to_decode, encoding)
+            .with_context(|| format!("cannot decode {path}"))?;
+        let bom = encoding == TextEncoding::Utf8Bom;
         Ok(TextFile {
             text,
             stamp: FileStamp {
@@ -247,10 +362,12 @@ impl Sftp {
             },
             bom,
             crlf,
+            preview,
+            encoding,
         })
     }
 
-    /// Save text in place after checking that the remote file has not changed.
+    /// Stage the complete edit before atomically replacing its remote target.
     pub async fn write_text(
         &self,
         path: &str,
@@ -259,62 +376,108 @@ impl Sftp {
         bom: bool,
         crlf: bool,
     ) -> anyhow::Result<FileStamp> {
-        tokio::time::timeout(
-            Duration::from_secs(30),
-            self.write_text_inner(path, text, expected, bom, crlf),
-        )
-        .await
-        .map_err(|_| anyhow!("writing text to {path} timed out"))?
+        let encoding = if bom {
+            TextEncoding::Utf8Bom
+        } else {
+            TextEncoding::Utf8
+        };
+        self.write_editor_text(path, text, expected, encoding, crlf)
+            .await
     }
 
-    async fn write_text_inner(
+    pub async fn write_editor_text(
         &self,
         path: &str,
         text: &str,
         expected: &FileStamp,
-        bom: bool,
+        encoding: TextEncoding,
         crlf: bool,
     ) -> anyhow::Result<FileStamp> {
-        let metadata = self
-            .session
-            .metadata(path)
+        let bytes = encode_with_encoding(text, encoding, crlf)?;
+        let (target, metadata) = tokio::time::timeout(Duration::from_secs(30), async {
+            // Keeping the link path separate preserves the link itself.
+            let target = self.canonicalize(path).await?;
+            let metadata = self.session.symlink_metadata(&target).await?;
+            anyhow::ensure!(
+                metadata.file_type().is_file() && stamp_matches(file_stamp(&metadata), expected),
+                "{REMOTE_FILE_CHANGED}"
+            );
+            Ok::<_, anyhow::Error>((target, metadata))
+        })
+        .await
+        .context("checking remote file before saving timed out")??;
+        let parent = target
+            .rsplit_once('/')
+            .context("missing remote parent directory")?
+            .0;
+        let stage = format!("{parent}/.rssh-edit-{}.part", uuid::Uuid::new_v4());
+        let mut stage_created = false;
+        let result = tokio::time::timeout(Duration::from_secs(30), async {
+            let mut file = self
+                .session
+                .open_with_flags_and_attributes(
+                    &stage,
+                    OpenFlags::CREATE | OpenFlags::EXCLUDE | OpenFlags::WRITE,
+                    FileAttributes {
+                        permissions: Some(0o600),
+                        ..FileAttributes::empty()
+                    },
+                )
+                .await?;
+            stage_created = true;
+            file.write_all(&bytes).await?;
+            file.flush().await?;
+            let staged = file.metadata().await?;
+            if metadata.uid.zip(metadata.gid).is_some()
+                && (staged.uid, staged.gid) != (metadata.uid, metadata.gid)
+            {
+                file.set_metadata(FileAttributes {
+                    uid: metadata.uid,
+                    gid: metadata.gid,
+                    ..FileAttributes::empty()
+                })
+                .await
+                .context("cannot preserve remote file owner and group")?;
+            }
+            let permissions = metadata
+                .permissions
+                .context("remote file permissions unavailable")?;
+            file.set_metadata(FileAttributes {
+                permissions: Some(permissions & 0o7777),
+                ..FileAttributes::empty()
+            })
             .await
-            .map_err(|err| anyhow!("cannot stat {path} before saving: {err}"))?;
-        anyhow::ensure!(
-            stamp_matches(file_stamp(&metadata), expected),
-            "{REMOTE_FILE_CHANGED}"
-        );
-        let bytes = encode_text(text, bom, crlf)?;
-
-        // In-place save is not atomic; the metadata check and open can race another writer.
-        let mut remote_file = self
-            .session
-            .open_with_flags(
-                path,
-                OpenFlags::CREATE | OpenFlags::TRUNCATE | OpenFlags::WRITE,
-            )
-            .await
-            .map_err(|err| anyhow!("cannot open {path} for writing: {err}"))?;
-        remote_file
-            .write_all(&bytes)
-            .await
-            .map_err(|err| anyhow!("cannot write {path}: {err}"))?;
-        remote_file
-            .flush()
-            .await
-            .map_err(|err| anyhow!("cannot flush {path}: {err}"))?;
-        remote_file
-            .close()
-            .await
-            .map_err(|err| anyhow!("cannot close {path} after writing: {err}"))?;
-
-        let metadata = self
-            .session
-            .metadata(path)
-            .await
-            .map_err(|err| anyhow!("cannot stat {path} after saving: {err}"))?;
-        file_stamp(&metadata)
-            .with_context(|| format!("cannot obtain complete metadata for saved file {path}"))
+            .context("cannot preserve remote file permissions")?;
+            let stamp =
+                file_stamp(&file.metadata().await?).context("cannot inspect the staged edit")?;
+            file.close().await?;
+            anyhow::ensure!(
+                stamp.size == bytes.len() as u64,
+                "staged edit size mismatch"
+            );
+            anyhow::ensure!(
+                self.canonicalize(path).await? == target,
+                "{REMOTE_FILE_CHANGED}"
+            );
+            let confirmed = UploadTarget {
+                regular: true,
+                directory: false,
+                stamp: Some(expected.clone()),
+            };
+            anyhow::ensure!(
+                self.replace_uploaded_file(&stage, &target, &confirmed)
+                    .await?,
+                "{REMOTE_FILE_CHANGED}"
+            );
+            Ok(stamp)
+        })
+        .await
+        .context("saving remote text timed out")
+        .and_then(|result| result);
+        if result.is_err() && stage_created {
+            let _ = tokio::time::timeout(Duration::from_secs(2), self.remove_file(&stage)).await;
+        }
+        result
     }
 
     pub async fn extract_upload(&self, archive: &str, directory: &str) -> anyhow::Result<()> {
@@ -677,6 +840,60 @@ fn stamp_matches(actual: Option<FileStamp>, expected: &FileStamp) -> bool {
     actual.is_some_and(|stamp| stamp == *expected)
 }
 
+fn decode_with_encoding(bytes: &[u8], encoding: TextEncoding) -> anyhow::Result<(String, bool)> {
+    let text = match encoding {
+        TextEncoding::Utf8 | TextEncoding::Utf8Bom => {
+            let (text, _, crlf) = decode_text(bytes)?;
+            return Ok((text, crlf));
+        }
+        TextEncoding::Utf16Le | TextEncoding::Utf16Be => {
+            let (bom, convert): (_, fn([u8; 2]) -> u16) = match encoding {
+                TextEncoding::Utf16Le => ([0xff, 0xfe], u16::from_le_bytes),
+                _ => ([0xfe, 0xff], u16::from_be_bytes),
+            };
+            let bytes = bytes.strip_prefix(&bom).unwrap_or(bytes);
+            anyhow::ensure!(bytes.len().is_multiple_of(2), "incomplete UTF-16 code unit");
+            let words: Vec<_> = bytes
+                .chunks_exact(2)
+                .map(|word| convert([word[0], word[1]]))
+                .collect();
+            String::from_utf16(&words)?
+        }
+        TextEncoding::Gb18030 => encoding_rs::GB18030
+            .decode_without_bom_handling_and_without_replacement(bytes)
+            .context("file is not valid GB18030")?
+            .into_owned(),
+    };
+    anyhow::ensure!(!text.contains('\0'), "file contains NUL bytes");
+    Ok(normalize_crlf(&text))
+}
+
+fn encode_with_encoding(text: &str, encoding: TextEncoding, crlf: bool) -> anyhow::Result<Vec<u8>> {
+    let utf8 = encode_text(text, encoding == TextEncoding::Utf8Bom, crlf)?;
+    let source = std::str::from_utf8(&utf8)?;
+    let bytes = match encoding {
+        TextEncoding::Utf8 | TextEncoding::Utf8Bom => return Ok(utf8),
+        TextEncoding::Gb18030 => {
+            let (bytes, _, errors) = encoding_rs::GB18030.encode(source);
+            anyhow::ensure!(!errors, "text cannot be represented as GB18030");
+            bytes.into_owned()
+        }
+        TextEncoding::Utf16Le => [0xff, 0xfe]
+            .into_iter()
+            .chain(source.encode_utf16().flat_map(u16::to_le_bytes))
+            .collect(),
+        TextEncoding::Utf16Be => [0xfe, 0xff]
+            .into_iter()
+            .chain(source.encode_utf16().flat_map(u16::to_be_bytes))
+            .collect(),
+    };
+    anyhow::ensure!(
+        bytes.len() as u64 <= MAX_TEXT_SIZE,
+        "encoded text exceeds the maximum text size of 5 MiB"
+    );
+    Ok(bytes)
+}
+
 fn decode_text(bytes: &[u8]) -> anyhow::Result<(String, bool, bool)> {
     anyhow::ensure!(!bytes.contains(&0), "file contains NUL bytes");
     let decoded = std::str::from_utf8(bytes).context("file is not valid UTF-8")?;
@@ -759,6 +976,16 @@ fn encode_text(text: &str, bom: bool, crlf: bool) -> anyhow::Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     #[cfg(unix)]
+    #[test]
+    fn editor_encodings_round_trip_chinese_text_with_crlf() {
+        for encoding in TextEncoding::ALL {
+            let bytes = encode_with_encoding("第一行\n第二行\n", encoding, true).unwrap();
+            let (text, crlf) = decode_with_encoding(&bytes, encoding).unwrap();
+            assert_eq!(text, "第一行\n第二行\n");
+            assert!(crlf, "{encoding:?}");
+        }
+    }
+
     #[test]
     fn ownership_names_from_unix_sftp_listings() {
         let (owner, group) = super::longname_owner_group(

@@ -1948,3 +1948,35 @@ _version: 2
 "Discard progress":
   en: "Discard progress"
   zh-CN: "丢弃进度"
+
+"Read-only log tail":
+  en: "Read-only log tail"
+  zh-CN: "只读日志尾部"
+
+"File encoding":
+  en: "File encoding"
+  zh-CN: "文件编码"
+
+"Unsaved draft restored.":
+  en: "Unsaved draft restored."
+  zh-CN: "已恢复未保存的草稿。"
+
+"The remote file changed since this draft was created. Copy the draft before reloading.":
+  en: "The remote file changed since this draft was created. Copy the draft before reloading."
+  zh-CN: "创建草稿后远程文件已变化。请先复制草稿，再重新加载。"
+
+"Save your changes before closing?":
+  en: "Save your changes before closing?"
+  zh-CN: "关闭前保存修改吗？"
+
+"Save and close":
+  en: "Save and close"
+  zh-CN: "保存并关闭"
+
+"The file could not be decoded as text.":
+  en: "The file could not be decoded as text."
+  zh-CN: "无法将此文件解码为文本。"
+
+"This server does not support atomic saves. The remote file was kept unchanged.":
+  en: "This server does not support atomic saves. The remote file was kept unchanged."
+  zh-CN: "此服务器不支持原子保存，远程文件保持原样。"

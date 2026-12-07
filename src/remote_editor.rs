@@ -1,10 +1,14 @@
+use sha2::{Digest, Sha256};
 use std::future::Future;
 use std::ops::Range;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Duration;
 
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::assets::IconName;
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::{
     ActiveTheme, Disableable, Icon, Root, Sizable, WindowExt,
     button::{Button, ButtonVariant, ButtonVariants as _},
@@ -19,7 +23,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use rssh_sftp::{FileStamp, Sftp, TextFile};
+use rssh_sftp::{FileStamp, Sftp, TextEncoding, TextFile};
 
 use crate::{dialog_input::form_input, i18n::t, logging, visual};
 
@@ -30,6 +34,41 @@ pub struct TextFileTarget {
     pub name: String,
     pub path: String,
     pub session: String,
+    pub host_identity: String,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct EditorDraft {
+    baseline: String,
+    text: String,
+    encoding: usize,
+}
+
+fn draft_hash(text: &str) -> String {
+    Sha256::digest(text.as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+fn draft_path(host: &str, remote: &str) -> Option<PathBuf> {
+    let id = draft_hash(&format!("{host}\0{remote}"));
+    Some(
+        dirs::data_dir()?
+            .join("rssh")
+            .join("editor-drafts")
+            .join(id),
+    )
+}
+
+fn write_draft(path: &Path, draft: &EditorDraft) -> anyhow::Result<()> {
+    let parent = path.parent().expect("draft directory");
+    std::fs::create_dir_all(parent)?;
+    let mut file = tempfile::NamedTempFile::new_in(parent)?;
+    serde_json::to_writer(file.as_file_mut(), draft)?;
+    file.as_file().sync_all()?;
+    file.persist(path)?;
+    Ok(())
 }
 
 actions!(remote_editor, [SaveTextFile]);
@@ -43,10 +82,14 @@ pub struct RemoteTextEditor {
     refresh: RefreshFiles,
     input: Entity<EditorState>,
     _subscription: Option<Subscription>,
+    draft_path: Option<PathBuf>,
+    draft_task: Option<Task<()>>,
     saved_text: String,
     stamp: Option<FileStamp>,
-    bom: bool,
+    encoding: TextEncoding,
+    saved_encoding: TextEncoding,
     crlf: bool,
+    preview: bool,
     soft_wrap: bool,
     busy: bool,
     status: Option<String>,
@@ -68,14 +111,33 @@ impl RemoteTextEditor {
             name,
             path,
             session,
+            host_identity,
         } = target;
+        let draft_path = draft_path(&host_identity, &path);
+        let draft = (!file.preview)
+            .then(|| {
+                draft_path
+                    .as_ref()
+                    .and_then(|path| std::fs::read(path).ok())
+            })
+            .flatten()
+            .and_then(|bytes| serde_json::from_slice::<EditorDraft>(&bytes).ok());
+        let conflict = draft
+            .as_ref()
+            .is_some_and(|draft| draft.baseline != draft_hash(&file.text));
+        let recovered = draft.is_some();
+        let encoding = draft
+            .as_ref()
+            .and_then(|draft| TextEncoding::ALL.get(draft.encoding).copied())
+            .unwrap_or(file.encoding);
+        let initial_text = draft.map_or_else(|| file.text.clone(), |draft| draft.text);
         let language = language_for_name(&path);
         let input = cx.new(|cx| {
             let mut editor = EditorState::new(window, cx)
                 .language(language)
                 .line_number(true)
                 .soft_wrap(true)
-                .default_value(file.text.clone());
+                .default_value(initial_text);
             if language == "log" {
                 editor.set_highlighter_factory(
                     Rc::new(|_| Some(Box::new(LogHighlighter::default()))),
@@ -93,14 +155,18 @@ impl RemoteTextEditor {
             refresh,
             input: input.clone(),
             _subscription: None,
+            draft_path,
+            draft_task: None,
             saved_text: file.text,
-            stamp: Some(file.stamp),
-            bom: file.bom,
+            stamp: (!conflict).then_some(file.stamp),
+            encoding,
+            saved_encoding: file.encoding,
             crlf: file.crlf,
+            preview: file.preview,
             soft_wrap: true,
             busy: false,
-            status: None,
-            error: None,
+            status: recovered.then(|| t!("Unsaved draft restored.").into_owned()),
+            error: conflict.then(|| t!("The remote file changed since this draft was created. Copy the draft before reloading.").into_owned()),
         });
         let subscription_editor = editor.downgrade();
         let subscription = cx.subscribe(&input, move |_, event, cx| {
@@ -108,6 +174,7 @@ impl RemoteTextEditor {
                 let _ = subscription_editor.update(cx, |this, cx| {
                     this.status = None;
                     this.error = None;
+                    this.schedule_draft(cx);
                     cx.notify();
                 });
             }
@@ -117,7 +184,47 @@ impl RemoteTextEditor {
     }
 
     fn dirty(&self, cx: &App) -> bool {
-        self.input.read(cx).value().as_ref() != self.saved_text
+        self.encoding != self.saved_encoding
+            || self.input.read(cx).value().as_ref() != self.saved_text
+    }
+
+    fn schedule_draft(&mut self, cx: &mut Context<Self>) {
+        if self.preview || self.stamp.is_none() {
+            return;
+        }
+        self.draft_task = Some(cx.spawn(async move |editor, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(400))
+                .await;
+            let _ = editor.update(cx, |editor, cx| editor.persist_draft(cx));
+        }));
+    }
+
+    fn persist_draft(&self, cx: &App) {
+        let Some(path) = &self.draft_path else {
+            return;
+        };
+        if !self.dirty(cx) {
+            self.remove_draft();
+            return;
+        }
+        let draft = EditorDraft {
+            baseline: draft_hash(&self.saved_text),
+            text: self.input.read(cx).value().to_string(),
+            encoding: TextEncoding::ALL
+                .iter()
+                .position(|encoding| *encoding == self.encoding)
+                .unwrap_or(0),
+        };
+        if let Err(error) = write_draft(path, &draft) {
+            logging::warn("editor", format!("cannot write local draft: {error}"));
+        }
+    }
+
+    fn remove_draft(&self) {
+        if let Some(path) = &self.draft_path {
+            let _ = std::fs::remove_file(path);
+        }
     }
 
     fn focus_input(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -217,7 +324,16 @@ impl RemoteTextEditor {
     }
 
     fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.busy {
+        self.save_then(window, cx, |_, _| {});
+    }
+
+    fn save_then(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        on_saved: impl FnOnce(&mut Window, &mut App) + Send + 'static,
+    ) {
+        if self.busy || self.preview {
             return;
         }
         let Some(stamp) = self.stamp.clone() else {
@@ -226,13 +342,13 @@ impl RemoteTextEditor {
             return;
         };
         let text = self.input.read(cx).value().to_string();
-        if text == self.saved_text {
+        if !self.dirty(cx) {
             return;
         }
         let sftp = self.sftp.clone();
         let operation_path = self.path.clone();
         let log_path = self.path.clone();
-        let bom = self.bom;
+        let encoding = self.encoding;
         let crlf = self.crlf;
         self.busy = true;
         self.status = None;
@@ -245,17 +361,20 @@ impl RemoteTextEditor {
         let transfer_text = text.clone();
         self.spawn(
             async move {
-                sftp.write_text(&operation_path, &transfer_text, &stamp, bom, crlf)
+                sftp.write_editor_text(&operation_path, &transfer_text, &stamp, encoding, crlf)
                     .await
             },
-            move |this, result, _, cx| {
+            move |this, result, window, cx| {
                 this.busy = false;
                 match result {
                     Ok(stamp) => {
                         this.saved_text = text;
+                        this.saved_encoding = encoding;
+                        this.remove_draft();
                         this.stamp = Some(stamp);
                         this.status = Some(t!("Saved.").into_owned());
                         (this.refresh)(cx);
+                        on_saved(window, cx);
                     }
                     Err(err) => {
                         logging::warn("editor", format!("save {log_path:?} failed: {err:#}"));
@@ -290,7 +409,10 @@ impl RemoteTextEditor {
         logging::debug("editor", format!("reloading remote text file {log_path:?}"));
         cx.notify();
         self.spawn(
-            async move { sftp.read_text(&operation_path).await },
+            async move {
+                sftp.open_editor_text(&operation_path, language_for_name(&operation_path) == "log")
+                    .await
+            },
             move |this, result, window, cx| {
                 this.busy = false;
                 match result {
@@ -308,11 +430,14 @@ impl RemoteTextEditor {
     }
 
     fn apply_file(&mut self, file: TextFile, window: &mut Window, cx: &mut Context<Self>) {
+        self.remove_draft();
         let cursor_line = self.input.read(cx).cursor_position().line;
         self.saved_text = file.text.clone();
         self.stamp = Some(file.stamp);
-        self.bom = file.bom;
+        self.encoding = file.encoding;
+        self.saved_encoding = file.encoding;
         self.crlf = file.crlf;
+        self.preview = file.preview;
         self.input.update(cx, |input, cx| {
             input.set_value(file.text, window, cx);
             input.set_cursor_position(Position::new(cursor_line, 0), window, cx);
@@ -514,34 +639,95 @@ impl RemoteEditorTabs {
             return true;
         }
         let tabs = cx.entity().downgrade();
-        window.open_alert_dialog(cx, move |alert, _, _| {
-            let tabs = tabs.clone();
-            let editor = editor.clone();
-            alert
-                .title(t!("Discard unsaved changes?"))
-                .description(t!("Your unsaved edits will be lost."))
-                .button_props(
-                    DialogButtonProps::default()
-                        .ok_text(t!("Discard"))
-                        .ok_variant(ButtonVariant::Danger)
-                        .on_ok(move |_, window, cx| {
-                            window.close_dialog(cx);
-                            if let Some(editor) = &editor {
-                                let _ = tabs.update(cx, |tabs, cx| {
-                                    if let Some(index) =
-                                        tabs.editors.iter().position(|item| item == editor)
-                                    {
-                                        tabs.close_editor(index, window, cx);
-                                    }
-                                });
-                            } else {
-                                window.remove_window();
-                            }
-                            false
-                        }),
+        window.open_dialog(cx, move |dialog, _, _| {
+            let save_tabs = tabs.clone();
+            let save_editor = editor.clone();
+            let discard_tabs = tabs.clone();
+            let discard_editor = editor.clone();
+            dialog
+                .title(t!("Unsaved changes"))
+                .content(|content, _, _| content.child(t!("Save your changes before closing?")))
+                .footer(
+                    DialogFooter::new()
+                        .gap_2()
+                        .child(
+                            DialogClose::new()
+                                .child(Button::new("cancel").label(t!("Cancel")).outline()),
+                        )
+                        .child(
+                            Button::new("discard")
+                                .label(t!("Discard"))
+                                .outline()
+                                .on_click(move |_, window, cx| {
+                                    window.close_dialog(cx);
+                                    let _ = discard_tabs.update(cx, |tabs, cx| {
+                                        tabs.finish_close(discard_editor.as_ref(), window, cx)
+                                    });
+                                }),
+                        )
+                        .child(
+                            Button::new("save-close")
+                                .label(t!("Save and close"))
+                                .primary()
+                                .on_click(move |_, window, cx| {
+                                    window.close_dialog(cx);
+                                    let _ = save_tabs.update(cx, |tabs, cx| {
+                                        tabs.save_before_close(save_editor.clone(), window, cx)
+                                    });
+                                }),
+                        ),
                 )
         });
         false
+    }
+
+    fn finish_close(
+        &mut self,
+        editor: Option<&Entity<RemoteTextEditor>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(editor) = editor {
+            if let Some(index) = self.editors.iter().position(|item| item == editor) {
+                editor.read(cx).remove_draft();
+                self.close_editor(index, window, cx);
+            }
+        } else {
+            for editor in &self.editors {
+                editor.read(cx).remove_draft();
+            }
+            window.remove_window();
+        }
+    }
+
+    fn save_before_close(
+        &mut self,
+        editor: Option<Entity<RemoteTextEditor>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let next = editor
+            .as_ref()
+            .map(std::slice::from_ref)
+            .unwrap_or(&self.editors)
+            .iter()
+            .find(|item| item.read(cx).dirty(cx))
+            .cloned();
+        let Some(next) = next else {
+            self.finish_close(editor.as_ref(), window, cx);
+            return;
+        };
+        if let Some(index) = self.editors.iter().position(|item| item == &next) {
+            self.activate(index, window, cx);
+        }
+        let tabs = cx.entity().downgrade();
+        next.update(cx, |this, cx| {
+            this.save_then(window, cx, move |window, cx| {
+                window.defer(cx, move |window, cx| {
+                    let _ = tabs.update(cx, |tabs, cx| tabs.save_before_close(editor, window, cx));
+                });
+            });
+        });
     }
 }
 
@@ -663,12 +849,8 @@ impl Render for RemoteTextEditor {
         let wrap_editor = cx.entity().clone();
         let reload_editor = cx.entity().clone();
         let cursor = self.input.read(cx).cursor_position();
-        let format = match (self.bom, self.crlf) {
-            (true, true) => "UTF-8 BOM · CRLF",
-            (true, false) => "UTF-8 BOM",
-            (false, true) => "UTF-8 · CRLF",
-            (false, false) => "UTF-8",
-        };
+        let encoding = self.encoding;
+        let encoding_editor = cx.entity().clone();
         let language = language_label(language_for_name(&self.path));
         let line_ending = if self.crlf { "CRLF" } else { "LF" };
         let status_color = if self.error.is_some() {
@@ -678,7 +860,7 @@ impl Render for RemoteTextEditor {
         } else {
             cx.theme().muted_foreground
         };
-        let save_enabled = !busy && dirty;
+        let save_enabled = !busy && dirty && !self.preview;
         v_flex()
             .size_full()
             .min_h_0()
@@ -794,7 +976,7 @@ impl Render for RemoteTextEditor {
                     .text_size(px(14.))
                     .appearance(false)
                     .bordered(false)
-                    .readonly(busy)
+                    .readonly(busy || self.preview)
                     .h_full()
                     .w_full()
                     .flex_1()
@@ -824,6 +1006,9 @@ impl Render for RemoteTextEditor {
                                 self.error
                                     .clone()
                                     .or_else(|| self.status.clone())
+                                    .or_else(|| {
+                                        self.preview.then(|| t!("Read-only log tail").into_owned())
+                                    })
                                     .unwrap_or_default(),
                             ),
                     )
@@ -836,8 +1021,31 @@ impl Render for RemoteTextEditor {
                         ),
                         cx,
                     ))
-                    .child(status_item(t!("UTF-8"), cx))
-                    .child(status_item(format, cx))
+                    .child(
+                        Button::new("editor-encoding")
+                            .small()
+                            .ghost()
+                            .disabled(busy || self.preview)
+                            .label(encoding.label())
+                            .accessibility_label(t!("File encoding"))
+                            .dropdown_menu(move |menu, _, _| {
+                                TextEncoding::ALL.into_iter().fold(menu, |menu, choice| {
+                                    let editor = encoding_editor.clone();
+                                    menu.item(
+                                        PopupMenuItem::new(choice.label())
+                                            .checked(choice == encoding)
+                                            .on_click(move |_, _, cx| {
+                                                editor.update(cx, |editor, cx| {
+                                                    editor.encoding = choice;
+                                                    editor.status = None;
+                                                    editor.schedule_draft(cx);
+                                                    cx.notify();
+                                                })
+                                            }),
+                                    )
+                                })
+                            }),
+                    )
                     .child(status_item(line_ending, cx)),
             )
     }
@@ -885,8 +1093,11 @@ pub(crate) fn editor_error(error: &anyhow::Error) -> String {
         t!("The remote file changed. Reload it before saving again.").into_owned()
     } else if message.contains("NUL bytes") {
         t!("This looks like a binary file and cannot be edited as text.").into_owned()
-    } else if message.contains("valid UTF-8") {
-        t!("Only UTF-8 text files are supported.").into_owned()
+    } else if message.contains("does not support atomic replacement") {
+        t!("This server does not support atomic saves. The remote file was kept unchanged.")
+            .into_owned()
+    } else if message.contains("valid UTF-8") || message.contains("valid GB18030") {
+        t!("The file could not be decoded as text.").into_owned()
     } else if message.contains("5 MiB") {
         t!("Text files up to 5 MiB can be edited.").into_owned()
     } else {
@@ -1130,6 +1341,29 @@ mod tests {
     use super::language_for_name;
 
     #[test]
+    fn drafts_replace_atomically_and_keep_baseline() {
+        use super::{EditorDraft, draft_hash, write_draft};
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("draft");
+        let baseline = draft_hash("original");
+        for text in ["first edit", "newer edit"] {
+            write_draft(
+                &path,
+                &EditorDraft {
+                    baseline: baseline.clone(),
+                    text: text.into(),
+                    encoding: 2,
+                },
+            )
+            .unwrap();
+        }
+        let draft: EditorDraft = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert_eq!(draft.baseline, baseline);
+        assert_eq!(draft.text, "newer edit");
+        assert_eq!(draft.encoding, 2);
+    }
+
+    #[test]
     fn editor_languages_follow_file_extensions() {
         assert_eq!(language_for_name("main.rs"), "rust");
         assert_eq!(language_for_name("nginx.conf"), "nginx");
@@ -1220,7 +1454,7 @@ mod tests {
         assert!(source.contains("input.open_search(replace, cx)"));
         assert!(source.contains("input.set_soft_wrap(soft_wrap, window, cx)"));
         assert!(source.contains("input.set_cursor_position("));
-        assert!(source.contains("UTF-8 BOM · CRLF"));
+        assert!(source.contains("TextEncoding::ALL"));
         assert!(source.contains("border_color(cx.theme().primary.opacity(0.35))"));
         assert!(source.contains("border_color(cx.theme().border.opacity(0.25))"));
     }

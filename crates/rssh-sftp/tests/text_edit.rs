@@ -15,6 +15,8 @@ async fn remote_text_round_trip_and_conflict_detection() -> anyhow::Result<()> {
     let local = directory.join(format!("rssh-text-{}-{unique}.txt", std::process::id()));
     let remote = local.to_string_lossy().into_owned();
     let empty_remote = format!("{remote}.new");
+    let link = local.with_extension("link");
+    let log = local.with_extension("log");
     let sftp = connect(
         &host,
         port,
@@ -60,6 +62,31 @@ async fn remote_text_round_trip_and_conflict_detection() -> anyhow::Result<()> {
             .await?;
         assert_eq!(tokio::fs::read(&local).await?, b"\xef\xbb\xbfafter reload");
 
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&local, std::fs::Permissions::from_mode(0o640))?;
+            std::os::unix::fs::symlink(&local, &link)?;
+            let link_path = link.to_str().unwrap();
+            let loaded = sftp.read_text(link_path).await?;
+            sftp.write_text(link_path, "via link", &loaded.stamp, false, false)
+                .await?;
+            assert!(std::fs::symlink_metadata(&link)?.is_symlink());
+            assert_eq!(
+                std::fs::metadata(&local)?.permissions().mode() & 0o777,
+                0o640
+            );
+            assert_eq!(std::fs::read(&local)?, b"via link");
+        }
+
+        let mut bytes = "old line\n".repeat(600_000).into_bytes();
+        bytes.extend_from_slice("最新一行\n".as_bytes());
+        tokio::fs::write(&log, bytes).await?;
+        let tail = sftp.open_editor_text(log.to_str().unwrap(), true).await?;
+        assert!(tail.preview);
+        assert!(tail.text.len() <= 256 * 1024);
+        assert!(tail.text.ends_with("最新一行\n"));
+
         sftp.create_file(&empty_remote).await?;
         let empty = sftp.read_text(&empty_remote).await?;
         assert!(empty.text.is_empty());
@@ -69,6 +96,8 @@ async fn remote_text_round_trip_and_conflict_detection() -> anyhow::Result<()> {
     .await;
 
     let _ = tokio::fs::remove_file(&local).await;
+    let _ = tokio::fs::remove_file(&link).await;
+    let _ = tokio::fs::remove_file(&log).await;
     let _ = sftp.remove_file(&empty_remote).await;
     sftp.close().await;
     result

@@ -6562,6 +6562,7 @@ dependencies = [
  "rust-i18n",
  "serde",
  "serde_json",
+ "sha2 0.11.1",
  "sys-locale",
  "tempfile",
  "tokio",
@@ -6595,6 +6596,7 @@ name = "rssh-sftp"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "encoding_rs",
  "rssh-ssh",
  "russh",
  "russh-sftp",
