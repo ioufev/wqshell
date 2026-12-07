@@ -1209,14 +1209,14 @@ fn render_usage(
                 .flex_1()
                 .min_w_0()
                 .h(px(18.))
-                .rounded(px(3.))
+                .rounded(px(1.))
                 .overflow_hidden()
                 .bg(rgb(track))
                 .child(
                     div()
                         .w(relative(value / 100.))
                         .h_full()
-                        .rounded(px(3.))
+                        .rounded(px(1.))
                         .bg(rgb(fill)),
                 )
                 .child(
