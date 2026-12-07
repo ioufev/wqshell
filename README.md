@@ -210,8 +210,8 @@ cargo test -p rssh-hosts secrets::tests
 
 ## 许可 / License
 
-- 根应用 `rssh`：GPL-3.0-only
+- 根应用 `rssh`：[GPL-3.0-only](LICENSE)
 - `rssh-hosts`、`rssh-ssh`、`rssh-sftp`：MIT
 - 内置 Ghostty 配色数据：各主题保留原始许可与来源，完整清单见 `src/terminal/ghostty_themes.rs`
 
-依赖项遵循各自许可证。
+依赖项遵循各自许可证。参考项目、内置字体及字形的来源见[致谢与来源 / Acknowledgments](ACKNOWLEDGMENTS.md)。

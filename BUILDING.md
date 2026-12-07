@@ -59,7 +59,7 @@ cargo +stable-x86_64-pc-windows-msvc build --release --locked --bin rssh
 
 ```powershell
 New-Item -ItemType Directory -Force dist | Out-Null
-Compress-Archive -Path .\target\release\rssh.exe, .\assets\fonts\licenses -DestinationPath .\dist\rssh-windows-x64.zip -Force
+Compress-Archive -Path .\target\release\rssh.exe, .\assets\fonts\licenses, .\LICENSE, .\ACKNOWLEDGMENTS.md -DestinationPath .\dist\rssh-windows-x64.zip -Force
 ```
 
 分发前在干净 Windows 环境中解压并启动，检查 VC++ 运行库等系统依赖。使用 SSH Agent 时需要运行 Windows OpenSSH Authentication Agent 服务。打包上传和打包下载需要 `Get-Command tar.exe` 能找到本机的 `tar.exe`。
@@ -84,6 +84,7 @@ arch=$(uname -m)
 package="rssh-linux-${arch}"
 install -Dm755 target/release/rssh "dist/${package}/rssh"
 cp -R assets/fonts/licenses "dist/${package}/licenses"
+cp LICENSE ACKNOWLEDGMENTS.md "dist/${package}/"
 (cd dist && tar -czf "${package}.tar.gz" "${package}")
 ldd "dist/${package}/rssh"
 ```
@@ -105,3 +106,6 @@ IBM Plex Mono 和 JetBrains Mono NL。发布二进制时，
 随包保留 `assets/fonts/licenses/` 的全部文件。macOS 打包脚本会自动复制到
 应用的 `Contents/Resources/font-licenses/`。Windows 和 Linux 压缩包步骤会
 将授权文件放在 `licenses/` 下。
+
+发布包同时包含项目的 `LICENSE` 和致谢文件 `ACKNOWLEDGMENTS.md`。
+公开提供二进制下载时，在下载页标明如何免费获取该版本的对应源码及构建脚本。
