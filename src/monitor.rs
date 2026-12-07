@@ -135,8 +135,8 @@ fi
   }'
 if processes=$(ps -axo pid=,rss=,pcpu=,comm= 2>/dev/null); then
   {
-    printf '%s\n' "$processes" | sort -k2,2nr -k3,3nr -k1,1n | head -n 5
-    printf '%s\n' "$processes" | sort -k3,3nr -k2,2nr -k1,1n | head -n 5
+    printf '%s\n' "$processes" | sort -k2,2nr -k3,3nr -k1,1n | head -n 4
+    printf '%s\n' "$processes" | sort -k3,3nr -k2,2nr -k1,1n | head -n 4
   } | awk 'NF >= 4 && $2 ~ /^[0-9]+$/ && !seen[$1]++ {
     name=$0
     sub(/^[[:space:]]*/, "", name)
@@ -208,7 +208,7 @@ fn rank_processes(processes: &[MonitorProcess], sort: ProcessSort) -> Vec<&Monit
             .total_cmp(&left.cpu)
             .then_with(|| right.memory.cmp(&left.memory)),
     });
-    ranked.truncate(5);
+    ranked.truncate(4);
     ranked
 }
 
