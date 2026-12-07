@@ -2418,7 +2418,7 @@ impl SftpView {
                 )
                 .when(menu_entry.is_dir, |menu| {
                     menu.item(
-                        PopupMenuItem::new(t!("Download as Archive…"))
+                        PopupMenuItem::new(t!("Download as Archive"))
                             .icon(Icon::new(IconName::Download))
                             .disabled(transferring || loading)
                             .on_click(move |_, _, cx| {
@@ -2430,7 +2430,7 @@ impl SftpView {
                 })
                 .when(!menu_entry.is_dir, |menu| {
                     menu.item(
-                        PopupMenuItem::new(t!("Edit…"))
+                        PopupMenuItem::new(t!("Edit"))
                             .icon(Icon::new(IconName::Pencil))
                             .disabled(transferring || loading)
                             .on_click(move |_, window, cx| {
@@ -2469,7 +2469,7 @@ impl SftpView {
                 )
                 .separator()
                 .item(
-                    PopupMenuItem::new(t!("Delete…"))
+                    PopupMenuItem::new(t!("Delete"))
                         .icon(Icon::new(IconName::Trash))
                         .disabled(transferring || loading)
                         .on_click(move |_, window, cx| {

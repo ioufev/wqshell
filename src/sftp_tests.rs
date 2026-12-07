@@ -337,7 +337,7 @@ fn toolbar_matches_finalshell_order_and_leaves_mutations_to_context_menus() {
     }
     assert!(source.contains("PopupMenuItem::new(t!(\"New folder\"))"));
     assert!(source.contains("PopupMenuItem::new(t!(\"Rename\"))"));
-    assert!(source.contains("PopupMenuItem::new(t!(\"Delete…\"))"));
+    assert!(source.contains("PopupMenuItem::new(t!(\"Delete\"))"));
 }
 
 #[test]
@@ -426,7 +426,7 @@ fn file_context_menus_offer_editing_and_double_click_opens_the_editor() {
         .split_once("t!(\"Copy folder path\")")
         .unwrap()
         .0;
-    assert!(conditional.contains("PopupMenuItem::new(t!(\"Edit…\"))"));
+    assert!(conditional.contains("PopupMenuItem::new(t!(\"Edit\"))"));
     assert!(conditional.contains("view.open_text_entry("));
     for operation in [
         "New file",

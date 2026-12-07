@@ -1349,9 +1349,9 @@ _version: 2
   en: "Upload file…"
   zh-CN: "上传文件…"
 
-"Download as Archive…":
-  en: "Download as Archive…"
-  zh-CN: "打包下载…"
+"Download as Archive":
+  en: "Download as Archive"
+  zh-CN: "打包下载"
 
 "Upload as Archive…":
   en: "Upload as Archive…"
