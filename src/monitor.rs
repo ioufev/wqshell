@@ -1165,9 +1165,9 @@ enum UsageResource {
 fn usage_palette(resource: UsageResource, dark: bool) -> (u32, u32, u32) {
     let track = if dark { 0x2a2a2f } else { 0xe5e7eb };
     let fill = match (resource, dark) {
-        (UsageResource::Cpu, false) => 0x72a9f5,
+        (UsageResource::Cpu, false) => 0x93c5fd,
         (UsageResource::Cpu, true) => 0x3162b2,
-        (UsageResource::Memory, false) => 0xf3ad63,
+        (UsageResource::Memory, false) => 0xfdba74,
         (UsageResource::Memory, true) => 0x925518,
         (UsageResource::Swap, false) => 0xadb5c0,
         (UsageResource::Swap, true) => 0x626262,
