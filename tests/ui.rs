@@ -1766,12 +1766,14 @@ fn shell_tabs_switch_host_scoped_tool_tabs(cx: &mut TestAppContext) {
     let alpha_view = cx.new(|cx| TerminalView::new(alpha.clone(), alpha_terminal, cx));
     let beta_view = cx.new(|cx| TerminalView::new(beta.clone(), beta_terminal, cx));
     let alpha_id = alpha.id.clone();
+    let beta_id = beta.id.clone();
 
     let mut workspace_check = None;
     let handle = cx.open_window(size(px(1100.), px(800.)), |window, cx| {
         let workspace = cx.new(|cx| {
             let store = Store::open_in_memory().unwrap();
             store.save_host(&alpha).unwrap();
+            store.save_host(&beta).unwrap();
             let mut workspace =
                 Workspace::new(store, Arc::new(MemorySecretStore::default()), window, cx);
             workspace.insert_terminal_for_layout_test(alpha.clone(), alpha_view.clone(), cx);
@@ -1791,8 +1793,9 @@ fn shell_tabs_switch_host_scoped_tool_tabs(cx: &mut TestAppContext) {
         assert!(window.try_find("tab-2").is_some());
         let short_tab = window.find("tab-0").bounds();
         let long_tab = window.find("tab-2").bounds();
+        assert!(window.try_find(format!("session-host-{beta_id}")).is_some());
         assert!(short_tab.size.width < long_tab.size.width);
-        assert!(long_tab.size.width <= px(180.));
+        assert!(long_tab.size.width <= px(240.));
         assert!(window.find("close-tab-2").bounds().right() <= long_tab.right());
         assert!(window.try_find("tab-1").is_none());
         assert!(window.try_find("tab-3").is_none());
@@ -1812,6 +1815,8 @@ fn shell_tabs_switch_host_scoped_tool_tabs(cx: &mut TestAppContext) {
 
         window.click("tab-0", cx);
         window.render_frame(cx);
+        assert!(window.try_find(format!("session-host-{alpha_id}")).is_some());
+        assert!(window.try_find(format!("session-host-{beta_id}")).is_none());
         window.click("tool-network", cx);
         window.render_frame(cx);
         assert!(window.try_find("network-panel").is_some());
@@ -3553,7 +3558,7 @@ fn terminal_tabs_wrap_to_three_rows_and_reveal_overflow_selection(cx: &mut TestA
         assert!(window.find(("terminal-tab-row", 2usize)).visible());
         assert!(window.try_find(("terminal-tab-row", 3usize)).is_none());
         assert!(window.find("tab-11").visible());
-        assert!(window.try_find("tab-5").is_none());
+        assert!(window.try_find("tab-8").is_none());
         window.click("more-terminal-tabs", cx);
     })
     .unwrap();
@@ -3566,7 +3571,7 @@ fn terminal_tabs_wrap_to_three_rows_and_reveal_overflow_selection(cx: &mut TestA
     cx.run_until_parked();
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
-        assert!(window.find("tab-5").visible());
+        assert!(window.find("tab-8").visible());
         assert!(window.try_find("tab-11").is_none());
         window.click("terminal-fullscreen-toggle", cx);
         assert!(window.find(("terminal-tab-row", 0usize)).visible());

@@ -1862,3 +1862,7 @@ _version: 2
 "Move to window {number}: {name}":
   en: "Move to window %{number}: %{name}"
   zh-CN: "移到窗口 %{number}：%{name}"
+
+"Current session host":
+  en: Current session host
+  zh-CN: 当前会话主机

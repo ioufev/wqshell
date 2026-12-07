@@ -385,6 +385,45 @@ impl TabDropLayout {
     }
 }
 
+const TAB_MIN_WIDTH: f32 = 96.;
+const TAB_MAX_WIDTH: f32 = 240.;
+const TAB_GAP: f32 = 4.;
+
+fn fit_tab_row(
+    preferred: &[(usize, f32)],
+    available: f32,
+    active: Option<usize>,
+) -> Vec<(usize, Pixels)> {
+    let width = (available - TAB_GAP * preferred.len().saturating_sub(1) as f32).max(1.);
+    let min = TAB_MIN_WIDTH.min(width);
+    let extra = (width - min * preferred.len() as f32).max(0.);
+    let active_extra = preferred
+        .iter()
+        .find(|(index, _)| Some(*index) == active)
+        .map_or(0., |(_, preferred)| (preferred - min).max(0.).min(extra));
+    let other_extra = preferred
+        .iter()
+        .filter(|(index, _)| Some(*index) != active)
+        .map(|(_, preferred)| (preferred - min).max(0.))
+        .sum::<f32>();
+    let scale = if other_extra > 0. {
+        ((extra - active_extra) / other_extra).min(1.)
+    } else {
+        0.
+    };
+    preferred
+        .iter()
+        .map(|&(index, preferred)| {
+            let extra = if Some(index) == active {
+                active_extra
+            } else {
+                (preferred - min).max(0.) * scale
+            };
+            (index, px(min + extra))
+        })
+        .collect()
+}
+
 struct MovedSession {
     terminal: Tab,
     files: Option<Tab>,
@@ -1374,6 +1413,9 @@ impl Workspace {
     fn sync_monitor(&mut self, cx: &mut Context<Self>) {
         let active_tab = self.active_tab.and_then(|index| self.tabs.get(index));
         let active_host = active_tab.map(|tab| tab.host.clone());
+        let host_id = active_host.as_ref().map(|host| host.id.as_str());
+        self.host_panel
+            .update(cx, |panel, cx| panel.set_session_host(host_id, cx));
         let terminal = active_tab.and_then(|tab| match &tab.state {
             TabState::Open(view) => {
                 let terminal = &view.read(cx).terminal;
@@ -2551,6 +2593,7 @@ impl Workspace {
         let workspace = cx.entity().downgrade();
         let active = self.active_tab == Some(index);
         let label = tab.host.name.clone();
+        let full_name = label.clone();
         let dragged_tab = self.dragged_tab.clone();
         let drop_layout = self.tab_drop_layout.clone();
         let group = format!("session-tab-{}", tab.id);
@@ -2568,6 +2611,7 @@ impl Workspace {
             .id(ElementId::Name(format!("tab-{}", tab.id).into()))
             .test_support()
             .aria_label(label.clone())
+            .tooltip(move |_, cx| cx.new(|_| Tooltip::new(full_name.clone())).into())
             .group(group.as_str())
             .relative()
             .child(
@@ -2662,8 +2706,6 @@ impl Workspace {
     }
 
     fn render_tab_bar(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        const TAB_WIDTH: f32 = 124.;
-        const TAB_GAP: f32 = 4.;
         const ROW_HEIGHT: f32 = 32.;
         const MORE_WIDTH: f32 = 28.;
 
@@ -2686,11 +2728,10 @@ impl Workspace {
         let available =
             window.viewport_size().width.as_f32() - panel_offset - layout_controls_width - 16.;
         let columns =
-            |width: f32| (((width + TAB_GAP) / (TAB_WIDTH + TAB_GAP)).floor() as usize).max(1);
+            |width: f32| (((width + TAB_GAP) / (TAB_MIN_WIDTH + TAB_GAP)).floor() as usize).max(1);
         let needs_more = indices.len() > columns(available) * row_limit;
-        let available = available - if needs_more { MORE_WIDTH } else { 0. };
+        let available = (available - if needs_more { MORE_WIDTH } else { 0. }).max(1.);
         let columns = columns(available);
-        let tab_width = px(available.clamp(1., TAB_WIDTH));
         let visible_count = indices.len().min(columns * row_limit);
         let (visible, hidden) = indices.split_at(visible_count);
         let mut visible = visible.to_vec();
@@ -2707,6 +2748,31 @@ impl Workspace {
             .map(|index| {
                 let tab = &self.tabs[index];
                 (tab.id, tab.host.name.clone())
+            })
+            .collect::<Vec<_>>();
+        let text = window.text_style();
+        let text_system = window.text_system();
+        let font_size = window.rem_size() * 0.875;
+        let preferred = visible
+            .iter()
+            .map(|&index| {
+                let label = &self.tabs[index].host.name;
+                let run = TextRun {
+                    len: label.len(),
+                    font: text.font(),
+                    color: text.color,
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                };
+                let width = text_system
+                    .shape_line(label.clone().into(), font_size, &[run], None)
+                    .width();
+                // Padding, connection indicator and close button.
+                (
+                    index,
+                    (width.as_f32().ceil() + 66.).clamp(TAB_MIN_WIDTH, TAB_MAX_WIDTH),
+                )
             })
             .collect::<Vec<_>>();
         let row_count = visible.len().div_ceil(columns).max(1);
@@ -2753,16 +2819,30 @@ impl Workspace {
                     .gap_1()
                     .px_2()
                     .when(!self.macos_top_bar, |tabs| tabs.pt_1p5())
-                    .children(visible.chunks(columns).enumerate().map(|(row, indices)| {
-                        h_flex()
-                            .id(("terminal-tab-row", row))
-                            .test_support()
-                            .gap_1()
-                            .h(px(ROW_HEIGHT))
-                            .children(indices.iter().map(|&index| {
-                                self.render_terminal_tab(index, tab_width, inside_titlebar, cx)
-                            }))
-                    })),
+                    .children(
+                        preferred
+                            .chunks(columns)
+                            .enumerate()
+                            .map(|(row, preferred)| {
+                                h_flex()
+                                    .id(("terminal-tab-row", row))
+                                    .test_support()
+                                    .gap_1()
+                                    .h(px(ROW_HEIGHT))
+                                    .children(
+                                        fit_tab_row(preferred, available, self.active_tab)
+                                            .into_iter()
+                                            .map(|(index, width)| {
+                                                self.render_terminal_tab(
+                                                    index,
+                                                    width,
+                                                    inside_titlebar,
+                                                    cx,
+                                                )
+                                            }),
+                                    )
+                            }),
+                    ),
             )
             .child(
                 h_flex()

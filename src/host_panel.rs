@@ -12,6 +12,7 @@ use gpui_kit::component::{
     h_flex,
     input::{Input, InputEvent, InputState},
     menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem},
+    tooltip::Tooltip,
     v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -91,6 +92,7 @@ pub struct HostPanel {
     page: PanelPage,
     expanded: HashSet<String>,
     selected_id: Option<String>,
+    session_host_id: Option<String>,
     search: Entity<InputState>,
     _subscriptions: Vec<Subscription>,
 }
@@ -123,9 +125,32 @@ impl HostPanel {
             page: PanelPage::Hosts,
             expanded,
             selected_id: None,
+            session_host_id: None,
             search,
             _subscriptions: subscriptions,
         }
+    }
+
+    pub(crate) fn set_session_host(&mut self, host_id: Option<&str>, cx: &mut Context<Self>) {
+        if self.session_host_id.as_deref() != host_id {
+            self.session_host_id = host_id.map(str::to_owned);
+            cx.notify();
+        }
+    }
+
+    fn session_marker(id: String, cx: &App) -> impl IntoElement {
+        div()
+            .id(ElementId::Name(id.into()))
+            .test_support()
+            .flex_none()
+            .size(px(6.))
+            .rounded_full()
+            .bg(visual::icon(cx))
+            .aria_label(t!("Current session host"))
+            .tooltip(|_, cx| {
+                cx.new(|_| Tooltip::new(t!("Current session host").into_owned()))
+                    .into()
+            })
     }
 
     pub fn reload(&mut self, cx: &mut Context<Self>) {
@@ -449,6 +474,7 @@ impl HostPanel {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let selected = self.selected_id.as_deref() == Some(&host.id);
+        let has_session = self.session_host_id.as_deref() == Some(host.id.as_str());
         let host_row = host.clone();
         let host_menu = host.clone();
         let host_edit = host.clone();
@@ -491,6 +517,7 @@ impl HostPanel {
                             .child(host.address.clone()),
                     ),
             )
+            .when(has_session, |row| row.child(Self::session_marker(format!("session-host-{}", host.id), cx)))
             .when(draggable, |row| {
                 row.on_drag(ConnectionDrag {
                     node: ConnectionNode::Host(host.id.clone()),
@@ -587,6 +614,12 @@ impl HostPanel {
 
     fn render_group(&self, group: &Group, depth: usize, cx: &mut Context<Self>) -> AnyElement {
         let expanded = self.expanded.contains(&group.id);
+        let contains_session = !expanded
+            && self.session_host_id.as_ref().is_some_and(|id| {
+                self.hosts_in_group_tree(&group.id)
+                    .iter()
+                    .any(|host| &host.id == id)
+            });
         let child_groups = self.child_groups(Some(&group.id));
         let hosts = self.hosts_in(Some(&group.id));
 
@@ -640,6 +673,12 @@ impl HostPanel {
                         .text_color(visual::folder_icon(cx)),
                     )
                     .child(div().flex_1().text_sm().child(group.name.clone()))
+                    .when(contains_session, |row| {
+                        row.child(Self::session_marker(
+                            format!("session-group-{}", group.id),
+                            cx,
+                        ))
+                    })
                     .on_drag(
                         ConnectionDrag {
                             node: ConnectionNode::Group(group.id.clone()),
