@@ -48,6 +48,7 @@ fn embed_open_source_notices() {
         PathBuf::from("ACKNOWLEDGMENTS.md"),
         PathBuf::from("LICENSE"),
         PathBuf::from("vendor/gpui-pre/LICENSE-APACHE"),
+        PathBuf::from("vendor/russh-sftp/LICENSE"),
     ]
     .into_iter()
     .chain(fonts)

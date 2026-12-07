@@ -17,7 +17,7 @@ path = "src/main.rs"
 [workspace]
 members = ["crates/rssh-hosts", "crates/rssh-ssh", "crates/rssh-sftp"]
 resolver = "3"
-exclude = ["vendor/gpui-pre"]
+exclude = ["vendor/gpui-pre", "vendor/russh-sftp"]
 
 [dependencies]
 rssh-hosts = { path = "crates/rssh-hosts" }
@@ -82,3 +82,4 @@ strip = true
 
 [patch.crates-io]
 gpui-pre = { path = "vendor/gpui-pre" }
+russh-sftp = { path = "vendor/russh-sftp" }

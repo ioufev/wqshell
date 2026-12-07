@@ -167,6 +167,7 @@ impl Sftp {
         let mut entries: Vec<Entry> = read_dir
             .map(|entry| {
                 let metadata = entry.metadata();
+                let (owner, group) = longname_owner_group(entry.longname()).unwrap_or_default();
                 Entry {
                     name: entry.file_name(),
                     path: entry.path(),
@@ -175,8 +176,8 @@ impl Sftp {
                     size: metadata.len(),
                     modified: metadata.mtime.map(u64::from),
                     permissions: format_permissions(&metadata, entry.file_type()),
-                    owner: display_id(metadata.user.as_deref(), metadata.uid),
-                    group: display_id(metadata.group.as_deref(), metadata.gid),
+                    owner: display_id(metadata.user.as_deref(), owner, metadata.uid),
+                    group: display_id(metadata.group.as_deref(), group, metadata.gid),
                 }
             })
             .collect();
@@ -593,8 +594,33 @@ impl Sftp {
     }
 }
 
-fn display_id(name: Option<&str>, id: Option<u32>) -> Option<String> {
+fn longname_owner_group(longname: &str) -> Option<(Option<&str>, Option<&str>)> {
+    // SFTP v3 longname is display text. Interpret only a recognizable Unix listing prefix.
+    let mut fields = longname.split_ascii_whitespace();
+    let mode = fields.next()?.as_bytes();
+    let permissions = mode.get(1..10)?;
+    if !(10..=11).contains(&mode.len())
+        || !matches!(
+            mode[0],
+            b'-' | b'd' | b'l' | b'b' | b'c' | b'p' | b's' | b'?'
+        )
+        || !permissions.iter().all(|byte| b"rwxstST-".contains(byte))
+    {
+        return None;
+    }
+    fields.next()?.parse::<u64>().ok()?;
+    let owner = fields.next()?;
+    let group = fields.next()?;
+    fields.next()?.parse::<u64>().ok()?;
+    let name = |value: &str| {
+        !value.bytes().all(|byte| byte.is_ascii_digit()) && !value.chars().any(char::is_control)
+    };
+    Some((name(owner).then_some(owner), name(group).then_some(group)))
+}
+
+fn display_id(name: Option<&str>, listing_name: Option<&str>, id: Option<u32>) -> Option<String> {
     name.filter(|name| !name.is_empty())
+        .or(listing_name)
         .map(str::to_owned)
         .or_else(|| id.map(|id| id.to_string()))
 }
@@ -726,6 +752,27 @@ fn encode_text(text: &str, bom: bool, crlf: bool) -> anyhow::Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     #[cfg(unix)]
+    #[test]
+    fn ownership_names_from_unix_sftp_listings() {
+        let (owner, group) = super::longname_owner_group(
+            "drwxr-xr-x    2 deploy   web-team     4096 Dec  7 16:20 file with spaces",
+        )
+        .unwrap();
+        assert_eq!(
+            super::display_id(None, owner, Some(1000)).as_deref(),
+            Some("deploy")
+        );
+        assert_eq!(
+            super::display_id(None, group, Some(1001)).as_deref(),
+            Some("web-team")
+        );
+        assert_eq!(
+            super::longname_owner_group("-rw-r--r-- 1 1000 1001 42 Dec 7 file"),
+            Some((None, None))
+        );
+        assert!(super::longname_owner_group("2026-12-07 deploy web-team file").is_none());
+    }
+
     #[test]
     fn extraction_handles_spaces_quotes_and_empty_directories() -> anyhow::Result<()> {
         let temp = tempfile::tempdir()?;
@@ -909,12 +956,15 @@ mod tests {
     #[test]
     fn metadata_uses_names_and_falls_back_to_numeric_ids() {
         assert_eq!(
-            display_id(Some("deploy"), Some(1000)).as_deref(),
+            display_id(Some("deploy"), Some("other"), Some(1000)).as_deref(),
             Some("deploy")
         );
-        assert_eq!(display_id(None, Some(1000)).as_deref(), Some("1000"));
-        assert_eq!(display_id(Some(""), Some(1000)).as_deref(), Some("1000"));
-        assert_eq!(display_id(None, None), None);
+        assert_eq!(display_id(None, None, Some(1000)).as_deref(), Some("1000"));
+        assert_eq!(
+            display_id(Some(""), None, Some(1000)).as_deref(),
+            Some("1000")
+        );
+        assert_eq!(display_id(None, None, None), None);
     }
 
     #[test]
