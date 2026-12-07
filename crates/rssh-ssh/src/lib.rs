@@ -618,12 +618,24 @@ async fn password_auth<H: client::Handler<Error = anyhow::Error>>(
         .authenticate_keyboard_interactive_start(username, None)
         .await
         .context("keyboard-interactive authentication failed")?;
+    let mut password_sent = false;
     for _ in 0..8 {
         match response {
             KeyboardInteractiveAuthResponse::Success => return Ok(true),
             KeyboardInteractiveAuthResponse::Failure { .. } => return Ok(false),
             KeyboardInteractiveAuthResponse::InfoRequest { prompts, .. } => {
-                let answers = vec![password.to_string(); prompts.len()];
+                let answers = match prompts.as_slice() {
+                    [] => Vec::new(),
+                    [prompt] if !password_sent && is_password_prompt(prompt) => {
+                        password_sent = true;
+                        vec![password.to_string()]
+                    }
+                    _ => {
+                        return Err(anyhow!(
+                            "the server requested an interactive authentication challenge"
+                        ));
+                    }
+                };
                 response = handle
                     .authenticate_keyboard_interactive_respond(answers)
                     .await
@@ -632,6 +644,14 @@ async fn password_auth<H: client::Handler<Error = anyhow::Error>>(
         }
     }
     Ok(false)
+}
+
+fn is_password_prompt(prompt: &client::Prompt) -> bool {
+    let label = prompt.prompt.trim().to_ascii_lowercase();
+    !prompt.echo
+        && (label == "password:"
+            || label.ends_with("'s password:")
+            || matches!(label.as_str(), "密码：" | "密码:"))
 }
 
 async fn publickey_auth<H: client::Handler<Error = anyhow::Error>>(
@@ -968,6 +988,26 @@ fn expand_key_path(path: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saved_password_is_only_used_for_hidden_password_prompts() {
+        for (label, echo, expected) in [
+            ("Password: ", false, true),
+            ("user@host's password:", false, true),
+            ("密码：", false, true),
+            ("Password:", true, false),
+            ("Verification code:", false, false),
+            ("New password:", false, false),
+        ] {
+            assert_eq!(
+                is_password_prompt(&client::Prompt {
+                    prompt: label.into(),
+                    echo
+                }),
+                expected
+            );
+        }
+    }
 
     #[tokio::test]
     async fn direct_handshake_retries_a_reset_only_once() {

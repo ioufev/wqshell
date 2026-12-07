@@ -1,10 +1,10 @@
 //! Parse OpenSSH client configuration (~/.ssh/config) for host import.
 //!
 //! Only the options rssh can represent are kept: HostName, User, Port,
-//! IdentityFile and ProxyJump. Wildcard patterns, negations and Match blocks
-//! are skipped; like OpenSSH, the first value obtained for an option wins.
+//! IdentityFile and ProxyJump. Global defaults and Host patterns apply in file
+//! order, with the first value winning. Match blocks are skipped.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result};
@@ -34,40 +34,77 @@ pub struct ImportCandidate {
 /// Parse config text into entries, one per non-wildcard Host alias. Repeated
 /// aliases merge with first-value-wins, matching OpenSSH semantics.
 pub fn parse(text: &str) -> Vec<SshConfigEntry> {
-    let mut entries: Vec<SshConfigEntry> = Vec::new();
-    let mut by_alias: HashMap<String, usize> = HashMap::new();
-    let mut current: Vec<usize> = Vec::new();
+    let directives: Vec<_> = text
+        .lines()
+        .filter_map(|line| split_keyword(strip_comment(line).trim()))
+        .collect();
+    let mut by_alias = HashSet::new();
+    let mut entries: Vec<_> = directives
+        .iter()
+        .filter(|(keyword, _)| keyword.eq_ignore_ascii_case("host"))
+        .flat_map(|(_, value)| value.split_whitespace().map(unquote))
+        .filter(|alias| {
+            !alias.is_empty()
+                && !alias.starts_with('!')
+                && !alias.contains(['*', '?'])
+                && by_alias.insert(alias.to_ascii_lowercase())
+        })
+        .map(|alias| SshConfigEntry {
+            alias: alias.to_string(),
+            ..Default::default()
+        })
+        .collect();
+    let aliases: Vec<_> = entries
+        .iter()
+        .map(|e| e.alias.to_ascii_lowercase())
+        .collect();
+    let mut current: Vec<_> = (0..entries.len()).collect();
 
-    for line in text.lines() {
-        let Some((keyword, value)) = split_keyword(strip_comment(line).trim()) else {
-            continue;
-        };
+    for (keyword, value) in directives {
         match keyword.to_ascii_lowercase().as_str() {
             "host" => {
+                let patterns: Vec<_> = value
+                    .split_whitespace()
+                    .map(unquote)
+                    .filter_map(|pattern| {
+                        let (pattern, negated) = match pattern.strip_prefix('!') {
+                            Some(pattern) => (pattern, true),
+                            None => (pattern, false),
+                        };
+                        // OpenSSH only treats '*' and '?' as wildcard characters.
+                        let mut previous = '\0';
+                        let pattern: String = pattern
+                            .to_ascii_lowercase()
+                            .chars()
+                            .filter(|&ch| {
+                                let keep = ch != '*' || previous != '*';
+                                previous = ch;
+                                keep
+                            })
+                            .map(|ch| match ch {
+                                '*' | '?' => ch.to_string(),
+                                _ => glob::Pattern::escape(&ch.to_string()),
+                            })
+                            .collect();
+                        glob::Pattern::new(&pattern)
+                            .ok()
+                            .map(|pattern| (pattern, negated))
+                    })
+                    .collect();
                 current.clear();
-                for pattern in value.split_whitespace() {
-                    let pattern = unquote(pattern);
-                    if pattern.is_empty()
-                        || pattern.starts_with('!')
-                        || pattern.contains('*')
-                        || pattern.contains('?')
-                    {
-                        continue;
-                    }
-                    let ix = match by_alias.get(pattern) {
-                        Some(&ix) => ix,
-                        None => {
-                            entries.push(SshConfigEntry {
-                                alias: pattern.to_string(),
-                                ..Default::default()
-                            });
-                            let ix = entries.len() - 1;
-                            by_alias.insert(pattern.to_string(), ix);
-                            ix
+                for (index, alias) in aliases.iter().enumerate() {
+                    let mut matched = false;
+                    for (pattern, negated) in &patterns {
+                        if pattern.matches(alias) {
+                            if *negated {
+                                matched = false;
+                                break;
+                            }
+                            matched = true;
                         }
-                    };
-                    if !current.contains(&ix) {
-                        current.push(ix);
+                    }
+                    if matched {
+                        current.push(index);
                     }
                 }
             }
@@ -213,10 +250,10 @@ pub fn plan_import(entries: &[SshConfigEntry], existing: &[Host]) -> Vec<ImportC
             let mut host = Host::new(entry.alias.clone(), address, username);
             host.port = port;
             host.auth = match &entry.identity_file {
-                Some(path) => AuthMethod::Key {
+                Some(path) if !path.eq_ignore_ascii_case("none") => AuthMethod::Key {
                     path: expand_tilde(path),
                 },
-                None => AuthMethod::None,
+                _ => AuthMethod::None,
             };
             ImportCandidate {
                 host,
@@ -347,7 +384,28 @@ mod tests {
         );
         let aliases: Vec<_> = entries.iter().map(|e| e.alias.as_str()).collect();
         assert_eq!(aliases, ["alpha", "beta", "gamma"]);
-        assert!(entries.iter().all(|e| e.user.as_deref() == Some("ops")));
+        assert_eq!(entries[0].user.as_deref(), Some("ops"));
+        assert_eq!(entries[1].user.as_deref(), Some("ops"));
+        assert_eq!(entries[2].user.as_deref(), Some("nobody"));
+    }
+
+    #[test]
+    fn applies_global_defaults_and_negated_patterns_in_file_order() {
+        let entries = parse(concat!(
+            "Port 2200\n",
+            "Host web** !web-test\n  User deploy\n",
+            "Host WEB-PROD web-test\n  User fallback\n  Port 22\n",
+            "Host web-prod\n  HostName prod.example\n",
+            "Host *\n  IdentityFile ~/.ssh/id_ed25519\n",
+        ));
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].user.as_deref(), Some("deploy"));
+        assert_eq!(entries[0].hostname.as_deref(), Some("prod.example"));
+        assert_eq!(entries[1].user.as_deref(), Some("fallback"));
+        for entry in entries {
+            assert_eq!(entry.port, Some(2200));
+            assert_eq!(entry.identity_file.as_deref(), Some("~/.ssh/id_ed25519"));
+        }
     }
 
     #[test]

@@ -110,7 +110,7 @@ terminal_scheme = "finallyshell"
 - `ProxyJump` 映射到名称或地址匹配的已保存主机
 - 自引用和循环跳板关系会被跳过
 
-当前解析器是可导入子集：跳过通配符和 `Match` 块，不应用全局默认值；多个 `IdentityFile` 只取第一个，多跳 `ProxyJump` 只映射第一跳，不支持 `%d`、`%h`、`%r` 等 token。
+当前解析器是可导入子集：全局选项和带通配符、排除项的 `Host` 段按文件顺序生效，只为明确列出的主机别名生成导入项。`Match` 块会跳过。多个 `IdentityFile` 只取第一个，多跳 `ProxyJump` 只映射第一跳，不支持 `%d`、`%h`、`%r` 等 token。
 
 ### SFTP
 
