@@ -780,6 +780,17 @@ pub(crate) fn open_about(window: &mut Window, cx: &mut App) {
 }
 
 fn about_content() -> impl IntoElement {
+    static ICON: std::sync::OnceLock<std::sync::Arc<RenderImage>> = std::sync::OnceLock::new();
+    let icon = ICON.get_or_init(|| {
+        let mut pixels = image::load_from_memory(include_bytes!("../assets/icon.png"))
+            .expect("valid embedded rssh application icon")
+            .thumbnail(192, 192)
+            .into_rgba8();
+        for pixel in pixels.pixels_mut() {
+            pixel.0.swap(0, 2);
+        }
+        std::sync::Arc::new(RenderImage::new([image::Frame::new(pixels)]))
+    });
     let label = t!("Open-source software");
     let phrase = t!("Powered by {software}");
     let (before, after) = phrase.split_once("{software}").unwrap_or(("", ""));
@@ -787,11 +798,34 @@ fn about_content() -> impl IntoElement {
         .id("rssh-about-content")
         .test_support()
         .gap_3()
-        .child(div().text_sm().child(format!(
-            "rssh · {} {}",
-            t!("Version"),
-            env!("CARGO_PKG_VERSION")
-        )))
+        .child(
+            h_flex()
+                .items_center()
+                .gap_3()
+                .child(
+                    div()
+                        .id("rssh-about-icon")
+                        .test_support()
+                        .size(px(56.))
+                        .flex_none()
+                        .child(img(icon.clone()).size_full().object_fit(ObjectFit::Contain)),
+                )
+                .child(
+                    v_flex()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_lg()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child("rssh"),
+                        )
+                        .child(div().text_sm().child(format!(
+                            "{} {}",
+                            t!("Version"),
+                            env!("CARGO_PKG_VERSION")
+                        ))),
+                ),
+        )
         .child(
             h_flex()
                 .text_sm()
