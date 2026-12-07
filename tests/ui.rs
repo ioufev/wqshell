@@ -856,6 +856,13 @@ fn connected_workspace_has_monitoring_connections_and_split_tools(cx: &mut TestA
         assert_eq!(window.find("tab-0").label(), Some("web-1"));
         assert_eq!(monitor.bounds().origin.y, px(0.));
         assert_eq!(monitor.bounds().bottom(), connections.bounds().origin.y);
+        let split = point(connections.bounds().center().x, connections.bounds().top());
+        window.drag(split, point(split.x, px(850.)), cx);
+        window.render_frame(cx);
+        assert!(window.find("system-monitor").bounds().size.height > px(640.));
+        assert!(window.find("connections-panel").bounds().size.height >= px(140.));
+        window.drag(point(split.x, window.find("connections-panel").bounds().top()), split, cx);
+        window.render_frame(cx);
         assert_eq!(connections.bounds().bottom(), px(1000.));
         assert_eq!(terminal.bounds().origin.x, sidebar.bounds().right());
         assert_eq!(terminal.bounds().right(), px(1100.));

@@ -5364,13 +5364,13 @@ impl Render for Workspace {
                                                 .child(
                                                     resizable_panel()
                                                         .size(px(440.))
-                                                        .size_range(px(240.)..px(640.))
+                                                        .size_range(px(240.)..Pixels::MAX)
                                                         .child(self.monitor.clone()),
                                                 )
                                                 .child(
                                                     resizable_panel()
                                                         .size(px(360.))
-                                                        .size_range(px(140.)..px(1000.))
+                                                        .size_range(px(140.)..Pixels::MAX)
                                                         .child(
                                                             div()
                                                                 .id("connections-panel")
