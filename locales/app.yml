@@ -1887,9 +1887,15 @@ _version: 2
   en: "Version"
   zh-CN: "版本"
 
-"Powered by open-source software":
-  en: "Powered by open-source software"
-  zh-CN: "由开源软件提供支持"
+"Powered by {software}":
+  en: "Powered by {software}"
+  zh-CN: "由{software}提供支持"
+"Open-source software":
+  en: "Open-source software"
+  zh-CN: "开源软件"
+"Open-source projects":
+  en: "Open-source projects"
+  zh-CN: "开源项目"
 
 "Design references":
   en: "Design references"

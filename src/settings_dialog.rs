@@ -10,6 +10,7 @@ use gpui_kit::component::{
     button::{Button, ButtonGroup, ButtonVariants as _},
     h_flex,
     input::{Input, InputEvent, InputState},
+    link::Link,
     select::{Select, SelectEvent, SelectItem, SelectState},
     v_flex,
 };
@@ -759,6 +760,44 @@ fn general_page(
 }
 
 pub(crate) fn open_about(window: &mut Window, cx: &mut App) {
+    window.open_dialog(cx, |dialog, window, _| {
+        let width = (window.viewport_size().width - px(48.)).min(px(420.));
+        dialog
+            .title(t!("About rssh"))
+            .width(width)
+            .content(|body, _, _| {
+                let label = t!("Open-source software");
+                let phrase = t!("Powered by {software}");
+                let (before, after) = phrase.split_once("{software}").unwrap_or(("", ""));
+                body.child(
+                    v_flex()
+                        .id("rssh-about-content")
+                        .test_support()
+                        .gap_3()
+                        .child(div().text_sm().child(format!(
+                            "{} {}",
+                            t!("Version"),
+                            env!("CARGO_PKG_VERSION")
+                        )))
+                        .child(
+                            h_flex()
+                                .text_sm()
+                                .child(before.to_owned())
+                                .child(
+                                    div().id("open-about-projects").test_support().child(
+                                        Link::new("about-projects-link").child(label).on_click(
+                                            |_, window, cx| open_about_projects(window, cx),
+                                        ),
+                                    ),
+                                )
+                                .child(after.to_owned()),
+                        ),
+                )
+            })
+    });
+}
+
+fn open_about_projects(window: &mut Window, cx: &mut App) {
     const PROJECTS: &[(&str, &str)] = &[
         ("GPUI Kit", "https://github.com/longbridge/gpui-kit"),
         ("Alacritty", "https://github.com/alacritty/alacritty"),
@@ -790,28 +829,20 @@ pub(crate) fn open_about(window: &mut Window, cx: &mut App) {
     ];
 
     window.open_dialog(cx, |dialog, window, _| {
-        let viewport = window.viewport_size();
+        let width = (window.viewport_size().width - px(48.)).min(px(500.));
         dialog
-            .title(t!("About rssh"))
-            .width((viewport.width - px(48.)).min(px(500.)))
+            .title(t!("Open-source software"))
+            .width(width)
             .content(|body, window, _| {
                 let height = (window.viewport_size().height - px(160.)).clamp(px(160.), px(440.));
                 body.child(
                     v_flex()
-                        .id("rssh-about-content")
+                        .id("rssh-about-projects")
                         .test_support()
                         .gap_3()
                         .max_h(height)
                         .overflow_y_scroll()
-                        .child(div().text_sm().child(format!(
-                            "{} {}",
-                            t!("Version"),
-                            env!("CARGO_PKG_VERSION")
-                        )))
-                        .child(about_project_list(
-                            t!("Powered by open-source software"),
-                            PROJECTS,
-                        ))
+                        .child(about_project_list(t!("Open-source projects"), PROJECTS))
                         .child(about_project_list(t!("Design references"), REFERENCES)),
                 )
             })

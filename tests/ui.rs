@@ -1147,7 +1147,15 @@ fn settings_offer_system_light_and_dark_appearance(cx: &mut TestAppContext) {
         window.click("open-about-rssh", cx);
         window.render_frame(cx);
         assert!(window.try_find("rssh-about-content").is_some());
+        assert!(window.try_find("about-project-GPUI Kit").is_none());
+        window.click("open-about-projects", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("rssh-about-projects").is_some());
         assert!(window.try_find("about-project-GPUI Kit").is_some());
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("rssh-about-projects").is_none());
+        assert!(window.try_find("rssh-about-content").is_some());
         window.press("escape", cx);
         window.render_frame(cx);
         assert!(window.try_find("rssh-about-content").is_none());
