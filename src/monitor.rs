@@ -1232,7 +1232,7 @@ fn render_usage(
                         .gap_2()
                         .whitespace_nowrap()
                         .font(font(cx.theme().mono_font_family.clone()))
-                        .text_size(px(13.))
+                        .text_size(px(12.))
                         .line_height(px(16.))
                         .text_color(rgb(text))
                         .child(
