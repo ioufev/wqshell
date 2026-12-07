@@ -5370,7 +5370,7 @@ impl Render for Workspace {
                                                 .child(
                                                     resizable_panel()
                                                         .size(px(360.))
-                                                        .size_range(px(160.)..Pixels::MAX)
+                                                        .size_range(px(240.)..Pixels::MAX)
                                                         .child(
                                                             div()
                                                                 .id("connections-panel")

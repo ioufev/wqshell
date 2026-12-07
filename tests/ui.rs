@@ -860,7 +860,7 @@ fn connected_workspace_has_monitoring_connections_and_split_tools(cx: &mut TestA
         window.drag(split, point(split.x, px(900.)), cx);
         window.render_frame(cx);
         assert!(window.find("system-monitor").bounds().size.height > px(640.));
-        assert!(window.find("connections-panel").bounds().size.height >= px(160.));
+        assert!(window.find("connections-panel").bounds().size.height >= px(240.));
         window.drag(point(split.x, window.find("connections-panel").bounds().top()), split, cx);
         window.render_frame(cx);
         assert_eq!(connections.bounds().bottom(), px(1000.));
