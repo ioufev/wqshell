@@ -3,7 +3,7 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     dialog::{DialogAction, DialogButtonProps, DialogClose, DialogFooter},
     form::{field, v_form},
-    input::{InputContentType, InputState, Textarea, TextareaState},
+    input::{InputContentType, InputEvent, InputState, Textarea, TextareaState},
     select::{Select, SelectState},
 };
 use gpui_kit::*;
@@ -196,13 +196,43 @@ fn open(
         })
         .unwrap_or(false);
     let default = |field: fn(&Host) -> String| existing.as_ref().map(field).unwrap_or_default();
+    let initial_name = default(|host| host.name.clone());
+    // Allow existing overlong names to be shortened without growing further.
+    let input_limit = HOST_NAME_LIMIT.max(initial_name.chars().count());
     let name = cx.new(|cx| {
         TextareaState::new(window, cx)
             .auto_grow(1, 4)
             .submit_on_enter(true)
             .placeholder(t!("Display name"))
-            .default_value(default(|h| h.name.clone()))
+            .default_value(initial_name.clone())
     });
+    // Multiline inputs retain IME composition until the committed Change event.
+    let name_window = window.window_handle();
+    let accepted_name = std::cell::RefCell::new(initial_name);
+    let name_limit_subscription = std::rc::Rc::new(cx.subscribe(&name, move |name, event, cx| {
+        if !matches!(event, InputEvent::Change) {
+            return;
+        }
+        let value = name.read(cx).value();
+        let mut accepted = accepted_name.borrow_mut();
+        if value.chars().take(input_limit + 1).count() <= input_limit {
+            *accepted = value.to_string();
+            return;
+        }
+        let previous = accepted.clone();
+        let caret = previous
+            .chars()
+            .zip(value.chars())
+            .take_while(|(previous, current)| previous == current)
+            .map(|(character, _)| character.len_utf8())
+            .sum::<usize>();
+        let _ = name_window.update(cx, |_, window, cx| {
+            name.update(cx, |input, cx| {
+                input.set_value(previous, window, cx);
+                input.set_selected_range(caret..caret, cx);
+            });
+        });
+    }));
     let address = cx.new(|cx| {
         InputState::new(window, cx)
             .placeholder(t!("hostname or IP"))
@@ -335,6 +365,7 @@ fn open(
     let initial_selection = existing.as_ref().map(|item| 0..item.name.len());
     let initial_focus = name.clone();
     window.open_dialog(cx, move |dialog, _, _| {
+        let name_limit_subscription = name_limit_subscription.clone();
         let name = name.clone();
         let address = address.clone();
         let port = port.clone();
@@ -374,6 +405,7 @@ fn open(
             .title(title.clone())
             .width(px(560.))
             .content(move |content, window, cx| {
+                let _keep_name_limit = &name_limit_subscription;
                 let selected_auth = content_auth
                     .read(cx)
                     .selected_index(cx)

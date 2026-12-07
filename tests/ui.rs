@@ -169,6 +169,9 @@ fn creates_a_host_through_the_dialog(cx: &mut TestAppContext) {
         Root::new(view, window, cx)
     });
 
+    let short_name_height = std::cell::Cell::new(px(0.));
+    let select_all = if cfg!(target_os = "macos") { "cmd-a" } else { "ctrl-a" };
+    let limit_name = "主".repeat(64);
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
         assert!(window.try_find("settings").is_some());
@@ -185,7 +188,7 @@ fn creates_a_host_through_the_dialog(cx: &mut TestAppContext) {
         let address = window.find("host-address").bounds();
         let port = window.find("host-port").bounds();
         let username = window.find("host-username").bounds();
-        let short_name_height = window.find("host-name").bounds().size.height;
+        short_name_height.set(window.find("host-name").bounds().size.height);
         assert_eq!(address.top(), port.top());
         assert!(address.right() < port.left());
         assert!(port.size.width >= px(80.));
@@ -215,15 +218,27 @@ fn creates_a_host_through_the_dialog(cx: &mut TestAppContext) {
         window.click("host-password", cx);
         window.input("s3cret", cx);
         window.click("host-name", cx);
-        let select_all = if cfg!(target_os = "macos") { "cmd-a" } else { "ctrl-a" };
         window.press(select_all, cx);
-        window.input(&"主".repeat(65), cx);
+        window.input(&limit_name, cx);
+    }).unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.input("超", cx);
+    }).unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("host-name").value().as_deref(), Some(limit_name.as_str()));
+        let paste = if cfg!(target_os = "macos") { "cmd-v" } else { "ctrl-v" };
+        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string("长名称".into()));
+        window.press(paste, cx);
+    }).unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
         window.render_frame(cx);
-        assert!(window.find("host-name").bounds().size.height > short_name_height);
-        window.click("ok", cx);
-        window.render_frame(cx);
-        assert!(window.find("host-name").visible());
+        assert_eq!(window.find("host-name").value().as_deref(), Some(limit_name.as_str()));
+        assert!(window.find("host-name").bounds().size.height > short_name_height.get());
         window.press(select_all, cx);
         window.input("web-1", cx);
         window.click("ok", cx);
