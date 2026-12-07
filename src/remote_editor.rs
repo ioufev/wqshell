@@ -1,4 +1,6 @@
 use std::future::Future;
+use std::ops::Range;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui_kit::TestSupportExt as _;
@@ -8,7 +10,10 @@ use gpui_kit::component::{
     button::{Button, ButtonVariant, ButtonVariants as _},
     dialog::{DialogAction, DialogButtonProps, DialogClose, DialogFooter},
     h_flex,
-    input::{Editor, EditorState, InputEvent, InputState, Position, Redo, Undo},
+    input::{
+        Editor, EditorState, FoldRange, HighlightStyleResolver, InputEdit, InputEvent,
+        InputHighlighter, InputState, Position, Redo, Rope, RopeExt, Undo,
+    },
     tooltip::Tooltip,
     v_flex,
 };
@@ -64,12 +69,20 @@ impl RemoteTextEditor {
             path,
             session,
         } = target;
+        let language = language_for_name(&path);
         let input = cx.new(|cx| {
-            EditorState::new(window, cx)
-                .language(language_for_name(&path))
+            let mut editor = EditorState::new(window, cx)
+                .language(language)
                 .line_number(true)
                 .soft_wrap(true)
-                .default_value(file.text.clone())
+                .default_value(file.text.clone());
+            if language == "log" {
+                editor.set_highlighter_factory(
+                    Rc::new(|_| Some(Box::new(LogHighlighter::default()))),
+                    cx,
+                );
+            }
+            editor
         });
         let editor = cx.new(|_| Self {
             name,
@@ -854,6 +867,7 @@ fn language_label(language: &str) -> std::borrow::Cow<'static, str> {
         "ini" => "INI".into(),
         "dockerfile" => "Dockerfile".into(),
         "nginx" => "Nginx".into(),
+        "log" => t!("Log"),
         "markdown" => t!("Markdown"),
         "sql" => t!("SQL"),
         "xml" => t!("XML"),
@@ -938,6 +952,14 @@ fn register_syntax() {
 pub(crate) fn language_for_name(path: &str) -> &'static str {
     let mut components = path.rsplit(['/', '\\']);
     let name = components.next().unwrap_or_default().to_ascii_lowercase();
+    if name.ends_with(".log")
+        || name.rsplit_once(".log.").is_some_and(|(_, suffix)| {
+            !suffix.is_empty() && suffix.bytes().all(|byte| byte.is_ascii_digit())
+        })
+        || matches!(name.as_str(), "syslog" | "messages")
+    {
+        return "log";
+    }
     let mut server_configs = false;
     let mut nginx_path = false;
     for component in components {
@@ -1002,6 +1024,107 @@ pub(crate) fn language_for_name(path: &str) -> &'static str {
     }
 }
 
+#[derive(Default)]
+struct LogHighlighter {
+    text: Rope,
+    dark: bool,
+}
+
+impl InputHighlighter for LogHighlighter {
+    fn language(&self) -> SharedString {
+        "log".into()
+    }
+
+    fn update(
+        &mut self,
+        _: Option<InputEdit>,
+        text: &Rope,
+        _: bool,
+        _: &mut Window,
+        cx: &mut Context<EditorState>,
+    ) {
+        self.text = text.clone();
+        self.dark = cx.theme().is_dark();
+    }
+
+    fn styles(
+        &self,
+        range: &Range<usize>,
+        _: &dyn HighlightStyleResolver,
+    ) -> Vec<(Range<usize>, HighlightStyle)> {
+        let mut runs = Vec::new();
+        let mut cursor = range.start;
+        let first_line = self
+            .text
+            .offset_to_point(range.start.min(self.text.len()))
+            .row;
+        let last_line = self
+            .text
+            .offset_to_point(range.end.min(self.text.len()))
+            .row;
+        for line in first_line..=last_line {
+            let text = self.text.slice_line(line).to_string();
+            let Some(level) = log_level(&text) else {
+                continue;
+            };
+            let offset = self.text.line_start_offset(line);
+            let start = (offset + level.start()).max(range.start);
+            let end = (offset + level.end()).min(range.end);
+            if start >= end {
+                continue;
+            }
+            if cursor < start {
+                runs.push((cursor..start, HighlightStyle::default()));
+            }
+            let (light, dark) = match level.as_str().to_ascii_uppercase().as_str() {
+                "FATAL" | "CRITICAL" | "CRIT" | "ALERT" | "EMERG" | "ERROR" => (0xb42318, 0xff938c),
+                "WARN" | "WARNING" => (0x8b5200, 0xffc46a),
+                "INFO" | "NOTICE" => (0x175ca5, 0x8fc5ff),
+                _ => (0x566579, 0xadb9ca),
+            };
+            runs.push((
+                start..end,
+                HighlightStyle {
+                    color: Some(rgb(if self.dark { dark } else { light }).into()),
+                    ..HighlightStyle::default()
+                },
+            ));
+            cursor = end;
+        }
+        if cursor < range.end {
+            runs.push((cursor..range.end, HighlightStyle::default()));
+        }
+        runs
+    }
+
+    fn fold_ranges(&self, _: &Rope) -> Vec<FoldRange> {
+        Vec::new()
+    }
+}
+
+fn log_level(line: &str) -> Option<regex::Match<'_>> {
+    use std::sync::LazyLock;
+    const LEVEL: &str =
+        "TRACE|DEBUG|INFO|NOTICE|WARN(?:ING)?|ERROR|FATAL|CRIT(?:ICAL)?|ALERT|EMERG";
+    static TEXT: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(&format!(
+            r"(?ix)^\s*(?:\[?\d{{4}}[-/]\d{{2}}[-/]\d{{2}}[\x20T]\d{{2}}:\d{{2}}:\d{{2}}(?:[.,]\d+)?(?:Z|[+-]\d{{2}}:?\d{{2}})?\]?\s+)?(?:\[[^\]\r\n]{{1,80}}\]\s+)*?\[?(?P<level>{LEVEL})(?:\]|\b)"
+        )).expect("valid text log level pattern")
+    });
+    static JSON: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(&format!(
+            r#"(?i)[{{,]\s*"(?:level|severity|log.level)"\s*:\s*"(?P<level>{LEVEL})""#
+        ))
+        .expect("valid JSON log level pattern")
+    });
+    let captures = if line.trim_start().starts_with('{') {
+        JSON.captures(line)
+    } else {
+        TEXT.captures(line)
+    };
+    captures?.name("level")
+}
+
 #[cfg(test)]
 mod tests {
     use super::language_for_name;
@@ -1024,6 +1147,25 @@ mod tests {
         assert_eq!(language_for_name("/etc/nginx/conf.d/data.json"), "json");
         assert_eq!(language_for_name("settings.YAML"), "yaml");
         assert_eq!(language_for_name("README"), "plaintext");
+    }
+
+    #[test]
+    fn log_levels_match_headers_and_json_fields() {
+        assert_eq!(language_for_name("backend.log.1"), "log");
+        assert_eq!(language_for_name("backend.log.gz"), "plaintext");
+        for (line, expected) in [
+            ("2026-12-07 10:12:40.123 [main] INFO started", "INFO"),
+            ("2026/12/07 10:12:41 [error] upstream unavailable", "error"),
+            ("[WARN] WARN in the message", "WARN"),
+            (r#"{"message":"started","level":"debug"}"#, "debug"),
+        ] {
+            assert_eq!(
+                super::log_level(line).map(|level| level.as_str()),
+                Some(expected),
+                "{line}"
+            );
+        }
+        assert!(super::log_level("connection returned ERROR in its message").is_none());
     }
 
     #[test]

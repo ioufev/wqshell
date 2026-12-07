@@ -66,6 +66,7 @@ fn entry_kind(name: &str, directory: bool) -> EntryKind {
         "json" => Json,
         "yaml" | "toml" | "ini" | "xml" | "nginx" => Config,
         "markdown" => Text,
+        "log" => File,
         "plaintext" => match lower.rsplit_once('.').map(|(_, extension)| extension) {
             Some("zip" | "tar" | "gz" | "xz" | "bz2" | "7z") => Archive,
             Some("png" | "jpg" | "jpeg" | "webp" | "gif") => Image,

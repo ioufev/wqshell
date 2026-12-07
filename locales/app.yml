@@ -1900,3 +1900,7 @@ _version: 2
 "Design references":
   en: "Design references"
   zh-CN: "设计参考"
+
+"Log":
+  en: "Log"
+  zh-CN: "日志"
