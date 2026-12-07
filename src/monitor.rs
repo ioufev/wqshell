@@ -16,8 +16,8 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext, ClipboardItem, Context, ElementId, Entity, Hsla,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render,
+    AnyElement, App, AppContext, ClipboardItem, Context, CursorStyle, DragMoveEvent, ElementId,
+    Empty, Entity, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Render,
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, font, px,
     relative, rgb,
 };
@@ -248,7 +248,10 @@ struct SystemMetrics {
 
 type OpenProcesses = Box<dyn Fn(&mut Window, &mut App)>;
 
+struct MountColumnDrag;
+
 pub struct MonitorPanel {
+    mount_path_fraction: f32,
     open_processes: Option<OpenProcesses>,
     host: Option<Host>,
     terminal: Option<Entity<Terminal>>,
@@ -277,6 +280,7 @@ impl MonitorPanel {
             last_network: HashMap::new(),
             network_rate: HashMap::new(),
             network_history: HashMap::new(),
+            mount_path_fraction: 0.23,
             interface_select: None,
             interface_subscription: None,
             interface_names: Vec::new(),
@@ -927,8 +931,48 @@ impl MonitorPanel {
                         h_flex()
                             .text_xs()
                             .text_color(cx.theme().muted_foreground)
-                            .child(div().flex_1().child(t!("Path")))
-                            .child(t!("Available / size")),
+                            .id("monitor-mount-columns")
+                            .items_center()
+                            .on_drag_move(cx.listener(
+                                |this, drag: &DragMoveEvent<MountColumnDrag>, _, cx| {
+                                    let width = drag.bounds.size.width.as_f32();
+                                    if width > 0. {
+                                        let position =
+                                            (drag.event.position.x - drag.bounds.left()).as_f32();
+                                        this.mount_path_fraction =
+                                            ((position - 4.) / width).clamp(0.12, 0.78);
+                                        cx.notify();
+                                    }
+                                },
+                            ))
+                            .child(
+                                div()
+                                    .w(relative(self.mount_path_fraction))
+                                    .flex_none()
+                                    .truncate()
+                                    .child(t!("Path")),
+                            )
+                            .child(
+                                div()
+                                    .id("monitor-mount-column-divider")
+                                    .test_support()
+                                    .flex_none()
+                                    .w(px(8.))
+                                    .h(px(18.))
+                                    .cursor(CursorStyle::ResizeLeftRight)
+                                    .on_drag(MountColumnDrag, |_, _, _, cx| cx.new(|_| Empty))
+                                    .child(
+                                        div().ml(px(3.)).w(px(1.)).h_full().bg(visual::divider(cx)),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_right()
+                                    .truncate()
+                                    .child(t!("Available / size")),
+                            ),
                     )
                     .children(metrics.mounts.iter().enumerate().map(|(index, mount)| {
                         let used =
@@ -940,13 +984,13 @@ impl MonitorPanel {
                             .id(("monitor-mount", index))
                             .test_support()
                             .items_center()
-                            .gap_1()
+                            .gap_2()
                             .text_xs()
                             .child(
                                 div()
                                     .id(("monitor-mount-path", index))
                                     .test_support()
-                                    .w(px(54.))
+                                    .w(relative(self.mount_path_fraction))
                                     .flex_none()
                                     .whitespace_nowrap()
                                     .text_ellipsis()
@@ -979,16 +1023,11 @@ impl MonitorPanel {
                                             .absolute()
                                             .inset_0()
                                             .items_center()
-                                            .justify_between()
+                                            .justify_end()
                                             .gap_2()
                                             .px_1p5()
                                             .whitespace_nowrap()
                                             .text_color(rgb(text))
-                                            .child(div().flex_none().child(if mount.total > 0 {
-                                                format!("{}%", used as u32)
-                                            } else {
-                                                "—".into()
-                                            }))
                                             .child(
                                                 div().min_w_0().text_right().text_ellipsis().child(
                                                     format!(

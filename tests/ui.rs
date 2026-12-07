@@ -880,6 +880,13 @@ fn connected_workspace_has_monitoring_connections_and_split_tools(cx: &mut TestA
         let mount_bar = window.find(("monitor-mount-usage", 0usize)).bounds();
         assert!((mount_path.center().y - mount_bar.center().y).as_f32().abs() <= 1.);
         assert!(mount_path.right() < mount_bar.left());
+        let divider = window.find("monitor-mount-column-divider").bounds().center();
+        window.drag(divider, point(divider.x + px(40.), divider.y), cx);
+        window.render_frame(cx);
+        let wider_path = window.find(("monitor-mount-path", 0usize)).bounds();
+        let narrower_bar = window.find(("monitor-mount-usage", 0usize)).bounds();
+        assert!(wider_path.size.width > mount_path.size.width + px(24.));
+        assert_eq!(narrower_bar.right(), mount_bar.right());
         assert!(window.try_find("monitor-process-header").is_some());
         assert!(window.try_find("process-cpu-0").is_some());
         for (header, cell) in [
