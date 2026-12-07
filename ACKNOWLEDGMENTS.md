@@ -10,6 +10,7 @@ rssh drew on the following projects when designing its SSH, terminal, and SFTP w
 | [FinalShell](https://www.hostbuf.com/) | 终端外观、连接分组和系统监控 / Terminal appearance, connection groups, and system monitoring |
 | [Finallyshell](https://github.com/TooonyChen/finallyshell) | 传输列表和设置交互 / Transfer list and settings interactions |
 | [Tabby](https://github.com/Eugeny/tabby) | 文件上传流程调研 / Research on file upload workflows |
+| [IntelliJ IDEA](https://github.com/JetBrains/intellij-community) | 应用图标的拼接构图参考 / App icon composition reference |
 
 ## 内置第三方内容 / Bundled third-party material
 

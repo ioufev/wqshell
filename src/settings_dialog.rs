@@ -740,6 +740,14 @@ fn general_page(
         ))
         .child(preference_row(t!("Appearance"), appearance))
         .child(preference_row(
+            t!("About rssh"),
+            Button::new("open-about-rssh")
+                .outline()
+                .small()
+                .label(t!("About"))
+                .on_click(|_, window, cx| open_about(window, cx)),
+        ))
+        .child(preference_row(
             t!("Open-source licenses"),
             Button::new("open-source-licenses")
                 .outline()
@@ -748,6 +756,90 @@ fn general_page(
                 .on_click(|_, window, cx| open_source_licenses(window, cx)),
         ))
         .into_any_element()
+}
+
+pub(crate) fn open_about(window: &mut Window, cx: &mut App) {
+    const PROJECTS: &[(&str, &str)] = &[
+        ("GPUI Kit", "https://github.com/longbridge/gpui-kit"),
+        ("Alacritty", "https://github.com/alacritty/alacritty"),
+        ("Ghostty", "https://github.com/ghostty-org/ghostty"),
+        (
+            "DejaVu Fonts",
+            "https://github.com/dejavu-fonts/dejavu-fonts",
+        ),
+        ("Nerd Fonts", "https://github.com/ryanoasis/nerd-fonts"),
+        (
+            "Cascadia Code",
+            "https://github.com/microsoft/cascadia-code",
+        ),
+        ("IBM Plex", "https://github.com/IBM/plex"),
+        (
+            "JetBrains Mono",
+            "https://github.com/JetBrains/JetBrainsMono",
+        ),
+    ];
+    const REFERENCES: &[(&str, &str)] = &[
+        ("ShellRS", "https://github.com/since2006/shell-rs"),
+        ("FinalShell", "https://www.hostbuf.com/"),
+        ("Finallyshell", "https://github.com/TooonyChen/finallyshell"),
+        ("Tabby", "https://github.com/Eugeny/tabby"),
+        (
+            "IntelliJ IDEA",
+            "https://github.com/JetBrains/intellij-community",
+        ),
+    ];
+
+    window.open_dialog(cx, |dialog, window, _| {
+        let viewport = window.viewport_size();
+        dialog
+            .title(t!("About rssh"))
+            .width((viewport.width - px(48.)).min(px(500.)))
+            .content(|body, window, _| {
+                let height = (window.viewport_size().height - px(160.)).clamp(px(160.), px(440.));
+                body.child(
+                    v_flex()
+                        .id("rssh-about-content")
+                        .test_support()
+                        .gap_3()
+                        .max_h(height)
+                        .overflow_y_scroll()
+                        .child(div().text_sm().child(format!(
+                            "{} {}",
+                            t!("Version"),
+                            env!("CARGO_PKG_VERSION")
+                        )))
+                        .child(about_project_list(
+                            t!("Powered by open-source software"),
+                            PROJECTS,
+                        ))
+                        .child(about_project_list(t!("Design references"), REFERENCES)),
+                )
+            })
+    });
+}
+
+fn about_project_list(
+    title: impl Into<SharedString>,
+    entries: &'static [(&'static str, &'static str)],
+) -> impl IntoElement {
+    v_flex()
+        .gap_1()
+        .child(
+            div()
+                .text_sm()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(title.into()),
+        )
+        .children(entries.iter().map(|&(name, url)| {
+            h_flex().child(
+                Button::new(SharedString::from(format!("about-project-{name}")))
+                    .ghost()
+                    .small()
+                    .icon(IconName::ExternalLink)
+                    .label(name)
+                    .on_click(move |_, _, cx| cx.open_url(url)),
+            )
+        }))
 }
 
 fn open_source_licenses(window: &mut Window, cx: &mut App) {

@@ -1878,3 +1878,19 @@ _version: 2
 "Copy license text":
   en: "Copy license text"
   zh-CN: "复制许可文本"
+
+"About":
+  en: "About"
+  zh-CN: "关于"
+
+"Version":
+  en: "Version"
+  zh-CN: "版本"
+
+"Powered by open-source software":
+  en: "Powered by open-source software"
+  zh-CN: "由开源软件提供支持"
+
+"Design references":
+  en: "Design references"
+  zh-CN: "设计参考"

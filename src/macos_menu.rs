@@ -20,8 +20,17 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("cmd-q", Quit, None),
         KeyBinding::new("cmd-m", Minimize, None),
     ]);
-    cx.on_action(|_: &About, _| {
-        if let Some(main_thread) = MainThreadMarker::new() {
+    cx.on_action(|_: &About, cx| {
+        if let Some(handle) = cx
+            .active_window()
+            .or_else(|| cx.windows().into_iter().next())
+        {
+            cx.defer(move |cx| {
+                let _ = handle.update(cx, |_, window, cx| {
+                    crate::settings_dialog::open_about(window, cx);
+                });
+            });
+        } else if let Some(main_thread) = MainThreadMarker::new() {
             NSApplication::sharedApplication(main_thread).orderFrontStandardAboutPanel(None);
         }
     });
