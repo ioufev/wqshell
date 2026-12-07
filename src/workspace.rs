@@ -1,4 +1,5 @@
 use std::{
+    cell::{Cell, RefCell},
     cmp::Ordering,
     collections::{BTreeMap, BTreeSet, HashMap},
     rc::Rc,
@@ -64,6 +65,8 @@ pub struct Workspace {
     tool_states: HashMap<usize, ToolState>,
     command_library: CommandLibrary,
     next_tab_id: usize,
+    dragged_tab: Rc<Cell<Option<usize>>>,
+    tab_drop_layout: Rc<RefCell<TabDropLayout>>,
     pending_focus: Option<usize>,
     language: Language,
     appearance: Appearance,
@@ -365,6 +368,23 @@ impl Render for SessionTabDrag {
     }
 }
 
+#[derive(Default)]
+struct TabDropLayout {
+    bar: Option<Bounds<Pixels>>,
+    tabs: Vec<(usize, Bounds<Pixels>)>,
+}
+
+impl TabDropLayout {
+    // The outer option distinguishes a rejected drop from appending a tab.
+    fn insertion_at(&self, point: Point<Pixels>) -> Option<Option<usize>> {
+        self.bar.filter(|bar| bar.contains(&point))?;
+        let before = self.tabs.iter().find(|(_, tab)| {
+            point.y < tab.top() || (point.y < tab.bottom() && point.x < tab.center().x)
+        });
+        Some(before.map(|(id, _)| *id))
+    }
+}
+
 struct MovedSession {
     terminal: Tab,
     files: Option<Tab>,
@@ -489,6 +509,8 @@ impl Workspace {
             tool_states: HashMap::new(),
             command_library: CommandLibrary::load(),
             next_tab_id: 0,
+            dragged_tab: Rc::default(),
+            tab_drop_layout: Rc::default(),
             pending_focus: None,
             language: settings.language,
             appearance: settings.appearance,
@@ -2030,6 +2052,7 @@ impl Workspace {
         if !self.can_move_session(id, cx) {
             return None;
         }
+        self.dragged_tab.set(None);
         let old_active = self
             .active_tab
             .and_then(|index| self.tabs.get(index))
@@ -2145,6 +2168,7 @@ impl Workspace {
             return;
         };
         if source.entity_id() == cx.entity().entity_id() {
+            self.dragged_tab.set(None);
             let Some(from) = self.terminal_index_by_id(drag.id) else {
                 return;
             };
@@ -2162,6 +2186,87 @@ impl Workspace {
         {
             self.receive_session(session, before, window, cx);
         }
+    }
+
+    fn finish_tab_drag_outside(
+        &mut self,
+        event: &MouseUpEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let viewport = Bounds::new(point(px(0.), px(0.)), window.viewport_size());
+        if viewport.contains(&event.position) || !cx.has_active_drag() {
+            return;
+        }
+        let Some(id) = self.dragged_tab.take() else {
+            return;
+        };
+        if !self.can_move_session(id, cx) {
+            return;
+        }
+        let Some(display) = window.display(cx) else {
+            return;
+        };
+        let position = window.bounds().origin + event.position;
+        // Some platform backends express window origins relative to their
+        // display, so only compare windows in the same coordinate space.
+        if !display.bounds().contains(&position) {
+            return;
+        }
+        let display_id = display.id();
+        let source_window = window.window_handle();
+        let source = cx.entity().downgrade();
+        let drag = SessionTabDrag {
+            source: source.clone(),
+            id,
+            label: String::new(),
+        };
+        cx.stop_active_drag(window);
+        cx.stop_propagation();
+        window.defer(cx, move |window, cx| {
+            for handle in cx.windows() {
+                if handle == source_window {
+                    continue;
+                }
+                let hit = cx
+                    .update_window(handle, |root, target_window, cx| {
+                        if target_window
+                            .display(cx)
+                            .is_none_or(|display| display.id() != display_id)
+                        {
+                            return false;
+                        }
+                        let bounds = target_window.bounds();
+                        if !bounds.contains(&position) {
+                            return false;
+                        }
+                        if let Ok(root) = root.downcast::<Root>()
+                            && let Ok(target) = root.read(cx).view().clone().downcast::<Self>()
+                        {
+                            let insertion = target
+                                .read(cx)
+                                .tab_drop_layout
+                                .borrow()
+                                .insertion_at(position - bounds.origin);
+                            if let Some(before) = insertion {
+                                target.update(cx, |target, cx| {
+                                    target.drop_session(&drag, before, target_window, cx)
+                                });
+                                target_window.activate_window();
+                            }
+                        }
+                        // Dropping on a window outside its tab bar cancels the move.
+                        true
+                    })
+                    .unwrap_or(false);
+                if hit {
+                    return;
+                }
+            }
+            let _ = source.update(cx, |source, cx| {
+                source.move_session_to_new_window(id, window, cx)
+            });
+        });
     }
 
     fn move_session_to_new_window(
@@ -2446,6 +2551,8 @@ impl Workspace {
         let workspace = cx.entity().downgrade();
         let active = self.active_tab == Some(index);
         let label = tab.host.name.clone();
+        let dragged_tab = self.dragged_tab.clone();
+        let drop_layout = self.tab_drop_layout.clone();
         let group = format!("session-tab-{}", tab.id);
         let status_color = match &tab.state {
             TabState::Connecting => cx.theme().warning,
@@ -2462,6 +2569,15 @@ impl Workspace {
             .test_support()
             .aria_label(label.clone())
             .group(group.as_str())
+            .relative()
+            .child(
+                canvas(
+                    move |bounds, _, _| drop_layout.borrow_mut().tabs.push((tab_id, bounds)),
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full(),
+            )
             .w(width)
             .min_w_0()
             .when(inside_titlebar, |tab| {
@@ -2473,7 +2589,10 @@ impl Workspace {
                     id: tab_id,
                     label: label.clone(),
                 },
-                |drag, _, _, cx| cx.new(|_| drag.clone()),
+                move |drag, _, _, cx| {
+                    dragged_tab.set(Some(drag.id));
+                    cx.new(|_| drag.clone())
+                },
             )
             .drag_over::<SessionTabDrag>(|style, _, _, cx| {
                 style.border_l_2().border_color(visual::icon(cx))
@@ -2599,9 +2718,19 @@ impl Workspace {
             40.
         };
         let workspace = cx.entity().downgrade();
+        let drop_layout = self.tab_drop_layout.clone();
         h_flex()
             .id("tab-bar")
             .test_support()
+            .relative()
+            .child(
+                canvas(
+                    move |bounds, _, _| drop_layout.borrow_mut().bar = Some(bounds),
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full(),
+            )
             .on_drop(cx.listener(|this, drag: &SessionTabDrag, window, cx| {
                 this.drop_session(drag, None, window, cx);
             }))
@@ -5001,12 +5130,22 @@ async fn await_remote_output(
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        *self.tab_drop_layout.borrow_mut() = TabDropLayout::default();
         let main = v_flex()
             .flex_1()
             .min_w(px(0.))
             .h_full()
             .map(|this| {
                 if !self.tabs.iter().any(|tab| tab.kind == TabKind::Terminal) {
+                    let drop_layout = self.tab_drop_layout.clone();
+                    let this = this.relative().child(
+                        canvas(
+                            move |bounds, _, _| drop_layout.borrow_mut().bar = Some(bounds),
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .size_full(),
+                    );
                     let this = this
                         .drag_over::<SessionTabDrag>(|style, _, _, cx| {
                             style.bg(visual::selected(cx))
@@ -5070,6 +5209,24 @@ impl Render for Workspace {
         });
         h_flex()
             .size_full()
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(Self::finish_tab_drag_outside),
+            )
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, _| {
+                    this.dragged_tab.set(None);
+                }),
+            )
+            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if event.keystroke.key == "escape"
+                    && this.dragged_tab.take().is_some()
+                    && cx.stop_active_drag(window)
+                {
+                    cx.stop_propagation();
+                }
+            }))
             .key_context(WORKSPACE_CONTEXT)
             .on_action(on_settings)
             .on_action(on_close)
@@ -5327,53 +5484,75 @@ mod tests {
 
     #[gpui_kit::test]
     fn moving_a_session_keeps_the_terminal_and_tool_state(cx: &mut gpui_kit::TestAppContext) {
-        use super::{SessionTabDrag, Workspace};
+        use super::Workspace;
         use gpui_kit::component::Root;
+        use gpui_kit::test::TestWindowExt as _;
         use gpui_kit::*;
         use rssh_hosts::{Host, MemorySecretStore, Store};
         use std::sync::Arc;
 
         cx.update(gpui_kit::init);
-        let open = |cx: &mut TestAppContext, name: &'static str| {
+        let open = |cx: &mut TestAppContext, name: &'static str, x: f32| {
             let mut entity = None;
-            let handle = cx.open_window(size(px(900.), px(680.)), |window, cx| {
-                let workspace = cx.new(|cx| {
-                    let mut workspace = Workspace::new(
-                        Store::open_in_memory().unwrap(),
-                        Arc::new(MemorySecretStore::default()),
-                        window,
-                        cx,
-                    );
-                    let host = Host::new(name, "localhost", "user");
-                    let terminal = cx.new(|_| crate::terminal::Terminal::new(80, 24));
-                    let view =
-                        cx.new(|cx| crate::terminal::TerminalView::new(host.clone(), terminal, cx));
-                    workspace.insert_terminal_for_layout_test(host, view, cx);
-                    workspace
-                });
-                entity = Some(workspace.clone());
-                Root::new(workspace, window, cx)
+            let handle = cx.update(|cx| {
+                cx.open_window(
+                    WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                            point(px(x), px(80.)),
+                            size(px(780.), px(680.)),
+                        ))),
+                        ..Default::default()
+                    },
+                    |window, cx| {
+                        let workspace = cx.new(|cx| {
+                            let mut workspace = Workspace::new(
+                                Store::open_in_memory().unwrap(),
+                                Arc::new(MemorySecretStore::default()),
+                                window,
+                                cx,
+                            );
+                            let host = Host::new(name, "localhost", "user");
+                            let terminal = cx.new(|_| crate::terminal::Terminal::new(80, 24));
+                            let view = cx.new(|cx| {
+                                crate::terminal::TerminalView::new(host.clone(), terminal, cx)
+                            });
+                            workspace.insert_terminal_for_layout_test(host, view, cx);
+                            workspace
+                        });
+                        entity = Some(workspace.clone());
+                        cx.new(|cx| Root::new(workspace, window, cx))
+                    },
+                )
+                .unwrap()
             });
             (handle, entity.unwrap())
         };
-        let (_, source) = open(cx, "source");
-        let (destination_window, destination) = open(cx, "destination");
-        cx.update_window(destination_window.into(), |_, window, cx| {
-            let terminal = source.update(cx, |source, cx| {
+        let (source_window, source) = open(cx, "source", 50.);
+        let (destination_window, destination) = open(cx, "destination", 900.);
+        let terminal = cx.update(|cx| {
+            source.update(cx, |source, cx| {
                 let super::TabState::Open(view) = &source.tabs[0].state else {
                     panic!("missing terminal");
                 };
                 source.tool_states.entry(0).or_default().tools_hidden = true;
                 view.read(cx).terminal.clone()
-            });
-            let drag = SessionTabDrag {
-                source: source.downgrade(),
-                id: 0,
-                label: "source".into(),
-            };
-            destination.update(cx, |workspace, cx| {
-                workspace.drop_session(&drag, Some(0), window, cx)
-            });
+            })
+        });
+        let drop_position = cx
+            .update_window(destination_window.into(), |_, window, cx| {
+                window.render_frame(cx);
+                let tab = window.find("tab-0").bounds();
+                window.bounds().origin + point(tab.left() + px(5.), tab.center().y)
+            })
+            .unwrap();
+        cx.update_window(source_window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            let from = window.find("tab-0").bounds().center();
+            window.drag(from, drop_position - window.bounds().origin, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update(|cx| {
             assert!(source.read(cx).tabs.is_empty());
             let workspace = destination.read(cx);
             assert_eq!(workspace.tabs[0].host.name, "source");
@@ -5385,8 +5564,42 @@ mod tests {
             };
             assert_eq!(view.read(cx).terminal.entity_id(), terminal.entity_id());
             assert!(workspace.tool_states[&moved.id].tools_hidden);
+        });
+
+        cx.update_window(destination_window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            let from = window.find("tab-1").bounds().center();
+            let to = point(window.viewport_size().width + px(80.), from.y);
+            window.drag(from, to, cx);
         })
         .unwrap();
+        cx.run_until_parked();
+        cx.update(|cx| {
+            assert_eq!(cx.windows().len(), 3, "dropping outside opens a window");
+            assert_eq!(destination.read(cx).tabs.len(), 1);
+            let moved = cx
+                .windows()
+                .into_iter()
+                .filter_map(|window| {
+                    window
+                        .downcast::<Root>()?
+                        .read(cx)
+                        .ok()?
+                        .view()
+                        .clone()
+                        .downcast::<Workspace>()
+                        .ok()
+                })
+                .find(|workspace| {
+                    workspace
+                        .read(cx)
+                        .tabs
+                        .iter()
+                        .any(|tab| tab.host.name == "source")
+                })
+                .expect("the moved session is visible in the new window");
+            assert_eq!(moved.read(cx).tabs.len(), 1);
+        });
     }
 
     #[gpui_kit::test]
