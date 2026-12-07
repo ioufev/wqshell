@@ -825,7 +825,7 @@ fn connected_workspace_has_monitoring_connections_and_split_tools(cx: &mut TestA
         assert_eq!(cpu_track.left() - monitor.bounds().left(), px(66.));
         assert_eq!(
             window.find("monitor-usage-percent-cpu").bounds().left() - cpu_track.left(),
-            px(12.)
+            px(6.)
         );
         for (track_id, total_id) in [
             ("monitor-usage-track-memory", "monitor-usage-total-memory"),
@@ -835,7 +835,11 @@ fn connected_workspace_has_monitoring_connections_and_split_tools(cx: &mut TestA
             assert_eq!(track.left(), cpu_track.left());
             assert_eq!(track.right(), cpu_track.right());
             let total = window.find(total_id).bounds();
-            assert_eq!(cpu_track.right() - total.right(), px(12.));
+            let resource = track_id.rsplit('-').next().unwrap();
+            let percent = window.find(format!("monitor-usage-percent-{resource}")).bounds();
+            let detail = window.find(format!("monitor-usage-detail-{resource}")).bounds();
+            assert!(detail.left() - percent.right() >= px(8.));
+            assert_eq!(cpu_track.right() - total.right(), px(6.));
             assert_eq!(monitor.bounds().right() - track.right(), px(24.));
         }
         assert!(connections.visible());

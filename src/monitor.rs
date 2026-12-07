@@ -1165,10 +1165,10 @@ enum UsageResource {
 fn usage_palette(resource: UsageResource, dark: bool) -> (u32, u32, u32) {
     let track = if dark { 0x2a2a2f } else { 0xe5e7eb };
     let fill = match (resource, dark) {
-        (UsageResource::Cpu, false) => 0x8ab4ff,
-        (UsageResource::Cpu, true) => 0x3468a3,
-        (UsageResource::Memory, false) => 0xf2b986,
-        (UsageResource::Memory, true) => 0x945729,
+        (UsageResource::Cpu, false) => 0x60a5fa,
+        (UsageResource::Cpu, true) => 0x2563eb,
+        (UsageResource::Memory, false) => 0xfb923c,
+        (UsageResource::Memory, true) => 0xb54708,
         (UsageResource::Swap, false) => 0xbcbcbc,
         (UsageResource::Swap, true) => 0x646464,
     };
@@ -1209,10 +1209,16 @@ fn render_usage(
                 .flex_1()
                 .min_w_0()
                 .h(px(18.))
-                .rounded_sm()
+                .rounded_full()
                 .overflow_hidden()
                 .bg(rgb(track))
-                .child(div().w(relative(value / 100.)).h_full().bg(rgb(fill)))
+                .child(
+                    div()
+                        .w(relative(value / 100.))
+                        .h_full()
+                        .rounded_full()
+                        .bg(rgb(fill)),
+                )
                 .child(
                     h_flex()
                         .absolute()
@@ -1221,7 +1227,7 @@ fn render_usage(
                         .right_0()
                         .bottom_0()
                         .items_center()
-                        .px_3()
+                        .px_1p5()
                         .justify_between()
                         .gap_2()
                         .whitespace_nowrap()
@@ -1247,6 +1253,7 @@ fn render_usage(
                                     .test_support()
                                     .flex_1()
                                     .min_w_0()
+                                    .overflow_hidden()
                                     .justify_end()
                                     .gap_0p5()
                                     .child(format_bytes_compact(used))
