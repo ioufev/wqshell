@@ -1099,7 +1099,8 @@ fn settings_offer_system_light_and_dark_appearance(cx: &mut TestAppContext) {
     })
     .unwrap();
 
-    cx.update_window(handle.into(), |_, window, cx| {
+    let settings_window = cx.windows().into_iter().find(|window| *window != handle.into()).unwrap();
+    cx.update_window(settings_window, |_, window, cx| {
         window.render_frame(cx);
         assert!(window.try_find("appearance-system").is_some());
         assert!(window.try_find("appearance-light").is_some());
@@ -1135,9 +1136,7 @@ fn settings_offer_system_light_and_dark_appearance(cx: &mut TestAppContext) {
         );
 
         assert!(window.try_find("settings-done").is_none());
-        window.press("escape", cx);
-        window.render_frame(cx);
-        assert!(window.try_find("appearance-system").is_none());
+        window.remove_window();
     })
     .unwrap();
 }
@@ -1561,7 +1560,8 @@ fn settings_scroll_and_fit_at_the_minimum_window_size(cx: &mut TestAppContext) {
     })
     .unwrap();
 
-    cx.update_window(handle.into(), |_, window, cx| {
+    let settings_window = cx.windows().into_iter().find(|window| *window != handle.into()).unwrap();
+    cx.update_window(settings_window, |_, window, cx| {
         Language::English.apply();
         window.render_frame(cx);
         let content = window.try_find("settings-content").unwrap();
@@ -3512,7 +3512,8 @@ fn macos_settings_menu_works_unfocused_with_tabs_attached_to_terminal(cx: &mut T
         window.dispatch_action(Box::new(rssh::shortcuts::OpenSettings), cx);
     })
     .unwrap();
-    cx.update_window(handle.into(), |_, window, cx| {
+    let settings_window = cx.windows().into_iter().find(|window| *window != handle.into()).unwrap();
+    cx.update_window(settings_window, |_, window, cx| {
         window.render_frame(cx);
         assert!(window.find("settings-content").visible());
     })

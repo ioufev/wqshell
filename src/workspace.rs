@@ -53,6 +53,7 @@ pub struct Workspace {
     secrets: Arc<dyn SecretStore>,
     runtime: Arc<tokio::runtime::Runtime>,
     host_panel: Entity<HostPanel>,
+    settings_window: Option<WindowHandle<Root>>,
     monitor: Entity<MonitorPanel>,
     selected_host: Option<Host>,
     tabs: Vec<Tab>,
@@ -536,6 +537,7 @@ impl Workspace {
             secrets,
             runtime: Arc::new(runtime),
             host_panel,
+            settings_window: None,
             monitor,
             selected_host: None,
             tabs: Vec::new(),
@@ -811,13 +813,19 @@ impl Workspace {
     }
 
     fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(handle) = self.settings_window
+            && handle
+                .update(cx, |_, window, _| window.activate_window())
+                .is_ok()
+        {
+            return;
+        }
         let language_workspace = cx.entity().clone();
         let appearance_workspace = cx.entity().clone();
         let scheme_workspace = cx.entity().clone();
         let font_workspace = cx.entity().clone();
         let extended_workspace = cx.entity().clone();
-        settings_dialog::open(
-            window,
+        match settings_dialog::open_window(
             cx,
             self.current_settings(),
             settings_dialog::SettingsCallbacks {
@@ -849,7 +857,10 @@ impl Workspace {
                     });
                 }),
             },
-        );
+        ) {
+            Ok(handle) => self.settings_window = Some(handle),
+            Err(error) => window.push_notification(error.to_string(), cx),
+        }
     }
 
     #[cfg(debug_assertions)]

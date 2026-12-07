@@ -5,7 +5,7 @@ use alacritty_terminal::vte::ansi::Rgb;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{
-    ActiveTheme, Disableable, FocusableExt as _, Icon, IndexPath, Selectable as _, Sizable,
+    ActiveTheme, Disableable, FocusableExt as _, Icon, IndexPath, Root, Selectable as _, Sizable,
     WindowExt,
     button::{Button, ButtonGroup, ButtonVariants as _},
     h_flex,
@@ -54,6 +54,62 @@ enum SettingsSection {
 }
 
 pub fn open(window: &mut Window, cx: &mut App, settings: Settings, callbacks: SettingsCallbacks) {
+    let content = build_settings(window, cx, settings, callbacks);
+    window.open_dialog(cx, move |dialog, window, _| {
+        let width = (window.viewport_size().width.as_f32() - 48.).clamp(640., 900.);
+        dialog.title(t!("Settings")).width(px(width)).content({
+            let content = content.clone();
+            move |body, window, cx| body.child(content(window, cx, false))
+        })
+    });
+}
+
+type SettingsContent = Rc<dyn Fn(&mut Window, &mut App, bool) -> AnyElement>;
+
+struct SettingsView(SettingsContent);
+
+impl Render for SettingsView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .size_full()
+            .bg(cx.theme().background)
+            .child((self.0)(window, cx, true))
+    }
+}
+
+pub(crate) fn open_window(
+    cx: &mut App,
+    settings: Settings,
+    callbacks: SettingsCallbacks,
+) -> anyhow::Result<WindowHandle<Root>> {
+    cx.open_window(
+        WindowOptions {
+            titlebar: Some(TitlebarOptions {
+                title: Some(t!("Settings").into_owned().into()),
+                ..Default::default()
+            }),
+            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                None,
+                size(px(740.), px(520.)),
+                cx,
+            ))),
+            window_min_size: Some(size(px(640.), px(400.))),
+            ..Default::default()
+        },
+        |window, cx| {
+            let content = build_settings(window, cx, settings, callbacks);
+            let view = cx.new(|_| SettingsView(content));
+            cx.new(|cx| Root::new(view, window, cx))
+        },
+    )
+}
+
+fn build_settings(
+    window: &mut Window,
+    cx: &mut App,
+    settings: Settings,
+    callbacks: SettingsCallbacks,
+) -> SettingsContent {
     let SettingsCallbacks {
         language: change_language_inner,
         appearance: change_appearance_inner,
@@ -275,131 +331,111 @@ pub fn open(window: &mut Window, cx: &mut App, settings: Settings, callbacks: Se
             }
         }));
 
-    let on_extended_change = on_extended_change.clone();
-    window.open_dialog(cx, move |dialog, window, _| {
+    Rc::new(move |window, cx, standalone| {
+        let _subscriptions = &subscriptions;
         let viewport = window.viewport_size();
-        let width = (viewport.width.as_f32() - 48.).clamp(640., 900.);
+        let width = if standalone {
+            viewport.width.as_f32()
+        } else {
+            (viewport.width.as_f32() - 48.).clamp(640., 900.)
+        };
         let compact = width < 760.;
-        let section = section.clone();
-        let terminal_expanded = terminal_expanded.clone();
-        let language_select = language_select.clone();
-        let selected_appearance = selected_appearance.clone();
-        let selected_scheme = selected_scheme.clone();
-        let font_select = font_select.clone();
-        let chinese_font_select = chinese_font_select.clone();
-        let font_size = font_size.clone();
-        let line_height = line_height.clone();
-        let current_font = current_font.clone();
-        let search_state = search_state.clone();
-        let subscriptions = subscriptions.clone();
-        let extended_settings = extended_settings.clone();
-        let highlight_editor = highlight_editor.clone();
-        let background_editor = background_editor.clone();
-        let shortcut_editor = shortcut_editor.clone();
-        let change_appearance = change_appearance.clone();
-        let change_scheme = change_scheme.clone();
-        dialog.title(t!("Settings")).width(px(width)).content({
-            let subscriptions = subscriptions.clone();
-            let on_extended_change = on_extended_change.clone();
-            move |content, window, cx| {
-                let _subscriptions = subscriptions.clone();
-                let on_extended_change_for_content = on_extended_change.clone();
-                let search = search_state.borrow().clone();
-                let height = (window.viewport_size().height.as_f32() - 190.).clamp(320., 560.);
-                content.child(
-                    h_flex()
-                        .id("settings-layout")
-                        .test_support()
-                        .h(px(height))
-                        .overflow_hidden()
-                        .child(settings_navigation(
-                            section.clone(),
-                            terminal_expanded.clone(),
-                            cx,
-                        ))
-                        .child(
-                            div()
-                                .id("settings-content")
-                                .test_support()
-                                .flex_1()
-                                .w_full()
-                                .h_full()
-                                .min_w_0()
-                                .min_h_0()
-                                .child(
-                                    v_flex()
-                                        .size_full()
-                                        .p_5()
-                                        .gap_4()
-                                        .child(match section.get() {
-                                            SettingsSection::General => general_page(
-                                                &language_select,
-                                                selected_appearance.get(),
-                                                selected_appearance.clone(),
-                                                change_appearance.clone(),
-                                                cx,
-                                            ),
-                                            SettingsSection::TerminalFont => font_page(
-                                                font_select.clone(),
-                                                chinese_font_select.clone(),
-                                                font_size.clone(),
-                                                line_height.clone(),
-                                                current_font.clone(),
-                                                selected_scheme.get().palette(),
-                                                cx,
-                                            ),
-                                            SettingsSection::TerminalColors => color_scheme_page(
-                                                selected_scheme.get(),
-                                                selected_scheme.clone(),
-                                                change_scheme.clone(),
-                                                search.clone(),
-                                                compact,
-                                                cx,
-                                            ),
-                                            SettingsSection::TerminalBackground => {
-                                                background_editor.clone().into_any_element()
-                                            }
-                                            SettingsSection::TerminalInteraction => {
-                                                settings_pages::interaction_page(
-                                                    extended_settings.borrow().clone(),
-                                                    on_extended_change_for_content.clone(),
-                                                    cx,
-                                                )
-                                            }
-                                            SettingsSection::Transfers => {
-                                                settings_pages::transfer_page(
-                                                    extended_settings.clone(),
-                                                    on_extended_change_for_content.clone(),
-                                                    cx,
-                                                )
-                                            }
-                                            SettingsSection::KeywordHighlighting => v_flex()
-                                                .size_full()
-                                                .child(highlight_editor.clone())
-                                                .into_any_element(),
-                                            SettingsSection::KeyboardShortcuts => v_flex()
-                                                .size_full()
-                                                .child(shortcut_editor.clone())
-                                                .into_any_element(),
-                                        })
-                                        .map(|page| {
-                                            if matches!(
-                                                section.get(),
-                                                SettingsSection::TerminalColors
-                                                    | SettingsSection::KeyboardShortcuts
-                                                    | SettingsSection::KeywordHighlighting
-                                            ) {
-                                                page.overflow_hidden().into_any_element()
-                                            } else {
-                                                page.overflow_y_scrollbar().into_any_element()
-                                            }
-                                        }),
+        let height = if standalone {
+            viewport.height.as_f32()
+        } else {
+            (viewport.height.as_f32() - 190.).clamp(320., 560.)
+        };
+        let on_extended_change_for_content = on_extended_change.clone();
+        let search = search_state.borrow().clone();
+        h_flex()
+            .id("settings-layout")
+            .test_support()
+            .h(px(height))
+            .overflow_hidden()
+            .child(settings_navigation(
+                section.clone(),
+                terminal_expanded.clone(),
+                cx,
+            ))
+            .child(
+                div()
+                    .id("settings-content")
+                    .test_support()
+                    .flex_1()
+                    .w_full()
+                    .h_full()
+                    .min_w_0()
+                    .min_h_0()
+                    .child(
+                        v_flex()
+                            .size_full()
+                            .p_5()
+                            .gap_4()
+                            .child(match section.get() {
+                                SettingsSection::General => general_page(
+                                    &language_select,
+                                    selected_appearance.get(),
+                                    selected_appearance.clone(),
+                                    change_appearance.clone(),
+                                    cx,
                                 ),
-                        ),
-                )
-            }
-        })
-    });
+                                SettingsSection::TerminalFont => font_page(
+                                    font_select.clone(),
+                                    chinese_font_select.clone(),
+                                    font_size.clone(),
+                                    line_height.clone(),
+                                    current_font.clone(),
+                                    selected_scheme.get().palette(),
+                                    cx,
+                                ),
+                                SettingsSection::TerminalColors => color_scheme_page(
+                                    selected_scheme.get(),
+                                    selected_scheme.clone(),
+                                    change_scheme.clone(),
+                                    search.clone(),
+                                    compact,
+                                    cx,
+                                ),
+                                SettingsSection::TerminalBackground => {
+                                    background_editor.clone().into_any_element()
+                                }
+                                SettingsSection::TerminalInteraction => {
+                                    settings_pages::interaction_page(
+                                        extended_settings.borrow().clone(),
+                                        on_extended_change_for_content.clone(),
+                                        cx,
+                                    )
+                                }
+                                SettingsSection::Transfers => settings_pages::transfer_page(
+                                    extended_settings.clone(),
+                                    on_extended_change_for_content.clone(),
+                                    cx,
+                                ),
+                                SettingsSection::KeywordHighlighting => v_flex()
+                                    .size_full()
+                                    .child(highlight_editor.clone())
+                                    .into_any_element(),
+                                SettingsSection::KeyboardShortcuts => v_flex()
+                                    .size_full()
+                                    .child(shortcut_editor.clone())
+                                    .into_any_element(),
+                            })
+                            .map(|page| {
+                                if matches!(
+                                    section.get(),
+                                    SettingsSection::TerminalColors
+                                        | SettingsSection::KeyboardShortcuts
+                                        | SettingsSection::KeywordHighlighting
+                                ) {
+                                    page.overflow_hidden().into_any_element()
+                                } else {
+                                    page.overflow_y_scrollbar().into_any_element()
+                                }
+                            }),
+                    ),
+            )
+            .into_any_element()
+    })
 }
 
 fn settings_navigation(
