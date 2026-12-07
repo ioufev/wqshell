@@ -171,7 +171,7 @@ impl Render for BackgroundEditor {
         let has_image = self.image.is_some();
         let palette = settings.terminal_scheme.palette();
         let brightness = visuals.brightness;
-        let text_shadow = background::text_shadow_enabled(visuals, to_hsla(palette.background));
+        let text_outline = background::uses_text_outline(to_hsla(palette.background));
         let preview_font = settings.terminal_font.clone();
         let preview_size = px(settings.terminal_font_size as f32);
         let preview_row = preview_size * settings.terminal_line_height();
@@ -260,21 +260,6 @@ impl Render for BackgroundEditor {
                 false,
             ))
             .child(
-                h_flex()
-                    .items_center()
-                    .gap_3()
-                    .child(label(t!("Text shadow on dark terminals")))
-                    .child(
-                        Switch::new("terminal-text-shadow")
-                            .checked(visuals.text_shadow)
-                            .on_click(cx.listener(|this, value: &bool, window, cx| {
-                                let mut next = this.settings.borrow().clone();
-                                next.terminal_visuals.text_shadow = *value;
-                                (this.change)(next, window, cx);
-                            })),
-                    ),
-            )
-            .child(
                 v_flex().gap_2().child(label(t!("Live preview"))).child(
                     v_flex()
                         .id("terminal-background-preview")
@@ -325,7 +310,7 @@ impl Render for BackgroundEditor {
                                                 preview_size,
                                                 &runs,
                                                 None,
-                                                text_shadow,
+                                                text_outline,
                                             )
                                         })
                                     },

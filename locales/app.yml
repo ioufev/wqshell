@@ -1409,10 +1409,6 @@ _version: 2
   en: "Text brightness"
   zh-CN: "文字亮度"
 
-"Text shadow on dark terminals":
-  en: "Text shadow on dark terminals"
-  zh-CN: "深色终端文字阴影"
-
 "Reset to default":
   en: "Reset to default"
   zh-CN: "恢复默认"

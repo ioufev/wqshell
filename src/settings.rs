@@ -278,7 +278,6 @@ pub struct TerminalVisuals {
     pub fit: BackgroundFit,
     pub opacity: u8,
     pub brightness: u8,
-    pub text_shadow: bool,
 }
 
 impl Default for TerminalVisuals {
@@ -288,7 +287,6 @@ impl Default for TerminalVisuals {
             fit: BackgroundFit::Cover,
             opacity: 30,
             brightness: 100,
-            text_shadow: false,
         }
     }
 }
@@ -748,18 +746,24 @@ mod tests {
         let defaults = Settings::parse("appearance = \"dark\"");
         assert_eq!(defaults.terminal_visuals.opacity, 30);
         assert_eq!(defaults.terminal_visuals.brightness, 100);
-        assert!(!defaults.terminal_visuals.text_shadow);
         let settings = Settings {
             terminal_visuals: TerminalVisuals {
                 image: Some("sample.png".into()),
                 fit: BackgroundFit::Tile,
                 opacity: 45,
                 brightness: 120,
-                text_shadow: true,
             },
             ..Settings::default()
         };
-        assert_eq!(Settings::parse(&settings.clone().serialize()), settings);
+        let serialized = settings.clone().serialize();
+        assert_eq!(Settings::parse(&serialized), settings);
+        let legacy = serialized.replacen(
+            "[terminal_visuals]",
+            "[terminal_visuals]\ntext_shadow = false",
+            1,
+        );
+        assert_ne!(legacy, serialized);
+        assert_eq!(Settings::parse(&legacy), settings);
     }
 
     #[test]

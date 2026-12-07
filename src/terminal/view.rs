@@ -823,8 +823,7 @@ impl Element for TermElement {
         let content = term.renderable_content();
         let display_offset = content.display_offset;
         let palette = terminal.palette();
-        let text_shadow =
-            background::text_shadow_enabled(&view.visuals, to_hsla(palette.background));
+        let text_outline = background::uses_text_outline(to_hsla(palette.background));
 
         let mut grid: Vec<Vec<RenderCell>> = (0..rows)
             .map(|_| {
@@ -1028,7 +1027,7 @@ impl Element for TermElement {
                 font_size,
                 &runs,
                 Some(cell_width),
-                text_shadow,
+                text_outline,
             ));
         }
 

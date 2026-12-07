@@ -166,13 +166,13 @@ pub fn layer(image: Arc<RenderImage>, settings: &TerminalVisuals) -> impl IntoEl
         )
 }
 
-pub(crate) fn text_shadow_enabled(visuals: &TerminalVisuals, background: Hsla) -> bool {
-    visuals.text_shadow && background.l < 0.5
+pub(crate) fn uses_text_outline(background: Hsla) -> bool {
+    background.l < 0.5
 }
 
 pub(crate) struct TerminalTextLine {
     text: ShapedLine,
-    shadow: Option<ShapedLine>,
+    outline: Option<ShapedLine>,
 }
 
 impl TerminalTextLine {
@@ -182,26 +182,26 @@ impl TerminalTextLine {
         font_size: Pixels,
         runs: &[TextRun],
         cell_width: Option<Pixels>,
-        shadow: bool,
+        outline: bool,
     ) -> Self {
         let text_system = window.text_system();
-        let shadow = shadow.then(|| {
-            let shadow_runs = runs
+        let outline = outline.then(|| {
+            let outline_runs = runs
                 .iter()
                 .map(|run| TextRun {
                     len: run.len,
                     font: run.font.clone(),
-                    color: Hsla::from(rgb(0)).opacity(run.color.a * 0.6),
+                    color: Hsla::from(rgb(0)).opacity(run.color.a * 0.32),
                     background_color: None,
                     underline: None,
                     strikethrough: None,
                 })
                 .collect::<Vec<_>>();
-            text_system.shape_line(text.clone(), font_size, &shadow_runs, cell_width)
+            text_system.shape_line(text.clone(), font_size, &outline_runs, cell_width)
         });
         Self {
             text: text_system.shape_line(text, font_size, runs, cell_width),
-            shadow,
+            outline,
         }
     }
 
@@ -212,16 +212,24 @@ impl TerminalTextLine {
         window: &mut Window,
         cx: &mut App,
     ) {
-        if let Some(shadow) = &self.shadow {
+        if let Some(outline) = &self.outline {
             let offset = px(1. / window.scale_factor());
-            let _ = shadow.paint(
-                origin + point(offset, offset),
-                row_height,
-                TextAlign::Left,
-                None,
-                window,
-                cx,
-            );
+            let zero = px(0.);
+            for direction in [
+                point(-offset, zero),
+                point(offset, zero),
+                point(zero, -offset),
+                point(zero, offset),
+            ] {
+                let _ = outline.paint(
+                    origin + direction,
+                    row_height,
+                    TextAlign::Left,
+                    None,
+                    window,
+                    cx,
+                );
+            }
         }
         let _ = self
             .text
