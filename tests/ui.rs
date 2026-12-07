@@ -876,7 +876,10 @@ fn connected_workspace_has_monitoring_connections_and_split_tools(cx: &mut TestA
         assert!(window.try_find("network-upload-history").is_some());
         assert!(window.try_find("network-latency-history").is_some());
         assert!(window.try_find(("monitor-mount", 0usize)).is_some());
-        assert!(window.find(("monitor-mount-usage", 0usize)).visible());
+        let mount_path = window.find(("monitor-mount-path", 0usize)).bounds();
+        let mount_bar = window.find(("monitor-mount-usage", 0usize)).bounds();
+        assert!((mount_path.center().y - mount_bar.center().y).as_f32().abs() <= 1.);
+        assert!(mount_path.right() < mount_bar.left());
         assert!(window.try_find("monitor-process-header").is_some());
         assert!(window.try_find("process-cpu-0").is_some());
         for (header, cell) in [

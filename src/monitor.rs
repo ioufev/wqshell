@@ -11,6 +11,7 @@ use gpui_kit::component::{
     h_flex,
     notification::Notification,
     select::{Select, SelectEvent, SelectState},
+    tooltip::Tooltip,
     v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -934,57 +935,71 @@ impl MonitorPanel {
                             percentage(mount.total.saturating_sub(mount.available), mount.total);
                         let (track, fill, text) =
                             usage_palette(UsageResource::Cpu, cx.theme().is_dark());
-                        v_flex()
+                        let path = mount.path.clone();
+                        h_flex()
                             .id(("monitor-mount", index))
                             .test_support()
-                            .gap_0p5()
+                            .items_center()
+                            .gap_1()
                             .text_xs()
                             .child(
-                                h_flex()
-                                    .gap_2()
+                                div()
+                                    .id(("monitor-mount-path", index))
+                                    .test_support()
+                                    .w(px(54.))
+                                    .flex_none()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .tooltip({
+                                        let path = path.clone();
+                                        move |_, cx| cx.new(|_| Tooltip::new(path.clone())).into()
+                                    })
+                                    .child(path),
+                            )
+                            .child(
+                                div()
+                                    .id(("monitor-mount-usage", index))
+                                    .test_support()
+                                    .relative()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .h(px(18.))
+                                    .rounded(px(1.))
+                                    .overflow_hidden()
+                                    .bg(rgb(track))
                                     .child(
                                         div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .whitespace_nowrap()
-                                            .text_ellipsis()
-                                            .child(mount.path.clone()),
+                                            .w(relative(used / 100.))
+                                            .h_full()
+                                            .rounded(px(1.))
+                                            .bg(Hsla::from(rgb(fill)).opacity(0.65)),
                                     )
-                                    .child(div().flex_none().text_right().child(format!(
-                                        "{} / {}",
-                                        format_bytes(mount.available),
-                                        format_bytes(mount.total)
-                                    ))),
+                                    .child(
+                                        h_flex()
+                                            .absolute()
+                                            .inset_0()
+                                            .items_center()
+                                            .justify_between()
+                                            .gap_2()
+                                            .px_1p5()
+                                            .whitespace_nowrap()
+                                            .text_color(rgb(text))
+                                            .child(div().flex_none().child(if mount.total > 0 {
+                                                format!("{}%", used as u32)
+                                            } else {
+                                                "—".into()
+                                            }))
+                                            .child(
+                                                div().min_w_0().text_right().text_ellipsis().child(
+                                                    format!(
+                                                        "{} / {}",
+                                                        format_bytes_compact(mount.available),
+                                                        format_bytes_compact(mount.total),
+                                                    ),
+                                                ),
+                                            ),
+                                    ),
                             )
-                            .when(mount.total > 0, |row| {
-                                row.child(
-                                    div()
-                                        .id(("monitor-mount-usage", index))
-                                        .test_support()
-                                        .relative()
-                                        .h(px(16.))
-                                        .rounded(px(1.))
-                                        .overflow_hidden()
-                                        .bg(rgb(track))
-                                        .child(
-                                            div()
-                                                .w(relative(used / 100.))
-                                                .h_full()
-                                                .rounded(px(1.))
-                                                .bg(Hsla::from(rgb(fill)).opacity(0.65)),
-                                        )
-                                        .child(
-                                            h_flex()
-                                                .absolute()
-                                                .inset_0()
-                                                .justify_end()
-                                                .items_center()
-                                                .px_1p5()
-                                                .text_color(rgb(text))
-                                                .child(format!("{}%", used as u32)),
-                                        ),
-                                )
-                            })
                     }))
                     .into_any_element(),
             );
