@@ -100,7 +100,8 @@ ldd "dist/${package}/rssh"
 
 ## 随包字体
 
-程序内置 DejaVu Sans Mono 和 DejaVuSansM Nerd Font Mono。发布二进制时，
+程序内置 DejaVu Sans Mono、DejaVuSansM Nerd Font Mono、Cascadia Mono、
+IBM Plex Mono 和 JetBrains Mono NL。发布二进制时，
 随包保留 `assets/fonts/licenses/` 的全部文件。macOS 打包脚本会自动复制到
 应用的 `Contents/Resources/font-licenses/`。Windows 和 Linux 压缩包步骤会
 将授权文件放在 `licenses/` 下。

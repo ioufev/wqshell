@@ -61,6 +61,18 @@ fn register_terminal_fonts(cx: &App) {
         include_bytes!("../assets/fonts/DejaVuSansMono-BoldOblique.ttf").as_slice(),
         include_bytes!("../assets/fonts/DejaVuSansMono-Oblique.ttf").as_slice(),
         include_bytes!("../assets/fonts/DejaVuSansMono.ttf").as_slice(),
+        include_bytes!("../assets/fonts/CascadiaMono-Regular.ttf").as_slice(),
+        include_bytes!("../assets/fonts/CascadiaMono-Bold.ttf").as_slice(),
+        include_bytes!("../assets/fonts/CascadiaMono-Italic.ttf").as_slice(),
+        include_bytes!("../assets/fonts/CascadiaMono-BoldItalic.ttf").as_slice(),
+        include_bytes!("../assets/fonts/IBMPlexMono-Regular.ttf").as_slice(),
+        include_bytes!("../assets/fonts/IBMPlexMono-Bold.ttf").as_slice(),
+        include_bytes!("../assets/fonts/IBMPlexMono-Italic.ttf").as_slice(),
+        include_bytes!("../assets/fonts/IBMPlexMono-BoldItalic.ttf").as_slice(),
+        include_bytes!("../assets/fonts/JetBrainsMonoNL-Regular.ttf").as_slice(),
+        include_bytes!("../assets/fonts/JetBrainsMonoNL-Bold.ttf").as_slice(),
+        include_bytes!("../assets/fonts/JetBrainsMonoNL-Italic.ttf").as_slice(),
+        include_bytes!("../assets/fonts/JetBrainsMonoNL-BoldItalic.ttf").as_slice(),
     ];
     if let Err(error) = cx
         .text_system()
