@@ -822,7 +822,8 @@ fn connected_workspace_has_monitoring_connections_and_split_tools(cx: &mut TestA
         let tools = window.find("tools-panel");
         assert!(monitor.visible());
         let cpu_track = window.find("monitor-usage-track-cpu").bounds();
-        assert_eq!(cpu_track.left() - monitor.bounds().left(), px(66.));
+        let resource_card = window.find("monitor-resource-card").bounds();
+        assert_eq!(cpu_track.left() - resource_card.left(), px(67.));
         assert_eq!(
             window.find("monitor-usage-percent-cpu").bounds().left() - cpu_track.left(),
             px(6.)
@@ -840,7 +841,7 @@ fn connected_workspace_has_monitoring_connections_and_split_tools(cx: &mut TestA
             let detail = window.find(format!("monitor-usage-detail-{resource}")).bounds();
             assert!(detail.left() - percent.right() >= px(8.));
             assert_eq!(cpu_track.right() - total.right(), px(6.));
-            assert_eq!(monitor.bounds().right() - track.right(), px(8.));
+            assert_eq!(resource_card.right() - track.right(), px(9.));
         }
         assert!(connections.visible());
         assert!(terminal.visible());

@@ -688,7 +688,7 @@ impl MonitorPanel {
     }
 
     fn render_metrics(&self, metrics: &SystemMetrics, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let mut children = vec![
+        let mut resources = vec![
             v_flex()
                 .gap_1()
                 .text_xs()
@@ -706,10 +706,10 @@ impl MonitorPanel {
                 .into_any_element(),
         ];
         if let Some(cpu) = metrics.cpu {
-            children.push(render_usage(UsageResource::Cpu, cpu, None, cx));
+            resources.push(render_usage(UsageResource::Cpu, cpu, None, cx));
         }
         if let Some((used, total)) = metrics.memory {
-            children.push(render_usage(
+            resources.push(render_usage(
                 UsageResource::Memory,
                 percentage(used, total),
                 Some((used, total)),
@@ -717,13 +717,26 @@ impl MonitorPanel {
             ));
         }
         if let Some((used, total)) = metrics.swap {
-            children.push(render_usage(
+            resources.push(render_usage(
                 UsageResource::Swap,
                 percentage(used, total),
                 Some((used, total)),
                 cx,
             ));
         }
+        let mut children = vec![
+            v_flex()
+                .id("monitor-resource-card")
+                .test_support()
+                .gap_2()
+                .p_2()
+                .rounded_md()
+                .border_1()
+                .border_color(visual::divider(cx))
+                .bg(visual::surface(cx))
+                .children(resources)
+                .into_any_element(),
+        ];
         if !metrics.processes.is_empty() {
             children.push(
                 v_flex()
