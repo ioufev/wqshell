@@ -59,7 +59,8 @@ cargo +stable-x86_64-pc-windows-msvc build --release --locked --bin rssh
 
 ```powershell
 New-Item -ItemType Directory -Force dist | Out-Null
-Compress-Archive -Path .\target\release\rssh.exe, .\assets\fonts\licenses, .\LICENSE, .\ACKNOWLEDGMENTS.md -DestinationPath .\dist\rssh-windows-x64.zip -Force
+Copy-Item .\vendor\gpui-pre\LICENSE-APACHE .\dist\GPUI-LICENSE-APACHE
+Compress-Archive -Path .\target\release\rssh.exe, .\assets\fonts\licenses, .\LICENSE, .\ACKNOWLEDGMENTS.md, .\dist\GPUI-LICENSE-APACHE -DestinationPath .\dist\rssh-windows-x64.zip -Force
 ```
 
 分发前在干净 Windows 环境中解压并启动，检查 VC++ 运行库等系统依赖。使用 SSH Agent 时需要运行 Windows OpenSSH Authentication Agent 服务。打包上传和打包下载需要 `Get-Command tar.exe` 能找到本机的 `tar.exe`。
@@ -85,6 +86,7 @@ package="rssh-linux-${arch}"
 install -Dm755 target/release/rssh "dist/${package}/rssh"
 cp -R assets/fonts/licenses "dist/${package}/licenses"
 cp LICENSE ACKNOWLEDGMENTS.md "dist/${package}/"
+cp vendor/gpui-pre/LICENSE-APACHE "dist/${package}/GPUI-LICENSE-APACHE"
 (cd dist && tar -czf "${package}.tar.gz" "${package}")
 ldd "dist/${package}/rssh"
 ```

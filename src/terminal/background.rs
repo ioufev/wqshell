@@ -7,7 +7,7 @@ use anyhow::{Context as _, ensure};
 use gpui_kit::{
     App, Bounds, Corners, Hsla, IntoElement, ObjectFit, ParentElement as _, Pixels, Point,
     RenderImage, ShapedLine, SharedString, Styled as _, TextAlign, TextRun, Window, canvas, div,
-    point, px, rgb, size,
+    point, px, size,
 };
 use image::{DynamicImage, Frame, ImageFormat, ImageReader, Limits};
 
@@ -191,7 +191,7 @@ impl TerminalTextLine {
                 .map(|run| TextRun {
                     len: run.len,
                     font: run.font.clone(),
-                    color: Hsla::from(rgb(0)).opacity(run.color.a * 0.32),
+                    color: run.color,
                     background_color: None,
                     underline: None,
                     strikethrough: None,
@@ -213,23 +213,9 @@ impl TerminalTextLine {
         cx: &mut App,
     ) {
         if let Some(outline) = &self.outline {
-            let offset = px(1. / window.scale_factor());
-            let zero = px(0.);
-            for direction in [
-                point(-offset, zero),
-                point(offset, zero),
-                point(zero, -offset),
-                point(zero, offset),
-            ] {
-                let _ = outline.paint(
-                    origin + direction,
-                    row_height,
-                    TextAlign::Left,
-                    None,
-                    window,
-                    cx,
-                );
-            }
+            let _ = window.paint_glyph_outlines(|window| {
+                outline.paint(origin, row_height, TextAlign::Left, None, window, cx)
+            });
         }
         let _ = self
             .text

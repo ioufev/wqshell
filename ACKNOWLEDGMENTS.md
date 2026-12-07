@@ -15,3 +15,4 @@ rssh drew on the following projects when designing its SSH, terminal, and SFTP w
 
 - **终端配色 / Terminal color schemes** — 内置配色表从 [Ghostty](https://github.com/ghostty-org/ghostty) 的主题集合选取。每套主题的原始来源及许可证见 [配色清单](src/terminal/ghostty_themes.rs)。 / The bundled collection draws from Ghostty's theme catalog. The linked catalog records each theme's original source and license.
 - **字体与字形 / Fonts and glyphs** — DejaVu Sans Mono、DejaVuSansM Nerd Font Mono、Cascadia Mono、IBM Plex Mono、JetBrains Mono NL 的上游版本、版权和许可文件见 [字体许可目录](assets/fonts/licenses/README.md)。 / The font notices record upstream versions, copyrights, and licenses.
+- **GPUI** — rssh includes a patched [gpui-pre 0.3.6](https://crates.io/crates/gpui-pre/0.3.6) under Apache-2.0. The [local patch notes](vendor/gpui-pre/RSSH-PATCH.md) describe the glyph outline changes.
