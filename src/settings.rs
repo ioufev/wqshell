@@ -10,7 +10,7 @@ use anyhow::Context as _;
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::{App, Window, component::theme::Theme};
 
-pub const DEFAULT_TERMINAL_FONT_SIZE: u32 = if cfg!(target_os = "windows") { 15 } else { 14 };
+pub const DEFAULT_TERMINAL_FONT_SIZE: u32 = 14;
 pub const MIN_TERMINAL_FONT_SIZE: u32 = 9;
 pub const MAX_TERMINAL_FONT_SIZE: u32 = 32;
 pub const DEFAULT_TERMINAL_LINE_HEIGHT: u32 = 140;
@@ -625,7 +625,7 @@ fn default_terminal_font() -> &'static str {
     if cfg!(target_os = "macos") {
         "Menlo"
     } else if cfg!(target_os = "windows") {
-        "DejaVu Sans Mono"
+        "Cascadia Mono"
     } else {
         "Noto Sans Mono"
     }

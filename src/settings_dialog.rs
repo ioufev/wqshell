@@ -319,7 +319,7 @@ fn build_settings(
     let font_size_for_subscription = font_size.clone();
     let line_height_for_subscription = line_height.clone();
     let current_font_for_subscription = current_font.clone();
-    let change_font_for_subscription = change_font;
+    let change_font_for_subscription = change_font.clone();
     subscriptions
         .borrow_mut()
         .push(cx.subscribe(&line_height, move |_, event, cx| {
@@ -338,6 +338,52 @@ fn build_settings(
             }
         }));
 
+    let default_settings = Settings::default();
+    let default_font = crate::settings::resolve_terminal_font(&default_settings.terminal_font, cx);
+    let reset_font: Rc<dyn Fn(&mut Window, &mut App)> = {
+        let font_select = font_select.clone();
+        let chinese_font_select = chinese_font_select.clone();
+        let font_size = font_size.clone();
+        let line_height = line_height.clone();
+        let default_font = default_font.clone();
+        let defaults = default_settings.clone();
+        let current_font = current_font.clone();
+        let settings = extended_settings.clone();
+        let change_extended = on_extended_change.clone();
+        Rc::new(move |window, cx| {
+            font_select.update(cx, |select, cx| {
+                select.set_selected_value(&default_font, window, cx);
+            });
+            chinese_font_select.update(cx, |select, cx| {
+                let family = defaults.terminal_cjk_font.clone().unwrap_or_default();
+                select.set_selected_value(&family, window, cx);
+            });
+            font_size.update(cx, |input, cx| {
+                input.set_value(defaults.terminal_font_size.to_string(), window, cx);
+            });
+            line_height.update(cx, |input, cx| {
+                input.set_value(
+                    format!("{:.2}", defaults.terminal_line_height()),
+                    window,
+                    cx,
+                );
+            });
+            apply_font_settings(
+                &font_select,
+                &font_size,
+                &line_height,
+                &current_font,
+                &change_font,
+                window,
+                cx,
+            );
+            let mut next = settings.borrow().clone();
+            if next.terminal_cjk_font != defaults.terminal_cjk_font {
+                next.terminal_cjk_font = defaults.terminal_cjk_font.clone();
+                change_extended(next, window, cx);
+            }
+        })
+    };
     let preview_section = section.clone();
     subscriptions
         .borrow_mut()
@@ -409,6 +455,30 @@ fn build_settings(
                                     current_font.clone(),
                                     (&fonts, &chinese_fonts),
                                     selected_scheme.get().palette(),
+                                    Button::new("reset-terminal-font")
+                                        .outline()
+                                        .small()
+                                        .icon(IconName::RotateCcw)
+                                        .label(t!("Restore default"))
+                                        .disabled({
+                                            let saved = extended_settings.borrow();
+                                            saved.terminal_font == default_font
+                                                && saved.terminal_cjk_font
+                                                    == default_settings.terminal_cjk_font
+                                                && font_size.read(cx).value()
+                                                    == default_settings
+                                                        .terminal_font_size
+                                                        .to_string()
+                                                && line_height.read(cx).value()
+                                                    == format!(
+                                                        "{:.2}",
+                                                        default_settings.terminal_line_height()
+                                                    )
+                                        })
+                                        .on_click({
+                                            let reset_font = reset_font.clone();
+                                            move |_, window, cx| reset_font(window, cx)
+                                        }),
                                     cx,
                                 ),
                                 SettingsSection::TerminalColors => color_scheme_page(
@@ -735,6 +805,7 @@ fn font_page(
     current_font: Rc<RefCell<(String, u32, u32)>>,
     font_lists: (&[String], &[String]),
     palette: Palette,
+    reset_button: Button,
     cx: &mut App,
 ) -> AnyElement {
     let current = current_font.borrow();
@@ -790,10 +861,16 @@ fn font_page(
             v_flex()
                 .gap_1()
                 .child(
-                    div()
-                        .text_lg()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(t!("Font")),
+                    h_flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_lg()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(t!("Font")),
+                        )
+                        .child(reset_button),
                 )
                 .child(
                     div()

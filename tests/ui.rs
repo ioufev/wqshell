@@ -1455,6 +1455,22 @@ fn terminal_font_settings_apply_and_clamp_immediately(cx: &mut TestAppContext) {
         .unwrap();
     }
     cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("reset-terminal-font", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("terminal-font-preview").label(),
+            Some(family.as_str())
+        );
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        *terminal_font.borrow(),
+        (family, default.terminal_font_size, default.terminal_line_height)
+    );
+    assert_eq!(settings.borrow().terminal_cjk_font, default.terminal_cjk_font);
+    cx.update_window(handle.into(), |_, window, cx| {
         window.within("dialog-close").click("close", cx);
     })
     .unwrap();
