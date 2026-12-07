@@ -45,6 +45,7 @@ pub struct SettingsCallbacks {
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum SettingsSection {
     General,
+    About,
     TerminalFont,
     TerminalColors,
     TerminalBackground,
@@ -449,6 +450,16 @@ fn build_settings(
                                     change_appearance.clone(),
                                     cx,
                                 ),
+                                SettingsSection::About => v_flex()
+                                    .gap_3()
+                                    .child(
+                                        div()
+                                            .text_lg()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .child(t!("About")),
+                                    )
+                                    .child(about_content())
+                                    .into_any_element(),
                                 SettingsSection::TerminalFont => font_page(
                                     font_select.clone(),
                                     chinese_font_select.clone(),
@@ -627,6 +638,12 @@ fn settings_navigation(
                 true,
             ))
         })
+        .child(item(
+            "settings-about",
+            t!("About"),
+            SettingsSection::About,
+            false,
+        ))
         .into_any_element()
 }
 
@@ -741,14 +758,6 @@ fn general_page(
         ))
         .child(preference_row(t!("Appearance"), appearance))
         .child(preference_row(
-            t!("About rssh"),
-            Button::new("open-about-rssh")
-                .outline()
-                .small()
-                .label(t!("About"))
-                .on_click(|_, window, cx| open_about(window, cx)),
-        ))
-        .child(preference_row(
             t!("Open-source licenses"),
             Button::new("open-source-licenses")
                 .outline()
@@ -759,42 +768,43 @@ fn general_page(
         .into_any_element()
 }
 
+#[cfg(target_os = "macos")]
 pub(crate) fn open_about(window: &mut Window, cx: &mut App) {
     window.open_dialog(cx, |dialog, window, _| {
         let width = (window.viewport_size().width - px(48.)).min(px(420.));
         dialog
             .title(t!("About rssh"))
             .width(width)
-            .content(|body, _, _| {
-                let label = t!("Open-source software");
-                let phrase = t!("Powered by {software}");
-                let (before, after) = phrase.split_once("{software}").unwrap_or(("", ""));
-                body.child(
-                    v_flex()
-                        .id("rssh-about-content")
-                        .test_support()
-                        .gap_3()
-                        .child(div().text_sm().child(format!(
-                            "{} {}",
-                            t!("Version"),
-                            env!("CARGO_PKG_VERSION")
-                        )))
-                        .child(
-                            h_flex()
-                                .text_sm()
-                                .child(before.to_owned())
-                                .child(
-                                    div().id("open-about-projects").test_support().child(
-                                        Link::new("about-projects-link").child(label).on_click(
-                                            |_, window, cx| open_about_projects(window, cx),
-                                        ),
-                                    ),
-                                )
-                                .child(after.to_owned()),
-                        ),
-                )
-            })
+            .content(|body, _, _| body.child(about_content()))
     });
+}
+
+fn about_content() -> impl IntoElement {
+    let label = t!("Open-source software");
+    let phrase = t!("Powered by {software}");
+    let (before, after) = phrase.split_once("{software}").unwrap_or(("", ""));
+    v_flex()
+        .id("rssh-about-content")
+        .test_support()
+        .gap_3()
+        .child(div().text_sm().child(format!(
+            "rssh · {} {}",
+            t!("Version"),
+            env!("CARGO_PKG_VERSION")
+        )))
+        .child(
+            h_flex()
+                .text_sm()
+                .child(before.to_owned())
+                .child(
+                    div().id("open-about-projects").test_support().child(
+                        Link::new("about-projects-link")
+                            .child(label)
+                            .on_click(|_, window, cx| open_about_projects(window, cx)),
+                    ),
+                )
+                .child(after.to_owned()),
+        )
 }
 
 fn open_about_projects(window: &mut Window, cx: &mut App) {
