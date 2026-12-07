@@ -28,7 +28,7 @@ use rssh_hosts::{
     credential_passphrase_key, credential_password_key, host_key_passphrase_key, host_password_key,
     saved_key_passphrase,
 };
-use rssh_ssh::Auth;
+use rssh_ssh::{Auth, HostKeyChallenge};
 
 use crate::command_store::CommandLibrary;
 use crate::dialog_input::blur_input_on_outside_click;
@@ -54,6 +54,7 @@ pub struct Workspace {
     runtime: Arc<tokio::runtime::Runtime>,
     host_panel: Entity<HostPanel>,
     settings_window: Option<WindowHandle<Root>>,
+    window_handle: AnyWindowHandle,
     monitor: Entity<MonitorPanel>,
     selected_host: Option<Host>,
     tabs: Vec<Tab>,
@@ -538,6 +539,7 @@ impl Workspace {
             runtime: Arc::new(runtime),
             host_panel,
             settings_window: None,
+            window_handle: window.window_handle(),
             monitor,
             selected_host: None,
             tabs: Vec::new(),
@@ -1570,6 +1572,15 @@ impl Workspace {
     }
 
     fn start_connect(&mut self, tab_id: usize, cx: &mut Context<Self>) {
+        self.start_connect_with_trust(tab_id, None, cx);
+    }
+
+    fn start_connect_with_trust(
+        &mut self,
+        tab_id: usize,
+        trust: Option<HostKeyChallenge>,
+        cx: &mut Context<Self>,
+    ) {
         let Some(index) = self.tabs.iter().position(|tab| tab.id == tab_id) else {
             return;
         };
@@ -1615,7 +1626,13 @@ impl Workspace {
         self.runtime.spawn(async move {
             let started = std::time::Instant::now();
             crate::logging::debug("workspace", format!("connection task started tab={tab_id}"));
-            let result = connect_host(&host, auth, &jumps, kind).await;
+            let result = async {
+                if let Some(key) = trust {
+                    key.remember()?;
+                }
+                connect_host(&host, auth, &jumps, kind).await
+            }
+            .await;
             match &result {
                 Ok(_) => crate::logging::info(
                     "workspace",
@@ -1639,9 +1656,109 @@ impl Workspace {
                 .await
                 .map_err(|_| anyhow::anyhow!(t!("the connection attempt was cancelled")))
                 .and_then(|r| r);
-            let _ = this.update(cx, |this, cx| this.finish_connect(tab_id, result, cx));
+            let _ = this.update(cx, |this, cx| {
+                if let Some(key) = result
+                    .as_ref()
+                    .err()
+                    .and_then(|error| error.downcast_ref::<HostKeyChallenge>())
+                {
+                    this.confirm_ssh_host_key(tab_id, key.clone(), cx);
+                } else {
+                    this.finish_connect(tab_id, result, cx);
+                }
+            });
         })
         .detach();
+    }
+
+    fn confirm_ssh_host_key(
+        &mut self,
+        tab_id: usize,
+        key: HostKeyChallenge,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.tabs.iter().any(|tab| tab.id == tab_id) {
+            return;
+        }
+        let window_handle = self.window_handle;
+        let workspace = cx.entity().downgrade();
+        let changed = !key.previous_fingerprints().is_empty();
+        let host = key.host().to_owned();
+        let port = key.port();
+        let algorithm = key.algorithm();
+        let fingerprint = key.fingerprint();
+        let previous = key.previous_fingerprints().join("\n");
+        let details = t!(
+            "Host: {host}:{port}\nAlgorithm: {algorithm}\nSHA-256 fingerprint: {fingerprint}",
+            host = host,
+            port = port,
+            algorithm = algorithm,
+            fingerprint = fingerprint
+        )
+        .into_owned();
+        if changed {
+            self.finish_connect(
+                tab_id,
+                Err(anyhow::anyhow!(
+                    "{}",
+                    t!("SSH host key changed. Connection blocked.")
+                )),
+                cx,
+            );
+        }
+        cx.defer(move |cx| {
+            let _ = window_handle.update(cx, |_, window, cx| {
+                if !workspace.upgrade().is_some_and(|workspace| {
+                    workspace.read(cx).tabs.iter().any(|tab| tab.id == tab_id)
+                }) {
+                    return;
+                }
+                if changed {
+                    window.open_alert_dialog(cx, move |alert, _, _| {
+                        alert.title(t!("SSH host key changed"))
+                            .description(v_flex().gap_3()
+                                .child(t!("Connection blocked. Verify the new key with the server administrator before updating known_hosts."))
+                                .child(details.clone())
+                                .child(t!("Previously trusted fingerprints:\n{fingerprints}", fingerprints = previous)))
+                            .button_props(DialogButtonProps::default().show_cancel(false).ok_text(t!("Close")))
+                    });
+                    return;
+                }
+                let accepted = Rc::new(Cell::new(false));
+                window.open_alert_dialog(cx, move |alert, _, _| {
+                    let cancel_workspace = workspace.clone();
+                    let trust_workspace = workspace.clone();
+                    let accepted_for_ok = accepted.clone();
+                    let accepted_for_close = accepted.clone();
+                    let key = key.clone();
+                    alert.title(t!("Verify SSH host fingerprint"))
+                        .description(v_flex().gap_3()
+                            .child(t!("Compare this fingerprint with a trusted source before connecting."))
+                            .child(details.clone()))
+                        .button_props(DialogButtonProps::default()
+                            .show_cancel(true)
+                            .ok_text(t!("Trust and connect"))
+                            .on_ok(move |_, _, cx| {
+                                accepted_for_ok.set(true);
+                                let _ = trust_workspace.update(cx, |this, cx| {
+                                    this.start_connect_with_trust(tab_id, Some(key.clone()), cx);
+                                });
+                                true
+                            }))
+                        .on_close(move |_, _, cx| {
+                            if !accepted_for_close.get() {
+                                let _ = cancel_workspace.update(cx, |this, cx| {
+                                    this.finish_connect(
+                                        tab_id,
+                                        Err(anyhow::anyhow!("{}", t!("SSH host key was not trusted."))),
+                                        cx,
+                                    );
+                                });
+                            }
+                        })
+                });
+            });
+        });
     }
 
     fn jump_chain(&self, host: &Host) -> anyhow::Result<Vec<Host>> {

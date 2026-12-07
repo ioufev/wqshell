@@ -1904,3 +1904,39 @@ _version: 2
 "Log":
   en: "Log"
   zh-CN: "日志"
+
+"Host: {host}:{port}\nAlgorithm: {algorithm}\nSHA-256 fingerprint: {fingerprint}":
+  en: "Host: {host}:{port}\nAlgorithm: {algorithm}\nSHA-256 fingerprint: {fingerprint}"
+  zh-CN: "主机：{host}:{port}\n算法：{algorithm}\nSHA-256 指纹：{fingerprint}"
+
+"SSH host key changed. Connection blocked.":
+  en: "SSH host key changed. Connection blocked."
+  zh-CN: "SSH 主机密钥已变化，连接已阻止。"
+
+"SSH host key changed":
+  en: "SSH host key changed"
+  zh-CN: "SSH 主机密钥已变化"
+
+"Connection blocked. Verify the new key with the server administrator before updating known_hosts.":
+  en: "Connection blocked. Verify the new key with the server administrator before updating known_hosts."
+  zh-CN: "连接已阻止。请向服务器管理员核实新密钥，再更新 known_hosts。"
+
+"Previously trusted fingerprints:\n{fingerprints}":
+  en: "Previously trusted fingerprints:\n{fingerprints}"
+  zh-CN: "之前信任的指纹：\n{fingerprints}"
+
+"Verify SSH host fingerprint":
+  en: "Verify SSH host fingerprint"
+  zh-CN: "确认 SSH 主机指纹"
+
+"Compare this fingerprint with a trusted source before connecting.":
+  en: "Compare this fingerprint with a trusted source before connecting."
+  zh-CN: "连接前请通过可信渠道核对这个指纹。"
+
+"Trust and connect":
+  en: "Trust and connect"
+  zh-CN: "信任并连接"
+
+"SSH host key was not trusted.":
+  en: "SSH host key was not trusted."
+  zh-CN: "未信任 SSH 主机密钥。"

@@ -12,7 +12,8 @@ use std::time::Duration;
 use anyhow::{Context as _, anyhow, bail};
 use russh::client::{self, AuthResult, Handle, KeyboardInteractiveAuthResponse};
 use russh::keys::agent::client::AgentClient;
-use russh::keys::known_hosts::{check_known_hosts, learn_known_hosts};
+mod host_key;
+pub use host_key::HostKeyChallenge;
 use russh::keys::{PrivateKeyWithHashAlg, load_secret_key};
 use russh::{ChannelMsg, Disconnect, Preferred};
 use tokio::io::copy_bidirectional;
@@ -476,7 +477,7 @@ async fn open_shell_session<H: client::Handler<Error = anyhow::Error> + 'static>
     })
 }
 
-/// Client handler enforcing trust-on-first-use host key verification.
+/// Client handler requiring explicit trust for new host keys.
 pub struct ClientHandler {
     host: String,
     port: u16,
@@ -490,22 +491,8 @@ impl client::Handler for ClientHandler {
         &mut self,
         server_public_key: &russh::keys::PublicKeyOrCertificate,
     ) -> Result<bool, Self::Error> {
-        // Trust on first use against ~/.ssh/known_hosts; a changed key is
-        // always rejected to prevent man-in-the-middle attacks.
-        let pubkey = server_public_key.public_key();
-        match check_known_hosts(&self.host, self.port, &pubkey) {
-            Ok(true) => Ok(true),
-            Ok(false) => {
-                learn_known_hosts(&self.host, self.port, &pubkey)
-                    .context("cannot record the host key in known_hosts")?;
-                Ok(true)
-            }
-            Err(err) => Err(anyhow!(
-                "host key verification failed for {}:{}: {err}",
-                self.host,
-                self.port
-            )),
-        }
+        host_key::verify_host_key(&self.host, self.port, &server_public_key.public_key())?;
+        Ok(true)
     }
 
     async fn server_channel_open_forwarded_tcpip(
