@@ -1384,6 +1384,24 @@ fn terminal_font_settings_apply_and_clamp_immediately(cx: &mut TestAppContext) {
     .unwrap();
     cx.run_until_parked();
 
+    if fonts.len() > 1 {
+        let index = fonts.iter().position(|font| font == &family).unwrap();
+        let (key, next) = if index + 1 < fonts.len() { ("down", index + 1) } else { ("up", index - 1) };
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.click("terminal-font-family", cx);
+            window.press(key, cx);
+            assert_eq!(window.find("terminal-font-preview").label(), Some(fonts[next].as_str()));
+            assert_eq!(terminal_font.borrow().0, family);
+            window.press("escape", cx);
+        }).unwrap();
+        cx.run_until_parked();
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(window.find("terminal-font-preview").label(), Some(family.as_str()));
+        }).unwrap();
+    }
+
+
     cx.update_window(handle.into(), |_, window, cx| {
         window.click("terminal-font-size", cx);
         window.press("cmd-a", cx);

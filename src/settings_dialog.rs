@@ -230,8 +230,14 @@ fn build_settings(
         .iter()
         .position(|font| font.eq_ignore_ascii_case(&settings.terminal_font))
         .unwrap_or(0);
-    let font_select =
-        cx.new(|cx| SelectState::new(fonts, Some(IndexPath::new(selected_font_index)), window, cx));
+    let font_select = cx.new(|cx| {
+        SelectState::new(
+            fonts.clone(),
+            Some(IndexPath::new(selected_font_index)),
+            window,
+            cx,
+        )
+    });
     let chinese_fonts = installed_chinese_fonts(cx);
     let chinese_index = settings.terminal_cjk_font.as_ref().and_then(|family| {
         chinese_fonts
@@ -239,8 +245,9 @@ fn build_settings(
             .position(|name| name.eq_ignore_ascii_case(family))
             .map(IndexPath::new)
     });
-    let chinese_font_select =
-        cx.new(|cx| SelectState::new(chinese_fonts, chinese_index, window, cx).searchable(true));
+    let chinese_font_select = cx.new(|cx| {
+        SelectState::new(chinese_fonts.clone(), chinese_index, window, cx).searchable(true)
+    });
     {
         let state = extended_settings.clone();
         let apply = on_extended_change.clone();
@@ -331,6 +338,21 @@ fn build_settings(
             }
         }));
 
+    let preview_section = section.clone();
+    subscriptions
+        .borrow_mut()
+        .push(cx.intercept_keystrokes(move |event, window, cx| {
+            if window.window_handle() == dialog_window
+                && preview_section.get() == SettingsSection::TerminalFont
+                && matches!(
+                    event.keystroke.key.as_str(),
+                    "up" | "down" | "escape" | "enter"
+                )
+            {
+                window.defer(cx, |_, cx| cx.refresh_windows());
+            }
+        }));
+
     Rc::new(move |window, cx, standalone| {
         let _subscriptions = &subscriptions;
         let viewport = window.viewport_size();
@@ -385,6 +407,7 @@ fn build_settings(
                                     font_size.clone(),
                                     line_height.clone(),
                                     current_font.clone(),
+                                    (&fonts, &chinese_fonts),
                                     selected_scheme.get().palette(),
                                     cx,
                                 ),
@@ -710,13 +733,15 @@ fn font_page(
     font_size: Entity<InputState>,
     line_height: Entity<InputState>,
     current_font: Rc<RefCell<(String, u32, u32)>>,
+    font_lists: (&[String], &[String]),
     palette: Palette,
     cx: &mut App,
 ) -> AnyElement {
     let current = current_font.borrow();
     let family = font_select
         .read(cx)
-        .selected_value()
+        .selected_index(cx)
+        .and_then(|index| font_lists.0.get(index.row))
         .cloned()
         .unwrap_or_else(|| current.0.clone());
     let size = font_size
@@ -734,7 +759,10 @@ fn font_page(
         .round() as u32;
     let height = height.clamp(MIN_TERMINAL_LINE_HEIGHT, MAX_TERMINAL_LINE_HEIGHT);
     drop(current);
-    let chinese_family = chinese_font_select.read(cx).selected_value();
+    let chinese_family = chinese_font_select
+        .read(cx)
+        .selected_index(cx)
+        .and_then(|index| font_lists.1.get(index.row));
     let chinese_preview_text = "中文预览：你好，世界！";
     let chinese_preview = StyledText::new(chinese_preview_text).with_font_family_overrides(
         chinese_family.into_iter().flat_map(|family| {
@@ -883,6 +911,7 @@ fn font_page(
                     div()
                         .id("terminal-font-preview")
                         .test_support()
+                        .aria_label(family.clone())
                         .w_full()
                         .min_h(px(154.))
                         .p_4()
