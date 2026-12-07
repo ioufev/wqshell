@@ -1165,12 +1165,12 @@ enum UsageResource {
 fn usage_palette(resource: UsageResource, dark: bool) -> (u32, u32, u32) {
     let track = if dark { 0x2a2a2f } else { 0xe5e7eb };
     let fill = match (resource, dark) {
-        (UsageResource::Cpu, false) => 0x60a5fa,
-        (UsageResource::Cpu, true) => 0x2563eb,
-        (UsageResource::Memory, false) => 0xfb923c,
-        (UsageResource::Memory, true) => 0xb54708,
-        (UsageResource::Swap, false) => 0xbcbcbc,
-        (UsageResource::Swap, true) => 0x646464,
+        (UsageResource::Cpu, false) => 0x72a9f5,
+        (UsageResource::Cpu, true) => 0x3162b2,
+        (UsageResource::Memory, false) => 0xf3ad63,
+        (UsageResource::Memory, true) => 0x925518,
+        (UsageResource::Swap, false) => 0xadb5c0,
+        (UsageResource::Swap, true) => 0x626262,
     };
     (track, fill, if dark { 0xf5f5f5 } else { 0x2f333b })
 }
@@ -1209,14 +1209,14 @@ fn render_usage(
                 .flex_1()
                 .min_w_0()
                 .h(px(18.))
-                .rounded_full()
+                .rounded(px(3.))
                 .overflow_hidden()
                 .bg(rgb(track))
                 .child(
                     div()
                         .w(relative(value / 100.))
                         .h_full()
-                        .rounded_full()
+                        .rounded(px(3.))
                         .bg(rgb(fill)),
                 )
                 .child(
@@ -1541,8 +1541,7 @@ mod tests {
             let (r, g, b) = channels(memory);
             assert!(r > g && g > b);
             let (r, g, b) = channels(swap);
-            assert_eq!(r, g);
-            assert_eq!(g, b);
+            assert!(b.max(g).max(r) - b.min(g).min(r) <= 20);
             let expected_text = if dark { 0xf5f5f5 } else { 0x2f333b };
             assert_eq!([cpu_text, memory_text, swap_text], [expected_text; 3]);
         }
