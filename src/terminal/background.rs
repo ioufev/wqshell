@@ -5,8 +5,9 @@ use std::sync::Arc;
 
 use anyhow::{Context as _, ensure};
 use gpui_kit::{
-    Bounds, Corners, IntoElement, ObjectFit, ParentElement as _, RenderImage, Styled as _, canvas,
-    div, point, px, size,
+    App, Bounds, Corners, Hsla, IntoElement, ObjectFit, ParentElement as _, Pixels, Point,
+    RenderImage, ShapedLine, SharedString, Styled as _, TextAlign, TextRun, Window, canvas, div,
+    point, px, rgb, size,
 };
 use image::{DynamicImage, Frame, ImageFormat, ImageReader, Limits};
 
@@ -163,6 +164,69 @@ pub fn layer(image: Arc<RenderImage>, settings: &TerminalVisuals) -> impl IntoEl
             )
             .size_full(),
         )
+}
+
+pub(crate) fn text_shadow_enabled(visuals: &TerminalVisuals, background: Hsla) -> bool {
+    visuals.text_shadow && background.l < 0.5
+}
+
+pub(crate) struct TerminalTextLine {
+    text: ShapedLine,
+    shadow: Option<ShapedLine>,
+}
+
+impl TerminalTextLine {
+    pub(crate) fn shape(
+        window: &Window,
+        text: SharedString,
+        font_size: Pixels,
+        runs: &[TextRun],
+        cell_width: Option<Pixels>,
+        shadow: bool,
+    ) -> Self {
+        let text_system = window.text_system();
+        let shadow = shadow.then(|| {
+            let shadow_runs = runs
+                .iter()
+                .map(|run| TextRun {
+                    len: run.len,
+                    font: run.font.clone(),
+                    color: Hsla::from(rgb(0)).opacity(run.color.a * 0.6),
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                })
+                .collect::<Vec<_>>();
+            text_system.shape_line(text.clone(), font_size, &shadow_runs, cell_width)
+        });
+        Self {
+            text: text_system.shape_line(text, font_size, runs, cell_width),
+            shadow,
+        }
+    }
+
+    pub(crate) fn paint(
+        &self,
+        origin: Point<Pixels>,
+        row_height: Pixels,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if let Some(shadow) = &self.shadow {
+            let offset = px(1. / window.scale_factor());
+            let _ = shadow.paint(
+                origin + point(offset, offset),
+                row_height,
+                TextAlign::Left,
+                None,
+                window,
+                cx,
+            );
+        }
+        let _ = self
+            .text
+            .paint(origin, row_height, TextAlign::Left, None, window, cx);
+    }
 }
 
 pub fn adjust_text(color: gpui_kit::Hsla, brightness: u8) -> gpui_kit::Hsla {

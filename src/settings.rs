@@ -278,6 +278,7 @@ pub struct TerminalVisuals {
     pub fit: BackgroundFit,
     pub opacity: u8,
     pub brightness: u8,
+    pub text_shadow: bool,
 }
 
 impl Default for TerminalVisuals {
@@ -287,6 +288,7 @@ impl Default for TerminalVisuals {
             fit: BackgroundFit::Cover,
             opacity: 30,
             brightness: 100,
+            text_shadow: false,
         }
     }
 }
@@ -742,16 +744,18 @@ mod tests {
     }
 
     #[test]
-    fn terminal_background_and_brightness_survive_a_settings_round_trip() {
+    fn terminal_visuals_survive_a_settings_round_trip() {
         let defaults = Settings::parse("appearance = \"dark\"");
         assert_eq!(defaults.terminal_visuals.opacity, 30);
         assert_eq!(defaults.terminal_visuals.brightness, 100);
+        assert!(!defaults.terminal_visuals.text_shadow);
         let settings = Settings {
             terminal_visuals: TerminalVisuals {
                 image: Some("sample.png".into()),
                 fit: BackgroundFit::Tile,
                 opacity: 45,
                 brightness: 120,
+                text_shadow: true,
             },
             ..Settings::default()
         };

@@ -170,7 +170,11 @@ impl Render for BackgroundEditor {
         let visuals = &settings.terminal_visuals;
         let has_image = self.image.is_some();
         let palette = settings.terminal_scheme.palette();
-        let text_color = |color| background::adjust_text(to_hsla(color), visuals.brightness);
+        let brightness = visuals.brightness;
+        let text_shadow = background::text_shadow_enabled(visuals, to_hsla(palette.background));
+        let preview_font = settings.terminal_font.clone();
+        let preview_size = px(settings.terminal_font_size as f32);
+        let preview_row = preview_size * settings.terminal_line_height();
         v_flex()
             .id("terminal-background-page")
             .test_support()
@@ -256,6 +260,21 @@ impl Render for BackgroundEditor {
                 false,
             ))
             .child(
+                h_flex()
+                    .items_center()
+                    .gap_3()
+                    .child(label(t!("Text shadow on dark terminals")))
+                    .child(
+                        Switch::new("terminal-text-shadow")
+                            .checked(visuals.text_shadow)
+                            .on_click(cx.listener(|this, value: &bool, window, cx| {
+                                let mut next = this.settings.borrow().clone();
+                                next.terminal_visuals.text_shadow = *value;
+                                (this.change)(next, window, cx);
+                            })),
+                    ),
+            )
+            .child(
                 v_flex().gap_2().child(label(t!("Live preview"))).child(
                     v_flex()
                         .id("terminal-background-preview")
@@ -264,41 +283,69 @@ impl Render for BackgroundEditor {
                         .overflow_hidden()
                         .rounded_md()
                         .bg(palette.background_fill())
-                        .font_family(settings.terminal_font)
-                        .text_sm()
                         .when_some(
                             self.image.clone().filter(|_| visuals.opacity > 0),
                             |preview, image| preview.child(background::layer(image, visuals)),
                         )
                         .child(
-                            v_flex()
-                                .relative()
-                                .p_3()
-                                .gap_1()
-                                .child(
-                                    div()
-                                        .text_color(text_color(palette.foreground))
-                                        .child("tester@web:~$ ls --color"),
+                            div().p_3().child(
+                                canvas(
+                                    move |_, window, _| {
+                                        let samples: [&[_]; 2] = [
+                                            &[("tester@web:~$ ls --color", palette.foreground)],
+                                            &[
+                                                ("logs   ", palette.ansi[4]),
+                                                ("deploy.sh   ", palette.ansi[2]),
+                                                ("backup.tar.gz", palette.ansi[1]),
+                                            ],
+                                        ];
+                                        let font = font(preview_font);
+                                        samples.map(|parts| {
+                                            let text = parts
+                                                .iter()
+                                                .map(|&(text, _)| text)
+                                                .collect::<String>();
+                                            let runs = parts
+                                                .iter()
+                                                .map(|&(text, color)| TextRun {
+                                                    len: text.len(),
+                                                    font: font.clone(),
+                                                    color: background::adjust_text(
+                                                        to_hsla(color),
+                                                        brightness,
+                                                    ),
+                                                    background_color: None,
+                                                    underline: None,
+                                                    strikethrough: None,
+                                                })
+                                                .collect::<Vec<_>>();
+                                            background::TerminalTextLine::shape(
+                                                window,
+                                                text.into(),
+                                                preview_size,
+                                                &runs,
+                                                None,
+                                                text_shadow,
+                                            )
+                                        })
+                                    },
+                                    move |bounds, lines, window, cx| {
+                                        for (row, line) in lines.iter().enumerate() {
+                                            line.paint(
+                                                point(
+                                                    bounds.left(),
+                                                    bounds.top() + preview_row * row as f32,
+                                                ),
+                                                preview_row,
+                                                window,
+                                                cx,
+                                            );
+                                        }
+                                    },
                                 )
-                                .child(
-                                    h_flex()
-                                        .gap_3()
-                                        .child(
-                                            div()
-                                                .text_color(text_color(palette.ansi[4]))
-                                                .child("logs"),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_color(text_color(palette.ansi[2]))
-                                                .child("deploy.sh"),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_color(text_color(palette.ansi[1]))
-                                                .child("backup.tar.gz"),
-                                        ),
-                                ),
+                                .w_full()
+                                .h(preview_row * 2.),
+                            ),
                         ),
                 ),
             )

@@ -739,7 +739,7 @@ struct TermElement {
 
 struct PaintState {
     backgrounds: Vec<gpui_kit::PaintQuad>,
-    lines: Vec<ShapedLine>,
+    lines: Vec<background::TerminalTextLine>,
     cursor: Option<gpui_kit::PaintQuad>,
     selection: Vec<gpui_kit::PaintQuad>,
     preedit: Option<(ShapedLine, Point<Pixels>)>,
@@ -823,6 +823,8 @@ impl Element for TermElement {
         let content = term.renderable_content();
         let display_offset = content.display_offset;
         let palette = terminal.palette();
+        let text_shadow =
+            background::text_shadow_enabled(&view.visuals, to_hsla(palette.background));
 
         let mut grid: Vec<Vec<RenderCell>> = (0..rows)
             .map(|_| {
@@ -1020,11 +1022,13 @@ impl Element for TermElement {
             }
             // force_width is one cell's width, which pins every glyph to the
             // grid even for proportional fallback fonts.
-            lines.push(window.text_system().shape_line(
+            lines.push(background::TerminalTextLine::shape(
+                window,
                 text.into(),
                 font_size,
                 &runs,
                 Some(cell_width),
+                text_shadow,
             ));
         }
 
@@ -1134,11 +1138,9 @@ impl Element for TermElement {
                 window.paint_quad(selection);
             }
             for (row, line) in state.lines.iter().enumerate() {
-                let _ = line.paint(
+                line.paint(
                     point(bounds.left(), bounds.top() + row_height * row as f32),
                     row_height,
-                    TextAlign::Left,
-                    None,
                     window,
                     cx,
                 );
