@@ -840,7 +840,7 @@ fn connected_workspace_has_monitoring_connections_and_split_tools(cx: &mut TestA
             let detail = window.find(format!("monitor-usage-detail-{resource}")).bounds();
             assert!(detail.left() - percent.right() >= px(8.));
             assert_eq!(cpu_track.right() - total.right(), px(6.));
-            assert_eq!(monitor.bounds().right() - track.right(), px(24.));
+            assert_eq!(monitor.bounds().right() - track.right(), px(8.));
         }
         assert!(connections.visible());
         assert!(terminal.visible());

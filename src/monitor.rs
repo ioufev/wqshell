@@ -1191,7 +1191,6 @@ fn render_usage(
     h_flex()
         .items_center()
         .gap_1()
-        .pr_4()
         .min_h(px(22.))
         .text_xs()
         .child(
