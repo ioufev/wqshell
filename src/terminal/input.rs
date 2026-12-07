@@ -126,10 +126,16 @@ pub fn encode_paste(text: &str, mode: TermMode) -> Vec<u8> {
     }
 }
 
-/// Paste a selection into the current command without sending Enter or Tab.
-pub(super) fn encode_command_paste(text: &str, mode: TermMode) -> Vec<u8> {
-    let command = text.replace("\r\n", " ").replace(['\r', '\n', '\t'], " ");
-    encode_paste(&command, mode)
+/// Turn a selection into one command line without forwarding literal control keys.
+pub(super) fn command_paste_text(text: &str) -> String {
+    text.replace("\r\n", " ")
+        .chars()
+        .filter_map(|character| match character {
+            '\r' | '\n' | '\t' => Some(' '),
+            character if character.is_control() => None,
+            character => Some(character),
+        })
+        .collect()
 }
 
 pub(super) fn encode_history_command(
@@ -275,11 +281,11 @@ mod tests {
     fn command_paste_inserts_text_without_submitting() {
         let selection = "echo 测试\r\nls\t-l";
         assert_eq!(
-            encode_command_paste(selection, TermMode::empty()),
+            encode_paste(&command_paste_text(selection), TermMode::empty()),
             "echo 测试 ls -l".as_bytes()
         );
         assert_eq!(
-            encode_command_paste(selection, TermMode::BRACKETED_PASTE),
+            encode_paste(&command_paste_text(selection), TermMode::BRACKETED_PASTE),
             "\x1b[200~echo 测试 ls -l\x1b[201~".as_bytes()
         );
     }

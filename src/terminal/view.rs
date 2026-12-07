@@ -36,7 +36,7 @@ use unicode_script::{Script, UnicodeScript};
 
 use super::background;
 use super::highlight::{HighlightSet, NotificationHistory};
-use super::input::{encode_command_paste, encode_history_command, encode_key, encode_paste};
+use super::input::{command_paste_text, encode_history_command, encode_key, encode_paste};
 use super::{Terminal, TerminalStatus, normalize_selection, theme};
 use crate::i18n::t;
 use crate::settings::{CursorStyle, Settings, TerminalVisuals};
@@ -60,6 +60,7 @@ pub struct TerminalView {
     ime_bounds: Option<Bounds<Pixels>>,
     selection: Option<(GridPoint, GridPoint)>,
     selection_toolbar: Option<Point<Pixels>>,
+    pasted_command: Option<(GridPoint, String)>,
     paint_metrics: Option<(Bounds<Pixels>, Pixels, Pixels)>,
     visuals: TerminalVisuals,
     background_image: Option<std::sync::Arc<gpui_kit::RenderImage>>,
@@ -89,6 +90,7 @@ impl TerminalView {
             ime_bounds: None,
             selection: None,
             selection_toolbar: None,
+            pasted_command: None,
             paint_metrics: None,
             visuals: settings.terminal_visuals,
             background_image: None,
@@ -109,6 +111,7 @@ impl TerminalView {
     pub(crate) fn reset_session_input(&mut self) {
         self.marked_text.clear();
         self.marked_selection = 0..0;
+        self.pasted_command = None;
         self.selection = None;
         self.selection_toolbar = None;
         self.notification_history = NotificationHistory::default();
@@ -220,6 +223,7 @@ impl TerminalView {
         })?;
         self.terminal
             .update(cx, |terminal, _| terminal.send_input(bytes));
+        self.pasted_command = None;
         self.selection = None;
         self.selection_toolbar = None;
         self.focus(window, cx);
@@ -241,11 +245,29 @@ impl TerminalView {
 
     fn send_text(&mut self, text: &str, cx: &mut Context<Self>) {
         if !text.is_empty() {
+            self.pasted_command = None;
             self.selection = None;
             let bytes = text.as_bytes().to_vec();
             self.terminal
                 .update(cx, |terminal, _| terminal.send_input(bytes));
         }
+    }
+
+    fn paste_current_command(&mut self, text: &str, cx: &mut Context<Self>) {
+        let command = command_paste_text(text);
+        if command.is_empty() {
+            return;
+        }
+        let (mode, cursor) = {
+            let term = self.terminal.read(cx).term().lock();
+            (*term.mode(), term.renderable_content().cursor.point)
+        };
+        let bytes = encode_paste(&command, mode);
+        self.pasted_command = (mode.contains(TermMode::BRACKETED_PASTE)
+            && !mode.contains(TermMode::ALT_SCREEN))
+        .then_some((cursor, command));
+        self.terminal
+            .update(cx, |terminal, _| terminal.send_input(bytes));
     }
 
     fn selected_text(&self, cx: &App) -> Option<String> {
@@ -270,6 +292,7 @@ impl TerminalView {
     fn clear_screen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.terminal
             .update(cx, |terminal, _| terminal.clear_screen());
+        self.pasted_command = None;
         self.selection = None;
         self.focus(window, cx);
         cx.notify();
@@ -408,6 +431,7 @@ impl TerminalView {
 
     fn send_key_input(&mut self, bytes: Vec<u8>, cx: &mut Context<Self>) {
         self.cursor_visible = true;
+        self.pasted_command = None;
         self.selection = None;
         self.selection_toolbar = None;
         self.terminal
@@ -579,9 +603,7 @@ impl Render for TerminalView {
                                 .disabled(!self.terminal.read(cx).is_connected())
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     if let Some(text) = this.selected_text(cx) {
-                                        let bytes = encode_command_paste(&text, this.mode(cx));
-                                        this.terminal
-                                            .update(cx, |terminal, _| terminal.send_input(bytes));
+                                        this.paste_current_command(&text, cx);
                                     }
                                     this.selection = None;
                                     this.selection_toolbar = None;
@@ -677,6 +699,7 @@ impl EntityInputHandler for TerminalView {
 
     fn paste(&mut self, item: ClipboardItem, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(text) = item.text() {
+            self.pasted_command = None;
             self.selection = None;
             let bytes = encode_paste(&text, self.mode(cx));
             self.terminal
@@ -873,6 +896,26 @@ impl Element for TermElement {
         let cursor_row = content.cursor.point.line.0 + display_offset as i32;
         let cursor_column = content.cursor.point.column.0;
         let alt_screen = term.mode().contains(TermMode::ALT_SCREEN);
+        // Only restyle an exact inverse-video echo starting where this action pasted.
+        if !alt_screen
+            && display_offset == 0
+            && let Some((start, text)) = &view.pasted_command
+            && start.line.0 >= 0
+            && let Some(row) = grid.get_mut(start.line.0 as usize)
+            && let Some(cells) = row.get_mut(start.column.0..)
+        {
+            let foreground = resolve_color(
+                Color::Named(NamedColor::Foreground),
+                content.colors,
+                &palette,
+            );
+            let background = resolve_color(
+                Color::Named(NamedColor::Background),
+                content.colors,
+                &palette,
+            );
+            soften_pasted_command(cells, text, foreground, background);
+        }
         let mut selection_ranges = Vec::new();
         if let Some((start, end)) =
             selection.and_then(|(start, end)| normalize_selection(start, end))
@@ -1162,6 +1205,42 @@ struct RenderCell {
     flags: Flags,
 }
 
+fn soften_pasted_command(cells: &mut [RenderCell], text: &str, fg: Rgb, bg: Rgb) {
+    let mut remaining = text;
+    let mut count = 0;
+    for cell in cells.iter() {
+        let spacer = cell.flags.contains(Flags::WIDE_CHAR_SPACER);
+        if remaining.is_empty() && !spacer {
+            break;
+        }
+        if !cell.flags.contains(Flags::INVERSE) || cell.fg != bg || cell.bg != fg {
+            break;
+        }
+        if !spacer {
+            let Some(rest) = remaining.strip_prefix(&cell.text) else {
+                return;
+            };
+            remaining = rest;
+        }
+        count += 1;
+    }
+    if !remaining.is_empty() {
+        return;
+    }
+
+    // Keep regular ink, with a tint about one fifth of the way toward it.
+    let blend = |base: u8, ink: u8| ((u16::from(base) * 4 + u16::from(ink)) / 5) as u8;
+    let tint = Rgb {
+        r: blend(bg.r, fg.r),
+        g: blend(bg.g, fg.g),
+        b: blend(bg.b, fg.b),
+    };
+    for cell in &mut cells[..count] {
+        cell.fg = fg;
+        cell.bg = tint;
+    }
+}
+
 pub(crate) fn uses_chinese_font(character: char) -> bool {
     character.script() == Script::Han
 }
@@ -1406,6 +1485,25 @@ impl InputHandler for RepeatingKeys {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn command_paste_softens_only_the_matching_inverse_echo() {
+        let palette = theme::TerminalScheme::default().palette();
+        let fg = palette.foreground;
+        let bg = palette.background;
+        let mut cells = ["p", "w", "d", "!"].map(|text| RenderCell {
+            text: text.into(),
+            fg: bg,
+            bg: fg,
+            flags: Flags::INVERSE,
+        });
+
+        soften_pasted_command(&mut cells, "pwx", fg, bg);
+        assert!(cells.iter().all(|cell| cell.bg == fg));
+        soften_pasted_command(&mut cells, "pwd", fg, bg);
+        assert!(cells[..3].iter().all(|cell| cell.fg == fg && cell.bg != fg));
+        assert_eq!(cells[3].bg, fg);
+    }
 
     #[test]
     fn reconnect_only_accepts_a_fresh_plain_enter_after_disconnect() {
