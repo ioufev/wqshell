@@ -64,7 +64,7 @@ fn entry_kind(name: &str, directory: bool) -> EntryKind {
         "dockerfile" => Container,
         "bash" => Shell,
         "json" => Json,
-        "yaml" | "toml" | "ini" | "xml" => Config,
+        "yaml" | "toml" | "ini" | "xml" | "nginx" => Config,
         "markdown" => Text,
         "plaintext" => match lower.rsplit_once('.').map(|(_, extension)| extension) {
             Some("zip" | "tar" | "gz" | "xz" | "bz2" | "7z") => Archive,

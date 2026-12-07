@@ -31,6 +31,7 @@ gpui-kit = { version = "0.6.1", features = [
 ] }
 tree-sitter-containerfile = "0.9.2"
 tree-sitter-ini = "1.4"
+tree-sitter-nginx = "1.0.1"
 tree-sitter-xml = "0.7"
 rust-i18n = "4.2"
 sys-locale = "0.3"

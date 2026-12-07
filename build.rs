@@ -49,6 +49,7 @@ fn embed_open_source_notices() {
         PathBuf::from("LICENSE"),
         PathBuf::from("vendor/gpui-pre/LICENSE-APACHE"),
         PathBuf::from("vendor/russh-sftp/LICENSE"),
+        PathBuf::from("assets/licenses/tree-sitter-nginx-MIT.txt"),
     ]
     .into_iter()
     .chain(fonts)

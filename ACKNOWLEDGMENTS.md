@@ -18,3 +18,4 @@ rssh drew on the following projects when designing its SSH, terminal, and SFTP w
 - **字体与字形 / Fonts and glyphs** — DejaVu Sans Mono、DejaVuSansM Nerd Font Mono、Cascadia Mono、IBM Plex Mono、JetBrains Mono NL 的上游版本、版权和许可文件见 [字体许可目录](assets/fonts/licenses/README.md)。 / The font notices record upstream versions, copyrights, and licenses.
 - **GPUI** — rssh includes a patched [gpui-pre 0.3.6](https://crates.io/crates/gpui-pre/0.3.6) under Apache-2.0. The [local patch notes](vendor/gpui-pre/RSSH-PATCH.md) describe the glyph outline changes.
 - **russh-sftp** — rssh includes a patched [russh-sftp 3.0.1](https://github.com/AspectUnk/russh-sftp) under Apache-2.0 to preserve ownership names from directory listings. The license is in [vendor/russh-sftp/LICENSE](vendor/russh-sftp/LICENSE).
+- **Tree-sitter Nginx** — [Nginx configuration grammar](https://github.com/opa-oz/tree-sitter-nginx), licensed under [MIT](assets/licenses/tree-sitter-nginx-MIT.txt).

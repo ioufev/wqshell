@@ -66,7 +66,7 @@ impl RemoteTextEditor {
         } = target;
         let input = cx.new(|cx| {
             EditorState::new(window, cx)
-                .language(language_for_name(&name))
+                .language(language_for_name(&path))
                 .line_number(true)
                 .soft_wrap(true)
                 .default_value(file.text.clone())
@@ -656,7 +656,7 @@ impl Render for RemoteTextEditor {
             (false, true) => "UTF-8 · CRLF",
             (false, false) => "UTF-8",
         };
-        let language = language_label(language_for_name(&self.name));
+        let language = language_label(language_for_name(&self.path));
         let line_ending = if self.crlf { "CRLF" } else { "LF" };
         let status_color = if self.error.is_some() {
             cx.theme().danger
@@ -853,6 +853,7 @@ fn language_label(language: &str) -> std::borrow::Cow<'static, str> {
         "bash" => t!("Shell"),
         "ini" => "INI".into(),
         "dockerfile" => "Dockerfile".into(),
+        "nginx" => "Nginx".into(),
         "markdown" => t!("Markdown"),
         "sql" => t!("SQL"),
         "xml" => t!("XML"),
@@ -898,6 +899,21 @@ fn register_syntax() {
                 "",
             ),
             (
+                "nginx",
+                tree_sitter_nginx::LANGUAGE,
+                r#"
+                    (comment) @comment
+                    [(keyword) "location" "if" "map"] @keyword
+                    [(var) (variable)] @variable
+                    [(quoted_string_literal) (file) (location_route)] @string
+                    [(numeric_literal) (time) (size)] @number
+                    (boolean) @boolean
+                    ["{" "}"] @punctuation.bracket
+                    ";" @punctuation.delimiter
+                "#,
+                "",
+            ),
+            (
                 "dockerfile",
                 tree_sitter_containerfile::LANGUAGE,
                 tree_sitter_containerfile::HIGHLIGHTS_QUERY,
@@ -919,12 +935,30 @@ fn register_syntax() {
     });
 }
 
-pub(crate) fn language_for_name(name: &str) -> &'static str {
-    let name = name
-        .rsplit(['/', '\\'])
-        .next()
-        .unwrap_or_default()
-        .to_ascii_lowercase();
+pub(crate) fn language_for_name(path: &str) -> &'static str {
+    let mut components = path.rsplit(['/', '\\']);
+    let name = components.next().unwrap_or_default().to_ascii_lowercase();
+    let mut server_configs = false;
+    let mut nginx_path = false;
+    for component in components {
+        nginx_path |= component.eq_ignore_ascii_case("nginx");
+        server_configs |= ["sites-available", "sites-enabled", "conf.d", "snippets"]
+            .iter()
+            .any(|directory| component.eq_ignore_ascii_case(directory));
+    }
+    if name == "nginx.conf"
+        || (name.starts_with("nginx.") && name.ends_with(".conf"))
+        || name.ends_with(".nginx")
+        || (nginx_path
+            && (name.ends_with(".conf")
+                || matches!(
+                    name.as_str(),
+                    "mime.types" | "fastcgi_params" | "scgi_params" | "uwsgi_params"
+                )
+                || (server_configs && !name.contains('.'))))
+    {
+        return "nginx";
+    }
     if name == "dockerfile"
         || name.starts_with("dockerfile.")
         || name.ends_with(".dockerfile")
@@ -963,6 +997,7 @@ pub(crate) fn language_for_name(name: &str) -> &'static str {
         "java" => "java",
         "c" | "h" => "c",
         "cpp" | "cc" | "hpp" => "cpp",
+        _ if nginx_path && server_configs => "nginx",
         _ => "plaintext",
     }
 }
@@ -974,7 +1009,19 @@ mod tests {
     #[test]
     fn editor_languages_follow_file_extensions() {
         assert_eq!(language_for_name("main.rs"), "rust");
-        assert_eq!(language_for_name("nginx.conf"), "plaintext");
+        assert_eq!(language_for_name("nginx.conf"), "nginx");
+        assert_eq!(language_for_name("/etc/nginx/conf.d/proxy.conf"), "nginx");
+        assert_eq!(
+            language_for_name("/etc/nginx/sites-enabled/default"),
+            "nginx"
+        );
+        assert_eq!(language_for_name("/etc/nginx/mime.types"), "nginx");
+        assert_eq!(
+            language_for_name("/etc/nginx/sites-enabled/example.com"),
+            "nginx"
+        );
+        assert_eq!(language_for_name("/etc/systemd/journald.conf"), "plaintext");
+        assert_eq!(language_for_name("/etc/nginx/conf.d/data.json"), "json");
         assert_eq!(language_for_name("settings.YAML"), "yaml");
         assert_eq!(language_for_name("README"), "plaintext");
     }
@@ -987,6 +1034,12 @@ mod tests {
         super::register_syntax();
         let theme = HighlightTheme::default_light();
         for (name, language, sample, token) in [
+            (
+                "nginx.conf",
+                "nginx",
+                "server {\n    listen 80;\n    location / {\n        proxy_pass http://backend;\n    }\n}\n",
+                "listen",
+            ),
             ("settings.yaml", "yaml", "name: demo", "name"),
             ("settings.json", "json", r#"{"name":"demo"}"#, "name"),
             ("Cargo.lock", "toml", r#"name = "demo""#, "name"),
