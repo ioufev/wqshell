@@ -51,6 +51,25 @@ fn main_window_options() -> WindowOptions {
     }
 }
 
+fn register_terminal_fonts(cx: &App) {
+    let fonts = [
+        include_bytes!("../assets/fonts/DejaVuSansMNerdFontMono-Bold.ttf").as_slice(),
+        include_bytes!("../assets/fonts/DejaVuSansMNerdFontMono-BoldOblique.ttf").as_slice(),
+        include_bytes!("../assets/fonts/DejaVuSansMNerdFontMono-Oblique.ttf").as_slice(),
+        include_bytes!("../assets/fonts/DejaVuSansMNerdFontMono-Regular.ttf").as_slice(),
+        include_bytes!("../assets/fonts/DejaVuSansMono-Bold.ttf").as_slice(),
+        include_bytes!("../assets/fonts/DejaVuSansMono-BoldOblique.ttf").as_slice(),
+        include_bytes!("../assets/fonts/DejaVuSansMono-Oblique.ttf").as_slice(),
+        include_bytes!("../assets/fonts/DejaVuSansMono.ttf").as_slice(),
+    ];
+    if let Err(error) = cx
+        .text_system()
+        .add_fonts(fonts.into_iter().map(std::borrow::Cow::Borrowed).collect())
+    {
+        rssh::logging::warn("fonts", error);
+    }
+}
+
 fn main() {
     let data_dir = dirs::data_dir()
         .expect("cannot resolve the user data directory")
@@ -66,6 +85,7 @@ fn main() {
         .with_assets(gpui_kit::assets::AllAssets)
         .with_quit_mode(gpui_kit::QuitMode::LastWindowClosed);
     application.run(move |cx| {
+        register_terminal_fonts(cx);
         gpui_kit::init(cx);
         #[cfg(target_os = "macos")]
         rssh::macos_menu::init(cx);

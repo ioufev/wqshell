@@ -59,7 +59,7 @@ cargo +stable-x86_64-pc-windows-msvc build --release --locked --bin rssh
 
 ```powershell
 New-Item -ItemType Directory -Force dist | Out-Null
-Compress-Archive -Path .\target\release\rssh.exe -DestinationPath .\dist\rssh-windows-x64.zip -Force
+Compress-Archive -Path .\target\release\rssh.exe, .\assets\fonts\licenses -DestinationPath .\dist\rssh-windows-x64.zip -Force
 ```
 
 分发前在干净 Windows 环境中解压并启动，检查 VC++ 运行库等系统依赖。使用 SSH Agent 时需要运行 Windows OpenSSH Authentication Agent 服务。打包上传和打包下载需要 `Get-Command tar.exe` 能找到本机的 `tar.exe`。
@@ -83,6 +83,7 @@ cargo build --release --locked --bin rssh
 arch=$(uname -m)
 package="rssh-linux-${arch}"
 install -Dm755 target/release/rssh "dist/${package}/rssh"
+cp -R assets/fonts/licenses "dist/${package}/licenses"
 (cd dist && tar -czf "${package}.tar.gz" "${package}")
 ldd "dist/${package}/rssh"
 ```
@@ -95,3 +96,11 @@ ldd "dist/${package}/rssh"
 - 从最终产物启动并检查窗口、字体、键盘快捷键、剪贴板和文件选择器。
 - 使用测试服务器验证 SSH 登录、SFTP 上传下载、端口转发及打包上传下载。系统监控还取决于远端操作系统和可用命令。
 - 按目标系统和架构分别保存产物。主机数据和本地凭据由 rssh 在用户数据目录管理。
+
+
+## 随包字体
+
+程序内置 DejaVu Sans Mono 和 DejaVuSansM Nerd Font Mono。发布二进制时，
+随包保留 `assets/fonts/licenses/` 的全部文件。macOS 打包脚本会自动复制到
+应用的 `Contents/Resources/font-licenses/`。Windows 和 Linux 压缩包步骤会
+将授权文件放在 `licenses/` 下。
