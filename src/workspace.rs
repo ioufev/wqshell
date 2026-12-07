@@ -322,6 +322,8 @@ struct NetworkGroup {
 
 #[derive(Default)]
 struct ToolState {
+    // A moved SSH session is still running on the source workspace runtime.
+    session_runtime: Option<Arc<tokio::runtime::Runtime>>,
     tools_hidden: bool,
     session_split: Option<Entity<ResizableState>>,
     active: ToolKind,
@@ -342,6 +344,31 @@ struct ToolState {
     network_rows: Vec<SocketInfo>,
     route_trace: Option<Entity<RouteTraceView>>,
     tunnels: HashMap<String, TunnelState>,
+}
+
+#[derive(Clone)]
+struct SessionTabDrag {
+    source: WeakEntity<Workspace>,
+    id: usize,
+    label: String,
+}
+
+impl Render for SessionTabDrag {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px_2()
+            .py_1()
+            .rounded_md()
+            .bg(visual::selected(cx))
+            .text_sm()
+            .child(self.label.clone())
+    }
+}
+
+struct MovedSession {
+    terminal: Tab,
+    files: Option<Tab>,
+    tools: ToolState,
 }
 
 impl Workspace {
@@ -1750,23 +1777,7 @@ impl Workspace {
                         cx,
                     );
                 });
-                let workspace = cx.entity().downgrade();
-                view.update(cx, |view, _| {
-                    let terminal_workspace = workspace.clone();
-                    view.set_open_folder_in_terminal_callback(Arc::new(move |path, window, cx| {
-                        let _ = terminal_workspace.update(cx, |workspace, cx| {
-                            let command = terminal_directory_command(path);
-                            workspace.use_history_command(terminal_id, &command, true, window, cx);
-                        });
-                    }));
-                    view.set_change_download_directory(Arc::new(move |path, window, cx| {
-                        let _ = workspace.update(cx, |workspace, cx| {
-                            let mut settings = workspace.current_settings();
-                            settings.download_directory = path;
-                            workspace.apply_extended_settings(settings, window, cx);
-                        });
-                    }));
-                });
+                Self::bind_files_workspace(&view, terminal_id, cx.entity().downgrade(), cx);
                 tab.state = TabState::Sftp(view);
             }
             Err(err) => {
@@ -1782,6 +1793,30 @@ impl Workspace {
         }
         self.sync_monitor(cx);
         cx.notify();
+    }
+
+    fn bind_files_workspace(
+        view: &Entity<SftpView>,
+        terminal_id: usize,
+        workspace: WeakEntity<Self>,
+        cx: &mut App,
+    ) {
+        view.update(cx, |view, _| {
+            let terminal_workspace = workspace.clone();
+            view.set_open_folder_in_terminal_callback(Arc::new(move |path, window, cx| {
+                let _ = terminal_workspace.update(cx, |workspace, cx| {
+                    let command = terminal_directory_command(path);
+                    workspace.use_history_command(terminal_id, &command, true, window, cx);
+                });
+            }));
+            view.set_change_download_directory(Arc::new(move |path, window, cx| {
+                let _ = workspace.update(cx, |workspace, cx| {
+                    let mut settings = workspace.current_settings();
+                    settings.download_directory = path;
+                    workspace.apply_extended_settings(settings, window, cx);
+                });
+            }));
+        });
     }
 
     fn close_tab(&mut self, index: usize, cx: &mut Context<Self>) {
@@ -1975,6 +2010,217 @@ impl Workspace {
         });
     }
 
+    fn can_move_session(&self, id: usize, cx: &App) -> bool {
+        let Some(index) = self.terminal_index_by_id(id) else {
+            return false;
+        };
+        !matches!(self.tabs[index].state, TabState::Connecting)
+            && !matches!(&self.tabs[index].state, TabState::Open(view)
+                if view.read(cx).terminal.read(cx).status == TerminalStatus::Reconnecting)
+            && !self
+                .files_tab_index(id)
+                .is_some_and(|index| matches!(self.tabs[index].state, TabState::Connecting))
+            && !self
+                .tool_states
+                .get(&id)
+                .is_some_and(|state| state.tunnels.values().any(TunnelState::busy))
+    }
+
+    fn take_session(&mut self, id: usize, cx: &mut Context<Self>) -> Option<MovedSession> {
+        if !self.can_move_session(id, cx) {
+            return None;
+        }
+        let old_active = self
+            .active_tab
+            .and_then(|index| self.tabs.get(index))
+            .map(|tab| tab.id);
+        let files = self
+            .files_tab_index(id)
+            .map(|index| self.tabs.remove(index));
+        let index = self.terminal_index_by_id(id)?;
+        let terminal = self.tabs.remove(index);
+        let mut tools = self.tool_states.remove(&id).unwrap_or_default();
+        tools
+            .session_runtime
+            .get_or_insert_with(|| self.runtime.clone());
+        let next = old_active
+            .and_then(|id| self.terminal_index_by_id(id))
+            .or_else(|| {
+                (index..self.tabs.len())
+                    .chain((0..index).rev())
+                    .find(|&index| self.tabs[index].kind == TabKind::Terminal)
+            });
+        if let Some(next) = next {
+            self.activate_tab(next, cx);
+        } else {
+            self.active_tab = None;
+            self.pending_focus = None;
+            self.terminal_fullscreen = false;
+            self.sync_monitor(cx);
+            cx.notify();
+        }
+        Some(MovedSession {
+            terminal,
+            files,
+            tools,
+        })
+    }
+
+    fn receive_session(
+        &mut self,
+        mut session: MovedSession,
+        before: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let id = self.next_tab_id;
+        self.next_tab_id += 1;
+        session.terminal.id = id;
+        let destination = cx.entity().downgrade();
+        if let TabState::Open(view) = &session.terminal.state {
+            let destination = destination.clone();
+            view.update(cx, |view, _| {
+                view.set_reconnect(Rc::new(move |cx| {
+                    let _ = destination
+                        .update(cx, |workspace, cx| workspace.reconnect_terminal(id, cx));
+                }));
+            });
+        }
+        let index = before
+            .and_then(|id| self.terminal_index_by_id(id))
+            .unwrap_or(self.tabs.len());
+        self.tabs.insert(index, session.terminal);
+        if let Some(mut files) = session.files {
+            files.id = self.next_tab_id;
+            self.next_tab_id += 1;
+            files.kind = TabKind::Sftp { terminal_id: id };
+            if let TabState::Sftp(view) = &files.state {
+                Self::bind_files_workspace(view, id, destination, cx);
+            }
+            self.tabs.push(files);
+        }
+
+        let tools = &mut session.tools;
+        tools.process_refresh = None;
+        for output in [&mut tools.processes, &mut tools.network, &mut tools.command] {
+            if output.loading {
+                output.loading = false;
+                output.started = false;
+            }
+        }
+        for (input, subscription) in [
+            (
+                &tools.process_filter,
+                &mut tools.process_filter_subscription,
+            ),
+            (
+                &tools.network_filter,
+                &mut tools.network_filter_subscription,
+            ),
+            (&tools.history_filter, &mut tools.history_subscription),
+        ] {
+            *subscription = input.as_ref().map(|input| {
+                cx.subscribe_in(input, window, |_, _, _: &InputEvent, _, cx| cx.notify())
+            });
+        }
+        let active = tools.active;
+        self.tool_states.insert(id, session.tools);
+        self.activate_tab(index, cx);
+        if matches!(
+            active,
+            ToolKind::Processes | ToolKind::Network | ToolKind::Command
+        ) {
+            self.activate_tool(id, active, window, cx);
+        }
+    }
+
+    fn drop_session(
+        &mut self,
+        drag: &SessionTabDrag,
+        before: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(source) = drag.source.upgrade() else {
+            return;
+        };
+        if source.entity_id() == cx.entity().entity_id() {
+            let Some(from) = self.terminal_index_by_id(drag.id) else {
+                return;
+            };
+            if before == Some(drag.id) {
+                return;
+            }
+            let tab = self.tabs.remove(from);
+            let to = before
+                .and_then(|id| self.terminal_index_by_id(id))
+                .unwrap_or(self.tabs.len());
+            self.tabs.insert(to, tab);
+            self.activate_tab(to, cx);
+        } else if let Some(session) =
+            source.update(cx, |source, cx| source.take_session(drag.id, cx))
+        {
+            self.receive_session(session, before, window, cx);
+        }
+    }
+
+    fn move_session_to_new_window(
+        &mut self,
+        id: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.can_move_session(id, cx) {
+            return;
+        }
+        let source = cx.entity().downgrade();
+        let store = self.store.clone();
+        let secrets = self.secrets.clone();
+        let settings = self.current_settings();
+        let result = cx.open_window(
+            WindowOptions {
+                titlebar: Some(if cfg!(target_os = "macos") {
+                    TitleBar::title_bar_options()
+                } else {
+                    TitlebarOptions {
+                        title: Some("rssh".into()),
+                        ..Default::default()
+                    }
+                }),
+                app_owns_titlebar_drag: cfg!(target_os = "macos"),
+                window_min_size: Some(size(px(720.), px(480.))),
+                ..Default::default()
+            },
+            |window, cx| {
+                let workspace = cx.new(|cx| {
+                    let mut workspace =
+                        Self::new_with_settings(store, secrets, settings, window, cx);
+                    #[cfg(target_os = "macos")]
+                    workspace.enable_macos_top_bar(window, cx);
+                    workspace
+                });
+                let destination = workspace.downgrade();
+                window.defer(cx, move |window, cx| {
+                    let session = source
+                        .update(cx, |source, cx| source.take_session(id, cx))
+                        .ok()
+                        .flatten();
+                    if let Some(session) = session {
+                        let _ = destination.update(cx, |destination, cx| {
+                            destination.receive_session(session, None, window, cx);
+                        });
+                    } else {
+                        window.remove_window();
+                    }
+                });
+                cx.new(|cx| Root::new(workspace, window, cx))
+            },
+        );
+        if let Err(error) = result {
+            window.push_notification(error.to_string(), cx);
+        }
+    }
+
     fn terminal_tab_menu(
         &self,
         tab_id: usize,
@@ -1994,9 +2240,40 @@ impl Workspace {
             .iter()
             .any(|item| item.kind == TabKind::Terminal);
         let reconnect = workspace.clone();
+        let move_session = workspace.clone();
         let new_session = workspace.clone();
         let close = workspace.clone();
         let close_others = workspace.clone();
+        let can_move = self.can_move_session(tab_id, cx);
+        let destinations = cx
+            .windows()
+            .into_iter()
+            .filter_map(|handle| handle.downcast::<Root>())
+            .filter_map(|handle| {
+                let target = handle
+                    .read(cx)
+                    .ok()?
+                    .view()
+                    .clone()
+                    .downcast::<Self>()
+                    .ok()?;
+                if workspace.upgrade().as_ref() == Some(&target) {
+                    return None;
+                }
+                let target_workspace = target.read(cx);
+                let name = target_workspace
+                    .active_tab
+                    .and_then(|index| target_workspace.tabs.get(index))
+                    .map(|tab| tab.host.name.clone())
+                    .unwrap_or_else(|| t!("Hosts").into_owned());
+                Some((handle, target.downgrade(), name))
+            })
+            .collect::<Vec<_>>();
+        let drag = SessionTabDrag {
+            source: workspace.clone(),
+            id: tab_id,
+            label: tab.host.name.clone(),
+        };
         menu.item(
             PopupMenuItem::new(t!("Reconnect"))
                 .icon(Icon::new(IconName::RefreshCw))
@@ -2049,6 +2326,36 @@ impl Workspace {
                     });
                 }),
         )
+        .separator()
+        .item(
+            PopupMenuItem::new(t!("Move to new window"))
+                .icon(Icon::new(IconName::ExternalLink))
+                .disabled(!can_move)
+                .on_click(move |_, window, cx| {
+                    let _ = move_session.update(cx, |this, cx| this.move_session_to_new_window(tab_id, window, cx));
+                }),
+        )
+        .map(|menu| {
+            destinations.into_iter().enumerate().fold(menu, |menu, (index, (handle, target, name))| {
+                let drag = drag.clone();
+                menu.item(
+                    PopupMenuItem::new(t!("Move to window {number}: {name}", number = index + 1, name = name))
+                        .disabled(!can_move)
+                        .on_click(move |_, source_window, cx| {
+                            let target = target.clone();
+                            let drag = drag.clone();
+                            source_window.defer(cx, move |_, cx| {
+                                let _ = handle.update(cx, |_, window, cx| {
+                                    let _ = target.update(cx, |target, cx| {
+                                        target.drop_session(&drag, None, window, cx);
+                                        window.activate_window();
+                                    });
+                                });
+                            });
+                        }),
+                )
+            })
+        })
     }
 
     fn active_terminal_id(&self) -> Option<usize> {
@@ -2160,6 +2467,21 @@ impl Workspace {
             .when(inside_titlebar, |tab| {
                 tab.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             })
+            .on_drag(
+                SessionTabDrag {
+                    source: workspace.clone(),
+                    id: tab_id,
+                    label: label.clone(),
+                },
+                |drag, _, _, cx| cx.new(|_| drag.clone()),
+            )
+            .drag_over::<SessionTabDrag>(|style, _, _, cx| {
+                style.border_l_2().border_color(visual::icon(cx))
+            })
+            .on_drop(cx.listener(move |this, drag: &SessionTabDrag, window, cx| {
+                cx.stop_propagation();
+                this.drop_session(drag, Some(tab_id), window, cx);
+            }))
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.activate_tab(index, cx);
                 if inside_titlebar {
@@ -2280,6 +2602,9 @@ impl Workspace {
         h_flex()
             .id("tab-bar")
             .test_support()
+            .on_drop(cx.listener(|this, drag: &SessionTabDrag, window, cx| {
+                this.drop_session(drag, None, window, cx);
+            }))
             .w_full()
             .min_w_0()
             .h(px(
@@ -4682,6 +5007,13 @@ impl Render for Workspace {
             .h_full()
             .map(|this| {
                 if !self.tabs.iter().any(|tab| tab.kind == TabKind::Terminal) {
+                    let this = this
+                        .drag_over::<SessionTabDrag>(|style, _, _, cx| {
+                            style.bg(visual::selected(cx))
+                        })
+                        .on_drop(cx.listener(|this, drag: &SessionTabDrag, window, cx| {
+                            this.drop_session(drag, None, window, cx);
+                        }));
                     let this = this.when(self.macos_top_bar, |main| {
                         main.child(
                             div()
@@ -4991,6 +5323,70 @@ mod tests {
         assert_eq!(snapshot.sockets.len(), 3);
         assert_eq!(snapshot.sockets[0].local, "127.0.0.1:8080");
         assert_eq!(snapshot.sockets[2].state, "UNCONN");
+    }
+
+    #[gpui_kit::test]
+    fn moving_a_session_keeps_the_terminal_and_tool_state(cx: &mut gpui_kit::TestAppContext) {
+        use super::{SessionTabDrag, Workspace};
+        use gpui_kit::component::Root;
+        use gpui_kit::*;
+        use rssh_hosts::{Host, MemorySecretStore, Store};
+        use std::sync::Arc;
+
+        cx.update(gpui_kit::init);
+        let open = |cx: &mut TestAppContext, name: &'static str| {
+            let mut entity = None;
+            let handle = cx.open_window(size(px(900.), px(680.)), |window, cx| {
+                let workspace = cx.new(|cx| {
+                    let mut workspace = Workspace::new(
+                        Store::open_in_memory().unwrap(),
+                        Arc::new(MemorySecretStore::default()),
+                        window,
+                        cx,
+                    );
+                    let host = Host::new(name, "localhost", "user");
+                    let terminal = cx.new(|_| crate::terminal::Terminal::new(80, 24));
+                    let view =
+                        cx.new(|cx| crate::terminal::TerminalView::new(host.clone(), terminal, cx));
+                    workspace.insert_terminal_for_layout_test(host, view, cx);
+                    workspace
+                });
+                entity = Some(workspace.clone());
+                Root::new(workspace, window, cx)
+            });
+            (handle, entity.unwrap())
+        };
+        let (_, source) = open(cx, "source");
+        let (destination_window, destination) = open(cx, "destination");
+        cx.update_window(destination_window.into(), |_, window, cx| {
+            let terminal = source.update(cx, |source, cx| {
+                let super::TabState::Open(view) = &source.tabs[0].state else {
+                    panic!("missing terminal");
+                };
+                source.tool_states.entry(0).or_default().tools_hidden = true;
+                view.read(cx).terminal.clone()
+            });
+            let drag = SessionTabDrag {
+                source: source.downgrade(),
+                id: 0,
+                label: "source".into(),
+            };
+            destination.update(cx, |workspace, cx| {
+                workspace.drop_session(&drag, Some(0), window, cx)
+            });
+            assert!(source.read(cx).tabs.is_empty());
+            let workspace = destination.read(cx);
+            assert_eq!(workspace.tabs[0].host.name, "source");
+            assert_eq!(workspace.tabs[1].host.name, "destination");
+            assert_eq!(workspace.active_tab, Some(0));
+            let moved = &workspace.tabs[0];
+            let super::TabState::Open(view) = &moved.state else {
+                panic!("missing moved terminal");
+            };
+            assert_eq!(view.read(cx).terminal.entity_id(), terminal.entity_id());
+            assert!(workspace.tool_states[&moved.id].tools_hidden);
+        })
+        .unwrap();
     }
 
     #[gpui_kit::test]

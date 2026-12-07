@@ -1854,3 +1854,11 @@ _version: 2
 "SSH session reconnected":
   en: SSH session reconnected
   zh-CN: SSH 会话已重新连接
+
+"Move to new window":
+  en: Move to new window
+  zh-CN: 移到新窗口
+
+"Move to window {number}: {name}":
+  en: "Move to window %{number}: %{name}"
+  zh-CN: "移到窗口 %{number}：%{name}"
