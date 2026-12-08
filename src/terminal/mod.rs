@@ -158,6 +158,10 @@ impl Terminal {
         self.size
     }
 
+    pub(crate) fn session_generation(&self) -> u64 {
+        self.session_generation
+    }
+
     pub fn is_connected(&self) -> bool {
         self.status == TerminalStatus::Connected
     }

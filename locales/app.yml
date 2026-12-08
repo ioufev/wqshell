@@ -1980,3 +1980,15 @@ _version: 2
 "This server does not support atomic saves. The remote file was kept unchanged.":
   en: "This server does not support atomic saves. The remote file was kept unchanged."
   zh-CN: "此服务器不支持原子保存，远程文件保持原样。"
+
+"Process activity":
+  en: "Process activity"
+  zh-CN: "进程活动"
+
+"CPU rose by {change} percentage points":
+  en: "CPU rose by {change} percentage points"
+  zh-CN: "CPU 占用上升 {change} 个百分点"
+
+"Memory grew by {change}":
+  en: "Memory grew by {change}"
+  zh-CN: "内存占用增加 {change}"
