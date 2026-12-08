@@ -496,6 +496,9 @@ impl Workspace {
                     HostPanelEvent::Connect(host) => {
                         this.open_terminal(host.clone(), cx);
                     }
+                    HostPanelEvent::TestTcpPort(host) => {
+                        this.show_tcp_probe(host, None, false, window, cx);
+                    }
                     HostPanelEvent::ConnectGroup(hosts) => {
                         this.open_group_terminals(hosts, cx);
                     }
@@ -2209,8 +2212,18 @@ impl Workspace {
                 return;
             }
         };
-        let target = jumps.last().unwrap_or(&host);
-        let through_jump = !jumps.is_empty();
+        let target = jumps.last().unwrap_or(&host).clone();
+        self.show_tcp_probe(&target, Some(reason), !jumps.is_empty(), window, cx);
+    }
+
+    fn show_tcp_probe(
+        &self,
+        target: &Host,
+        previous_error: Option<String>,
+        through_jump: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let address = target.address.clone();
         let port = target.port;
         let endpoint = if address.contains(':') {
@@ -2226,7 +2239,11 @@ impl Workspace {
         window.spawn(cx, async move |cx| {
             let Ok(result) = rx.await else { return; };
             let _ = cx.update(|window, cx| window.open_alert_dialog(cx, move |dialog, _, _| {
-                let title = t!("SSH connection diagnostics");
+                let title = if previous_error.is_some() {
+                    t!("SSH connection diagnostics")
+                } else {
+                    t!("Test TCP port")
+                };
                 let summary = match &result {
                     rssh_ssh::TcpProbe::DnsFailed(error) => t!("Address lookup failed: {error}", error = error).into_owned(),
                     rssh_ssh::TcpProbe::TcpFailed { addresses, error } => {
@@ -2243,9 +2260,15 @@ impl Workspace {
                 } else {
                     t!("Tested from this computer: {endpoint}", endpoint = &endpoint)
                 };
-                let previous = t!("Last SSH error: {error}", error = &reason);
+                let description = match &previous_error {
+                    Some(error) => {
+                        let previous = t!("Last SSH error: {error}", error = error);
+                        format!("{scope}\n{summary}\n\n{previous}")
+                    }
+                    None => format!("{scope}\n{summary}"),
+                };
                 dialog.title(title)
-                    .description(format!("{scope}\n{summary}\n\n{previous}"))
+                    .description(description)
                     .button_props(DialogButtonProps::default().ok_text(t!("Close")))
             }));
         }).detach();

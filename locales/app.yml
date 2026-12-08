@@ -2124,3 +2124,7 @@ _version: 2
 "Diagnose connection":
   en: "Diagnose connection"
   zh-CN: "诊断连接"
+
+"Test TCP port":
+  en: "Test TCP port"
+  zh-CN: "测试 TCP 端口"

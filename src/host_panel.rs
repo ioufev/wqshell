@@ -29,6 +29,7 @@ const CONNECTION_BACKUP_LIMIT: u64 = 4 * 1024 * 1024;
 pub enum HostPanelEvent {
     Activate(Host),
     Connect(Host),
+    TestTcpPort(Host),
     ConnectGroup(Vec<Host>),
     Settings,
     Changed,
@@ -539,6 +540,8 @@ impl HostPanel {
                 let copy = host_edit.clone();
                 let copy_panel = panel_edit.clone();
                 let panel_activate = panel.clone();
+                let probe_panel = panel.clone();
+                let probe_host = host_menu.clone();
                 let panel_edit = panel_edit.clone();
                 let panel_delete = panel_delete.clone();
                 menu.item(
@@ -555,6 +558,15 @@ impl HostPanel {
                         .icon(Icon::new(IconName::Pencil))
                         .on_click(move |_, window, cx| {
                             host_dialog::open_for_edit(&edit, window, cx, panel_edit.clone());
+                        }),
+                )
+                .item(
+                    PopupMenuItem::new(t!("Test TCP port"))
+                        .icon(Icon::new(IconName::Activity))
+                        .on_click(move |_, _, cx| {
+                            probe_panel.update(cx, |_, cx| {
+                                cx.emit(HostPanelEvent::TestTcpPort(probe_host.clone()))
+                            });
                         }),
                 )
                 .item(
