@@ -3614,7 +3614,7 @@ fn batch_menu_opens_a_separate_window_with_group_targets(cx: &mut TestAppContext
     let task = cx.windows().into_iter().find(|window| *window != handle.into()).unwrap();
     cx.update_window(task, |_, window, cx| {
         window.render_frame(cx);
-        assert!(window.try_find("batch-start-trial").is_some());
+        assert!(window.try_find("batch-start").is_some());
         assert!(window.try_find(("batch-host", 0usize)).is_some());
         assert!(window.try_find("batch-continue").is_none());
     }).unwrap();

@@ -2305,14 +2305,6 @@ _version: 2
   en: "Waiting"
   zh-CN: "等待中"
 
-"Trial host":
-  en: "Trial host"
-  zh-CN: "试跑主机"
-
-"Try first":
-  en: "Try first"
-  zh-CN: "先试这台"
-
 "Logs":
   en: "Logs"
   zh-CN: "日志"
@@ -2333,25 +2325,13 @@ _version: 2
   en: "Minutes per step"
   zh-CN: "每步超时（分钟）"
 
-"Commands run in separate SSH channels without interactive input. The trial runs on one host.":
-  en: "Commands run in separate SSH channels without interactive input. The trial runs on one host."
-  zh-CN: "命令通过独立 SSH 通道运行，不接受交互输入。试跑仅执行一台主机。"
-
-"Run trial":
-  en: "Run trial"
-  zh-CN: "试跑"
+"Commands run in separate SSH channels without interactive input.":
+  en: "Commands run in separate SSH channels without interactive input."
+  zh-CN: "命令通过独立 SSH 通道运行，不接受交互输入。"
 
 "Running current batch":
   en: "Running current batch"
   zh-CN: "当前批次正在执行"
-
-"Trial succeeded. Review its log before continuing.":
-  en: "Trial succeeded. Review its log before continuing."
-  zh-CN: "试跑成功。请检查日志后继续。"
-
-"Trial failed. Review the log and retry the trial host.":
-  en: "Trial failed. Review the log and retry the trial host."
-  zh-CN: "试跑失败。请检查日志并重试该主机。"
 
 "Paused. Review results before continuing.":
   en: "Paused. Review results before continuing."
@@ -2392,3 +2372,31 @@ _version: 2
 "Open full log":
   en: "Open full log"
   zh-CN: "打开完整日志"
+
+"Start execution":
+  en: "Start execution"
+  zh-CN: "开始执行"
+
+"Open two connected terminals to start broadcasting.":
+  en: "Open two connected terminals to start broadcasting."
+  zh-CN: "至少打开两个已连接的终端才能开启广播。"
+
+"Input from a selected terminal is sent to the other selected terminals.":
+  en: "Input from a selected terminal is sent to the other selected terminals."
+  zh-CN: "从已选终端输入时，同一输入会发送到其他已选终端。"
+
+"Broadcast input":
+  en: "Broadcast input"
+  zh-CN: "广播输入"
+
+"Start broadcasting":
+  en: "Start broadcasting"
+  zh-CN: "开启广播"
+
+"Stop broadcasting":
+  en: "Stop broadcasting"
+  zh-CN: "停止广播"
+
+"Select at least two connected terminals.":
+  en: "Select at least two connected terminals."
+  zh-CN: "请至少选择两个已连接的终端。"

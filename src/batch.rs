@@ -62,7 +62,6 @@ pub(crate) fn open(
         move |window, cx| {
             let view = cx.new(|cx| BatchView {
                 targets,
-                preferred_trial: None,
                 queue: VecDeque::new(),
                 phase: Phase::Setup,
                 run: None,
@@ -110,15 +109,12 @@ pub(crate) fn open(
 enum Phase {
     Setup,
     Running,
-    AwaitTrial,
-    TrialFailed,
     Paused,
     Done,
 }
 
 #[derive(Clone, Copy)]
 enum Dispatch {
-    Trial,
     Batch,
     Retry(Phase),
 }
@@ -126,17 +122,10 @@ enum Dispatch {
 // None means the next batch may be dispatched now.
 fn followup(dispatch: Dispatch, succeeded: bool, empty: bool, paused: bool) -> Option<Phase> {
     match dispatch {
-        Dispatch::Trial if !succeeded => Some(Phase::TrialFailed),
-        Dispatch::Trial | Dispatch::Retry(Phase::TrialFailed) if succeeded => Some(if empty {
-            Phase::Done
-        } else {
-            Phase::AwaitTrial
-        }),
         Dispatch::Retry(previous) => Some(previous),
         Dispatch::Batch if empty => Some(Phase::Done),
         Dispatch::Batch if !succeeded || paused => Some(Phase::Paused),
         Dispatch::Batch => None,
-        Dispatch::Trial => Some(Phase::TrialFailed),
     }
 }
 
@@ -163,7 +152,6 @@ struct Run {
 
 struct BatchView {
     targets: Vec<Target>,
-    preferred_trial: Option<usize>,
     queue: VecDeque<usize>,
     phase: Phase,
     run: Option<Run>,
@@ -189,14 +177,9 @@ impl BatchView {
             .enumerate()
             .filter_map(|(index, target)| target.selected.then_some(index))
             .collect();
-        let Some(&first) = selected.first() else {
-            window.push_notification(t!("Select at least one host."), cx);
+        if self.phase != Phase::Setup || selected.is_empty() {
             return;
-        };
-        let trial = self
-            .preferred_trial
-            .filter(|index| selected.contains(index))
-            .unwrap_or(first);
+        }
         let command = self.command.read(cx).value().to_string();
         if command.trim().is_empty() {
             window.push_notification(t!("Enter a command to execute."), cx);
@@ -222,11 +205,7 @@ impl BatchView {
             );
             return;
         };
-        self.queue = selected
-            .into_iter()
-            .filter(|index| *index != trial)
-            .collect();
-        self.preferred_trial = Some(trial);
+        self.queue = selected.into();
         self.run = Some(Run {
             commands: BatchCommands {
                 before: self.before.read(cx).value().to_string(),
@@ -237,7 +216,7 @@ impl BatchView {
             batch_size,
             parallel,
         });
-        self.dispatch(vec![trial], Dispatch::Trial, window, cx);
+        self.next_batch(window, cx);
     }
 
     fn next_batch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -482,10 +461,6 @@ impl Render for BatchView {
                 })
                 .count();
         let failed = done - succeeded - unknown;
-        let trial = self
-            .preferred_trial
-            .filter(|&index| self.targets[index].selected)
-            .or_else(|| self.targets.iter().position(|target| target.selected));
         let mut rows = v_flex()
             .id("batch-hosts")
             .gap_1()
@@ -549,23 +524,7 @@ impl Render for BatchView {
                             )
                         }),
                 );
-            if setup {
-                row = row.child(
-                    Button::new(("batch-trial-host", index))
-                        .small()
-                        .ghost()
-                        .disabled(!target.selected || trial == Some(index))
-                        .label(if trial == Some(index) {
-                            t!("Trial host")
-                        } else {
-                            t!("Try first")
-                        })
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.preferred_trial = Some(index);
-                            cx.notify();
-                        })),
-                );
-            } else if let Some(attempt) = target.attempts.last() {
+            if let Some(attempt) = target.attempts.last() {
                 let latest = target.attempts.len() - 1;
                 row = row
                     .child(
@@ -631,23 +590,55 @@ impl Render for BatchView {
 
         if setup {
             body = body
-                .child(div().id("batch-command").child(Textarea::new(&self.command).h(px(120.))))
+                .child(
+                    div()
+                        .id("batch-command")
+                        .child(Textarea::new(&self.command).h(px(120.))),
+                )
                 .child(Input::new(&self.before).id("batch-precheck"))
                 .child(Input::new(&self.after).id("batch-postcheck"))
-                .child(h_flex().gap_3()
-                    .child(v_flex().flex_1().child(t!("Hosts per batch")).child(Input::new(&self.batch_size).id("batch-size")))
-                    .child(v_flex().flex_1().child(t!("Concurrent hosts")).child(Input::new(&self.parallel).id("batch-parallel")))
-                    .child(v_flex().flex_1().child(t!("Minutes per step")).child(Input::new(&self.minutes).id("batch-timeout"))))
-                .child(div().text_xs().text_color(cx.theme().muted_foreground)
-                    .child(t!("Commands run in separate SSH channels without interactive input. The trial runs on one host.")))
-                .child(h_flex().justify_end().child(Button::new("batch-start-trial").primary().label(t!("Run trial"))
-                    .disabled(selected == 0)
-                    .on_click(cx.listener(|this, _, window, cx| this.begin(window, cx)))));
+                .child(
+                    h_flex()
+                        .gap_3()
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .child(t!("Hosts per batch"))
+                                .child(Input::new(&self.batch_size).id("batch-size")),
+                        )
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .child(t!("Concurrent hosts"))
+                                .child(Input::new(&self.parallel).id("batch-parallel")),
+                        )
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .child(t!("Minutes per step"))
+                                .child(Input::new(&self.minutes).id("batch-timeout")),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(t!(
+                            "Commands run in separate SSH channels without interactive input."
+                        )),
+                )
+                .child(
+                    h_flex().justify_end().child(
+                        Button::new("batch-start")
+                            .primary()
+                            .label(t!("Start execution"))
+                            .disabled(selected == 0)
+                            .on_click(cx.listener(|this, _, window, cx| this.begin(window, cx))),
+                    ),
+                );
         } else {
             let status = match self.phase {
                 Phase::Running => t!("Running current batch"),
-                Phase::AwaitTrial => t!("Trial succeeded. Review its log before continuing."),
-                Phase::TrialFailed => t!("Trial failed. Review the log and retry the trial host."),
                 Phase::Paused => t!("Paused. Review results before continuing."),
                 Phase::Done => t!("Batch task complete"),
                 Phase::Setup => unreachable!(),
@@ -680,7 +671,7 @@ impl Render for BatchView {
                     )
                 })
                 .when(
-                    matches!(self.phase, Phase::AwaitTrial | Phase::Paused)
+                    self.phase == Phase::Paused
                         && !self.queue.is_empty(),
                     |body| {
                         body.child(
@@ -799,19 +790,7 @@ mod tests {
     use super::{Dispatch, Phase, followup};
 
     #[test]
-    fn trial_waits_for_confirmation_and_failed_batches_stop_dispatch() {
-        assert_eq!(
-            followup(Dispatch::Trial, true, false, false),
-            Some(Phase::AwaitTrial)
-        );
-        assert_eq!(
-            followup(Dispatch::Trial, false, false, false),
-            Some(Phase::TrialFailed)
-        );
-        assert_eq!(
-            followup(Dispatch::Retry(Phase::TrialFailed), true, false, false),
-            Some(Phase::AwaitTrial)
-        );
+    fn failed_or_paused_batches_stop_dispatch() {
         assert_eq!(
             followup(Dispatch::Batch, false, false, false),
             Some(Phase::Paused)

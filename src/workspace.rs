@@ -12,6 +12,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme, Disableable, Icon, Root, Sizable, TitleBar, WindowExt,
     button::{Button, ButtonVariants as _},
+    checkbox::Checkbox,
     dialog::DialogButtonProps,
     h_flex, h_resizable,
     input::{Input, InputEvent, InputState},
@@ -45,7 +46,7 @@ use crate::shortcuts::{
 };
 use crate::terminal::theme::{TerminalScheme, to_hsla};
 use crate::terminal::{Terminal, TerminalStatus, TerminalView};
-use crate::terminal::{background, highlight::HighlightSet};
+use crate::terminal::{background, broadcast, highlight::HighlightSet};
 use crate::visual;
 
 pub struct Workspace {
@@ -58,6 +59,7 @@ pub struct Workspace {
     monitor: Entity<MonitorPanel>,
     selected_host: Option<Host>,
     tabs: Vec<Tab>,
+    broadcast: Rc<RefCell<broadcast::Members>>,
     active_tab: Option<usize>,
     terminal_fullscreen: bool,
     macos_top_bar: bool,
@@ -626,6 +628,7 @@ impl Workspace {
             monitor,
             selected_host: None,
             tabs: Vec::new(),
+            broadcast: Rc::new(RefCell::new(BTreeMap::new())),
             active_tab: None,
             terminal_fullscreen: false,
             macos_top_bar: false,
@@ -2056,7 +2059,11 @@ impl Workspace {
                         view
                     })
                 });
+                let broadcast = self.broadcast.clone();
                 view.update(cx, |view, cx| {
+                    view.set_broadcast(Rc::new(move |input, cx| {
+                        broadcast::publish(&broadcast.borrow(), terminal_tab_id, input, cx);
+                    }));
                     view.set_terminal_font(
                         terminal_font.0.clone(),
                         terminal_font.1,
@@ -2251,6 +2258,7 @@ impl Workspace {
                 }),
         };
         if closing_terminal {
+            self.broadcast.borrow_mut().remove(&tab_id);
             self.tool_states.remove(&tab_id);
         }
         if self.active_tab.is_none() {
@@ -2289,6 +2297,7 @@ impl Workspace {
             }
             _ => {}
         }
+        self.broadcast.borrow_mut().remove(&tab_id);
         let files_tab = self.files_tab_index(tab_id);
         let state = self.tool_states.entry(tab_id).or_default();
         state.reconnect_tunnels.get_or_insert_with(|| {
@@ -2507,6 +2516,7 @@ impl Workspace {
             .map(|index| self.tabs.remove(index));
         let index = self.terminal_index_by_id(id)?;
         let terminal = self.tabs.remove(index);
+        self.broadcast.borrow_mut().remove(&id);
         let mut tools = self.tool_states.remove(&id).unwrap_or_default();
         tools
             .session_runtime
@@ -2547,7 +2557,11 @@ impl Workspace {
         let destination = cx.entity().downgrade();
         if let TabState::Open(view) = &session.terminal.state {
             let destination = destination.clone();
+            let broadcast = self.broadcast.clone();
             view.update(cx, |view, _| {
+                view.set_broadcast(Rc::new(move |input, cx| {
+                    broadcast::publish(&broadcast.borrow(), id, input, cx);
+                }));
                 view.set_reconnect(Rc::new(move |automatic, cx| {
                     let _ = destination.update(cx, |workspace, cx| {
                         workspace.reconnect_terminal_inner(id, automatic, cx);
@@ -2772,6 +2786,96 @@ impl Workspace {
         }
     }
 
+    fn broadcast_count(&self, cx: &App) -> usize {
+        self.broadcast
+            .borrow()
+            .values()
+            .filter(|member| member.live(cx).is_some())
+            .count()
+    }
+
+    fn choose_broadcast(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let candidates: Vec<_> = self
+            .tabs
+            .iter()
+            .filter_map(|tab| {
+                let TabState::Open(view) = &tab.state else {
+                    return None;
+                };
+                let terminal = view.read(cx).terminal.clone();
+                if !terminal.read(cx).is_connected() {
+                    return None;
+                }
+                Some((
+                    tab.id,
+                    format!(
+                        "{} · {}",
+                        tab.host.name,
+                        endpoint_label(&tab.host.address, tab.host.port)
+                    ),
+                    terminal,
+                ))
+            })
+            .collect();
+        if candidates.len() < 2 {
+            window.push_notification(
+                t!("Open two connected terminals to start broadcasting."),
+                cx,
+            );
+            return;
+        }
+        let workspace = cx.entity().downgrade();
+        let checked = Rc::new(RefCell::new(
+            candidates
+                .iter()
+                .filter(|(id, _, _)| self.broadcast.borrow().contains_key(id))
+                .map(|(id, _, _)| *id)
+                .collect::<BTreeSet<_>>(),
+        ));
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let workspace = workspace.clone();
+            let for_submit = checked.clone();
+            let for_view = checked.clone();
+            let selected = checked.borrow();
+            let body = v_flex().gap_2()
+                .child(t!("Input from a selected terminal is sent to the other selected terminals."))
+                .child(v_flex().id("broadcast-targets").max_h(px(220.)).overflow_y_scroll().gap_2()
+                    .children(candidates.iter().map(|(id, label, _)| {
+                        let id = *id;
+                        let choice = for_view.clone();
+                        Checkbox::new(("broadcast-target", id)).checked(selected.contains(&id))
+                            .label(label.clone())
+                            .on_click(move |checked, _, cx| {
+                                if *checked { choice.borrow_mut().insert(id); } else { choice.borrow_mut().remove(&id); }
+                                cx.refresh_windows();
+                            })
+                    })));
+            let candidates = candidates.iter().map(|(id, _, terminal)| (*id, terminal.clone())).collect::<Vec<_>>();
+            alert.title(t!("Broadcast input"))
+                .description(body)
+                .button_props(DialogButtonProps::default().show_cancel(true)
+                    .cancel_text(t!("Cancel")).ok_text(t!("Start broadcasting"))
+                    .on_ok(move |_, window, cx| {
+                        workspace.update(cx, |this, cx| {
+                            let selected = for_submit.borrow();
+                            let live: broadcast::Members = candidates.iter().filter_map(|(id, terminal)| {
+                                let still_in_window = this.tabs.iter().any(|tab| tab.id == *id
+                                    && matches!(&tab.state, TabState::Open(view) if view.read(cx).terminal == *terminal));
+                                (selected.contains(id) && still_in_window && terminal.read(cx).is_connected())
+                                    .then(|| (*id, broadcast::Member::new(terminal, cx)))
+                            }).collect();
+                            if live.len() < 2 {
+                                window.push_notification(t!("Select at least two connected terminals."), cx);
+                                return false;
+                            }
+                            *this.broadcast.borrow_mut() = live;
+                            cx.notify();
+                            true
+                        }).unwrap_or(true)
+                    }))
+        });
+    }
+
     fn terminal_tab_menu(
         &self,
         tab_id: usize,
@@ -2790,6 +2894,7 @@ impl Workspace {
         let has_following = self.tabs[index + 1..]
             .iter()
             .any(|item| item.kind == TabKind::Terminal);
+        let broadcast_workspace = workspace.clone();
         let reconnect = workspace.clone();
         let move_session = workspace.clone();
         let new_session = workspace.clone();
@@ -2907,6 +3012,14 @@ impl Workspace {
                 )
             })
         })
+        .separator()
+        .item(
+            PopupMenuItem::new(t!("Broadcast input"))
+                .icon(Icon::new(IconName::Activity))
+                .on_click(move |_, window, cx| {
+                    let _ = broadcast_workspace.update(cx, |this, cx| this.choose_broadcast(window, cx));
+                }),
+        )
     }
 
     fn active_terminal_id(&self) -> Option<usize> {
@@ -2996,6 +3109,13 @@ impl Workspace {
         let tab_id = tab.id;
         let workspace = cx.entity().downgrade();
         let active = self.active_tab == Some(index);
+        let broadcasting = self.broadcast_count(cx) >= 2
+            && self
+                .broadcast
+                .borrow()
+                .get(&tab_id)
+                .and_then(|member| member.live(cx))
+                .is_some();
         let label = tab.host.name.clone();
         let full_name = label.clone();
         let dragged_tab = self.dragged_tab.clone();
@@ -3066,6 +3186,13 @@ impl Workspace {
                     .justify_center()
                     .child(div().size(px(6.)).rounded_full().bg(status_color)),
             )
+            .when(broadcasting, |tab| {
+                tab.child(
+                    Icon::new(IconName::Activity)
+                        .xsmall()
+                        .text_color(visual::icon(cx)),
+                )
+            })
             .child(
                 div()
                     .flex_grow(1.)
@@ -3129,8 +3256,14 @@ impl Workspace {
             .filter_map(|(index, tab)| (tab.kind == TabKind::Terminal).then_some(index))
             .collect::<Vec<_>>();
         let row_limit = if self.terminal_fullscreen { 1 } else { 3 };
-        let available =
-            window.viewport_size().width.as_f32() - panel_offset - layout_controls_width - 16.;
+        let broadcasting = self.broadcast_count(cx);
+        let broadcast_visible = broadcasting >= 2;
+        let broadcast_width = if broadcast_visible { 46. } else { 0. };
+        let available = window.viewport_size().width.as_f32()
+            - panel_offset
+            - layout_controls_width
+            - broadcast_width
+            - 16.;
         let columns =
             |width: f32| (((width + TAB_GAP) / (TAB_MIN_WIDTH + TAB_GAP)).floor() as usize).max(1);
         let needs_more = indices.len() > columns(available) * row_limit;
@@ -3284,6 +3417,23 @@ impl Workspace {
                                         ))
                                     })
                                 }),
+                        )
+                    })
+                    .when(broadcast_visible, |toolbar| {
+                        toolbar.child(
+                            Button::new("terminal-broadcast")
+                                .ghost()
+                                .small()
+                                .w(px(broadcast_width))
+                                .icon(IconName::Activity)
+                                .label(broadcasting.to_string())
+                                .bg(visual::selected(cx))
+                                .tooltip(t!("Stop broadcasting"))
+                                .accessibility_label(t!("Stop broadcasting"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.broadcast.borrow_mut().clear();
+                                    cx.notify();
+                                })),
                         )
                     })
                     .child(
