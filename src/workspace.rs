@@ -3656,7 +3656,9 @@ impl Workspace {
                 ))
                 .button_props(
                     DialogButtonProps::default()
-                        .ok_text(t!("Delete"))
+                        .show_cancel(true)
+                        .cancel_text(t!("Cancel"))
+                        .ok_text(t!("Confirm"))
                         .ok_variant(gpui_kit::component::button::ButtonVariant::Danger)
                         .on_ok(move |_, _, cx| {
                             if let Err(err) = store.delete_forward_rule(&delete_id) {

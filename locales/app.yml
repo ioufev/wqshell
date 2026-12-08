@@ -2048,3 +2048,31 @@ _version: 2
 "Switch to root":
   en: "Switch to root"
   zh-CN: "切换为 root"
+
+"Listening on port {port}":
+  en: "Listening on port %{port}"
+  zh-CN: "正在监听端口 %{port}"
+
+"Delete forwarding rule?":
+  en: "Delete forwarding rule?"
+  zh-CN: "删除转发规则？"
+
+"Delete {label}? Any running tunnel will be stopped.":
+  en: "Delete %{label}? Any running tunnel will be stopped."
+  zh-CN: "确定删除「%{label}」吗？正在运行的隧道将停止。"
+
+"Stopped":
+  en: "Stopped"
+  zh-CN: "已停止"
+
+"Starting…":
+  en: "Starting…"
+  zh-CN: "正在启动…"
+
+"Stopping…":
+  en: "Stopping…"
+  zh-CN: "正在停止…"
+
+"Confirm":
+  en: "Confirm"
+  zh-CN: "确定"

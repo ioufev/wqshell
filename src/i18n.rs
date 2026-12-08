@@ -83,6 +83,41 @@ mod tests {
     use super::{Language, normalize_locale, t};
 
     #[test]
+    fn forwarding_status_and_delete_confirmation_include_rule_values() {
+        for (locale, status, description, confirm, cancel) in [
+            (
+                "en",
+                "Listening on port 23306",
+                "Delete Local MySQL? Any running tunnel will be stopped.",
+                "Confirm",
+                "Cancel",
+            ),
+            (
+                "zh-CN",
+                "正在监听端口 23306",
+                "确定删除「Local MySQL」吗？正在运行的隧道将停止。",
+                "确定",
+                "取消",
+            ),
+        ] {
+            assert_eq!(
+                t!("Listening on port {port}", locale = locale, port = 23306),
+                status
+            );
+            assert_eq!(
+                t!(
+                    "Delete {label}? Any running tunnel will be stopped.",
+                    locale = locale,
+                    label = "Local MySQL"
+                ),
+                description
+            );
+            assert_eq!(t!("Confirm", locale = locale), confirm);
+            assert_eq!(t!("Cancel", locale = locale), cancel);
+        }
+    }
+
+    #[test]
     fn language_values_round_trip() {
         for language in Language::ALL {
             assert_eq!(Language::parse(language.as_str()), language);
