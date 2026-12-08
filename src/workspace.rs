@@ -550,13 +550,17 @@ impl Workspace {
         crate::shortcuts::apply(&settings.shortcut_overrides, cx);
         settings.appearance.apply(window, cx);
         settings.normalize_terminal_font(cx);
-        let host_panel = cx.new(|cx| HostPanel::new(store.clone(), secrets.clone(), window, cx));
         let monitor = cx.new(MonitorPanel::new);
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
             .build()
             .expect("cannot start the SSH runtime");
+        let host_panel = cx.new(|cx| {
+            let mut panel = HostPanel::new(store.clone(), secrets.clone(), window, cx);
+            panel.probe_runtime = Some(runtime.handle().clone());
+            panel
+        });
         let mut subscriptions = Vec::new();
         subscriptions.push(
             cx.subscribe_in(
@@ -570,10 +574,6 @@ impl Workspace {
                     HostPanelEvent::Connect(host) => {
                         this.open_terminal(host.clone(), cx);
                     }
-                    HostPanelEvent::TestTcpPort(host) => {
-                        this.show_tcp_probe(host, None, false, window, cx);
-                    }
-                    HostPanelEvent::Ping(host) => this.ping_host(host, window, cx),
                     HostPanelEvent::ConnectGroup(hosts) => {
                         this.open_group_terminals(hosts, cx);
                     }
@@ -2304,61 +2304,6 @@ impl Workspace {
         self.show_tcp_probe(&target, Some(reason), !jumps.is_empty(), window, cx);
     }
 
-    fn ping_host(&self, host: &Host, window: &mut Window, cx: &mut Context<Self>) {
-        let target = host.address.clone();
-        let address = target.clone();
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        self.runtime.spawn(async move {
-            let _ = tx.send(crate::ping::run(&address).await);
-        });
-        window.push_notification(t!("Sending Ping probes…"), cx);
-        window
-            .spawn(cx, async move |cx| {
-                let Ok(result) = rx.await else {
-                    return;
-                };
-                let _ = cx.update(|window, cx| {
-                    window.open_alert_dialog(cx, move |dialog, _, cx| {
-                        use crate::ping::Error;
-                        let body = match &result {
-                            Ok(result) => v_flex()
-                                .gap_2()
-                                .child(t!(
-                                    "Ping from this computer to {address}",
-                                    address = &result.address
-                                ))
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .font(font(cx.theme().mono_font_family.clone()))
-                                        .children(
-                                            result
-                                                .output
-                                                .lines()
-                                                .map(|line| div().child(line.to_owned())),
-                                        ),
-                                ),
-                            Err(error) => v_flex().gap_2().child(match error {
-                                Error::Resolve(error) => {
-                                    t!("Address lookup failed: {error}", error = error)
-                                }
-                                Error::Missing => t!("The system Ping tool is unavailable."),
-                                Error::Timeout => t!("Ping timed out."),
-                                Error::Run(error) => {
-                                    t!("Could not run Ping: {error}", error = error)
-                                }
-                            }),
-                        };
-                        dialog
-                            .title(t!("Ping {host}", host = &target))
-                            .description(body)
-                            .button_props(DialogButtonProps::default().ok_text(t!("Close")))
-                    })
-                });
-            })
-            .detach();
-    }
-
     fn show_tcp_probe(
         &self,
         target: &Host,
@@ -2383,17 +2328,7 @@ impl Workspace {
                 } else {
                     t!("Test TCP port")
                 };
-                let summary = match &result {
-                    rssh_ssh::TcpProbe::DnsFailed(error) => t!("Address lookup failed: {error}", error = error).into_owned(),
-                    rssh_ssh::TcpProbe::TcpFailed { addresses, error } => {
-                        let addresses = addresses.iter().take(6).map(ToString::to_string).collect::<Vec<_>>().join(", ");
-                        t!("Address resolved to {addresses}. TCP connection failed: {error}", addresses = addresses, error = error).into_owned()
-                    }
-                    rssh_ssh::TcpProbe::Reachable { address, elapsed } => t!(
-                        "TCP connection to {address} succeeded in {ms} ms.",
-                        address = address, ms = format!("{:.1}", elapsed.as_secs_f64() * 1000.)
-                    ).into_owned(),
-                };
+                let summary = crate::i18n::tcp_probe_summary(&result);
                 let scope = if through_jump {
                     t!("Only the first jump host was tested from this computer: {endpoint}", endpoint = &endpoint)
                 } else {

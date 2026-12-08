@@ -29,8 +29,6 @@ const CONNECTION_BACKUP_LIMIT: u64 = 4 * 1024 * 1024;
 pub enum HostPanelEvent {
     Activate(Host),
     Connect(Host),
-    TestTcpPort(Host),
-    Ping(Host),
     ConnectGroup(Vec<Host>),
     Settings,
     Changed,
@@ -88,6 +86,7 @@ enum BackupScope {
 pub struct HostPanel {
     pub(crate) store: Store,
     pub(crate) secrets: Arc<dyn SecretStore>,
+    pub(crate) probe_runtime: Option<tokio::runtime::Handle>,
     groups: Vec<Group>,
     hosts: Vec<Host>,
     credentials: Vec<Credential>,
@@ -121,6 +120,7 @@ impl HostPanel {
         Self {
             store,
             secrets,
+            probe_runtime: None,
             groups,
             hosts,
             credentials,
@@ -541,10 +541,6 @@ impl HostPanel {
                 let copy = host_edit.clone();
                 let copy_panel = panel_edit.clone();
                 let panel_activate = panel.clone();
-                let probe_panel = panel.clone();
-                let probe_host = host_menu.clone();
-                let ping_panel = panel.clone();
-                let ping_host = host_menu.clone();
                 let panel_edit = panel_edit.clone();
                 let panel_delete = panel_delete.clone();
                 menu.item(
@@ -561,22 +557,6 @@ impl HostPanel {
                         .icon(Icon::new(IconName::Pencil))
                         .on_click(move |_, window, cx| {
                             host_dialog::open_for_edit(&edit, window, cx, panel_edit.clone());
-                        }),
-                )
-                .item(
-                    PopupMenuItem::new(t!("Test TCP port"))
-                        .icon(Icon::new(IconName::Activity))
-                        .on_click(move |_, _, cx| {
-                            probe_panel.update(cx, |_, cx| {
-                                cx.emit(HostPanelEvent::TestTcpPort(probe_host.clone()))
-                            });
-                        }),
-                )
-                .item(
-                    PopupMenuItem::new(t!("Ping"))
-                        .icon(Icon::new(IconName::Activity))
-                        .on_click(move |_, _, cx| {
-                            ping_panel.update(cx, |_, cx| cx.emit(HostPanelEvent::Ping(ping_host.clone())));
                         }),
                 )
                 .item(

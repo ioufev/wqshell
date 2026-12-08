@@ -208,6 +208,8 @@ fn creates_a_host_through_the_dialog(cx: &mut TestAppContext) {
 
         window.click("host-name", cx);
         window.input("web-1", cx);
+        assert!(window.try_find("host-test-ping").is_some());
+        assert!(window.try_find("host-test-tcp").is_some());
         window.click("host-address", cx);
         window.input("10.0.0.5", cx);
         window.click("host-port", cx);
@@ -319,6 +321,8 @@ fn host_context_menu_has_no_browse_files_item(cx: &mut TestAppContext) {
             window.try_find("host-name").is_some(),
             "the second menu item is Edit, not Browse files"
         );
+        assert!(window.try_find("host-test-ping").is_some());
+        assert!(window.try_find("host-test-tcp").is_some());
         window.click("cancel", cx);
         window.render_frame(cx);
         release_context_menu(window, cx, &row_id);

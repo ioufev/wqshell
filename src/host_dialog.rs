@@ -1,11 +1,15 @@
+use std::{cell::RefCell, rc::Rc};
+
+use gpui_kit::TestSupportExt as _;
 use gpui_kit::component::{
-    ActiveTheme as _, FocusableExt as _, IndexPath, WindowExt,
+    ActiveTheme as _, Disableable as _, FocusableExt as _, IndexPath, Sizable as _, WindowExt,
     button::{Button, ButtonVariants as _},
     dialog::{DialogAction, DialogButtonProps, DialogClose, DialogFooter},
     form::{field, v_form},
     input::{InputContentType, InputEvent, InputState, Textarea, TextareaState},
     select::{Select, SelectState},
 };
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use rssh_hosts::{
     AuthMethod, CredentialKind, Group, Host, host_key_passphrase_key, host_password_key,
@@ -171,6 +175,167 @@ pub fn jump_chain_reaches(candidate: &Host, editing: Option<&str>, hosts: &[Host
         }
     }
     false
+}
+
+#[derive(Clone, Copy)]
+enum HostProbe {
+    Ping,
+    Tcp,
+}
+
+enum HostProbeResult {
+    Ping(Result<crate::ping::ResultOutput, crate::ping::Error>),
+    Tcp(rssh_ssh::TcpProbe),
+}
+
+#[derive(Default)]
+struct HostProbeState {
+    running: bool,
+    result: Option<String>,
+}
+
+fn host_probe_row(
+    address: &Entity<InputState>,
+    port: &Entity<InputState>,
+    runtime: Option<&tokio::runtime::Handle>,
+    state: &Rc<RefCell<HostProbeState>>,
+    cx: &App,
+) -> impl IntoElement {
+    let snapshot = state.borrow();
+    let buttons = [
+        (HostProbe::Ping, "host-test-ping", t!("Ping")),
+        (HostProbe::Tcp, "host-test-tcp", t!("Test TCP port")),
+    ]
+    .map(|(kind, id, label)| {
+        let address = address.clone();
+        let port = port.clone();
+        let runtime = runtime.cloned();
+        let state = state.clone();
+        Button::new(id)
+            .ghost()
+            .small()
+            .label(label)
+            .disabled(runtime.is_none() || snapshot.running)
+            .on_click(move |_, window, cx| {
+                let Some(runtime) = &runtime else {
+                    return;
+                };
+                run_host_probe(kind, &address, &port, runtime, state.clone(), window, cx);
+            })
+    });
+    gpui_kit::component::v_flex()
+        .gap_1()
+        .child(gpui_kit::component::h_flex().gap_1().children(buttons))
+        .when_some(snapshot.result.clone(), |row, result| {
+            row.child(
+                div()
+                    .id("host-probe-result")
+                    .test_support()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .children(result.lines().map(|line| div().child(line.to_owned()))),
+            )
+        })
+}
+
+fn run_host_probe(
+    kind: HostProbe,
+    address: &Entity<InputState>,
+    port: &Entity<InputState>,
+    runtime: &tokio::runtime::Handle,
+    state: Rc<RefCell<HostProbeState>>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if state.borrow().running {
+        return;
+    }
+    let host = address.read(cx).value().trim().to_owned();
+    if host.is_empty() {
+        window.push_notification(t!("Enter the host address."), cx);
+        return;
+    }
+    let listen_port = if matches!(kind, HostProbe::Tcp) {
+        match port.read(cx).value().trim().parse::<u16>() {
+            Ok(port) if port > 0 => port,
+            _ => {
+                window.push_notification(t!("Port must be a number between 1 and 65535."), cx);
+                return;
+            }
+        }
+    } else {
+        0
+    };
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    state.replace(HostProbeState {
+        running: true,
+        result: Some(
+            match kind {
+                HostProbe::Ping => t!("Sending Ping probes…"),
+                HostProbe::Tcp => t!("Testing TCP connection…"),
+            }
+            .into_owned(),
+        ),
+    });
+    let address = host.clone();
+    runtime.spawn(async move {
+        let result = match kind {
+            HostProbe::Ping => HostProbeResult::Ping(crate::ping::run(&address).await),
+            HostProbe::Tcp => {
+                HostProbeResult::Tcp(rssh_ssh::probe_tcp(&address, listen_port).await)
+            }
+        };
+        let _ = tx.send(result);
+    });
+    cx.refresh_windows();
+    let state = Rc::downgrade(&state);
+    window
+        .spawn(cx, async move |cx| {
+            let result = rx.await;
+            let Some(state) = state.upgrade() else {
+                return;
+            };
+            let _ = cx.update(|_, cx| {
+                let summary = match result {
+                    Ok(HostProbeResult::Ping(Ok(output))) => {
+                        let scope = t!(
+                            "Ping from this computer to {address}",
+                            address = &output.address
+                        );
+                        format!("{scope}\n{}", output.output)
+                    }
+                    Ok(HostProbeResult::Ping(Err(error))) => {
+                        use crate::ping::Error;
+                        let detail = match error {
+                            Error::Resolve(error) => {
+                                t!("Address lookup failed: {error}", error = error)
+                            }
+                            Error::Missing => t!("The system Ping tool is unavailable."),
+                            Error::Timeout => t!("Ping timed out."),
+                            Error::Run(error) => t!("Could not run Ping: {error}", error = error),
+                        };
+                        format!("{host} · {detail}")
+                    }
+                    Ok(HostProbeResult::Tcp(result)) => {
+                        let endpoint = if host.contains(':') && !host.starts_with('[') {
+                            format!("[{host}]:{listen_port}")
+                        } else {
+                            format!("{host}:{listen_port}")
+                        };
+                        let scope =
+                            t!("Tested from this computer: {endpoint}", endpoint = endpoint);
+                        format!("{scope}\n{}", crate::i18n::tcp_probe_summary(&result))
+                    }
+                    Err(_) => t!("The operation was cancelled.").into_owned(),
+                };
+                state.replace(HostProbeState {
+                    running: false,
+                    result: Some(summary),
+                });
+                cx.refresh_windows();
+            });
+        })
+        .detach();
 }
 
 fn open(
@@ -362,6 +527,8 @@ fn open(
         t!("New host").into_owned()
     };
 
+    let probe_state = Rc::new(RefCell::new(HostProbeState::default()));
+    let probe_runtime = panel.read(cx).probe_runtime.clone();
     let initial_selection = existing.as_ref().map(|item| 0..item.name.len());
     let initial_focus = name.clone();
     window.open_dialog(cx, move |dialog, _, _| {
@@ -387,6 +554,8 @@ fn open(
         let saved_key_ids = saved_key_ids.clone();
 
         let content_name = name.clone();
+        let probe_state = probe_state.clone();
+        let probe_runtime = probe_runtime.clone();
         let content_address = address.clone();
         let content_port = port.clone();
         let content_username = username.clone();
@@ -454,6 +623,9 @@ fn open(
                             .col_span(2)
                             .child(form_input(&content_port, window, cx, |input| input.id("host-port"))),
                     )
+                    .child(field().col_span(10).child(host_probe_row(
+                        &content_address, &content_port, probe_runtime.as_ref(), &probe_state, cx,
+                    )))
                     .child(
                         field()
                             .label(t!("Username").into_owned())

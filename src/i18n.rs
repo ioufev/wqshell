@@ -78,6 +78,34 @@ fn normalize_locale(value: &str) -> Option<&'static str> {
     }
 }
 
+pub(crate) fn tcp_probe_summary(result: &rssh_ssh::TcpProbe) -> String {
+    match result {
+        rssh_ssh::TcpProbe::DnsFailed(error) => {
+            t!("Address lookup failed: {error}", error = error).into_owned()
+        }
+        rssh_ssh::TcpProbe::TcpFailed { addresses, error } => {
+            let addresses = addresses
+                .iter()
+                .take(6)
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(", ");
+            t!(
+                "Address resolved to {addresses}. TCP connection failed: {error}",
+                addresses = addresses,
+                error = error
+            )
+            .into_owned()
+        }
+        rssh_ssh::TcpProbe::Reachable { address, elapsed } => t!(
+            "TCP connection to {address} succeeded in {ms} ms.",
+            address = address,
+            ms = format!("{:.1}", elapsed.as_secs_f64() * 1000.)
+        )
+        .into_owned(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Language, normalize_locale, t};

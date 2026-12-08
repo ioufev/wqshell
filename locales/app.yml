@@ -2220,3 +2220,7 @@ _version: 2
 "Ping {host}":
   en: "Ping %{host}"
   zh-CN: "Ping %{host}"
+
+"Enter the host address.":
+  en: "Enter the host address."
+  zh-CN: "请输入主机地址。"
