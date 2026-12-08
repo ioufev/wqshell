@@ -573,6 +573,7 @@ impl Workspace {
                     HostPanelEvent::TestTcpPort(host) => {
                         this.show_tcp_probe(host, None, false, window, cx);
                     }
+                    HostPanelEvent::Ping(host) => this.ping_host(host, window, cx),
                     HostPanelEvent::ConnectGroup(hosts) => {
                         this.open_group_terminals(hosts, cx);
                     }
@@ -2301,6 +2302,61 @@ impl Workspace {
         };
         let target = jumps.last().unwrap_or(&host).clone();
         self.show_tcp_probe(&target, Some(reason), !jumps.is_empty(), window, cx);
+    }
+
+    fn ping_host(&self, host: &Host, window: &mut Window, cx: &mut Context<Self>) {
+        let target = host.address.clone();
+        let address = target.clone();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.runtime.spawn(async move {
+            let _ = tx.send(crate::ping::run(&address).await);
+        });
+        window.push_notification(t!("Sending Ping probes…"), cx);
+        window
+            .spawn(cx, async move |cx| {
+                let Ok(result) = rx.await else {
+                    return;
+                };
+                let _ = cx.update(|window, cx| {
+                    window.open_alert_dialog(cx, move |dialog, _, cx| {
+                        use crate::ping::Error;
+                        let body = match &result {
+                            Ok(result) => v_flex()
+                                .gap_2()
+                                .child(t!(
+                                    "Ping from this computer to {address}",
+                                    address = &result.address
+                                ))
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font(font(cx.theme().mono_font_family.clone()))
+                                        .children(
+                                            result
+                                                .output
+                                                .lines()
+                                                .map(|line| div().child(line.to_owned())),
+                                        ),
+                                ),
+                            Err(error) => v_flex().gap_2().child(match error {
+                                Error::Resolve(error) => {
+                                    t!("Address lookup failed: {error}", error = error)
+                                }
+                                Error::Missing => t!("The system Ping tool is unavailable."),
+                                Error::Timeout => t!("Ping timed out."),
+                                Error::Run(error) => {
+                                    t!("Could not run Ping: {error}", error = error)
+                                }
+                            }),
+                        };
+                        dialog
+                            .title(t!("Ping {host}", host = &target))
+                            .description(body)
+                            .button_props(DialogButtonProps::default().ok_text(t!("Close")))
+                    })
+                });
+            })
+            .detach();
     }
 
     fn show_tcp_probe(

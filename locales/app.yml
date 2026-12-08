@@ -2192,3 +2192,31 @@ _version: 2
 "No password is saved for this host. Edit the host or its shared credential to add one.":
   en: "No password is saved for this host. Edit the host or its shared credential to add one."
   zh-CN: "此主机未保存密码。请编辑主机或共享凭据以添加密码。"
+
+"Ping":
+  en: "Ping"
+  zh-CN: "Ping"
+
+"Sending Ping probes…":
+  en: "Sending Ping probes…"
+  zh-CN: "正在发送 Ping 探测…"
+
+"Ping from this computer to {address}":
+  en: "Ping from this computer to %{address}"
+  zh-CN: "从本机 Ping %{address}"
+
+"The system Ping tool is unavailable.":
+  en: "The system Ping tool is unavailable."
+  zh-CN: "系统 Ping 工具不可用。"
+
+"Ping timed out.":
+  en: "Ping timed out."
+  zh-CN: "Ping 探测超时。"
+
+"Could not run Ping: {error}":
+  en: "Could not run Ping: %{error}"
+  zh-CN: "无法运行 Ping：%{error}"
+
+"Ping {host}":
+  en: "Ping %{host}"
+  zh-CN: "Ping %{host}"

@@ -30,6 +30,7 @@ pub enum HostPanelEvent {
     Activate(Host),
     Connect(Host),
     TestTcpPort(Host),
+    Ping(Host),
     ConnectGroup(Vec<Host>),
     Settings,
     Changed,
@@ -542,6 +543,8 @@ impl HostPanel {
                 let panel_activate = panel.clone();
                 let probe_panel = panel.clone();
                 let probe_host = host_menu.clone();
+                let ping_panel = panel.clone();
+                let ping_host = host_menu.clone();
                 let panel_edit = panel_edit.clone();
                 let panel_delete = panel_delete.clone();
                 menu.item(
@@ -567,6 +570,13 @@ impl HostPanel {
                             probe_panel.update(cx, |_, cx| {
                                 cx.emit(HostPanelEvent::TestTcpPort(probe_host.clone()))
                             });
+                        }),
+                )
+                .item(
+                    PopupMenuItem::new(t!("Ping"))
+                        .icon(Icon::new(IconName::Activity))
+                        .on_click(move |_, _, cx| {
+                            ping_panel.update(cx, |_, cx| cx.emit(HostPanelEvent::Ping(ping_host.clone())));
                         }),
                 )
                 .item(
