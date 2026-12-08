@@ -7,7 +7,7 @@ use std::{
     time::Duration,
 };
 
-use anyhow::bail;
+use anyhow::{Context as _, bail};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme, Disableable, Icon, Root, Sizable, TitleBar, WindowExt,
@@ -28,7 +28,7 @@ use rssh_hosts::{
     credential_passphrase_key, credential_password_key, host_key_passphrase_key, host_password_key,
     saved_key_passphrase,
 };
-use rssh_ssh::{Auth, HostKeyChallenge};
+use rssh_ssh::{Auth, ConnectionFailure, ConnectionStage, HostKeyChallenge};
 
 use crate::command_store::CommandLibrary;
 use crate::dialog_input::blur_input_on_outside_click;
@@ -106,7 +106,9 @@ enum TabKind {
 }
 
 impl Tab {
-    fn connection_failed(&mut self, reason: String, cx: &mut App) {
+    fn connection_failed(&mut self, error: anyhow::Error, cx: &mut App) {
+        let reason = format!("{error:#}");
+        let phase = ConnectionFailure::from_error(&error);
         if let TabState::Open(view) = &self.state {
             let terminal = view.read(cx).terminal.clone();
             terminal.update(cx, |terminal, cx| {
@@ -116,14 +118,86 @@ impl Tab {
                 cx.notify();
             });
         } else {
-            self.state = TabState::Failed(reason);
+            self.state = TabState::Failed(RecordedFailure { reason, phase });
         }
+    }
+}
+
+#[derive(Clone)]
+struct RecordedFailure {
+    reason: String,
+    phase: Option<ConnectionFailure>,
+}
+
+impl RecordedFailure {
+    fn phase_message(&self) -> Option<String> {
+        let failure = self.phase.as_ref()?;
+        let endpoint = endpoint_label(&failure.host, failure.port);
+        let hint = match failure.stage {
+            ConnectionStage::Configuration => {
+                t!("Check the SSH connection and jump host settings.")
+            }
+            ConnectionStage::Credentials => t!("Check the saved login credentials for this host."),
+            ConnectionStage::PasswordMissing => t!(
+                "No password is saved for this host. Edit the host or its shared credential to add one."
+            ),
+            ConnectionStage::Dns => t!("Check the hostname and local DNS settings."),
+            ConnectionStage::Tcp => {
+                t!("Could not connect to the TCP port. Check the port and firewall.")
+            }
+            ConnectionStage::JumpChannel => t!(
+                "The jump host could not open a channel to this endpoint. Check reachability and SSH forwarding permissions."
+            ),
+            ConnectionStage::Handshake => t!(
+                "TCP connected, but the SSH handshake failed. Check that the endpoint runs an SSH service."
+            ),
+            ConnectionStage::HostKeyUntrusted => {
+                t!("The SSH host fingerprint has not been trusted.")
+            }
+            ConnectionStage::HostKeyChanged => {
+                t!("The SSH host fingerprint changed. Verify it with the server administrator.")
+            }
+            ConnectionStage::PrivateKey => t!(
+                "SSH handshake succeeded, but the private key could not be loaded. Check the key file and passphrase."
+            ),
+            ConnectionStage::Authentication => {
+                t!("SSH handshake succeeded, but authentication could not complete.")
+            }
+            ConnectionStage::PasswordRejected => {
+                t!("SSH handshake succeeded, but the server rejected password authentication.")
+            }
+            ConnectionStage::KeyRejected => {
+                t!("SSH handshake succeeded, but the server rejected public-key authentication.")
+            }
+            ConnectionStage::AgentRejected => t!(
+                "SSH handshake succeeded, but authentication with the agent or default keys was unsuccessful."
+            ),
+            ConnectionStage::Shell => {
+                t!("Authentication succeeded, but the server did not open the terminal session.")
+            }
+        };
+        Some(
+            t!(
+                "Last failure at {endpoint}: {hint}",
+                endpoint = endpoint,
+                hint = hint
+            )
+            .into_owned(),
+        )
+    }
+}
+
+fn endpoint_label(address: &str, port: u16) -> String {
+    if address.contains(':') {
+        format!("[{address}]:{port}")
+    } else {
+        format!("{address}:{port}")
     }
 }
 
 enum TabState {
     Connecting,
-    Failed(String),
+    Failed(RecordedFailure),
     Open(Entity<TerminalView>),
     Sftp(Entity<SftpView>),
 }
@@ -1525,7 +1599,25 @@ impl Workspace {
     }
 
     fn resolve_auth(&self, host: &Host) -> anyhow::Result<Auth> {
-        let missing = || anyhow::anyhow!(t!("no secret stored for this host; edit it first"));
+        self.resolve_auth_inner(host).map_err(|error| {
+            if ConnectionFailure::from_error(&error).is_some() {
+                error
+            } else {
+                error.context(ConnectionFailure::new(
+                    ConnectionStage::Credentials,
+                    &host.address,
+                    host.port,
+                ))
+            }
+        })
+    }
+
+    fn resolve_auth_inner(&self, host: &Host) -> anyhow::Result<Auth> {
+        let missing = || {
+            anyhow::anyhow!(t!("no secret stored for this host; edit it first")).context(
+                ConnectionFailure::new(ConnectionStage::PasswordMissing, &host.address, host.port),
+            )
+        };
         match &host.auth {
             AuthMethod::Password => {
                 let password = self
@@ -1630,7 +1722,7 @@ impl Workspace {
                         host.username, host.address, host.port
                     ),
                 );
-                self.tabs[index].connection_failed(format!("{err:#}"), cx);
+                self.tabs[index].connection_failed(err, cx);
                 cx.notify();
                 return;
             }
@@ -1734,10 +1826,8 @@ impl Workspace {
         if changed {
             self.finish_connect(
                 tab_id,
-                Err(anyhow::anyhow!(
-                    "{}",
-                    t!("SSH host key changed. Connection blocked.")
-                )),
+                Err(anyhow::Error::new(key.clone())
+                    .context(t!("SSH host key changed. Connection blocked.").into_owned())),
                 cx,
             );
         }
@@ -1765,6 +1855,7 @@ impl Workspace {
                     let trust_workspace = workspace.clone();
                     let accepted_for_ok = accepted.clone();
                     let accepted_for_close = accepted.clone();
+                    let rejected_key = key.clone();
                     let key = key.clone();
                     alert.title(t!("Verify SSH host fingerprint"))
                         .description(v_flex().gap_3()
@@ -1785,7 +1876,7 @@ impl Workspace {
                                 let _ = cancel_workspace.update(cx, |this, cx| {
                                     this.finish_connect(
                                         tab_id,
-                                        Err(anyhow::anyhow!("{}", t!("SSH host key was not trusted."))),
+                                        Err(anyhow::Error::new(rejected_key.clone()).context(t!("SSH host key was not trusted.").into_owned())),
                                         cx,
                                     );
                                 });
@@ -1839,7 +1930,9 @@ impl Workspace {
 
     fn prepare_connect(&self, host: &Host) -> anyhow::Result<(Auth, Vec<rssh_ssh::JumpHop>)> {
         let auth = self.resolve_auth(host)?;
-        let chain = self.jump_chain(host)?;
+        let chain = self.jump_chain(host).with_context(|| {
+            ConnectionFailure::new(ConnectionStage::Configuration, &host.address, host.port)
+        })?;
         // JumpHop order is client-outward: the farthest jump connects first.
         let jumps = chain
             .iter()
@@ -1849,13 +1942,7 @@ impl Workspace {
                     host: jump.address.clone(),
                     port: jump.port,
                     username: jump.username.clone(),
-                    auth: self.resolve_auth(jump).map_err(|err| {
-                        anyhow::anyhow!(t!(
-                            "jump host {name}: {err:#}",
-                            name = jump.name,
-                            err = err
-                        ))
-                    })?,
+                    auth: self.resolve_auth(jump)?,
                 })
             })
             .collect::<anyhow::Result<Vec<_>>>()?;
@@ -2025,7 +2112,7 @@ impl Workspace {
                         tab_host.username, tab_host.address, tab_host.port
                     ),
                 );
-                tab.connection_failed(format!("{err:#}"), cx);
+                tab.connection_failed(err, cx);
             }
         }
         self.sync_monitor(cx);
@@ -2219,18 +2306,14 @@ impl Workspace {
     fn show_tcp_probe(
         &self,
         target: &Host,
-        previous_error: Option<String>,
+        previous_error: Option<RecordedFailure>,
         through_jump: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let address = target.address.clone();
         let port = target.port;
-        let endpoint = if address.contains(':') {
-            format!("[{address}]:{port}")
-        } else {
-            format!("{address}:{port}")
-        };
+        let endpoint = endpoint_label(&address, port);
         let (tx, rx) = tokio::sync::oneshot::channel();
         self.runtime.spawn(async move {
             let _ = tx.send(rssh_ssh::probe_tcp(&address, port).await);
@@ -2262,8 +2345,12 @@ impl Workspace {
                 };
                 let description = match &previous_error {
                     Some(error) => {
-                        let previous = t!("Last SSH error: {error}", error = error);
-                        format!("{scope}\n{summary}\n\n{previous}")
+                        let previous = t!("Last SSH error: {error}", error = &error.reason);
+                        if let Some(phase) = error.phase_message() {
+                            format!("{scope}\n{summary}\n\n{phase}\n{previous}")
+                        } else {
+                            format!("{scope}\n{summary}\n\n{previous}")
+                        }
                     }
                     None => format!("{scope}\n{summary}"),
                 };
@@ -3333,7 +3420,13 @@ impl Workspace {
                         .large()
                         .text_color(cx.theme().danger),
                 )
-                .child(div().text_sm().child(message.clone()))
+                .child(
+                    div().text_sm().child(
+                        message
+                            .phase_message()
+                            .unwrap_or_else(|| message.reason.clone()),
+                    ),
+                )
                 .child(
                     h_flex()
                         .gap_2()
@@ -3489,10 +3582,24 @@ impl Workspace {
                                 .large()
                                 .text_color(cx.theme().danger),
                         )
-                        .child(div().text_sm().child(message.clone()))
+                        .child(
+                            div().text_sm().child(
+                                message
+                                    .phase_message()
+                                    .unwrap_or_else(|| message.reason.clone()),
+                            ),
+                        )
                         .child(
                             h_flex()
                                 .gap_2()
+                                .child(
+                                    Button::new("files-connection-diagnostics")
+                                        .outline()
+                                        .label(t!("Diagnose connection"))
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.diagnose_connection(index, window, cx);
+                                        })),
+                                )
                                 .child(Button::new("retry").primary().label(t!("Retry")).on_click(
                                     cx.listener(move |this, _, _, cx| {
                                         if let Some(tab) = this.tabs.get(index) {

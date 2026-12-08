@@ -2128,3 +2128,67 @@ _version: 2
 "Test TCP port":
   en: "Test TCP port"
   zh-CN: "测试 TCP 端口"
+
+"Check the SSH connection and jump host settings.":
+  en: "Check the SSH connection and jump host settings."
+  zh-CN: "请检查 SSH 连接和跳板机配置。"
+
+"Check the saved login credentials for this host.":
+  en: "Check the saved login credentials for this host."
+  zh-CN: "请检查此主机保存的登录凭据。"
+
+"Check the hostname and local DNS settings.":
+  en: "Check the hostname and local DNS settings."
+  zh-CN: "请检查主机名和本机 DNS 设置。"
+
+"Could not connect to the TCP port. Check the port and firewall.":
+  en: "Could not connect to the TCP port. Check the port and firewall."
+  zh-CN: "无法连接 TCP 端口。请检查端口和防火墙。"
+
+"The jump host could not open a channel to this endpoint. Check reachability and SSH forwarding permissions.":
+  en: "The jump host could not open a channel to this endpoint. Check reachability and SSH forwarding permissions."
+  zh-CN: "跳板机无法为此地址打开通道。请检查网络连通性和 SSH 转发权限。"
+
+"TCP connected, but the SSH handshake failed. Check that the endpoint runs an SSH service.":
+  en: "TCP connected, but the SSH handshake failed. Check that the endpoint runs an SSH service."
+  zh-CN: "TCP 已连接，但 SSH 握手失败。请确认该端口运行的是 SSH 服务。"
+
+"The SSH host fingerprint has not been trusted.":
+  en: "The SSH host fingerprint has not been trusted."
+  zh-CN: "尚未信任此 SSH 主机指纹。"
+
+"The SSH host fingerprint changed. Verify it with the server administrator.":
+  en: "The SSH host fingerprint changed. Verify it with the server administrator."
+  zh-CN: "SSH 主机指纹已变化。请联系服务器管理员核实。"
+
+"SSH handshake succeeded, but the private key could not be loaded. Check the key file and passphrase.":
+  en: "SSH handshake succeeded, but the private key could not be loaded. Check the key file and passphrase."
+  zh-CN: "SSH 握手成功，但无法加载私钥。请检查私钥文件和口令。"
+
+"SSH handshake succeeded, but authentication could not complete.":
+  en: "SSH handshake succeeded, but authentication could not complete."
+  zh-CN: "SSH 握手成功，但未能完成认证。"
+
+"SSH handshake succeeded, but the server rejected password authentication.":
+  en: "SSH handshake succeeded, but the server rejected password authentication."
+  zh-CN: "SSH 握手成功，但服务器拒绝了密码认证。"
+
+"SSH handshake succeeded, but the server rejected public-key authentication.":
+  en: "SSH handshake succeeded, but the server rejected public-key authentication."
+  zh-CN: "SSH 握手成功，但服务器拒绝了公钥认证。"
+
+"SSH handshake succeeded, but authentication with the agent or default keys was unsuccessful.":
+  en: "SSH handshake succeeded, but authentication with the agent or default keys was unsuccessful."
+  zh-CN: "SSH 握手成功，但通过 SSH Agent 或默认私钥认证未成功。"
+
+"Authentication succeeded, but the server did not open the terminal session.":
+  en: "Authentication succeeded, but the server did not open the terminal session."
+  zh-CN: "认证成功，但服务器未能打开终端会话。"
+
+"Last failure at {endpoint}: {hint}":
+  en: "Last failure at %{endpoint}: %{hint}"
+  zh-CN: "上次失败位置 %{endpoint}：%{hint}"
+
+"No password is saved for this host. Edit the host or its shared credential to add one.":
+  en: "No password is saved for this host. Edit the host or its shared credential to add one."
+  zh-CN: "此主机未保存密码。请编辑主机或共享凭据以添加密码。"

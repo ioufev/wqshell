@@ -253,6 +253,104 @@ pub async fn connect(
     connect_inner(host, port, username, auth, cols, rows).await
 }
 
+/// The stage of an actual SSH connection attempt, independent of text diagnostics.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConnectionStage {
+    Configuration,
+    Credentials,
+    PasswordMissing,
+    Dns,
+    Tcp,
+    JumpChannel,
+    Handshake,
+    HostKeyUntrusted,
+    HostKeyChanged,
+    PrivateKey,
+    Authentication,
+    PasswordRejected,
+    KeyRejected,
+    AgentRejected,
+    Shell,
+}
+
+#[derive(Clone, Debug)]
+pub struct ConnectionFailure {
+    pub stage: ConnectionStage,
+    pub host: String,
+    pub port: u16,
+}
+
+impl ConnectionFailure {
+    pub fn new(stage: ConnectionStage, host: &str, port: u16) -> Self {
+        Self {
+            stage,
+            host: host.to_owned(),
+            port,
+        }
+    }
+
+    pub fn from_error(error: &anyhow::Error) -> Option<Self> {
+        if let Some(key) = error.downcast_ref::<HostKeyChallenge>() {
+            let stage = if key.previous_fingerprints().is_empty() {
+                ConnectionStage::HostKeyUntrusted
+            } else {
+                ConnectionStage::HostKeyChanged
+            };
+            return Some(Self::new(stage, key.host(), key.port()));
+        }
+        error.downcast_ref::<Self>().cloned()
+    }
+}
+
+impl std::fmt::Display for ConnectionFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:?} at {}:{}", self.stage, self.host, self.port)
+    }
+}
+
+impl std::error::Error for ConnectionFailure {}
+
+#[derive(Debug)]
+struct PrivateKeyLoad;
+
+impl std::fmt::Display for PrivateKeyLoad {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("loading the private key failed")
+    }
+}
+
+async fn authenticate_at(
+    handle: &mut Handle<ClientHandler>,
+    host: &str,
+    port: u16,
+    username: &str,
+    auth: &Auth,
+) -> anyhow::Result<()> {
+    let accepted = authenticate(handle, username, auth)
+        .await
+        .map_err(|error| {
+            let stage = if error.downcast_ref::<PrivateKeyLoad>().is_some() {
+                ConnectionStage::PrivateKey
+            } else {
+                ConnectionStage::Authentication
+            };
+            error.context(ConnectionFailure::new(stage, host, port))
+        })?;
+    if accepted {
+        return Ok(());
+    }
+    let _ = handle
+        .disconnect(Disconnect::ByApplication, "authentication failed", "en")
+        .await;
+    let stage = match auth {
+        Auth::Password(_) => ConnectionStage::PasswordRejected,
+        Auth::Key { .. } => ConnectionStage::KeyRejected,
+        Auth::Agent => ConnectionStage::AgentRejected,
+    };
+    Err(anyhow!("authentication failed for {username}@{host}")
+        .context(ConnectionFailure::new(stage, host, port)))
+}
+
 /// Result of a direct DNS lookup and TCP connect without SSH authentication.
 pub enum TcpProbe {
     DnsFailed(String),
@@ -345,27 +443,25 @@ pub(crate) async fn open_handle_shared(
             forwards: forwards.clone(),
         };
         async move {
-            let stream = TcpStream::connect((host, port))
+            let addresses = tokio::net::lookup_host((host, port))
                 .await
-                .with_context(|| format!("TCP connection to {host}:{port} failed"))?;
-            stream.set_nodelay(true)?;
+                .with_context(|| ConnectionFailure::new(ConnectionStage::Dns, host, port))?
+                .collect::<Vec<_>>();
+            let stream = TcpStream::connect(addresses.as_slice())
+                .await
+                .with_context(|| ConnectionFailure::new(ConnectionStage::Tcp, host, port))?;
+            stream
+                .set_nodelay(true)
+                .with_context(|| ConnectionFailure::new(ConnectionStage::Tcp, host, port))?;
             client::connect_stream(client_config(), stream, handler)
                 .await
-                .context("SSH handshake failed")
+                .with_context(|| ConnectionFailure::new(ConnectionStage::Handshake, host, port))
         }
     })
     .await
     .with_context(|| format!("cannot connect to {host}:{port}"))?;
 
-    if !authenticate(&mut handle, username, &auth)
-        .await
-        .context("SSH authentication failed")?
-    {
-        let _ = handle
-            .disconnect(Disconnect::ByApplication, "authentication failed", "en")
-            .await;
-        bail!("authentication failed for {username}@{host}");
-    }
+    authenticate_at(&mut handle, host, port, username, &auth).await?;
     Ok(handle)
 }
 
@@ -437,7 +533,9 @@ async fn connect_inner(
 ) -> anyhow::Result<Session> {
     let forwards: ForwardTargets = Arc::new(Mutex::new(HashMap::new()));
     let handle = open_handle_shared(host, port, username, auth, forwards.clone()).await?;
-    open_shell_session(handle, cols, rows, forwards, Vec::new()).await
+    open_shell_session(handle, cols, rows, forwards, Vec::new())
+        .await
+        .with_context(|| ConnectionFailure::new(ConnectionStage::Shell, host, port))
 }
 
 /// Connect to `host` through a chain of jump hosts (ProxyJump). Each hop
@@ -487,7 +585,9 @@ async fn connect_jumps_inner(
             open_handle_through_shared(prev, host, port, username, auth, forwards.clone()).await?
         }
     };
-    open_shell_session(handle, cols, rows, forwards, handles).await
+    open_shell_session(handle, cols, rows, forwards, handles)
+        .await
+        .with_context(|| ConnectionFailure::new(ConnectionStage::Shell, host, port))
 }
 
 /// Connect and authenticate through an already-authenticated jump handle,
@@ -526,7 +626,7 @@ async fn open_handle_through_shared(
     let channel = jump
         .channel_open_direct_tcpip(host, u32::from(port), "127.0.0.1", 0)
         .await
-        .with_context(|| format!("the jump host cannot reach {host}:{port}"))?;
+        .with_context(|| ConnectionFailure::new(ConnectionStage::JumpChannel, host, port))?;
     let handler = ClientHandler {
         host: host.to_string(),
         port,
@@ -534,16 +634,8 @@ async fn open_handle_through_shared(
     };
     let mut handle = client::connect_stream(client_config(), channel.into_stream(), handler)
         .await
-        .with_context(|| format!("cannot connect to {host}:{port} through the jump host"))?;
-    if !authenticate(&mut handle, username, &auth)
-        .await
-        .context("SSH authentication failed")?
-    {
-        let _ = handle
-            .disconnect(Disconnect::ByApplication, "authentication failed", "en")
-            .await;
-        bail!("authentication failed for {username}@{host}");
-    }
+        .with_context(|| ConnectionFailure::new(ConnectionStage::Handshake, host, port))?;
+    authenticate_at(&mut handle, host, port, username, &auth).await?;
     Ok(handle)
 }
 
@@ -661,7 +753,7 @@ async fn authenticate<H: client::Handler<Error = anyhow::Error>>(
                         "cannot load the private key; check the selected file and its passphrase"
                     )
                 }
-            })?;
+            }).context(PrivateKeyLoad)?;
             publickey_auth(handle, username, key).await
         }
         Auth::Agent => agent_auth(handle, username).await,
@@ -1083,6 +1175,36 @@ mod tests {
             probe_tcp("127.0.0.1", address.port()).await,
             TcpProbe::TcpFailed { addresses, .. } if addresses == [address]
         ));
+    }
+
+    #[tokio::test]
+    async fn failed_connection_preserves_the_stage_and_endpoint() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            use tokio::io::AsyncWriteExt;
+            while let Ok((mut stream, _)) = listener.accept().await {
+                stream
+                    .write_all(b"SSH-1.0-not-supported\r\n")
+                    .await
+                    .unwrap();
+            }
+        });
+        let error = connect("127.0.0.1", port, "user", Auth::Agent, 80, 24)
+            .await
+            .unwrap_err();
+        let failure = ConnectionFailure::from_error(&error).unwrap();
+        assert_eq!(failure.stage, ConnectionStage::Handshake);
+        assert_eq!((&*failure.host, failure.port), ("127.0.0.1", port));
+        server.abort();
+        let _ = server.await;
+        let error = connect("127.0.0.1", port, "user", Auth::Agent, 80, 24)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            ConnectionFailure::from_error(&error).unwrap().stage,
+            ConnectionStage::Tcp
+        );
     }
 
     #[test]
