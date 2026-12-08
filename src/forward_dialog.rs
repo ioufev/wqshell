@@ -21,6 +21,7 @@ fn directions() -> Vec<String> {
     vec![
         t!("Local (-L)").into_owned(),
         t!("Remote (-R)").into_owned(),
+        t!("Dynamic (-D)").into_owned(),
     ]
 }
 
@@ -181,20 +182,22 @@ fn open_form(
                                 input.id("rule-listen-port")
                             })),
                     )
-                    .child(
-                        field()
-                            .label(t!("Target host").into_owned())
-                            .child(form_input(&content_target_host, window, cx, |input| {
-                                input.id("rule-target-host")
-                            })),
-                    )
-                    .child(
-                        field()
-                            .label(t!("Target port").into_owned())
-                            .child(form_input(&content_target_port, window, cx, |input| {
-                                input.id("rule-target-port")
-                            })),
-                    );
+                    .when(selected_direction != 2, |form| {
+                        form.child(
+                            field()
+                                .label(t!("Target host").into_owned())
+                                .child(form_input(&content_target_host, window, cx, |input| {
+                                    input.id("rule-target-host")
+                                })),
+                        )
+                        .child(
+                            field()
+                                .label(t!("Target port").into_owned())
+                                .child(form_input(&content_target_port, window, cx, |input| {
+                                    input.id("rule-target-port")
+                                })),
+                        )
+                    });
 
                 let on_added = on_added.clone();
                 let add_model = add_model.clone();
@@ -215,7 +218,7 @@ fn open_form(
                         .when(!creating, |pane| pane.child(list))
                         .when(creating, |pane| {
                             pane.child(direction_picker(&content_direction, selected_direction, cx))
-                                .child(route_preview(selected_direction == 1, &host_name, cx))
+                                .child(route_preview(selected_direction, &host_name, cx))
                         })
                         .child(form)
                         .child(
@@ -314,13 +317,19 @@ fn direction_picker(
         }))
 }
 
-fn route_preview(remote: bool, host: &str, cx: &App) -> impl IntoElement {
+fn route_preview(direction: usize, host: &str, cx: &App) -> impl IntoElement {
+    let remote = direction == 1;
+    let dynamic = direction == 2;
     let entry = if remote {
         t!("Server listener")
     } else {
         t!("Local listener")
     };
-    let note = if remote {
+    let note = if dynamic {
+        t!(
+            "Apps connect to a local SOCKS5 proxy. The SSH server reaches each requested destination."
+        )
+    } else if remote {
         t!("The server listens and your computer connects to the target service.")
     } else {
         t!("Your computer listens and the server connects to the target service.")
@@ -346,7 +355,11 @@ fn route_preview(remote: bool, host: &str, cx: &App) -> impl IntoElement {
                         .child(format!("SSH · {host}")),
                 )
                 .child(Icon::new(IconName::ArrowRight).xsmall())
-                .child(div().text_sm().child(t!("Target service"))),
+                .child(div().text_sm().child(if dynamic {
+                    t!("Requested destination")
+                } else {
+                    t!("Target service")
+                })),
         )
         .child(
             div()
@@ -377,9 +390,14 @@ pub fn build_rule(
         }
     };
     let listen_port = parse_port(listen_port, &t!("Listen port"))?;
-    let target_port = parse_port(target_port, &t!("Target port"))?;
-    let target_host = target_host.trim();
-    if target_host.is_empty() {
+    let dynamic = direction_row == 2;
+    let target_port = if dynamic {
+        0
+    } else {
+        parse_port(target_port, &t!("Target port"))?
+    };
+    let target_host = if dynamic { "" } else { target_host.trim() };
+    if !dynamic && target_host.is_empty() {
         return Err(t!("Enter the target host.").into_owned());
     }
     let (direction, listen_host) = if direction_row == 1 {
@@ -392,6 +410,8 @@ pub fn build_rule(
                 host.to_string()
             },
         )
+    } else if dynamic {
+        (ForwardDirection::Dynamic, String::new())
     } else {
         (ForwardDirection::Local, String::new())
     };
@@ -411,6 +431,7 @@ fn rule_label(rule: &ForwardRule) -> String {
     let flag = match rule.direction {
         ForwardDirection::Local => "-L",
         ForwardDirection::Remote => "-R",
+        ForwardDirection::Dynamic => return format!("-D 127.0.0.1:{} · SOCKS5", rule.listen_port),
     };
     let listen_host = if rule.listen_host.is_empty() {
         "127.0.0.1"

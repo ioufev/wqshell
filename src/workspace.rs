@@ -2193,6 +2193,64 @@ impl Workspace {
         }
     }
 
+    fn diagnose_connection(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.get(index) else {
+            return;
+        };
+        let TabState::Failed(reason) = &tab.state else {
+            return;
+        };
+        let reason = reason.clone();
+        let host = tab.host.clone();
+        let jumps = match self.jump_chain(&host) {
+            Ok(jumps) => jumps,
+            Err(error) => {
+                window.push_notification(format!("{error:#}"), cx);
+                return;
+            }
+        };
+        let target = jumps.last().unwrap_or(&host);
+        let through_jump = !jumps.is_empty();
+        let address = target.address.clone();
+        let port = target.port;
+        let endpoint = if address.contains(':') {
+            format!("[{address}]:{port}")
+        } else {
+            format!("{address}:{port}")
+        };
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.runtime.spawn(async move {
+            let _ = tx.send(rssh_ssh::probe_tcp(&address, port).await);
+        });
+        window.push_notification(t!("Testing TCP connection…"), cx);
+        window.spawn(cx, async move |cx| {
+            let Ok(result) = rx.await else { return; };
+            let _ = cx.update(|window, cx| window.open_alert_dialog(cx, move |dialog, _, _| {
+                let title = t!("SSH connection diagnostics");
+                let summary = match &result {
+                    rssh_ssh::TcpProbe::DnsFailed(error) => t!("Address lookup failed: {error}", error = error).into_owned(),
+                    rssh_ssh::TcpProbe::TcpFailed { addresses, error } => {
+                        let addresses = addresses.iter().take(6).map(ToString::to_string).collect::<Vec<_>>().join(", ");
+                        t!("Address resolved to {addresses}. TCP connection failed: {error}", addresses = addresses, error = error).into_owned()
+                    }
+                    rssh_ssh::TcpProbe::Reachable { address, elapsed } => t!(
+                        "TCP connection to {address} succeeded in {ms} ms.",
+                        address = address, ms = format!("{:.1}", elapsed.as_secs_f64() * 1000.)
+                    ).into_owned(),
+                };
+                let scope = if through_jump {
+                    t!("Only the first jump host was tested from this computer: {endpoint}", endpoint = &endpoint)
+                } else {
+                    t!("Tested from this computer: {endpoint}", endpoint = &endpoint)
+                };
+                let previous = t!("Last SSH error: {error}", error = &reason);
+                dialog.title(title)
+                    .description(format!("{scope}\n{summary}\n\n{previous}"))
+                    .button_props(DialogButtonProps::default().ok_text(t!("Close")))
+            }));
+        }).detach();
+    }
+
     fn confirm_terminal_reconnect(
         &mut self,
         tab_id: usize,
@@ -3264,6 +3322,14 @@ impl Workspace {
                             }),
                         ))
                         .child(
+                            Button::new("connection-diagnostics")
+                                .outline()
+                                .label(t!("Diagnose connection"))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.diagnose_connection(index, window, cx);
+                                })),
+                        )
+                        .child(
                             Button::new("close-failed")
                                 .outline()
                                 .label(t!("Close"))
@@ -3508,6 +3574,9 @@ impl Workspace {
             return;
         };
         let forward = match rule.direction {
+            ForwardDirection::Dynamic => rssh_ssh::Forward::Dynamic {
+                listen_port: rule.listen_port,
+            },
             ForwardDirection::Local => rssh_ssh::Forward::Local {
                 listen_port: rule.listen_port,
                 target_host: rule.target_host,
@@ -3734,6 +3803,7 @@ impl Workspace {
                 let direction = match rule.direction {
                     ForwardDirection::Local => t!("Local (-L)"),
                     ForwardDirection::Remote => t!("Remote (-R)"),
+                    ForwardDirection::Dynamic => t!("Dynamic (-D)"),
                 };
                 let status_color = match state {
                     TunnelState::Listening { .. } => visual::success_icon(cx),
@@ -4863,6 +4933,7 @@ async fn connect_host(
 
 fn forward_rule_label(rule: &rssh_hosts::ForwardRule) -> String {
     match rule.direction {
+        ForwardDirection::Dynamic => format!("-D 127.0.0.1:{} · SOCKS5", rule.listen_port),
         ForwardDirection::Local => format!(
             "-L 127.0.0.1:{} → {}:{}",
             rule.listen_port, rule.target_host, rule.target_port

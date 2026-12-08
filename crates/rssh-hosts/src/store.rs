@@ -583,6 +583,7 @@ impl Store {
                 direction: match direction.as_str() {
                     "local" => ForwardDirection::Local,
                     "remote" => ForwardDirection::Remote,
+                    "dynamic" => ForwardDirection::Dynamic,
                     other => panic!("unknown forward direction {other}"),
                 },
                 listen_host: row.get(3)?,
@@ -605,11 +606,11 @@ impl Store {
             "listen port must be between 1 and 65535"
         );
         anyhow::ensure!(
-            rule.target_port > 0,
+            rule.direction == ForwardDirection::Dynamic || rule.target_port > 0,
             "target port must be between 1 and 65535"
         );
         anyhow::ensure!(
-            !rule.target_host.trim().is_empty(),
+            rule.direction == ForwardDirection::Dynamic || !rule.target_host.trim().is_empty(),
             "target host must not be empty"
         );
         let exists: bool = conn.query_row(
@@ -621,6 +622,7 @@ impl Store {
         let direction = match rule.direction {
             ForwardDirection::Local => "local",
             ForwardDirection::Remote => "remote",
+            ForwardDirection::Dynamic => "dynamic",
         };
         conn.execute(
             "INSERT INTO forward_rules (id, host_id, direction, listen_host, listen_port, target_host, target_port, enabled)
@@ -1137,6 +1139,14 @@ mod tests {
         let loaded = store.forward_rules(&host.id).unwrap();
         assert_eq!(loaded.len(), 1);
         assert_eq!(loaded[0].direction, ForwardDirection::Remote);
+        changed.direction = ForwardDirection::Dynamic;
+        changed.target_host.clear();
+        changed.target_port = 0;
+        store.save_forward_rule(&changed).unwrap();
+        let dynamic = store.forward_rules(&host.id).unwrap();
+        assert_eq!(dynamic[0].direction, ForwardDirection::Dynamic);
+        assert_eq!(dynamic[0].target_port, 0);
+
         assert!(loaded[0].enabled);
         changed.enabled = false;
         store.save_forward_rule(&changed).unwrap();

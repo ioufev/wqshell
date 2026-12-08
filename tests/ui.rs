@@ -2129,6 +2129,7 @@ fn connect_without_a_secret_shows_an_error_tab(cx: &mut TestAppContext) {
             window.try_find("connection-error").is_some(),
             "a missing secret fails the tab immediately"
         );
+        assert!(window.try_find("connection-diagnostics").is_some());
         assert!(window.try_find("connecting").is_none());
 
         window.click("close-failed", cx);

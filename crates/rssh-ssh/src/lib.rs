@@ -13,6 +13,7 @@ use anyhow::{Context as _, anyhow, bail};
 use russh::client::{self, AuthResult, Handle, KeyboardInteractiveAuthResponse};
 use russh::keys::agent::client::AgentClient;
 mod host_key;
+mod socks;
 pub use host_key::HostKeyChallenge;
 use russh::keys::{PrivateKeyWithHashAlg, load_secret_key};
 use russh::{ChannelMsg, Disconnect, Preferred};
@@ -46,6 +47,8 @@ pub struct JumpHop {
 /// A port forwarding request attached to a live session.
 #[derive(Clone, Debug)]
 pub enum Forward {
+    /// Expose a SOCKS5 proxy on the local loopback interface (ssh -D).
+    Dynamic { listen_port: u16 },
     /// Listen on 127.0.0.1:`listen_port` locally and tunnel to the target
     /// through the server (ssh -L). Port 0 picks a free port.
     Local {
@@ -250,6 +253,61 @@ pub async fn connect(
     connect_inner(host, port, username, auth, cols, rows).await
 }
 
+/// Result of a direct DNS lookup and TCP connect without SSH authentication.
+pub enum TcpProbe {
+    DnsFailed(String),
+    TcpFailed {
+        addresses: Vec<std::net::SocketAddr>,
+        error: String,
+    },
+    Reachable {
+        address: std::net::SocketAddr,
+        elapsed: Duration,
+    },
+}
+
+pub async fn probe_tcp(host: &str, port: u16) -> TcpProbe {
+    let addresses = match tokio::time::timeout(
+        Duration::from_secs(4),
+        tokio::net::lookup_host((host, port)),
+    )
+    .await
+    {
+        Ok(Ok(addresses)) => addresses.collect::<Vec<_>>(),
+        Ok(Err(error)) => return TcpProbe::DnsFailed(error.to_string()),
+        Err(error) => return TcpProbe::DnsFailed(error.to_string()),
+    };
+    if addresses.is_empty() {
+        return TcpProbe::DnsFailed("no addresses returned".into());
+    }
+    let started = std::time::Instant::now();
+    match tokio::time::timeout(
+        Duration::from_secs(5),
+        TcpStream::connect(addresses.as_slice()),
+    )
+    .await
+    {
+        Ok(Ok(stream)) => match stream.peer_addr() {
+            Ok(address) => TcpProbe::Reachable {
+                address,
+                elapsed: started.elapsed(),
+            },
+            Err(error) => TcpProbe::TcpFailed {
+                addresses,
+                error: error.to_string(),
+            },
+        },
+        Ok(Err(error)) => TcpProbe::TcpFailed {
+            addresses,
+            error: error.to_string(),
+        },
+        Err(error) => TcpProbe::TcpFailed {
+            addresses,
+            error: error.to_string(),
+        },
+    }
+}
+
 /// Connect and authenticate, returning the live client handle.
 /// Must run inside a tokio runtime; keep the handle alive for as long as
 /// channels opened from it are in use.
@@ -286,12 +344,23 @@ pub(crate) async fn open_handle_shared(
             port,
             forwards: forwards.clone(),
         };
-        client::connect(client_config(), (host, port), handler)
+        async move {
+            let stream = TcpStream::connect((host, port))
+                .await
+                .with_context(|| format!("TCP connection to {host}:{port} failed"))?;
+            stream.set_nodelay(true)?;
+            client::connect_stream(client_config(), stream, handler)
+                .await
+                .context("SSH handshake failed")
+        }
     })
     .await
     .with_context(|| format!("cannot connect to {host}:{port}"))?;
 
-    if !authenticate(&mut handle, username, &auth).await? {
+    if !authenticate(&mut handle, username, &auth)
+        .await
+        .context("SSH authentication failed")?
+    {
         let _ = handle
             .disconnect(Disconnect::ByApplication, "authentication failed", "en")
             .await;
@@ -466,7 +535,10 @@ async fn open_handle_through_shared(
     let mut handle = client::connect_stream(client_config(), channel.into_stream(), handler)
         .await
         .with_context(|| format!("cannot connect to {host}:{port} through the jump host"))?;
-    if !authenticate(&mut handle, username, &auth).await? {
+    if !authenticate(&mut handle, username, &auth)
+        .await
+        .context("SSH authentication failed")?
+    {
         let _ = handle
             .disconnect(Disconnect::ByApplication, "authentication failed", "en")
             .await;
@@ -879,6 +951,15 @@ async fn start_forward<H: client::Handler<Error = anyhow::Error> + 'static>(
         bail!("the forward is already running");
     }
     match forward {
+        Forward::Dynamic { listen_port } => {
+            let listener = TcpListener::bind(("127.0.0.1", listen_port))
+                .await
+                .with_context(|| format!("cannot listen on 127.0.0.1:{listen_port}"))?;
+            let bound = listener.local_addr()?.port();
+            let task = tokio::spawn(socks::serve(listener, handle.clone()));
+            tasks.insert(id, RunningForward::Local(task));
+            Ok(bound)
+        }
         Forward::Local {
             listen_port,
             target_host,
@@ -988,6 +1069,21 @@ fn expand_key_path(path: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn tcp_probe_distinguishes_open_and_closed_loopback_ports() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let address = listener.local_addr().unwrap();
+        assert!(matches!(
+            probe_tcp("127.0.0.1", address.port()).await,
+            TcpProbe::Reachable { address: actual, .. } if actual == address
+        ));
+        drop(listener);
+        assert!(matches!(
+            probe_tcp("127.0.0.1", address.port()).await,
+            TcpProbe::TcpFailed { addresses, .. } if addresses == [address]
+        ));
+    }
 
     #[test]
     fn saved_password_is_only_used_for_hidden_password_prompts() {

@@ -56,6 +56,7 @@ impl Host {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ForwardDirection {
+    Dynamic,
     /// Local (-L): listen locally, forward to the target through the server.
     Local,
     /// Remote (-R): the server listens and forwards back to the target.
