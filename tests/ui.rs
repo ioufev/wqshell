@@ -3587,6 +3587,44 @@ fn macos_settings_menu_works_unfocused_with_tabs_attached_to_terminal(cx: &mut T
 }
 
 #[gpui_kit::test]
+fn batch_menu_opens_a_separate_window_with_group_targets(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let store = Store::open_in_memory().unwrap();
+    let group = store.create_group("Production", None).unwrap();
+    let mut host = Host::new("Trial", "127.0.0.1", "dev");
+    host.group_id = Some(group.id.clone());
+    store.save_host(&host).unwrap();
+    let handle = cx.open_window(size(px(960.), px(800.)), |window, cx| {
+        let workspace = cx.new(|cx| {
+            Workspace::new(store, Arc::new(MemorySecretStore::default()), window, cx)
+        });
+        Root::new(workspace, window, cx)
+    });
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.right_click(format!("group-{}", group.id), cx);
+    }).unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.press("down", cx);
+        window.press("down", cx);
+        window.press("enter", cx);
+    }).unwrap();
+    cx.run_until_parked();
+    let task = cx.windows().into_iter().find(|window| *window != handle.into()).unwrap();
+    cx.update_window(task, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("batch-start-trial").is_some());
+        assert!(window.try_find(("batch-host", 0usize)).is_some());
+        assert!(window.try_find("batch-continue").is_none());
+    }).unwrap();
+    cx.update_window(handle.into(), |_, window, cx| {
+        release_context_menu(window, cx, &format!("group-{}", group.id));
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 fn group_menu_connects_nested_hosts_without_duplicate_tabs(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let store = Store::open_in_memory().unwrap();

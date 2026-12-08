@@ -30,6 +30,7 @@ pub enum HostPanelEvent {
     Activate(Host),
     Connect(Host),
     ConnectGroup(Vec<Host>),
+    Batch(Vec<Host>),
     Settings,
     Changed,
 }
@@ -705,6 +706,8 @@ impl HostPanel {
                         let panel_subgroup_for_backup = panel_subgroup.clone();
                         let hosts = panel_subgroup.read(cx).hosts_in_group_tree(&group_id);
                         let connect_panel = panel_subgroup.clone();
+                        let batch_panel = panel_subgroup.clone();
+                        let batch_hosts = hosts.clone();
                         let menu = if hosts.is_empty() {
                             menu
                         } else {
@@ -714,6 +717,15 @@ impl HostPanel {
                                     .on_click(move |_, _, cx| {
                                         connect_panel.update(cx, |_, cx| {
                                             cx.emit(HostPanelEvent::ConnectGroup(hosts.clone()));
+                                        });
+                                    }),
+                            )
+                            .item(
+                                PopupMenuItem::new(t!("Batch commands"))
+                                    .icon(Icon::new(IconName::Terminal))
+                                    .on_click(move |_, _, cx| {
+                                        batch_panel.update(cx, |_, cx| {
+                                            cx.emit(HostPanelEvent::Batch(batch_hosts.clone()));
                                         });
                                     }),
                             )
@@ -1034,6 +1046,16 @@ fn host_management_menu(
 ) -> PopupMenu {
     let import_panel = panel.clone();
     host_creation_items(menu, panel)
+        .item(
+            PopupMenuItem::new(t!("Batch commands"))
+                .icon(Icon::new(IconName::Terminal))
+                .on_click({
+                    let panel = import_panel.clone();
+                    move |_, _, cx| {
+                        panel.update(cx, |_, cx| cx.emit(HostPanelEvent::Batch(Vec::new())))
+                    }
+                }),
+        )
         .separator()
         .item(
             PopupMenuItem::new(t!("Import ~/.ssh/config"))

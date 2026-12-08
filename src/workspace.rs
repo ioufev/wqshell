@@ -577,6 +577,7 @@ impl Workspace {
                     HostPanelEvent::ConnectGroup(hosts) => {
                         this.open_group_terminals(hosts, cx);
                     }
+                    HostPanelEvent::Batch(hosts) => this.open_batch_commands(hosts, window, cx),
                     HostPanelEvent::Settings => this.open_settings(window, cx),
                     HostPanelEvent::Changed => {
                         if let Some(selected) = &this.selected_host {
@@ -1578,6 +1579,27 @@ impl Workspace {
         cx.notify();
     }
 
+    fn open_batch_commands(&self, selected: &[Host], window: &mut Window, cx: &mut Context<Self>) {
+        let store = self.store.clone();
+        let secrets = self.secrets.clone();
+        let prepare = Rc::new(move |host: &Host| {
+            let (auth, jumps) = Self::prepare_connection(&store, &*secrets, host)?;
+            Ok(rssh_ssh::batch::BatchTarget {
+                host: host.address.clone(),
+                port: host.port,
+                username: host.username.clone(),
+                auth,
+                jumps,
+            })
+        });
+        let result = self.store.hosts().and_then(|hosts| {
+            crate::batch::open(hosts, selected, self.runtime.clone(), prepare, cx)
+        });
+        if let Err(error) = result {
+            window.push_notification(format!("{error:#}"), cx);
+        }
+    }
+
     fn open_group_terminals(&mut self, hosts: &[Host], cx: &mut Context<Self>) {
         for host in hosts {
             let existing = self
@@ -1599,8 +1621,8 @@ impl Workspace {
         }
     }
 
-    fn resolve_auth(&self, host: &Host) -> anyhow::Result<Auth> {
-        self.resolve_auth_inner(host).map_err(|error| {
+    fn resolve_auth(store: &Store, secrets: &dyn SecretStore, host: &Host) -> anyhow::Result<Auth> {
+        Self::resolve_auth_inner(store, secrets, host).map_err(|error| {
             if ConnectionFailure::from_error(&error).is_some() {
                 error
             } else {
@@ -1613,7 +1635,11 @@ impl Workspace {
         })
     }
 
-    fn resolve_auth_inner(&self, host: &Host) -> anyhow::Result<Auth> {
+    fn resolve_auth_inner(
+        store: &Store,
+        secrets: &dyn SecretStore,
+        host: &Host,
+    ) -> anyhow::Result<Auth> {
         let missing = || {
             anyhow::anyhow!(t!("no secret stored for this host; edit it first")).context(
                 ConnectionFailure::new(ConnectionStage::PasswordMissing, &host.address, host.port),
@@ -1621,27 +1647,22 @@ impl Workspace {
         };
         match &host.auth {
             AuthMethod::Password => {
-                let password = self
-                    .secrets
+                let password = secrets
                     .get(&host_password_key(&host.id))?
                     .ok_or_else(missing)?;
                 Ok(Auth::Password(password))
             }
             AuthMethod::None => Ok(Auth::Agent),
             AuthMethod::Key { path } => {
-                let passphrase = saved_key_passphrase(
-                    &*self.secrets,
-                    path,
-                    Some(&host_key_passphrase_key(&host.id)),
-                )?;
+                let passphrase =
+                    saved_key_passphrase(secrets, path, Some(&host_key_passphrase_key(&host.id)))?;
                 Ok(Auth::Key {
                     path: path.into(),
                     passphrase,
                 })
             }
             AuthMethod::Credential { id } => {
-                let credential = self
-                    .store
+                let credential = store
                     .credentials()?
                     .into_iter()
                     .find(|c| &c.id == id)
@@ -1650,15 +1671,14 @@ impl Workspace {
                     })?;
                 match credential.kind {
                     CredentialKind::Password => {
-                        let password = self
-                            .secrets
+                        let password = secrets
                             .get(&credential_password_key(&credential.id))?
                             .ok_or_else(missing)?;
                         Ok(Auth::Password(password))
                     }
                     CredentialKind::Key { path } => {
                         let passphrase = saved_key_passphrase(
-                            &*self.secrets,
+                            secrets,
                             &path,
                             Some(&credential_passphrase_key(&credential.id)),
                         )?;
@@ -1889,6 +1909,10 @@ impl Workspace {
     }
 
     fn jump_chain(&self, host: &Host) -> anyhow::Result<Vec<Host>> {
+        Self::read_jump_chain(&self.store, host)
+    }
+
+    fn read_jump_chain(store: &Store, host: &Host) -> anyhow::Result<Vec<Host>> {
         let mut chain: Vec<Host> = Vec::new();
         let mut visited = std::collections::HashSet::from([host.id.clone()]);
         let mut current = host.clone();
@@ -1896,7 +1920,7 @@ impl Workspace {
             if !visited.insert(jump_id.clone()) {
                 anyhow::bail!(t!("the jump host chain contains a cycle"));
             }
-            let jump = self.store.host(&jump_id)?.ok_or_else(|| {
+            let jump = store.host(&jump_id)?.ok_or_else(|| {
                 anyhow::anyhow!(t!("the jump host no longer exists; edit this host"))
             })?;
             chain.push(jump.clone());
@@ -1930,8 +1954,16 @@ impl Workspace {
     }
 
     fn prepare_connect(&self, host: &Host) -> anyhow::Result<(Auth, Vec<rssh_ssh::JumpHop>)> {
-        let auth = self.resolve_auth(host)?;
-        let chain = self.jump_chain(host).with_context(|| {
+        Self::prepare_connection(&self.store, &*self.secrets, host)
+    }
+
+    fn prepare_connection(
+        store: &Store,
+        secrets: &dyn SecretStore,
+        host: &Host,
+    ) -> anyhow::Result<(Auth, Vec<rssh_ssh::JumpHop>)> {
+        let auth = Self::resolve_auth(store, secrets, host)?;
+        let chain = Self::read_jump_chain(store, host).with_context(|| {
             ConnectionFailure::new(ConnectionStage::Configuration, &host.address, host.port)
         })?;
         // JumpHop order is client-outward: the farthest jump connects first.
@@ -1943,7 +1975,7 @@ impl Workspace {
                     host: jump.address.clone(),
                     port: jump.port,
                     username: jump.username.clone(),
-                    auth: self.resolve_auth(jump)?,
+                    auth: Self::resolve_auth(store, secrets, jump)?,
                 })
             })
             .collect::<anyhow::Result<Vec<_>>>()?;
