@@ -1992,3 +1992,59 @@ _version: 2
 "Memory grew by {change}":
   en: "Memory grew by {change}"
   zh-CN: "内存占用增加 {change}"
+
+"Close the file editor before changing file permissions.":
+  en: "Close the file editor before changing file permissions."
+  zh-CN: "切换文件身份前，请先关闭文件编辑器。"
+
+"Resume or discard the root transfer before switching back.":
+  en: "Resume or discard the root transfer before switching back."
+  zh-CN: "切回登录用户前，请先继续或丢弃 root 传输任务。"
+
+"Switching file identity…":
+  en: "Switching file identity…"
+  zh-CN: "正在切换文件身份…"
+
+"Managing files as root.":
+  en: "Managing files as root."
+  zh-CN: "正在以 root 身份管理文件。"
+
+"Managing files as {user}.":
+  en: "Managing files as {user}."
+  zh-CN: "正在以 {user} 身份管理文件。"
+
+"Could not switch file identity: {error}":
+  en: "Could not switch file identity: {error}"
+  zh-CN: "无法切换文件身份：{error}"
+
+"Switch to the original file identity to resume this transfer.":
+  en: "Switch to the original file identity to resume this transfer."
+  zh-CN: "请切回该任务原来的文件身份，再继续传输。"
+
+"Switch back to {user}":
+  en: "Switch back to {user}"
+  zh-CN: "切回 {user}"
+
+"Switch file window to root":
+  en: "Switch file window to root"
+  zh-CN: "将文件窗口切换为 root"
+
+"Permission denied. You may lack write access to the remote destination.":
+  en: "Permission denied. You may lack write access to the remote destination."
+  zh-CN: "权限不足。当前身份可能无权写入远程目标位置。"
+
+"Permission denied. Check access to the remote file and local destination.":
+  en: "Permission denied. Check access to the remote file and local destination."
+  zh-CN: "权限不足。请检查远程文件和本地目标位置的访问权限。"
+
+"Remote sudo password":
+  en: "Remote sudo password"
+  zh-CN: "远程 sudo 密码"
+
+"Enter the sudo password for the remote login user.":
+  en: "Enter the sudo password for the remote login user."
+  zh-CN: "请输入远程登录用户的 sudo 密码。"
+
+"Switch to root":
+  en: "Switch to root"
+  zh-CN: "切换为 root"

@@ -4,6 +4,7 @@ mod resumable;
 pub use resumable::{DownloadCheckpoint, TransferChanged, UploadCheckpoint};
 
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context as _, anyhow, bail};
@@ -11,8 +12,8 @@ pub use rssh_ssh::Auth;
 use rssh_ssh::{ClientHandler, open_handle, open_handle_through};
 use russh::Disconnect;
 use russh::client::Handle;
-use russh_sftp::client::{RawSftpSession, SftpSession, error::Error as SftpError};
-use russh_sftp::protocol::{FileAttributes, FileType, OpenFlags, Packet, StatusCode};
+use russh_sftp::client::{SftpSession, error::Error as SftpError};
+use russh_sftp::protocol::{FileAttributes, FileType, OpenFlags, StatusCode};
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 
 const CHUNK: usize = 64 * 1024;
@@ -92,7 +93,8 @@ pub struct UploadTarget {
 /// A live SFTP session. Dropping it closes the underlying SSH connection.
 pub struct Sftp {
     session: SftpSession,
-    handle: Handle<ClientHandler>,
+    handle: Arc<Handle<ClientHandler>>,
+    elevated: bool,
     /// The jump chain carrying this session, kept alive until close.
     jumps: Vec<Handle<ClientHandler>>,
 }
@@ -179,12 +181,120 @@ async fn open_sftp(
         .map_err(|err| anyhow!("cannot start the SFTP session: {err}"))?;
     Ok(Sftp {
         session,
-        handle,
+        handle: Arc::new(handle),
+        elevated: false,
         jumps,
     })
 }
 
+#[derive(Debug)]
+pub struct SudoPasswordRequired;
+
+impl std::fmt::Display for SudoPasswordRequired {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the remote sudo command requires a password")
+    }
+}
+
+impl std::error::Error for SudoPasswordRequired {}
+
+pub fn is_remote_permission_denied(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| {
+        let status_error = cause.downcast_ref::<SftpError>().or_else(|| {
+            cause.downcast_ref::<std::io::Error>()?.get_ref()?.downcast_ref::<SftpError>()
+        });
+        matches!(status_error, Some(SftpError::Status(status)) if status.status_code == StatusCode::PermissionDenied)
+    })
+}
+
+fn sudo_sftp_command(prompt: &str, ready: &str) -> String {
+    format!(
+        concat!(
+            "for sftp in /usr/lib/openssh/sftp-server /usr/libexec/openssh/sftp-server ",
+            "/usr/lib/ssh/sftp-server /usr/libexec/sftp-server; do ",
+            "if [ -x \"$sftp\" ]; then exec /usr/bin/sudo -S -p '{}' -u root -- /bin/sh -c ",
+            "'printf \"%s\\n\" \"$1\" >&2; exec \"$2\"' sh '{}' \"$sftp\"; fi; done; ",
+            "printf '%s\\n' 'OpenSSH sftp-server executable not found' >&2; exit 1"
+        ),
+        prompt, ready
+    )
+}
+
 impl Sftp {
+    pub fn is_elevated(&self) -> bool {
+        self.elevated
+    }
+
+    /// Start an independent, sudo-authorized SFTP channel on the existing SSH connection.
+    pub async fn elevate(&self, password: Option<String>) -> anyhow::Result<Self> {
+        let password = password.map(zeroize::Zeroizing::new);
+        let token = uuid::Uuid::new_v4();
+        let prompt = format!("rssh-sudo-password-{token}");
+        let ready = format!("rssh-sudo-ready-{token}");
+        let mut channel =
+            tokio::time::timeout(Duration::from_secs(10), self.handle.channel_open_session())
+                .await
+                .context("opening the sudo SSH channel timed out")??;
+        let setup = tokio::time::timeout(Duration::from_secs(15), async {
+            channel
+                .exec(true, sudo_sftp_command(&prompt, &ready))
+                .await?;
+            let mut stderr = Vec::new();
+            let mut sent_password = false;
+            while let Some(message) = channel.wait().await {
+                match message {
+                    russh::ChannelMsg::ExtendedData { data, ext: 1 } => {
+                        stderr.extend_from_slice(&data);
+                        anyhow::ensure!(stderr.len() <= 8192, "too much output from sudo");
+                        let output = String::from_utf8_lossy(&stderr);
+                        if output.contains(&ready) {
+                            return Ok(());
+                        }
+                        if output.contains(&prompt) {
+                            let password = password.as_ref().ok_or(SudoPasswordRequired)?;
+                            anyhow::ensure!(!sent_password, "sudo rejected the password");
+                            anyhow::ensure!(
+                                !password.contains(['\r', '\n', '\0']),
+                                "invalid sudo password"
+                            );
+                            let mut line = password.as_bytes().to_vec();
+                            line.push(b'\n');
+                            channel.data_bytes(line).await?;
+                            sent_password = true;
+                            stderr.clear();
+                        }
+                    }
+                    russh::ChannelMsg::Eof | russh::ChannelMsg::Close => break,
+                    _ => {}
+                }
+            }
+            bail!(
+                "sudo could not start the file session: {}",
+                String::from_utf8_lossy(&stderr).trim()
+            )
+        })
+        .await
+        .context("waiting for sudo timed out")
+        .and_then(|result| result);
+        if let Err(error) = setup {
+            let _ = channel.eof().await;
+            let _ = channel.close().await;
+            return Err(error);
+        }
+        let session = tokio::time::timeout(
+            Duration::from_secs(15),
+            SftpSession::new(channel.into_stream()),
+        )
+        .await
+        .context("starting the elevated SFTP protocol timed out")??;
+        Ok(Self {
+            session,
+            handle: self.handle.clone(),
+            elevated: true,
+            jumps: Vec::new(),
+        })
+    }
+
     /// Resolve a path (including `~` and `.`) to an absolute remote path.
     pub async fn canonicalize(&self, path: &str) -> anyhow::Result<String> {
         tokio::time::timeout(Duration::from_secs(30), self.session.canonicalize(path))
@@ -198,7 +308,7 @@ impl Sftp {
         let read_dir = tokio::time::timeout(Duration::from_secs(30), self.session.read_dir(path))
             .await
             .map_err(|_| anyhow!("listing {path} timed out"))?
-            .map_err(|err| anyhow!("cannot list {path}: {err}"))?;
+            .with_context(|| format!("cannot list {path}"))?;
         let mut entries: Vec<Entry> = read_dir
             .map(|entry| {
                 let metadata = entry.metadata();
@@ -521,7 +631,7 @@ impl Sftp {
         self.session
             .create_dir(path)
             .await
-            .map_err(|err| anyhow!("cannot create directory {path}: {err}"))
+            .with_context(|| format!("cannot create directory {path}"))
     }
 
     pub async fn restrict_directory(&self, path: &str) -> anyhow::Result<()> {
@@ -583,7 +693,7 @@ impl Sftp {
             Err(SftpError::Status(status)) if status.status_code == StatusCode::NoSuchFile => {
                 Ok(None)
             }
-            Err(error) => Err(anyhow!("cannot inspect {path}: {error}")),
+            Err(error) => Err(error).with_context(|| format!("cannot inspect {path}")),
         }
     }
 
@@ -608,38 +718,18 @@ impl Sftp {
             expected.regular && expected.stamp.is_some(),
             "cannot replace a non-regular or unknown file"
         );
-        let channel = self.handle.channel_open_session().await?;
-        channel.request_subsystem(true, "sftp").await?;
-        let session = RawSftpSession::new(channel.into_stream());
-        let result = async {
-            let version = session.init().await?;
-            anyhow::ensure!(
-                version
-                    .extensions
-                    .get("posix-rename@openssh.com")
-                    .is_some_and(|value| value == "1"),
-                "the SFTP server does not support atomic replacement; choose another name"
-            );
-            let mut payload = Vec::new();
-            for path in [from, to] {
-                payload.extend_from_slice(&u32::try_from(path.len())?.to_be_bytes());
-                payload.extend_from_slice(path.as_bytes());
-            }
-            if self.upload_target(to).await?.as_ref() != Some(expected) {
-                return Ok(false);
-            }
-            match session
-                .extended("posix-rename@openssh.com", payload)
-                .await?
-            {
-                Packet::Status(status) if status.status_code == StatusCode::Ok => Ok(true),
-                Packet::Status(status) => bail!("cannot replace {to}: {}", status.error_message),
-                _ => bail!("unexpected response while replacing {to}"),
-            }
+        anyhow::ensure!(
+            self.session.supports_posix_rename(),
+            "the SFTP server does not support atomic replacement; choose another name"
+        );
+        if self.upload_target(to).await?.as_ref() != Some(expected) {
+            return Ok(false);
         }
-        .await;
-        let _ = session.close_session();
-        result
+        self.session
+            .posix_rename(from, to)
+            .await
+            .with_context(|| format!("cannot replace {to}"))?;
+        Ok(true)
     }
 
     /// Download a remote file, reporting transferred bytes through `progress`.
@@ -716,7 +806,7 @@ impl Sftp {
             .session
             .open_with_flags(remote, OpenFlags::CREATE | flags | OpenFlags::WRITE)
             .await
-            .map_err(|err| anyhow!("cannot create {remote}: {err}"))?;
+            .with_context(|| format!("cannot create {remote}"))?;
         let mut buffer = vec![0u8; CHUNK];
         let mut transferred = 0u64;
         loop {
@@ -730,14 +820,14 @@ impl Sftp {
             remote_file
                 .write_all(&buffer[..read])
                 .await
-                .map_err(|err| anyhow!("write to {remote} failed: {err}"))?;
+                .with_context(|| format!("write to {remote} failed"))?;
             transferred += read as u64;
             progress(transferred);
         }
         remote_file
             .flush()
             .await
-            .map_err(|err| anyhow!("cannot flush {remote}: {err}"))?;
+            .with_context(|| format!("cannot flush {remote}"))?;
         remote_file
             .close()
             .await
@@ -752,6 +842,9 @@ impl Sftp {
     /// Close the SFTP session and disconnect.
     pub async fn close(&self) {
         let _ = self.session.close().await;
+        if self.elevated {
+            return;
+        }
         let _ = self
             .handle
             .disconnect(Disconnect::ByApplication, "sftp closed", "en")
@@ -976,6 +1069,26 @@ fn encode_text(text: &str, bom: bool, crlf: bool) -> anyhow::Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     #[cfg(unix)]
+    #[test]
+    fn sudo_is_only_suggested_for_remote_permission_errors() {
+        use russh_sftp::protocol::Status;
+        let denied = SftpError::Status(Status {
+            id: 1,
+            status_code: StatusCode::PermissionDenied,
+            error_message: "access denied".into(),
+            language_tag: "en".into(),
+        });
+        assert!(is_remote_permission_denied(&anyhow::Error::new(
+            denied.clone()
+        )));
+        assert!(is_remote_permission_denied(&anyhow::Error::new(
+            std::io::Error::from(denied)
+        )));
+        assert!(!is_remote_permission_denied(&anyhow::Error::new(
+            std::io::Error::from(std::io::ErrorKind::PermissionDenied)
+        )));
+    }
+
     #[test]
     fn editor_encodings_round_trip_chinese_text_with_crlf() {
         for encoding in TextEncoding::ALL {

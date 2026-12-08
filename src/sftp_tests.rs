@@ -81,10 +81,10 @@ fn transfer_log_keeps_progress_and_completion_with_the_owning_transfer() {
     log.progress(id + 1, 90);
     assert_eq!(log.active.as_ref().unwrap().transferred, 0);
     log.progress(id, 40);
-    log.finish(id + 1, Some(90), None);
+    log.finish(id + 1, Some(90), None, false);
     assert!(log.active.is_some());
     assert!(log.history.is_empty());
-    log.finish(id, Some(40), None);
+    log.finish(id, Some(40), None, false);
     assert!(log.active.is_none());
     assert_eq!(log.history.len(), 1);
     assert_eq!(log.history[0].name, "notes.txt");
@@ -97,10 +97,10 @@ fn transfer_log_keeps_progress_and_completion_with_the_owning_transfer() {
         0,
         Some(destination.clone()),
     );
-    log.finish(id, Some(0), None);
+    log.finish(id, Some(0), None, false);
     assert_eq!(log.history[0].download_path, Some(destination));
     let failed = log.begin("failed.txt".into(), "web-1".into(), false, 0, None);
-    log.finish(failed, None, Some("failed".into()));
+    log.finish(failed, None, Some("failed".into()), false);
     let active = log.begin("active.txt".into(), "web-1".into(), true, 0, None);
     log.clear_completed();
     assert_eq!(log.history.len(), 1);
@@ -985,7 +985,7 @@ fn transfer_toolbar_popover_uses_live_session_history(cx: &mut gpui_kit::TestApp
                 10,
                 Some(PathBuf::from("/downloads/renamed.txt")),
             );
-            log.finish(id, Some(10), None);
+            log.finish(id, Some(10), None, false);
             cx.notify();
         });
         window.render_frame(cx);

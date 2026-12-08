@@ -494,6 +494,10 @@ pub(crate) struct RemoteEditorWindow {
 }
 
 impl RemoteEditorWindow {
+    pub(crate) fn is_open(&self, cx: &mut App) -> bool {
+        self.handle.update(cx, |_, _, _| ()).is_ok()
+    }
+
     pub(crate) fn activate_path(&self, path: &str, cx: &mut App) -> bool {
         self.handle
             .update(cx, |_, window, cx| {

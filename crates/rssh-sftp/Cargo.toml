@@ -16,6 +16,7 @@ tokio = { version = "1", features = ["rt", "fs", "io-util", "sync", "time", "mac
 
 tempfile = "3"
 uuid = { version = "1", features = ["v4"] }
+zeroize = "1"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt-multi-thread"] }

@@ -25,7 +25,7 @@ use gpui_kit::component::{
     button::{Button, ButtonVariant, ButtonVariants as _},
     dialog::{DialogAction, DialogButtonProps, DialogClose, DialogFooter},
     h_flex,
-    input::{Input, InputEvent, InputState},
+    input::{Input, InputContentType, InputEvent, InputState},
     menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem},
     popover::Popover,
     progress::Progress,
@@ -143,6 +143,7 @@ struct TransferRecord {
     finished: DateTime<Local>,
     download_path: Option<PathBuf>,
     error: Option<String>,
+    offer_sudo: bool,
 }
 
 #[derive(Clone)]
@@ -153,6 +154,7 @@ struct PendingFileTransfer {
     total: u64,
     checkpoint: Arc<tokio::sync::Mutex<FileCheckpoint>>,
     upload: bool,
+    elevated: bool,
 }
 
 enum FileCheckpoint {
@@ -171,6 +173,7 @@ pub struct TransferLog {
     cancel: Option<tokio::task::AbortHandle>,
     pending_file: Option<PendingFileTransfer>,
     file_view: Option<WeakEntity<SftpView>>,
+    file_view_elevated: bool,
 }
 
 impl TransferLog {
@@ -242,7 +245,7 @@ impl TransferLog {
         self.history.retain(|record| record.error.is_some());
     }
 
-    fn finish(&mut self, id: u64, bytes: Option<u64>, error: Option<String>) {
+    fn finish(&mut self, id: u64, bytes: Option<u64>, error: Option<String>, offer_sudo: bool) {
         let Some(active) = self.active.take() else {
             return;
         };
@@ -261,6 +264,7 @@ impl TransferLog {
                 finished: Local::now(),
                 download_path: active.download_path.filter(|_| error.is_none()),
                 error,
+                offer_sudo,
             },
         );
         self.history.truncate(50);
@@ -274,6 +278,9 @@ pub struct SftpView {
     host: Host,
     store: Store,
     sftp: Arc<rssh_sftp::Sftp>,
+    login_sftp: Arc<rssh_sftp::Sftp>,
+    switching_identity: bool,
+    closed: bool,
     reconnect_files: Option<Rc<dyn Fn(&mut App)>>,
     runtime: Arc<tokio::runtime::Runtime>,
     transfers: Entity<TransferLog>,
@@ -311,6 +318,7 @@ impl SftpView {
         let cx_view = cx.entity().downgrade();
         transfers.update(cx, |log, cx| {
             log.file_view = Some(cx_view.clone());
+            log.file_view_elevated = false;
             cx.notify();
         });
         let sftp = Arc::new(sftp);
@@ -318,6 +326,9 @@ impl SftpView {
             host,
             store,
             sftp: sftp.clone(),
+            login_sftp: sftp.clone(),
+            switching_identity: false,
+            closed: false,
             reconnect_files: None,
             runtime,
             transfers,
@@ -371,6 +382,7 @@ impl SftpView {
 
     /// Gracefully close the SFTP connection in the background.
     pub fn close(&mut self, cx: &mut App) {
+        self.closed = true;
         if let Some(id) = self.transfer_id.take() {
             self.transfers.update(cx, |log, cx| {
                 log.cancel_active();
@@ -378,6 +390,7 @@ impl SftpView {
                     id,
                     None,
                     Some(t!("the transfer was cancelled").into_owned()),
+                    false,
                 );
                 cx.notify();
             });
@@ -386,9 +399,13 @@ impl SftpView {
             log.file_view = None;
             cx.notify();
         });
+        let login = self.login_sftp.clone();
         let sftp = self.sftp.clone();
         cx.spawn(async move |_| {
-            sftp.close().await;
+            if sftp.is_elevated() {
+                sftp.close().await;
+            }
+            login.close().await;
         })
         .detach();
     }
@@ -446,6 +463,131 @@ impl SftpView {
             }
         }
         cx.notify();
+    }
+
+    fn switch_file_identity(
+        &mut self,
+        password: Option<String>,
+        window: AnyWindowHandle,
+        cx: &mut Context<Self>,
+    ) {
+        if self.closed || self.remote.loading || self.transfers.read(cx).active.is_some() {
+            return;
+        }
+        if self
+            .editor_window
+            .as_ref()
+            .is_some_and(|editor| editor.is_open(cx))
+        {
+            self.status =
+                Some(t!("Close the file editor before changing file permissions.").into_owned());
+            cx.notify();
+            return;
+        }
+        let to_root = !self.sftp.is_elevated();
+        if !to_root
+            && self
+                .transfers
+                .read(cx)
+                .pending_file
+                .as_ref()
+                .is_some_and(|transfer| transfer.elevated)
+        {
+            self.status =
+                Some(t!("Resume or discard the root transfer before switching back.").into_owned());
+            cx.notify();
+            return;
+        }
+        self.remote.loading = true;
+        self.switching_identity = true;
+        self.status = Some(t!("Switching file identity…").into_owned());
+        self.tree_request = self.tree_request.wrapping_add(1);
+        cx.notify();
+        let login = self.login_sftp.clone();
+        let path = self.remote.path.clone();
+        self.spawn(
+            async move {
+                let next = if to_root {
+                    Arc::new(login.elevate(password).await?)
+                } else {
+                    login
+                };
+                let home = if to_root {
+                    next.canonicalize("/root")
+                        .await
+                        .unwrap_or_else(|_| "/".to_owned())
+                } else {
+                    next.canonicalize(".").await?
+                };
+                let listing = if path.is_empty() {
+                    list_remote(&next, &home)
+                        .await
+                        .map(|entries| (home.clone(), entries))
+                } else {
+                    match list_remote(&next, &path).await {
+                        Ok(entries) => Ok((path, entries)),
+                        Err(_) if !to_root => list_remote(&next, &home)
+                            .await
+                            .map(|entries| (home.clone(), entries)),
+                        Err(error) => Err(error),
+                    }
+                };
+                match listing {
+                    Ok((path, entries)) => Ok((next, home, path, entries)),
+                    Err(error) => {
+                        if to_root {
+                            next.close().await;
+                        }
+                        Err(error)
+                    }
+                }
+            },
+            move |this, result, cx| {
+                if this.closed {
+                    return;
+                }
+                this.switching_identity = false;
+                this.remote.loading = false;
+                match result {
+                    Ok((next, home, path, entries)) => {
+                        let previous = std::mem::replace(&mut this.sftp, next);
+                        if previous.is_elevated() {
+                            this.runtime.spawn(async move {
+                                previous.close().await;
+                            });
+                        }
+                        this.status = Some(if to_root {
+                            t!("Managing files as root.").into_owned()
+                        } else {
+                            t!("Managing files as {user}.", user = this.host.username).into_owned()
+                        });
+                        this.transfers.update(cx, |log, cx| {
+                            log.file_view_elevated = to_root;
+                            cx.notify();
+                        });
+                        this.set_initial_listing(Ok((home, path, entries)), cx);
+                    }
+                    Err(error) if error.is::<rssh_sftp::SudoPasswordRequired>() => {
+                        this.status = None;
+                        let view = cx.entity().downgrade();
+                        let _ = cx.update_window(window, |_, window, cx| {
+                            show_sudo_password_prompt(view, window, cx);
+                        });
+                    }
+                    Err(error) => {
+                        this.status = Some(
+                            t!(
+                                "Could not switch file identity: {error}",
+                                error = format!("{error:#}")
+                            )
+                            .into_owned(),
+                        );
+                    }
+                }
+                cx.notify();
+            },
+            cx,
+        );
     }
 
     fn log_target(&self) -> String {
@@ -928,37 +1070,46 @@ impl SftpView {
                     .map_err(|err| anyhow::anyhow!("text editor task failed: {err}"))
                     .and_then(|result| result);
                 let _ = cx.update(|_, cx| {
-                    view.update(cx, |this, cx| match result {
-                        Ok(file) => {
-                            this.status = None;
-                            if let Err(error) = RemoteEditorWindow::open_file(
-                                &mut this.editor_window,
-                                cx,
-                                TextFileTarget {
-                                    name: entry.name,
-                                    path: entry.path,
-                                    session: this.host.name.clone(),
-                                    host_identity: format!(
-                                        "{}:{}@{}:{}",
-                                        this.host.id,
-                                        this.host.username,
-                                        this.host.address,
-                                        this.host.port
-                                    ),
-                                },
-                                file,
-                                sftp,
-                                runtime,
-                                refresh,
-                            ) {
-                                this.status = Some(editor_error(&error));
-                            }
-                            cx.notify();
+                    view.update(cx, |this, cx| {
+                        if this.closed || this.switching_identity || !Arc::ptr_eq(&this.sftp, &sftp)
+                        {
+                            return;
                         }
-                        Err(err) => {
-                            logging::warn("editor", format!("open {log_path:?} failed: {err:#}"));
-                            this.status = Some(editor_error(&err));
-                            cx.notify();
+                        match result {
+                            Ok(file) => {
+                                this.status = None;
+                                if let Err(error) = RemoteEditorWindow::open_file(
+                                    &mut this.editor_window,
+                                    cx,
+                                    TextFileTarget {
+                                        name: entry.name,
+                                        path: entry.path,
+                                        session: this.host.name.clone(),
+                                        host_identity: format!(
+                                            "{}:{}@{}:{}",
+                                            this.host.id,
+                                            this.host.username,
+                                            this.host.address,
+                                            this.host.port
+                                        ),
+                                    },
+                                    file,
+                                    sftp,
+                                    runtime,
+                                    refresh,
+                                ) {
+                                    this.status = Some(editor_error(&error));
+                                }
+                                cx.notify();
+                            }
+                            Err(err) => {
+                                logging::warn(
+                                    "editor",
+                                    format!("open {log_path:?} failed: {err:#}"),
+                                );
+                                this.status = Some(editor_error(&err));
+                                cx.notify();
+                            }
                         }
                     });
                 });
@@ -1060,7 +1211,11 @@ impl SftpView {
         window: AnyWindowHandle,
         cx: &mut Context<Self>,
     ) {
+        if self.switching_identity {
+            return;
+        }
         let sftp = self.sftp.clone();
+        let identity = sftp.clone();
         let (tx, rx) = tokio::sync::oneshot::channel();
         self.runtime.spawn(async move {
             let result = async {
@@ -1096,17 +1251,25 @@ impl SftpView {
                 return;
             };
             let _ = cx.update_window(window, |_, window, cx| {
-                let _ = view.update(cx, |this, cx| match result {
-                    Ok((plan, items, _, _)) if !items.is_empty() => {
-                        this.confirm_packed_upload(plan, Arc::new(items), window, cx)
+                let _ = view.update(cx, |this, cx| {
+                    if this.closed || this.switching_identity || !Arc::ptr_eq(&this.sftp, &identity)
+                    {
+                        return;
                     }
-                    Ok((plan, _, size, Some(conflict))) => {
-                        this.confirm_dropped_upload(plan, size, conflict, window, cx)
+                    match result {
+                        Ok((plan, items, _, _)) if !items.is_empty() => {
+                            this.confirm_packed_upload(plan, Arc::new(items), window, cx)
+                        }
+                        Ok((plan, _, size, Some(conflict))) => {
+                            this.confirm_dropped_upload(plan, size, conflict, window, cx)
+                        }
+                        Ok((plan, _, size, None)) => {
+                            this.start_dropped_upload(plan, size, None, window.window_handle(), cx)
+                        }
+                        Err(error) => {
+                            window.push_notification(file_transfer_error(&error, true), cx)
+                        }
                     }
-                    Ok((plan, _, size, None)) => {
-                        this.start_dropped_upload(plan, size, None, window.window_handle(), cx)
-                    }
-                    Err(error) => window.push_notification(error.to_string(), cx),
                 });
             });
         })
@@ -1204,12 +1367,13 @@ impl SftpView {
 
     fn start_packed_upload(
         &mut self,
-        plan: DroppedUpload,
+        mut plan: DroppedUpload,
         items: Arc<Vec<packed_upload::PackedItem>>,
         overwrite: bool,
         window: AnyWindowHandle,
         cx: &mut Context<Self>,
     ) {
+        plan.sftp_only |= self.sftp.is_elevated();
         let sftp = self.sftp.clone();
         self.run_transfer(
             plan.name.clone(),
@@ -1381,6 +1545,7 @@ impl SftpView {
                 state: Default::default(),
             })),
             upload: true,
+            elevated: self.sftp.is_elevated(),
         };
         self.run_resumable_file(transfer, cx);
     }
@@ -1644,6 +1809,7 @@ impl SftpView {
                         Default::default(),
                     ))),
                     upload: false,
+                    elevated: self.sftp.is_elevated(),
                 },
                 cx,
             );
@@ -1691,7 +1857,14 @@ impl SftpView {
     }
 
     fn run_resumable_file(&mut self, transfer: PendingFileTransfer, cx: &mut Context<Self>) {
-        if self.transfers.read(cx).active.is_some() {
+        if self.switching_identity || self.transfers.read(cx).active.is_some() {
+            return;
+        }
+        if transfer.elevated != self.sftp.is_elevated() {
+            self.status = Some(
+                t!("Switch to the original file identity to resume this transfer.").into_owned(),
+            );
+            cx.notify();
             return;
         }
         if self.sftp.is_closed()
@@ -1754,7 +1927,7 @@ impl SftpView {
     ) where
         F: Future<Output = anyhow::Result<u64>> + Send + 'static,
     {
-        if self.transfers.read(cx).active.is_some() {
+        if self.closed || self.switching_identity || self.transfers.read(cx).active.is_some() {
             return;
         }
         let host = self.host.name.clone();
@@ -1823,9 +1996,10 @@ impl SftpView {
                 if resumable
                     && this.transfer_id == Some(id)
                     && (result.is_ok()
-                        || result
-                            .as_ref()
-                            .is_err_and(|error| error.is::<rssh_sftp::TransferChanged>()))
+                        || result.as_ref().is_err_and(|error| {
+                            error.is::<rssh_sftp::TransferChanged>()
+                                || rssh_sftp::is_remote_permission_denied(error)
+                        }))
                 {
                     this.transfers.update(cx, |log, _| log.pending_file = None);
                 }
@@ -1862,11 +2036,20 @@ impl SftpView {
                 .filter(|transfer| transfer.id == id)
                 .map(|transfer| transfer.name.clone())
         });
-        let error = result.as_ref().err().map(|err| format!("{err:#}"));
+        let error = result
+            .as_ref()
+            .err()
+            .map(|err| file_transfer_error(err, upload));
+        let offer_sudo = upload
+            && !self.sftp.is_elevated()
+            && self.host.username != "root"
+            && result
+                .as_ref()
+                .is_err_and(rssh_sftp::is_remote_permission_denied);
         let bytes = result.as_ref().ok().copied();
         if let Some(id) = transfer_id {
             self.transfers.update(cx, |log, cx| {
-                log.finish(id, bytes, error);
+                log.finish(id, bytes, error, offer_sudo);
                 cx.notify();
             });
         }
@@ -1897,7 +2080,7 @@ impl SftpView {
                 }
             }
             Err(err) => {
-                self.status = Some(format!("{err:#}"));
+                self.status = Some(file_transfer_error(&err, upload));
                 cx.notify();
             }
         }
@@ -2151,6 +2334,29 @@ impl SftpView {
                 ))
             })
             .child(self.directory_bookmark_button(cx))
+            .child({
+                let root = self.sftp.is_elevated();
+                let login_is_root = self.host.username == "root";
+                Button::new("sftp-file-identity")
+                    .small()
+                    .ghost()
+                    .flex_none()
+                    .label(if root || login_is_root {
+                        "root"
+                    } else {
+                        "sudo"
+                    })
+                    .when(root, |button| button.text_color(cx.theme().warning))
+                    .tooltip(if root {
+                        t!("Switch back to {user}", user = self.host.username)
+                    } else {
+                        t!("Switch file window to root")
+                    })
+                    .disabled(transferring || self.remote.loading || self.host.username == "root")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.switch_file_identity(None, window.window_handle(), cx);
+                    }))
+            })
             .child(
                 h_flex()
                     .flex_none()
@@ -2866,6 +3072,77 @@ impl SftpView {
     }
 }
 
+fn file_transfer_error(error: &anyhow::Error, upload: bool) -> String {
+    if rssh_sftp::is_remote_permission_denied(error) {
+        if upload {
+            t!("Permission denied. You may lack write access to the remote destination.")
+                .into_owned()
+        } else {
+            t!("Permission denied. Check access to the remote file and local destination.")
+                .into_owned()
+        }
+    } else {
+        format!("{error:#}")
+    }
+}
+
+fn show_sudo_password_prompt(view: WeakEntity<SftpView>, window: &mut Window, cx: &mut App) {
+    let input = cx.new(|cx| InputState::new(window, cx).placeholder(t!("Remote sudo password")));
+    let focus = input.clone();
+    window.open_dialog(cx, move |dialog, _, _| {
+        let field = input.clone();
+        let input = input.clone();
+        let view = view.clone();
+        dialog
+            .title(t!("Switch file window to root"))
+            .width(px(400.))
+            .content(move |content, window, cx| {
+                content
+                    .child(
+                        div()
+                            .text_sm()
+                            .child(t!("Enter the sudo password for the remote login user.")),
+                    )
+                    .child(form_input(&field, window, cx, |input| {
+                        input
+                            .id("sftp-sudo-password")
+                            .content_type(InputContentType::Password)
+                    }))
+            })
+            .footer(
+                DialogFooter::new()
+                    .gap_2()
+                    .child(
+                        DialogClose::new()
+                            .child(Button::new("cancel").outline().label(t!("Cancel"))),
+                    )
+                    .child(
+                        DialogAction::new().child(
+                            Button::new("sudo-submit")
+                                .primary()
+                                .label(t!("Switch to root")),
+                        ),
+                    ),
+            )
+            .button_props(
+                DialogButtonProps::default()
+                    .ok_text(t!("Switch to root"))
+                    .on_ok(move |_, window, cx| {
+                        let password = input.read(cx).value().to_string();
+                        if password.is_empty() {
+                            return false;
+                        }
+                        input.update(cx, |input, cx| input.set_value("", window, cx));
+                        let _ = view.update(cx, |view, cx| {
+                            view.switch_file_identity(Some(password), window.window_handle(), cx)
+                        });
+                        true
+                    }),
+            )
+    });
+    focus_name_on_open(&focus, None, window, cx);
+}
+
 fn file_scroll_pane(
     id: &'static str,
     handle: &ScrollHandle,
@@ -3263,6 +3540,12 @@ impl TransferLog {
                                     record.finished.format("%H:%M:%S")
                                 )
                             });
+                            let sudo_view = if record.offer_sudo && idle && !self.file_view_elevated
+                            {
+                                self.file_view.clone()
+                            } else {
+                                None
+                            };
                             let tooltip = format!("{}\n{detail}", record.name);
                             h_flex()
                                 .id(ElementId::Name(format!("transfer-row-{index}").into()))
@@ -3329,6 +3612,26 @@ impl TransferLog {
                                                 ),
                                         ),
                                 )
+                                .when_some(sudo_view, |row, view| {
+                                    row.child(
+                                        Button::new(("transfer-sudo", index))
+                                            .ghost()
+                                            .xsmall()
+                                            .label("sudo")
+                                            .tooltip(t!("Switch file window to root"))
+                                            .on_click(move |_, window, cx| {
+                                                let _ = view.update(cx, |this, cx| {
+                                                    if !this.sftp.is_elevated() {
+                                                        this.switch_file_identity(
+                                                            None,
+                                                            window.window_handle(),
+                                                            cx,
+                                                        );
+                                                    }
+                                                });
+                                            }),
+                                    )
+                                })
                                 .when_some(record.download_path, |row, path| {
                                     let folder = path.parent().map(Path::to_path_buf);
                                     row.child(

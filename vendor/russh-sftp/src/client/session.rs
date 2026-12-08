@@ -3,15 +3,15 @@ use std::sync::Arc;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 use super::{
+    RawSftpSession,
     error::Error,
     fs::{File, Metadata, ReadDir},
     rawsession::{Limits, SftpResult},
-    RawSftpSession,
 };
 use crate::{
     client::Config,
     extensions::{self, Statvfs},
-    protocol::{FileAttributes, OpenFlags, StatusCode},
+    protocol::{FileAttributes, OpenFlags, Packet, StatusCode},
 };
 
 #[derive(Debug, Clone, Copy)]
@@ -20,6 +20,7 @@ pub(crate) struct Features {
     pub fsync: bool,
     pub statvfs: bool,
     pub expand_path: bool,
+    pub posix_rename: bool,
     pub limits: Option<Limits>,
     pub max_concurrent_reads: usize,
     pub max_concurrent_writes: usize,
@@ -62,6 +63,7 @@ impl SftpSession {
             fsync: has_extension(extensions::FSYNC, "1"),
             statvfs: has_extension(extensions::STATVFS, "2"),
             expand_path: has_extension(extensions::EXPAND_PATH, "1"),
+            posix_rename: has_extension("posix-rename@openssh.com", "1"),
             limits: None,
             max_concurrent_reads,
             max_concurrent_writes,
@@ -234,6 +236,36 @@ impl SftpSession {
         N: Into<String>,
     {
         self.session.rename(oldpath, newpath).await.map(|_| ())
+    }
+
+    /// Whether this session supports the OpenSSH atomic rename extension.
+    pub fn supports_posix_rename(&self) -> bool {
+        self.features.posix_rename
+    }
+
+    /// Rename, atomically replacing an existing destination when supported.
+    pub async fn posix_rename(&self, from: &str, to: &str) -> SftpResult<()> {
+        if !self.supports_posix_rename() {
+            return Err(Error::UnexpectedBehavior(
+                "atomic rename is unavailable".into(),
+            ));
+        }
+        let mut payload = Vec::new();
+        for path in [from, to] {
+            let len =
+                u32::try_from(path.len()).map_err(|_| Error::Limited("path is too long".into()))?;
+            payload.extend_from_slice(&len.to_be_bytes());
+            payload.extend_from_slice(path.as_bytes());
+        }
+        match self
+            .session
+            .extended("posix-rename@openssh.com", payload)
+            .await?
+        {
+            Packet::Status(status) if status.status_code == StatusCode::Ok => Ok(()),
+            Packet::Status(status) => Err(status.into()),
+            _ => Err(Error::UnexpectedPacket),
+        }
     }
 
     /// Creates a symlink of the specified target.

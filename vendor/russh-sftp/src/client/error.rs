@@ -65,6 +65,11 @@ impl From<Error> for io::Error {
     fn from(error: Error) -> Self {
         let kind = match error {
             Error::Timeout => io::ErrorKind::TimedOut,
+            Error::Status(ref status)
+                if status.status_code == crate::protocol::StatusCode::PermissionDenied =>
+            {
+                io::ErrorKind::PermissionDenied
+            }
             _ => io::ErrorKind::Other,
         };
         Self::new(kind, error)
