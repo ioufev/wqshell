@@ -1,4 +1,8 @@
-use std::collections::BTreeMap;
+use std::{
+    cell::{Cell, RefCell},
+    collections::BTreeMap,
+    rc::Rc,
+};
 
 use alacritty_terminal::term::TermMode;
 use gpui_kit::{App, Entity, Keystroke, WeakEntity};
@@ -48,6 +52,18 @@ impl Member {
 }
 
 pub(crate) type Members = BTreeMap<usize, Member>;
+
+pub(crate) fn sender(
+    members: Rc<RefCell<Members>>,
+    paused: Rc<Cell<bool>>,
+    source: usize,
+) -> impl Fn(Input<'_>, &mut App) {
+    move |input, cx| {
+        if !paused.get() {
+            publish(&members.borrow(), source, input, cx);
+        }
+    }
+}
 
 pub(crate) fn publish(members: &Members, source: usize, input: Input<'_>, cx: &mut App) {
     if members

@@ -60,6 +60,8 @@ pub struct Workspace {
     selected_host: Option<Host>,
     tabs: Vec<Tab>,
     broadcast: Rc<RefCell<broadcast::Members>>,
+    multi_terminal: bool,
+    broadcast_paused: Rc<Cell<bool>>,
     active_tab: Option<usize>,
     terminal_fullscreen: bool,
     macos_top_bar: bool,
@@ -579,7 +581,6 @@ impl Workspace {
                     HostPanelEvent::ConnectGroup(hosts) => {
                         this.open_group_terminals(hosts, cx);
                     }
-                    HostPanelEvent::Batch(hosts) => this.open_batch_commands(hosts, window, cx),
                     HostPanelEvent::Settings => this.open_settings(window, cx),
                     HostPanelEvent::Changed => {
                         if let Some(selected) = &this.selected_host {
@@ -629,6 +630,8 @@ impl Workspace {
             selected_host: None,
             tabs: Vec::new(),
             broadcast: Rc::new(RefCell::new(BTreeMap::new())),
+            multi_terminal: false,
+            broadcast_paused: Rc::new(Cell::new(false)),
             active_tab: None,
             terminal_fullscreen: false,
             macos_top_bar: false,
@@ -1058,6 +1061,13 @@ impl Workspace {
         });
         let id = self.next_tab_id;
         self.next_tab_id += 1;
+        view.update(cx, |view, _| {
+            view.set_broadcast(Rc::new(broadcast::sender(
+                self.broadcast.clone(),
+                self.broadcast_paused.clone(),
+                id,
+            )));
+        });
         let state = self.tool_states.entry(id).or_default();
         if state.terminal.as_ref().map(Entity::entity_id) != Some(terminal.entity_id()) {
             *state = ToolState::default();
@@ -1582,27 +1592,6 @@ impl Workspace {
         cx.notify();
     }
 
-    fn open_batch_commands(&self, selected: &[Host], window: &mut Window, cx: &mut Context<Self>) {
-        let store = self.store.clone();
-        let secrets = self.secrets.clone();
-        let prepare = Rc::new(move |host: &Host| {
-            let (auth, jumps) = Self::prepare_connection(&store, &*secrets, host)?;
-            Ok(rssh_ssh::batch::BatchTarget {
-                host: host.address.clone(),
-                port: host.port,
-                username: host.username.clone(),
-                auth,
-                jumps,
-            })
-        });
-        let result = self.store.hosts().and_then(|hosts| {
-            crate::batch::open(hosts, selected, self.runtime.clone(), prepare, cx)
-        });
-        if let Err(error) = result {
-            window.push_notification(format!("{error:#}"), cx);
-        }
-    }
-
     fn open_group_terminals(&mut self, hosts: &[Host], cx: &mut Context<Self>) {
         for host in hosts {
             let existing = self
@@ -2060,10 +2049,13 @@ impl Workspace {
                     })
                 });
                 let broadcast = self.broadcast.clone();
+                let paused = self.broadcast_paused.clone();
                 view.update(cx, |view, cx| {
-                    view.set_broadcast(Rc::new(move |input, cx| {
-                        broadcast::publish(&broadcast.borrow(), terminal_tab_id, input, cx);
-                    }));
+                    view.set_broadcast(Rc::new(broadcast::sender(
+                        broadcast,
+                        paused,
+                        terminal_tab_id,
+                    )));
                     view.set_terminal_font(
                         terminal_font.0.clone(),
                         terminal_font.1,
@@ -2263,6 +2255,7 @@ impl Workspace {
         }
         if self.active_tab.is_none() {
             self.terminal_fullscreen = false;
+            self.multi_terminal = false;
             self.pending_focus = None;
         } else if active_removed {
             self.pending_focus = self
@@ -2534,6 +2527,7 @@ impl Workspace {
             self.active_tab = None;
             self.pending_focus = None;
             self.terminal_fullscreen = false;
+            self.multi_terminal = false;
             self.sync_monitor(cx);
             cx.notify();
         }
@@ -2558,10 +2552,9 @@ impl Workspace {
         if let TabState::Open(view) = &session.terminal.state {
             let destination = destination.clone();
             let broadcast = self.broadcast.clone();
+            let paused = self.broadcast_paused.clone();
             view.update(cx, |view, _| {
-                view.set_broadcast(Rc::new(move |input, cx| {
-                    broadcast::publish(&broadcast.borrow(), id, input, cx);
-                }));
+                view.set_broadcast(Rc::new(broadcast::sender(broadcast, paused, id)));
                 view.set_reconnect(Rc::new(move |automatic, cx| {
                     let _ = destination.update(cx, |workspace, cx| {
                         workspace.reconnect_terminal_inner(id, automatic, cx);
@@ -2794,86 +2787,154 @@ impl Workspace {
             .count()
     }
 
-    fn choose_broadcast(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let candidates: Vec<_> = self
+    fn toggle_multi_terminal(&mut self, cx: &mut Context<Self>) {
+        self.multi_terminal = !self.multi_terminal;
+        self.broadcast.borrow_mut().clear();
+        self.broadcast_paused.set(false);
+        self.pending_focus = self.active_terminal_id();
+        cx.notify();
+    }
+
+    fn render_multi_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let indices = self
             .tabs
             .iter()
-            .filter_map(|tab| {
+            .enumerate()
+            .filter_map(|(index, tab)| matches!(tab.state, TabState::Open(_)).then_some(index))
+            .collect::<Vec<_>>();
+        let count = self.broadcast_count(cx);
+        let paused = self.broadcast_paused.get();
+        let status = if paused {
+            t!("Synchronization paused")
+        } else if count < 2 {
+            t!("Select at least two connected terminals.")
+        } else {
+            t!("{count} synchronized terminals", count = count)
+        };
+        let mut grid = v_flex()
+            .id("multi-terminal-grid")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .gap_2()
+            .p_2();
+        let columns = if indices.len() == 1 { 1 } else { 2 };
+        for row in indices.chunks(columns) {
+            let mut panes = h_flex().gap_2().flex_1().min_h(px(180.));
+            for &index in row {
+                let tab = &self.tabs[index];
+                let id = tab.id;
+                let host = tab.host.clone();
                 let TabState::Open(view) = &tab.state else {
-                    return None;
+                    continue;
                 };
                 let terminal = view.read(cx).terminal.clone();
-                if !terminal.read(cx).is_connected() {
-                    return None;
-                }
-                Some((
-                    tab.id,
-                    format!(
-                        "{} · {}",
-                        tab.host.name,
-                        endpoint_label(&tab.host.address, tab.host.port)
-                    ),
-                    terminal,
-                ))
-            })
-            .collect();
-        if candidates.len() < 2 {
-            window.push_notification(
-                t!("Open two connected terminals to start broadcasting."),
-                cx,
-            );
-            return;
+                let connected = terminal.read(cx).is_connected();
+                let checked = self
+                    .broadcast
+                    .borrow()
+                    .get(&id)
+                    .is_some_and(|member| member.live(cx).is_some());
+                let border = if checked && count >= 2 && !paused {
+                    visual::icon(cx)
+                } else {
+                    cx.theme().border
+                };
+                panes = panes.child(
+                    v_flex()
+                        .id(("multi-terminal-pane", id))
+                        .test_support()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .overflow_hidden()
+                        .border_1()
+                        .border_color(border)
+                        .child(
+                            h_flex()
+                                .gap_2()
+                                .px_2()
+                                .h(px(32.))
+                                .flex_none()
+                                .items_center()
+                                .child(div().flex_1().min_w_0().truncate().text_sm().child(
+                                    format!(
+                                        "{} · {}",
+                                        host.name,
+                                        endpoint_label(&host.address, host.port)
+                                    ),
+                                ))
+                                .child(
+                                    Checkbox::new(("multi-terminal-member", id))
+                                        .label(t!("Synchronize").into_owned())
+                                        .checked(checked)
+                                        .disabled(!connected)
+                                        .on_click(cx.listener(move |this, checked, _, cx| {
+                                            if *checked && terminal.read(cx).is_connected() {
+                                                this.broadcast.borrow_mut().insert(
+                                                    id,
+                                                    broadcast::Member::new(&terminal, cx),
+                                                );
+                                            } else {
+                                                this.broadcast.borrow_mut().remove(&id);
+                                            }
+                                            if let Some(index) = this.terminal_index_by_id(id) {
+                                                this.activate_tab(index, cx);
+                                            }
+                                        })),
+                                ),
+                        )
+                        .child(div().flex_1().min_h_0().child(self.render_terminal_panel(
+                            Some(index),
+                            &host,
+                            window,
+                            cx,
+                        ))),
+                );
+            }
+            grid = grid.child(panes);
         }
-        let workspace = cx.entity().downgrade();
-        let checked = Rc::new(RefCell::new(
-            candidates
-                .iter()
-                .filter(|(id, _, _)| self.broadcast.borrow().contains_key(id))
-                .map(|(id, _, _)| *id)
-                .collect::<BTreeSet<_>>(),
-        ));
-        window.open_alert_dialog(cx, move |alert, _, _| {
-            let workspace = workspace.clone();
-            let for_submit = checked.clone();
-            let for_view = checked.clone();
-            let selected = checked.borrow();
-            let body = v_flex().gap_2()
-                .child(t!("Input from a selected terminal is sent to the other selected terminals."))
-                .child(v_flex().id("broadcast-targets").max_h(px(220.)).overflow_y_scroll().gap_2()
-                    .children(candidates.iter().map(|(id, label, _)| {
-                        let id = *id;
-                        let choice = for_view.clone();
-                        Checkbox::new(("broadcast-target", id)).checked(selected.contains(&id))
-                            .label(label.clone())
-                            .on_click(move |checked, _, cx| {
-                                if *checked { choice.borrow_mut().insert(id); } else { choice.borrow_mut().remove(&id); }
-                                cx.refresh_windows();
+        v_flex()
+            .id("multi-terminal")
+            .test_support()
+            .flex_1()
+            .min_h_0()
+            .child(
+                h_flex()
+                    .items_center()
+                    .gap_2()
+                    .px_2()
+                    .h(px(36.))
+                    .flex_none()
+                    .border_b_1()
+                    .border_color(cx.theme().border)
+                    .child(div().flex_1().text_sm().child(status))
+                    .child(
+                        Button::new("multi-terminal-pause")
+                            .small()
+                            .outline()
+                            .label(if paused {
+                                t!("Resume synchronization")
+                            } else {
+                                t!("Pause synchronization")
                             })
-                    })));
-            let candidates = candidates.iter().map(|(id, _, terminal)| (*id, terminal.clone())).collect::<Vec<_>>();
-            alert.title(t!("Broadcast input"))
-                .description(body)
-                .button_props(DialogButtonProps::default().show_cancel(true)
-                    .cancel_text(t!("Cancel")).ok_text(t!("Start broadcasting"))
-                    .on_ok(move |_, window, cx| {
-                        workspace.update(cx, |this, cx| {
-                            let selected = for_submit.borrow();
-                            let live: broadcast::Members = candidates.iter().filter_map(|(id, terminal)| {
-                                let still_in_window = this.tabs.iter().any(|tab| tab.id == *id
-                                    && matches!(&tab.state, TabState::Open(view) if view.read(cx).terminal == *terminal));
-                                (selected.contains(id) && still_in_window && terminal.read(cx).is_connected())
-                                    .then(|| (*id, broadcast::Member::new(terminal, cx)))
-                            }).collect();
-                            if live.len() < 2 {
-                                window.push_notification(t!("Select at least two connected terminals."), cx);
-                                return false;
-                            }
-                            *this.broadcast.borrow_mut() = live;
-                            cx.notify();
-                            true
-                        }).unwrap_or(true)
-                    }))
-        });
+                            .disabled(count < 2 && !paused)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.broadcast_paused.set(!this.broadcast_paused.get());
+                                this.pending_focus = this.active_terminal_id();
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("multi-terminal-exit")
+                            .small()
+                            .ghost()
+                            .label(t!("Back to tabs"))
+                            .on_click(cx.listener(|this, _, _, cx| this.toggle_multi_terminal(cx))),
+                    ),
+            )
+            .child(grid)
+            .into_any_element()
     }
 
     fn terminal_tab_menu(
@@ -3014,10 +3075,12 @@ impl Workspace {
         })
         .separator()
         .item(
-            PopupMenuItem::new(t!("Broadcast input"))
+            PopupMenuItem::new(t!("Multi-terminal sync"))
                 .icon(Icon::new(IconName::Activity))
-                .on_click(move |_, window, cx| {
-                    let _ = broadcast_workspace.update(cx, |this, cx| this.choose_broadcast(window, cx));
+                .on_click(move |_, _, cx| {
+                    let _ = broadcast_workspace.update(cx, |this, cx| {
+                        if !this.multi_terminal { this.toggle_multi_terminal(cx); }
+                    });
                 }),
         )
     }
@@ -3109,7 +3172,8 @@ impl Workspace {
         let tab_id = tab.id;
         let workspace = cx.entity().downgrade();
         let active = self.active_tab == Some(index);
-        let broadcasting = self.broadcast_count(cx) >= 2
+        let broadcasting = !self.broadcast_paused.get()
+            && self.broadcast_count(cx) >= 2
             && self
                 .broadcast
                 .borrow()
@@ -3256,9 +3320,8 @@ impl Workspace {
             .filter_map(|(index, tab)| (tab.kind == TabKind::Terminal).then_some(index))
             .collect::<Vec<_>>();
         let row_limit = if self.terminal_fullscreen { 1 } else { 3 };
-        let broadcasting = self.broadcast_count(cx);
-        let broadcast_visible = broadcasting >= 2;
-        let broadcast_width = if broadcast_visible { 46. } else { 0. };
+        let broadcast_visible = !indices.is_empty();
+        let broadcast_width = if broadcast_visible { 28. } else { 0. };
         let available = window.viewport_size().width.as_f32()
             - panel_offset
             - layout_controls_width
@@ -3426,14 +3489,14 @@ impl Workspace {
                                 .small()
                                 .w(px(broadcast_width))
                                 .icon(IconName::Activity)
-                                .label(broadcasting.to_string())
-                                .bg(visual::selected(cx))
-                                .tooltip(t!("Stop broadcasting"))
-                                .accessibility_label(t!("Stop broadcasting"))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.broadcast.borrow_mut().clear();
-                                    cx.notify();
-                                })),
+                                .when(self.multi_terminal, |button| {
+                                    button.bg(visual::selected(cx))
+                                })
+                                .tooltip(t!("Multi-terminal sync"))
+                                .accessibility_label(t!("Multi-terminal sync"))
+                                .on_click(
+                                    cx.listener(|this, _, _, cx| this.toggle_multi_terminal(cx)),
+                                ),
                         )
                     })
                     .child(
@@ -3446,6 +3509,9 @@ impl Workspace {
     }
 
     fn render_tab_content(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        if self.multi_terminal {
+            return self.render_multi_terminal(window, cx);
+        }
         let Some(active) = self.active_tab else {
             return div().into_any_element();
         };

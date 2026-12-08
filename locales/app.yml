@@ -2225,178 +2225,34 @@ _version: 2
   en: "Enter the host address."
   zh-CN: "请输入主机地址。"
 
-"Batch commands":
-  en: "Batch commands"
-  zh-CN: "批量执行"
+"Multi-terminal sync":
+  en: "Multi-terminal sync"
+  zh-CN: "多终端同步"
 
-"Command to run on each host":
-  en: "Command to run on each host"
-  zh-CN: "输入要在每台主机运行的命令"
+"Synchronize":
+  en: "Sync input"
+  zh-CN: "同步输入"
 
-"Optional pre-check command":
-  en: "Optional pre-check command"
-  zh-CN: "升级前检查命令（可选）"
+"Synchronization paused":
+  en: "Synchronization paused"
+  zh-CN: "同步已暂停"
 
-"Optional post-check command":
-  en: "Optional post-check command"
-  zh-CN: "升级后检查命令（可选）"
-
-"Wait for the active batch to finish before closing.":
-  en: "Wait for the active batch to finish before closing."
-  zh-CN: "请等当前批次结束后再关闭窗口。"
-
-"Select at least one host.":
-  en: "Select at least one host."
-  zh-CN: "请至少选择一台主机。"
-
-"Enter a command to execute.":
-  en: "Enter a command to execute."
-  zh-CN: "请输入要执行的命令。"
-
-"Use 1–100 hosts per batch, 1–32 concurrent hosts, and 1–1440 minutes.":
-  en: "Use 1–100 hosts per batch, 1–32 concurrent hosts, and 1–1440 minutes."
-  zh-CN: "每批需为 1–100 台，并发需为 1–32 台，每步超时需为 1–1440 分钟。"
-
-"Retry this host?":
-  en: "Retry this host?"
-  zh-CN: "重试这台主机？"
-
-"Retry runs the pre-check, command and post-check again. The previous attempt may have changed the server.":
-  en: "Retry runs the pre-check, command and post-check again. The previous attempt may have changed the server."
-  zh-CN: "重试会重新执行前置检查、命令及后置检查。上一次操作可能已更改服务器。"
-
-"No output is available.":
-  en: "No output is available."
-  zh-CN: "没有可查看的输出。"
-
-"Showing the end of the log.":
-  en: "Showing the end of the log."
-  zh-CN: "正在显示日志末尾。"
-
-"Pre-check":
-  en: "Pre-check"
-  zh-CN: "前置检查"
-
-"Post-check":
-  en: "Post-check"
-  zh-CN: "后置检查"
-
-"Succeeded":
-  en: "Succeeded"
-  zh-CN: "成功"
-
-"Not started: {error}":
-  en: "Not started: %{error}"
-  zh-CN: "未开始：%{error}"
-
-"{step} failed (exit {exit})":
-  en: "%{step} failed (exit %{exit})"
-  zh-CN: "%{step}失败（退出码 %{exit}）"
-
-"{step} result unknown: {reason}":
-  en: "%{step} result unknown: %{reason}"
-  zh-CN: "%{step}结果未知：%{reason}"
-
-"In current batch":
-  en: "In current batch"
-  zh-CN: "当前批次"
-
-"Waiting":
-  en: "Waiting"
-  zh-CN: "等待中"
-
-"Logs":
-  en: "Logs"
-  zh-CN: "日志"
-
-"{count} selected":
-  en: "%{count} selected"
-  zh-CN: "已选 %{count} 台"
-
-"Hosts per batch":
-  en: "Hosts per batch"
-  zh-CN: "每批主机数"
-
-"Concurrent hosts":
-  en: "Concurrent hosts"
-  zh-CN: "同时执行数"
-
-"Minutes per step":
-  en: "Minutes per step"
-  zh-CN: "每步超时（分钟）"
-
-"Commands run in separate SSH channels without interactive input.":
-  en: "Commands run in separate SSH channels without interactive input."
-  zh-CN: "命令通过独立 SSH 通道运行，不接受交互输入。"
-
-"Running current batch":
-  en: "Running current batch"
-  zh-CN: "当前批次正在执行"
-
-"Paused. Review results before continuing.":
-  en: "Paused. Review results before continuing."
-  zh-CN: "已暂停。请检查结果后继续。"
-
-"Batch task complete":
-  en: "Batch task complete"
-  zh-CN: "批量任务结束"
-
-"{success} succeeded · {failed} failed · {unknown} unknown · {remaining} waiting":
-  en: "%{success} succeeded · %{failed} failed · %{unknown} unknown · %{remaining} waiting"
-  zh-CN: "%{success} 台成功 · %{failed} 台失败 · %{unknown} 台结果未知 · %{remaining} 台等待"
-
-"Pause after this batch":
-  en: "Pause after this batch"
-  zh-CN: "当前批次结束后暂停"
-
-"Continue with {count} remaining":
-  en: "Continue with %{count} remaining"
-  zh-CN: "继续剩余 %{count} 台"
-
-"Previous attempt":
-  en: "Previous attempt"
-  zh-CN: "上一次尝试"
-
-"Next attempt":
-  en: "Next attempt"
-  zh-CN: "下一次尝试"
-
-"Standard output":
-  en: "Standard output"
-  zh-CN: "标准输出"
-
-"Standard error":
-  en: "Standard error"
-  zh-CN: "标准错误"
-
-"Open full log":
-  en: "Open full log"
-  zh-CN: "打开完整日志"
-
-"Start execution":
-  en: "Start execution"
-  zh-CN: "开始执行"
-
-"Open two connected terminals to start broadcasting.":
-  en: "Open two connected terminals to start broadcasting."
-  zh-CN: "至少打开两个已连接的终端才能开启广播。"
-
-"Input from a selected terminal is sent to the other selected terminals.":
-  en: "Input from a selected terminal is sent to the other selected terminals."
-  zh-CN: "从已选终端输入时，同一输入会发送到其他已选终端。"
-
-"Broadcast input":
-  en: "Broadcast input"
-  zh-CN: "广播输入"
-
-"Start broadcasting":
-  en: "Start broadcasting"
-  zh-CN: "开启广播"
-
-"Stop broadcasting":
-  en: "Stop broadcasting"
-  zh-CN: "停止广播"
+"{count} synchronized terminals":
+  en: "%{count} synchronized terminals"
+  zh-CN: "同步到 %{count} 个终端"
 
 "Select at least two connected terminals.":
   en: "Select at least two connected terminals."
-  zh-CN: "请至少选择两个已连接的终端。"
+  zh-CN: "勾选至少两个已连接的终端即可同步。"
+
+"Pause synchronization":
+  en: "Pause synchronization"
+  zh-CN: "暂停同步"
+
+"Resume synchronization":
+  en: "Resume synchronization"
+  zh-CN: "恢复同步"
+
+"Back to tabs":
+  en: "Back to tabs"
+  zh-CN: "返回标签"

@@ -3587,44 +3587,6 @@ fn macos_settings_menu_works_unfocused_with_tabs_attached_to_terminal(cx: &mut T
 }
 
 #[gpui_kit::test]
-fn batch_menu_opens_a_separate_window_with_group_targets(cx: &mut TestAppContext) {
-    cx.update(gpui_kit::init);
-    let store = Store::open_in_memory().unwrap();
-    let group = store.create_group("Production", None).unwrap();
-    let mut host = Host::new("Trial", "127.0.0.1", "dev");
-    host.group_id = Some(group.id.clone());
-    store.save_host(&host).unwrap();
-    let handle = cx.open_window(size(px(960.), px(800.)), |window, cx| {
-        let workspace = cx.new(|cx| {
-            Workspace::new(store, Arc::new(MemorySecretStore::default()), window, cx)
-        });
-        Root::new(workspace, window, cx)
-    });
-    cx.update_window(handle.into(), |_, window, cx| {
-        window.render_frame(cx);
-        window.right_click(format!("group-{}", group.id), cx);
-    }).unwrap();
-    cx.run_until_parked();
-    cx.update_window(handle.into(), |_, window, cx| {
-        window.press("down", cx);
-        window.press("down", cx);
-        window.press("enter", cx);
-    }).unwrap();
-    cx.run_until_parked();
-    let task = cx.windows().into_iter().find(|window| *window != handle.into()).unwrap();
-    cx.update_window(task, |_, window, cx| {
-        window.render_frame(cx);
-        assert!(window.try_find("batch-start").is_some());
-        assert!(window.try_find(("batch-host", 0usize)).is_some());
-        assert!(window.try_find("batch-continue").is_none());
-    }).unwrap();
-    cx.update_window(handle.into(), |_, window, cx| {
-        release_context_menu(window, cx, &format!("group-{}", group.id));
-    })
-    .unwrap();
-}
-
-#[gpui_kit::test]
 fn group_menu_connects_nested_hosts_without_duplicate_tabs(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let store = Store::open_in_memory().unwrap();
@@ -3671,6 +3633,78 @@ fn group_menu_connects_nested_hosts_without_duplicate_tabs(cx: &mut TestAppConte
     }
     cx.update_window(handle.into(), |_, window, cx| {
         release_context_menu(window, cx, &format!("group-{}", group.id));
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn terminal_sync_tiles_sessions_and_restores_tabs(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let terminals = RefCell::new(Vec::new());
+    let handle = cx.open_window(size(px(960.), px(720.)), |window, cx| {
+        let workspace = cx.new(|cx| {
+            let mut workspace = Workspace::new(
+                Store::open_in_memory().unwrap(),
+                Arc::new(MemorySecretStore::default()),
+                window,
+                cx,
+            );
+            for index in 0..2 {
+                let host = Host::new(format!("Session {index}"), "127.0.0.1", "dev");
+                let terminal = cx.new(|_| Terminal::new(80, 24));
+                let view = cx.new(|cx| TerminalView::new(host.clone(), terminal.clone(), cx));
+                workspace.insert_terminal_for_layout_test(host, view, cx);
+                terminals.borrow_mut().push(terminal);
+            }
+            workspace
+        });
+        Root::new(workspace, window, cx)
+    });
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("terminal-broadcast", cx);
+        window.render_frame(cx);
+        let first = window.find(("multi-terminal-pane", 0usize)).bounds();
+        let second = window.find(("multi-terminal-pane", 1usize)).bounds();
+        assert_eq!(first.origin.y, second.origin.y);
+        assert!(first.origin.x < second.origin.x);
+        assert!(first.size.height >= px(180.));
+        window.click(("multi-terminal-member", 0usize), cx);
+        window.click(("multi-terminal-member", 1usize), cx);
+        let terminals = terminals.borrow();
+        let peer = &terminals[0];
+        let scroll_peer = |cx: &mut gpui_kit::App| {
+            peer.update(cx, |terminal, cx| {
+                terminal.feed(&b"line\r\n".repeat(120));
+                terminal.term().lock().scroll_display(alacritty_terminal::grid::Scroll::Top);
+                cx.notify();
+            });
+        };
+        let peer_offset = |cx: &gpui_kit::App| {
+            peer.read(cx).term().lock().grid().display_offset()
+        };
+        scroll_peer(cx);
+        window.press("x", cx);
+        assert_eq!(peer_offset(cx), 0);
+
+        window.click("multi-terminal-pause", cx);
+        scroll_peer(cx);
+        window.press("x", cx);
+        assert!(peer_offset(cx) > 0);
+
+        window.click("multi-terminal-pause", cx);
+        window.press("x", cx);
+        assert_eq!(peer_offset(cx), 0);
+
+        window.click(("multi-terminal-member", 1usize), cx);
+        scroll_peer(cx);
+        window.press("x", cx);
+        assert!(peer_offset(cx) > 0);
+        window.click("multi-terminal-exit", cx);
+        assert!(window.try_find("multi-terminal").is_none());
+        assert!(window.find("terminal-screen").visible());
+        assert!(window.find("tab-0").visible());
+        assert!(window.find("tab-1").visible());
     })
     .unwrap();
 }
