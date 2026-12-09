@@ -859,33 +859,7 @@ impl HostPanel {
     }
 
     fn open_key_generator(&self, window: &mut Window, cx: &mut Context<Self>) {
-        let store = self.store.clone();
-        let secrets = self.secrets.clone();
-        let panel = cx.entity().downgrade();
-        let result = crate::key_generation::open(
-            "".into(),
-            true,
-            Rc::new(move |key, name, passphrase, window, cx| {
-                match crate::key_generation::save_generated_credential(
-                    &store,
-                    &*secrets,
-                    name.trim().to_owned(),
-                    &key,
-                    &passphrase,
-                ) {
-                    Ok(_) => {
-                        let _ = panel.update(cx, |panel, cx| panel.reload(cx));
-                        true
-                    }
-                    Err(error) => {
-                        window.push_notification(error.to_string(), cx);
-                        false
-                    }
-                }
-            }),
-            cx,
-        );
-        if let Err(error) = result {
+        if let Err(error) = crate::key_generation::open("".into(), cx) {
             window.push_notification(error.to_string(), cx);
         }
     }

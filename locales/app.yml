@@ -2419,9 +2419,6 @@ _version: 2
   en: "Copy public key"
   zh-CN: "复制公钥"
 
-"Use this key":
-  en: "Use this key"
-  zh-CN: "使用此密钥"
 
 "Generate":
   en: "Generate"
@@ -2439,9 +2436,6 @@ _version: 2
   en: "Enter a private key passphrase."
   zh-CN: "请输入私钥保护口令。"
 
-"The credential form has closed.":
-  en: "The credential form has closed."
-  zh-CN: "凭据表单已关闭。"
 
 "Actions":
   en: "Actions"
@@ -2495,9 +2489,6 @@ _version: 2
   en: "SSH key tool"
   zh-CN: "SSH 密钥工具"
 
-"Save as rssh credential":
-  en: "Save as rssh credential"
-  zh-CN: "保存为 rssh 凭据"
 
 "Save public key":
   en: "Save public key"
@@ -2546,3 +2537,12 @@ _version: 2
 "Type of key to generate":
   en: "Type of key to generate"
   zh-CN: "要生成的密钥类型"
+
+
+"Save the private key to a location you control. Keep it private and select the saved file when setting up a credential.":
+  en: "Save the private key to a location you control. Keep it private and select the saved file when setting up a credential."
+  zh-CN: "请选择私钥保存位置并妥善保管。添加凭据时，再选择保存的私钥文件。"
+
+"Private key saved to {path}":
+  en: "Private key saved to %{path}"
+  zh-CN: "私钥已保存到 %{path}"

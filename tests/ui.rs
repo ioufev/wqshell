@@ -2529,14 +2529,29 @@ fn host_and_credential_tabs_manage_saved_credentials(cx: &mut TestAppContext) {
     let exported = std::fs::read_to_string(&export_path).unwrap();
     assert!(exported.starts_with("ssh-ed25519 "));
     cx.update_window(generator, |_, window, cx| {
-        window.click("use-generated-key", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("use-generated-key").is_none());
+        assert!(window.try_find("saved-private-key-path").is_none());
+        window.click("export-private-key", cx);
     })
     .unwrap();
     cx.run_until_parked();
-    assert!(!cx.windows().contains(&generator));
+    assert!(cx.did_prompt_for_new_path());
+    let private_path = export_dir.path().join("test-key");
+    cx.simulate_new_path_selection(|_| Some(private_path.clone()));
+    cx.run_until_parked();
+    let private = rssh_ssh::generated_key::GeneratedKey::load(&private_path, None).unwrap();
+    assert_eq!(private.public_key().unwrap(), exported.trim());
+    cx.update_window(generator, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.find("saved-private-key-path").visible());
+        window.remove_window();
+    })
+    .unwrap();
+    cx.run_until_parked();
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
-        assert!(window.find("cred-discard-generated-key").visible());
+        assert!(window.find("cred-choose-key").visible());
         window.click("cancel-edit", cx);
         window.render_frame(cx);
         assert!(window.try_find("cred-name").is_none());

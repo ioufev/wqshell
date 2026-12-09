@@ -5,13 +5,12 @@ use std::{
     rc::Rc,
 };
 
-use anyhow::Context as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     component::{
         ActiveTheme as _, Disableable as _, IndexPath, Root, Sizable as _, StyledExt as _,
         WindowExt as _,
-        button::{Button, ButtonVariants as _},
+        button::Button,
         h_flex,
         input::{InputContentType, InputEvent, InputState, Textarea, TextareaState},
         radio::Radio,
@@ -20,20 +19,11 @@ use gpui_kit::{
     },
     *,
 };
-use rssh_hosts::{Credential, CredentialKind, SecretStore, Store, credential_passphrase_key};
 use rssh_ssh::generated_key::GeneratedKey;
 
 use crate::{dialog_input::form_input, i18n::t, visual};
 
-pub(crate) type CompleteKey =
-    Rc<dyn Fn(Rc<GeneratedKey>, SharedString, SharedString, &mut Window, &mut App) -> bool>;
-
-pub(crate) fn open(
-    initial_name: SharedString,
-    standalone: bool,
-    complete: CompleteKey,
-    cx: &mut App,
-) -> anyhow::Result<()> {
+pub(crate) fn open(initial_comment: SharedString, cx: &mut App) -> anyhow::Result<()> {
     cx.open_window(
         WindowOptions {
             kind: WindowKind::Normal,
@@ -54,7 +44,7 @@ pub(crate) fn open(
         move |window, cx| {
             let generator = cx.new(|cx| {
                 let comment =
-                    cx.new(|cx| InputState::new(window, cx).default_value(initial_name.clone()));
+                    cx.new(|cx| InputState::new(window, cx).default_value(initial_comment));
                 let comment_subscription = cx.subscribe_in(
                     &comment,
                     window,
@@ -65,12 +55,10 @@ pub(crate) fn open(
                     },
                 );
                 Generator {
-                    standalone,
-                    complete,
                     key: None,
                     busy: false,
                     locked_path: None,
-                    name: cx.new(|cx| InputState::new(window, cx).default_value(initial_name)),
+                    saved_private_path: None,
                     public: cx.new(|cx| TextareaState::new(window, cx).rows(4)),
                     comment,
                     _comment_subscription: comment_subscription,
@@ -97,12 +85,10 @@ pub(crate) fn open(
 const RSA_SIZES: [usize; 3] = [2048, 3072, 4096];
 
 struct Generator {
-    standalone: bool,
-    complete: CompleteKey,
     key: Option<Rc<GeneratedKey>>,
     busy: bool,
     locked_path: Option<PathBuf>,
-    name: Entity<InputState>,
+    saved_private_path: Option<PathBuf>,
     public: Entity<TextareaState>,
     comment: Entity<InputState>,
     _comment_subscription: Subscription,
@@ -141,6 +127,7 @@ impl Generator {
     ) {
         let comment = key.comment();
         self.key = Some(Rc::new(key));
+        self.saved_private_path = None;
         self.locked_path = None;
         self.unlock
             .update(cx, |state, cx| state.set_value("", window, cx));
@@ -275,7 +262,7 @@ impl Generator {
         );
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(Some(path))) = prompt.await {
-                let _ = this.update_in(cx, |_, window, cx| {
+                let _ = this.update_in(cx, |this, window, cx| {
                     let result = write_key_file(&path, |file| {
                         if private {
                             key.write_private_key(file, &secret)
@@ -285,7 +272,13 @@ impl Generator {
                         }
                     });
                     match result {
-                        Ok(()) => window.push_notification(t!("Key file saved"), cx),
+                        Ok(()) => {
+                            if private {
+                                this.saved_private_path = Some(path);
+                                cx.notify();
+                            }
+                            window.push_notification(t!("Key file saved"), cx);
+                        }
                         Err(error) => window.push_notification(error.to_string(), cx),
                     }
                 });
@@ -516,83 +509,17 @@ impl Render for Generator {
                     .child(parameters),
             )
             .child(
-                h_flex()
-                    .flex_none()
-                    .gap_2()
-                    .px_3()
-                    .py_2()
-                    .justify_end()
-                    .border_t_1()
-                    .border_color(visual::divider(cx))
-                    .when(self.standalone, |footer| {
-                        footer.child(div().flex_1().child(tool_field(
-                            t!("Name"),
-                            form_input(&self.name, window, cx, |input| {
-                                input.id("generate-key-name").small()
-                            }),
-                        )))
-                    })
-                    .child(
-                        Button::new("use-generated-key")
-                            .small()
-                            .primary()
-                            .label(if self.standalone {
-                                t!("Save as rssh credential")
-                            } else {
-                                t!("Use this key")
-                            })
-                            .disabled(!has_key || self.busy)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                let Some(key) = this.current_key(cx) else {
-                                    return;
-                                };
-                                let Some(secret) = this.checked_secret(window, cx) else {
-                                    return;
-                                };
-                                let name = this.name.read(cx).value();
-                                if this.standalone && name.trim().is_empty() {
-                                    window.push_notification(t!("Enter a credential name."), cx);
-                                    return;
-                                }
-                                if (this.complete)(Rc::new(key), name, secret.into(), window, cx) {
-                                    window.remove_window();
-                                }
-                            })),
-                    ),
+                v_flex().flex_none().gap_1().px_3().py_2()
+                    .border_t_1().border_color(visual::divider(cx))
+                    .child(div().text_sm().text_color(cx.theme().muted_foreground).child(
+                        t!("Save the private key to a location you control. Keep it private and select the saved file when setting up a credential."),
+                    ))
+                    .when_some(self.saved_private_path.as_ref(), |footer, path| {
+                        footer.child(div().id("saved-private-key-path").test_support()
+                            .text_sm().child(t!("Private key saved to {path}", path = path.display())))
+                    }),
             )
     }
-}
-
-pub(crate) fn save_generated_credential(
-    store: &Store,
-    secrets: &dyn SecretStore,
-    name: String,
-    key: &GeneratedKey,
-    passphrase: &str,
-) -> anyhow::Result<Credential> {
-    let path = persist_private_key(key, passphrase)?;
-    let credential = Credential {
-        id: rssh_hosts::new_id(),
-        name,
-        kind: CredentialKind::Key {
-            path: path.to_string_lossy().into_owned(),
-        },
-    };
-    let secret_id = credential_passphrase_key(&credential.id);
-    let saved = (|| {
-        if !passphrase.is_empty() {
-            secrets.set(&secret_id, passphrase)?;
-        }
-        store.save_credential(&credential)
-    })();
-    if let Err(error) = saved {
-        let _ = fs::remove_file(path);
-        if !passphrase.is_empty() {
-            let _ = secrets.delete(&secret_id);
-        }
-        return Err(error);
-    }
-    Ok(credential)
 }
 
 pub(crate) fn copy_public_key(public: anyhow::Result<String>, window: &mut Window, cx: &mut App) {
@@ -603,26 +530,6 @@ pub(crate) fn copy_public_key(public: anyhow::Result<String>, window: &mut Windo
         }
         Err(error) => window.push_notification(error.to_string(), cx),
     }
-}
-
-fn persist_private_key(key: &GeneratedKey, passphrase: &str) -> anyhow::Result<PathBuf> {
-    let directory = dirs::data_dir()
-        .context("cannot locate the rssh data directory")?
-        .join("rssh")
-        .join("keys");
-    let mut builder = fs::DirBuilder::new();
-    builder.recursive(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt as _;
-        builder.mode(0o700);
-    }
-    builder
-        .create(&directory)
-        .context("cannot create the private key directory")?;
-    let path = directory.join(format!("{}.key", uuid::Uuid::new_v4()));
-    write_key_file(&path, |file| key.write_private_key(file, passphrase))?;
-    Ok(path)
 }
 
 fn write_key_file(
