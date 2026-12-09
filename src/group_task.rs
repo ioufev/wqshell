@@ -337,6 +337,7 @@ async fn run(host: Host, auth: Auth, jumps: Vec<JumpHop>, plan: Arc<Plan>) -> Re
 struct GroupTask {
     group: String,
     hosts: Vec<Host>,
+    selected: Vec<bool>,
     operation: Operation,
     runtime: Arc<tokio::runtime::Runtime>,
     prepare: Prepare,
@@ -380,6 +381,7 @@ pub(crate) fn open(
         move |window, cx| {
             let task = cx.new(|cx| GroupTask {
                 group,
+                selected: vec![true; hosts.len()],
                 hosts,
                 operation,
                 runtime,
@@ -394,7 +396,7 @@ pub(crate) fn open(
                 reports: None,
                 running: false,
                 details: None,
-                show_hosts: false,
+                show_hosts: true,
             });
             let weak = task.downgrade();
             window.on_window_should_close(cx, move |window, cx| {
@@ -500,8 +502,16 @@ impl GroupTask {
         })
     }
 
+    fn selected_hosts(&self) -> impl Iterator<Item = &Host> {
+        self.hosts
+            .iter()
+            .zip(&self.selected)
+            .filter_map(|(host, selected)| selected.then_some(host))
+    }
+
     fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.reports.is_some() {
+        let count = self.selected_hosts().count();
+        if self.reports.is_some() || count == 0 {
             return;
         }
         let plan = match self.build_plan(cx) {
@@ -511,9 +521,9 @@ impl GroupTask {
                 return;
             }
         };
-        let mut reports = Vec::with_capacity(self.hosts.len());
+        let mut reports = Vec::with_capacity(count);
         let mut targets = Vec::new();
-        for (index, host) in self.hosts.iter().enumerate() {
+        for (index, host) in self.selected_hosts().enumerate() {
             match (self.prepare)(host) {
                 Ok((auth, jumps)) => {
                     reports.push(Report::default());
@@ -578,6 +588,7 @@ impl GroupTask {
 impl Render for GroupTask {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let script = self.operation == Operation::Script;
+        let selected_count = self.selected_hosts().count();
         let mut page = v_flex()
             .id("group-task")
             .test_support()
@@ -594,7 +605,11 @@ impl Render for GroupTask {
             .child(div().child(format!(
                 "{} · {}",
                 self.group,
-                t!("{count} group hosts", count = self.hosts.len())
+                t!(
+                    "{selected} of {total} hosts selected",
+                    selected = selected_count,
+                    total = self.hosts.len()
+                )
             )));
         if let Some(reports) = &self.reports {
             let success = reports
@@ -618,7 +633,7 @@ impl Render for GroupTask {
                 "{success} succeeded · {failed} failed · {unknown} unknown · {skipped} skipped · {pending} pending",
                 success = success, failed = failed, unknown = unknown, skipped = skipped, pending = pending,
             )));
-            for (index, (host, report)) in self.hosts.iter().zip(reports).enumerate() {
+            for (index, (host, report)) in self.selected_hosts().zip(reports).enumerate() {
                 let mut row = v_flex()
                     .gap_2()
                     .p_2()
@@ -762,18 +777,46 @@ impl Render for GroupTask {
                 });
         }
         page.child(
-            Button::new("group-targets")
-                .small()
-                .ghost()
-                .label(if self.show_hosts {
-                    t!("Hide target hosts")
-                } else {
-                    t!("Show target hosts")
-                })
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.show_hosts = !this.show_hosts;
-                    cx.notify();
-                })),
+            h_flex()
+                .gap_2()
+                .child(
+                    Button::new("group-targets")
+                        .small()
+                        .ghost()
+                        .label(if self.show_hosts {
+                            t!("Hide target hosts")
+                        } else {
+                            t!("Show target hosts")
+                        })
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.show_hosts = !this.show_hosts;
+                            cx.notify();
+                        })),
+                )
+                .when(self.show_hosts, |row| {
+                    row.child(
+                        Button::new("group-select-all")
+                            .small()
+                            .outline()
+                            .label(t!("Select all"))
+                            .disabled(selected_count == self.hosts.len())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.selected.fill(true);
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("group-clear-selection")
+                            .small()
+                            .outline()
+                            .label(t!("Clear host selection"))
+                            .disabled(selected_count == 0)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.selected.fill(false);
+                                cx.notify();
+                            })),
+                    )
+                }),
         )
         .when(self.show_hosts, |page| {
             page.child(
@@ -781,10 +824,15 @@ impl Render for GroupTask {
                     .id("group-host-list")
                     .max_h(px(160.))
                     .overflow_y_scroll()
-                    .children(self.hosts.iter().map(|host| {
-                        div()
-                            .text_sm()
-                            .child(format!("{} · {}:{}", host.name, host.address, host.port))
+                    .gap_1()
+                    .children(self.hosts.iter().enumerate().map(|(index, host)| {
+                        Checkbox::new(("group-host", index))
+                            .label(format!("{} · {}:{}", host.name, host.address, host.port))
+                            .checked(self.selected[index])
+                            .on_click(cx.listener(move |this, checked, _, cx| {
+                                this.selected[index] = *checked;
+                                cx.notify();
+                            }))
                     })),
             )
         })
@@ -792,11 +840,11 @@ impl Render for GroupTask {
             Button::new("group-start")
                 .primary()
                 .label(if script {
-                    t!("Start on {count} hosts", count = self.hosts.len())
+                    t!("Start on {count} hosts", count = selected_count)
                 } else {
-                    t!("Upload to {count} hosts", count = self.hosts.len())
+                    t!("Upload to {count} hosts", count = selected_count)
                 })
-                .disabled(!script && self.files.is_empty())
+                .disabled(selected_count == 0 || (!script && self.files.is_empty()))
                 .on_click(cx.listener(|this, _, window, cx| this.start(window, cx))),
         )
     }

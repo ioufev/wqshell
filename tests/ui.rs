@@ -3644,7 +3644,12 @@ fn group_menu_opens_script_and_upload_without_terminal_tabs(cx: &mut TestAppCont
     let group = store.create_group("Production", None).unwrap();
     let mut host = Host::new("Web", "127.0.0.1", "dev");
     host.group_id = Some(group.id.clone());
+    host.auth = AuthMethod::Password;
     store.save_host(&host).unwrap();
+    let mut other = Host::new("Database", "127.0.0.2", "dev");
+    other.group_id = Some(group.id.clone());
+    other.auth = AuthMethod::Password;
+    store.save_host(&other).unwrap();
     let handle = cx.open_window(size(px(960.), px(800.)), |window, cx| {
         let workspace = cx.new(|cx| {
             Workspace::new(store, Arc::new(MemorySecretStore::default()), window, cx)
@@ -3681,6 +3686,22 @@ fn group_menu_opens_script_and_upload_without_terminal_tabs(cx: &mut TestAppCont
             assert!(window.try_find("group-marker").is_none());
             assert_eq!(window.try_find("group-directory").is_some(), !script);
             assert_eq!(window.try_find("group-overwrite").is_some(), !script);
+            let first = ("group-host", 0usize);
+            let second = ("group-host", 1usize);
+            assert_eq!(window.find(first).checked(), Some(true));
+            assert_eq!(window.find(second).checked(), Some(true));
+            window.click(second, cx);
+            window.render_frame(cx);
+            assert_eq!(window.find(first).checked(), Some(true));
+            assert_eq!(window.find(second).checked(), Some(false));
+            window.click("group-clear-selection", cx);
+            window.render_frame(cx);
+            assert_eq!(window.find(first).checked(), Some(false));
+            assert_eq!(window.find(second).checked(), Some(false));
+            window.click("group-select-all", cx);
+            window.render_frame(cx);
+            assert_eq!(window.find(first).checked(), Some(true));
+            assert_eq!(window.find(second).checked(), Some(true));
             if script {
                 window.click("group-execution-options", cx);
                 window.render_frame(cx);
@@ -3689,6 +3710,22 @@ fn group_menu_opens_script_and_upload_without_terminal_tabs(cx: &mut TestAppCont
             }
         })
         .unwrap();
+        if script {
+            cx.update_window(task, |_, window, cx| {
+                window.click(("group-host", 1usize), cx);
+                window.click("group-command", cx);
+            })
+            .unwrap();
+            cx.simulate_input(task, "uptime");
+            cx.update_window(task, |_, window, cx| {
+                window.render_frame(cx);
+                window.click("group-start", cx);
+                window.render_frame(cx);
+                assert!(window.find(("group-report", 0usize)).visible());
+                assert!(window.try_find(("group-report", 1usize)).is_none());
+            })
+            .unwrap();
+        }
         cx.update_window(handle.into(), |_, window, cx| {
             window.render_frame(cx);
             assert!(window.try_find("tab-0").is_none());

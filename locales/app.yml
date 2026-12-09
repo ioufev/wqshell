@@ -2288,9 +2288,9 @@ _version: 2
   zh-CN: "成功标志过长。"
 
 
-"{count} group hosts":
-  en: "%{count} group hosts"
-  zh-CN: "%{count} 台主机"
+"{selected} of {total} hosts selected":
+  en: "%{selected} of %{total} hosts selected"
+  zh-CN: "已选 %{selected} / %{total} 台主机"
 
 "{success} succeeded · {failed} failed · {unknown} unknown · {skipped} skipped · {pending} pending":
   en: "%{success} succeeded · %{failed} failed · %{unknown} unknown · %{skipped} skipped · %{pending} pending"
@@ -2382,3 +2382,7 @@ _version: 2
 "Remote directory (optional)":
   en: "Remote directory (optional)"
   zh-CN: "远端目录（可选）"
+
+"Clear host selection":
+  en: "Clear selection"
+  zh-CN: "清空选择"
