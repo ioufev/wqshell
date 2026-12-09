@@ -8,7 +8,7 @@ use std::{
 use anyhow::{Context as _, ensure};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme, Disableable, Root, Sizable, StyledExt, WindowExt,
+    ActiveTheme, Disableable, Icon, Root, Sizable, StyledExt, WindowExt,
     button::{Button, ButtonVariants as _},
     checkbox::Checkbox,
     h_flex,
@@ -622,23 +622,21 @@ impl Render for GroupTask {
             .border_color(visual::divider(cx))
             .bg(visual::chrome(cx))
             .child(
-                div()
+                v_flex()
                     .flex_1()
                     .min_w_0()
-                    .truncate()
-                    .font_semibold()
-                    .child(self.group.clone()),
-            )
-            .child(
-                div()
-                    .flex_none()
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(t!(
-                        "{selected} of {total} hosts selected",
-                        selected = selected_count,
-                        total = self.hosts.len()
-                    )),
+                    .gap_0p5()
+                    .child(div().truncate().font_semibold().child(self.group.clone()))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(t!(
+                                "{selected} of {total} hosts selected",
+                                selected = selected_count,
+                                total = self.hosts.len()
+                            )),
+                    ),
             )
             .when(self.reports.is_none(), |header| {
                 header.child(
@@ -747,79 +745,129 @@ impl Render for GroupTask {
             return frame.child(page);
         }
         if !script {
-            page = page.child(form_row(
-                t!("Local files"),
-                h_flex()
-                    .gap_2()
-                    .child(
-                        Button::new("group-files")
-                            .small()
-                            .outline()
-                            .label(t!("Add files"))
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.pick(false, window, cx)),
-                            ),
-                    )
-                    .child(
-                        Button::new("group-folders")
-                            .small()
-                            .outline()
-                            .label(t!("Add folders"))
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.pick(true, window, cx)),
-                            ),
-                    ),
-            ));
-            for (index, path) in self.files.iter().enumerate() {
-                page = page.child(
+            let files = v_flex()
+                .id("group-file-list")
+                .test_support()
+                .border_1()
+                .border_color(visual::divider(cx))
+                .rounded_md()
+                .overflow_hidden()
+                .child(
                     h_flex()
+                        .items_center()
                         .gap_2()
-                        .child(div().flex_1().truncate().child(path.display().to_string()))
+                        .px_3()
+                        .py_2()
+                        .bg(visual::canvas(cx))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .font_semibold()
+                                .child(t!("Local files")),
+                        )
+                        .child(
+                            Button::new("group-files")
+                                .small()
+                                .outline()
+                                .label(t!("Add files"))
+                                .on_click(
+                                    cx.listener(|this, _, window, cx| this.pick(false, window, cx)),
+                                ),
+                        )
+                        .child(
+                            Button::new("group-folders")
+                                .small()
+                                .outline()
+                                .label(t!("Add folders"))
+                                .on_click(
+                                    cx.listener(|this, _, window, cx| this.pick(true, window, cx)),
+                                ),
+                        ),
+                )
+                .when(self.files.is_empty(), |files| {
+                    files.child(
+                        div()
+                            .px_3()
+                            .py_3()
+                            .border_t_1()
+                            .border_color(visual::divider(cx))
+                            .text_color(cx.theme().muted_foreground)
+                            .child(t!("No files selected")),
+                    )
+                })
+                .children(self.files.iter().enumerate().map(|(index, path)| {
+                    let name = path
+                        .file_name()
+                        .unwrap_or(path.as_os_str())
+                        .to_string_lossy()
+                        .into_owned();
+                    let location = path.display().to_string();
+                    h_flex()
+                        .items_center()
+                        .gap_2()
+                        .px_3()
+                        .py_2()
+                        .border_t_1()
+                        .border_color(visual::divider(cx))
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .child(div().truncate().child(name))
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .text_xs()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child(location),
+                                ),
+                        )
                         .child(
                             Button::new(("group-remove-file", index))
                                 .small()
                                 .ghost()
-                                .label(t!("Remove"))
+                                .icon(IconName::X)
+                                .tooltip(t!("Remove"))
+                                .accessibility_label(t!("Remove"))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     if index < this.files.len() {
                                         this.files.remove(index);
                                     }
                                     cx.notify();
                                 })),
-                        ),
-                );
-            }
-        }
-        if !script {
-            page = page
-                .child(form_row(
-                    t!("Remote directory"),
-                    Input::new(&self.directory).small().id("group-directory"),
-                ))
-                .child(form_row(
-                    t!("Upload options"),
-                    v_flex()
-                        .gap_2()
-                        .py_1()
-                        .child(
-                            Checkbox::new("group-create-directory")
-                                .label(t!("Create missing remote directory").into_owned())
-                                .checked(self.create_directory)
-                                .on_click(cx.listener(|this, value, _, cx| {
-                                    this.create_directory = *value;
-                                    cx.notify();
-                                })),
                         )
-                        .child(
-                            Checkbox::new("group-overwrite")
-                                .label(t!("Overwrite existing regular files").into_owned())
-                                .checked(self.overwrite)
-                                .on_click(cx.listener(|this, value, _, cx| {
-                                    this.overwrite = *value;
-                                    cx.notify();
-                                })),
-                        ),
-                ));
+                }));
+
+            page = page.child(files).child(
+                v_flex()
+                    .gap_2()
+                    .child(div().font_semibold().child(t!("Remote directory")))
+                    .child(Input::new(&self.directory).small().id("group-directory"))
+                    .child(
+                        v_flex()
+                            .gap_2()
+                            .py_1()
+                            .child(
+                                Checkbox::new("group-create-directory")
+                                    .label(t!("Create missing remote directory").into_owned())
+                                    .checked(self.create_directory)
+                                    .on_click(cx.listener(|this, value, _, cx| {
+                                        this.create_directory = *value;
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                Checkbox::new("group-overwrite")
+                                    .label(t!("Overwrite existing regular files").into_owned())
+                                    .checked(self.overwrite)
+                                    .on_click(cx.listener(|this, value, _, cx| {
+                                        this.overwrite = *value;
+                                        cx.notify();
+                                    })),
+                            ),
+                    ),
+            );
         } else {
             page = page
                 .child(
@@ -841,7 +889,17 @@ impl Render for GroupTask {
                                     Button::new("group-command-size")
                                         .small()
                                         .ghost()
-                                        .label(if self.command_expanded {
+                                        .icon(if self.command_expanded {
+                                            IconName::Minimize
+                                        } else {
+                                            IconName::Maximize
+                                        })
+                                        .tooltip(if self.command_expanded {
+                                            t!("Collapse command editor")
+                                        } else {
+                                            t!("Expand command editor")
+                                        })
+                                        .accessibility_label(if self.command_expanded {
                                             t!("Collapse command editor")
                                         } else {
                                             t!("Expand command editor")
@@ -860,6 +918,7 @@ impl Render for GroupTask {
                                 .child(
                                     Textarea::new(&self.command)
                                         .aria_label(t!("Remote command"))
+                                        .font(font(cx.theme().mono_font_family.clone()))
                                         .w_full()
                                         .h(px(if self.command_expanded { 192. } else { 76. })),
                                 ),
@@ -877,12 +936,24 @@ impl Render for GroupTask {
                                 .w_full()
                                 .justify_start()
                                 .bg(visual::canvas(cx))
-                                .icon(if self.show_execution_options {
-                                    IconName::ChevronDown
-                                } else {
-                                    IconName::ChevronRight
-                                })
-                                .label(t!("Execution options"))
+                                .accessibility_label(t!("Execution options"))
+                                .child(
+                                    h_flex()
+                                        .w_full()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap_2()
+                                        .child(div().child(t!("Execution options")))
+                                        .child(
+                                            Icon::new(if self.show_execution_options {
+                                                IconName::ChevronDown
+                                            } else {
+                                                IconName::ChevronRight
+                                            })
+                                            .xsmall()
+                                            .text_color(cx.theme().muted_foreground),
+                                        ),
+                                )
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.show_execution_options = !this.show_execution_options;
                                     cx.notify();
@@ -969,10 +1040,29 @@ impl Render for GroupTask {
                             .hover(|style| style.bg(visual::selected(cx)))
                             .child(
                                 Checkbox::new(("group-host", index))
-                                    .label(format!(
+                                    .w_full()
+                                    .accessibility_label(format!(
                                         "{} · {}:{}",
                                         host.name, host.address, host.port
                                     ))
+                                    .child(
+                                        v_flex()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .child(
+                                                div().truncate().text_sm().child(host.name.clone()),
+                                            )
+                                            .child(
+                                                div()
+                                                    .truncate()
+                                                    .text_xs()
+                                                    .text_color(cx.theme().muted_foreground)
+                                                    .child(format!(
+                                                        "{}:{}",
+                                                        host.address, host.port
+                                                    )),
+                                            ),
+                                    )
                                     .checked(self.selected[index])
                                     .on_click(cx.listener(move |this, checked, _, cx| {
                                         this.selected[index] = *checked;

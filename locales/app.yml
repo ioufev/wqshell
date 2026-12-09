@@ -2385,9 +2385,6 @@ _version: 2
   en: "Local files"
   zh-CN: "本地文件"
 
-"Upload options":
-  en: "Upload options"
-  zh-CN: "上传选项"
 
 "Expand command editor":
   en: "Expand editor"
@@ -2400,3 +2397,7 @@ _version: 2
 "Target hosts":
   en: "Target hosts"
   zh-CN: "目标主机"
+
+"No files selected":
+  en: "No files selected"
+  zh-CN: "尚未选择文件"

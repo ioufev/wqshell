@@ -3690,6 +3690,7 @@ fn group_menu_opens_script_and_upload_without_terminal_tabs(cx: &mut TestAppCont
             assert!(window.find("group-start").visible());
             assert_eq!(window.try_find("group-command").is_some(), script);
             assert_eq!(window.try_find("group-files").is_some(), !script);
+            assert_eq!(window.try_find("group-file-list").is_some(), !script);
             assert!(window.try_find("group-marker").is_none());
             assert_eq!(window.try_find("group-directory").is_some(), !script);
             assert_eq!(window.try_find("group-overwrite").is_some(), !script);
