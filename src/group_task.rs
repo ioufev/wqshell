@@ -21,7 +21,7 @@ use rssh_hosts::Host;
 use rssh_sftp::Sftp;
 use rssh_ssh::{Auth, JumpHop};
 
-use crate::{i18n::t, workspace::shell_quote};
+use crate::{i18n::t, visual, workspace::shell_quote};
 
 const OUTPUT_LIMIT: usize = 64 * 1024;
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(30 * 60);
@@ -372,7 +372,7 @@ pub(crate) fn open(
             }),
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
                 None,
-                size(px(760.), px(650.)),
+                size(px(680.), px(520.)),
                 cx,
             ))),
             window_min_size: Some(size(px(540.), px(450.))),
@@ -585,32 +585,56 @@ impl GroupTask {
     }
 }
 
+fn form_row(label: impl Into<SharedString>, content: impl IntoElement) -> impl IntoElement {
+    h_flex()
+        .gap_3()
+        .min_h(px(32.))
+        .items_center()
+        .child(div().w(px(148.)).flex_none().text_sm().child(label.into()))
+        .child(div().flex_1().min_w_0().child(content))
+}
+
 impl Render for GroupTask {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let script = self.operation == Operation::Script;
         let selected_count = self.selected_hosts().count();
-        let mut page = v_flex()
+        let frame = v_flex()
             .id("group-task")
             .test_support()
             .size_full()
-            .gap_3()
+            .bg(visual::surface(cx));
+        let mut page = v_flex()
+            .id("group-task-content")
+            .flex_1()
+            .min_h_0()
+            .gap_2()
             .p_4()
+            .text_sm()
             .overflow_y_scroll()
             .child(
-                div()
-                    .text_lg()
-                    .font_semibold()
-                    .child(self.operation.title()),
-            )
-            .child(div().child(format!(
-                "{} · {}",
-                self.group,
-                t!(
-                    "{selected} of {total} hosts selected",
-                    selected = selected_count,
-                    total = self.hosts.len()
-                )
-            )));
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .pb_2()
+                    .child(
+                        div()
+                            .text_lg()
+                            .font_semibold()
+                            .min_w_0()
+                            .truncate()
+                            .child(self.group.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(t!(
+                                "{selected} of {total} hosts selected",
+                                selected = selected_count,
+                                total = self.hosts.len()
+                            )),
+                    ),
+            );
         if let Some(reports) = &self.reports {
             let success = reports
                 .iter()
@@ -690,14 +714,16 @@ impl Render for GroupTask {
                 }
                 page = page.child(row);
             }
-            return page;
+            return frame.child(page);
         }
         if !script {
-            page = page.child(
+            page = page.child(form_row(
+                t!("Local files"),
                 h_flex()
                     .gap_2()
                     .child(
                         Button::new("group-files")
+                            .small()
                             .outline()
                             .label(t!("Add files"))
                             .on_click(
@@ -706,13 +732,14 @@ impl Render for GroupTask {
                     )
                     .child(
                         Button::new("group-folders")
+                            .small()
                             .outline()
                             .label(t!("Add folders"))
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.pick(true, window, cx)),
                             ),
                     ),
-            );
+            ));
             for (index, path) in self.files.iter().enumerate() {
                 page = page.child(
                     h_flex()
@@ -735,117 +762,162 @@ impl Render for GroupTask {
         }
         if !script {
             page = page
-                .child(div().child(t!("Remote directory")))
-                .child(Input::new(&self.directory).id("group-directory"))
-                .child(
-                    Checkbox::new("group-create-directory")
-                        .label(t!("Create missing remote directory").into_owned())
-                        .checked(self.create_directory)
-                        .on_click(cx.listener(|this, value, _, cx| {
-                            this.create_directory = *value;
-                            cx.notify();
-                        })),
-                )
-                .child(
-                    Checkbox::new("group-overwrite")
-                        .label(t!("Overwrite existing regular files").into_owned())
-                        .checked(self.overwrite)
-                        .on_click(cx.listener(|this, value, _, cx| {
-                            this.overwrite = *value;
-                            cx.notify();
-                        })),
-                );
+                .child(form_row(
+                    t!("Remote directory"),
+                    Input::new(&self.directory).small().id("group-directory"),
+                ))
+                .child(form_row(
+                    t!("Upload options"),
+                    v_flex()
+                        .gap_2()
+                        .py_1()
+                        .child(
+                            Checkbox::new("group-create-directory")
+                                .label(t!("Create missing remote directory").into_owned())
+                                .checked(self.create_directory)
+                                .on_click(cx.listener(|this, value, _, cx| {
+                                    this.create_directory = *value;
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            Checkbox::new("group-overwrite")
+                                .label(t!("Overwrite existing regular files").into_owned())
+                                .checked(self.overwrite)
+                                .on_click(cx.listener(|this, value, _, cx| {
+                                    this.overwrite = *value;
+                                    cx.notify();
+                                })),
+                        ),
+                ));
         } else {
             page = page
-                .child(div().child(t!("Remote command")))
-                .child(Input::new(&self.command).id("group-command"))
+                .child(form_row(
+                    t!("Remote command"),
+                    Input::new(&self.command).small().id("group-command"),
+                ))
                 .child(
-                    Button::new("group-execution-options")
-                        .small()
-                        .ghost()
-                        .label(t!("Execution options"))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.show_execution_options = !this.show_execution_options;
-                            cx.notify();
-                        })),
+                    h_flex().child(
+                        Button::new("group-execution-options")
+                            .small()
+                            .ghost()
+                            .label(t!("Execution options"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.show_execution_options = !this.show_execution_options;
+                                cx.notify();
+                            })),
+                    ),
                 )
                 .when(self.show_execution_options, |page| {
-                    page.child(div().child(t!("Remote directory (optional)")))
-                        .child(Input::new(&self.directory).id("group-directory"))
-                        .child(div().child(t!("Success marker (optional)")))
-                        .child(Input::new(&self.marker).id("group-marker"))
+                    page.child(form_row(
+                        t!("Remote directory (optional)"),
+                        Input::new(&self.directory).small().id("group-directory"),
+                    ))
+                    .child(form_row(
+                        t!("Success marker (optional)"),
+                        Input::new(&self.marker).small().id("group-marker"),
+                    ))
                 });
         }
-        page.child(
-            h_flex()
-                .gap_2()
-                .child(
-                    Button::new("group-targets")
-                        .small()
-                        .ghost()
-                        .label(if self.show_hosts {
-                            t!("Hide target hosts")
-                        } else {
-                            t!("Show target hosts")
-                        })
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.show_hosts = !this.show_hosts;
-                            cx.notify();
+        let page = page
+            .child(
+                h_flex()
+                    .gap_2()
+                    .border_t_1()
+                    .border_color(visual::divider(cx))
+                    .pt_2()
+                    .child(
+                        Button::new("group-targets")
+                            .small()
+                            .ghost()
+                            .label(if self.show_hosts {
+                                t!("Hide target hosts")
+                            } else {
+                                t!("Show target hosts")
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.show_hosts = !this.show_hosts;
+                                cx.notify();
+                            })),
+                    )
+                    .when(self.show_hosts, |row| {
+                        row.child(
+                            Button::new("group-select-all")
+                                .small()
+                                .outline()
+                                .label(t!("Select all"))
+                                .disabled(selected_count == self.hosts.len())
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.selected.fill(true);
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            Button::new("group-clear-selection")
+                                .small()
+                                .outline()
+                                .label(t!("Clear host selection"))
+                                .disabled(selected_count == 0)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.selected.fill(false);
+                                    cx.notify();
+                                })),
+                        )
+                    }),
+            )
+            .when(self.show_hosts, |page| {
+                page.child(
+                    v_flex()
+                        .id("group-host-list")
+                        .max_h(px(160.))
+                        .overflow_y_scroll()
+                        .gap_1()
+                        .p_2()
+                        .rounded_md()
+                        .border_1()
+                        .border_color(visual::divider(cx))
+                        .bg(visual::canvas(cx))
+                        .children(self.hosts.iter().enumerate().map(|(index, host)| {
+                            Checkbox::new(("group-host", index))
+                                .label(format!("{} · {}:{}", host.name, host.address, host.port))
+                                .checked(self.selected[index])
+                                .on_click(cx.listener(move |this, checked, _, cx| {
+                                    this.selected[index] = *checked;
+                                    cx.notify();
+                                }))
                         })),
                 )
-                .when(self.show_hosts, |row| {
-                    row.child(
-                        Button::new("group-select-all")
-                            .small()
-                            .outline()
-                            .label(t!("Select all"))
-                            .disabled(selected_count == self.hosts.len())
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.selected.fill(true);
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        Button::new("group-clear-selection")
-                            .small()
-                            .outline()
-                            .label(t!("Clear host selection"))
-                            .disabled(selected_count == 0)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.selected.fill(false);
-                                cx.notify();
-                            })),
-                    )
-                }),
-        )
-        .when(self.show_hosts, |page| {
-            page.child(
-                v_flex()
-                    .id("group-host-list")
-                    .max_h(px(160.))
-                    .overflow_y_scroll()
-                    .gap_1()
-                    .children(self.hosts.iter().enumerate().map(|(index, host)| {
-                        Checkbox::new(("group-host", index))
-                            .label(format!("{} · {}:{}", host.name, host.address, host.port))
-                            .checked(self.selected[index])
-                            .on_click(cx.listener(move |this, checked, _, cx| {
-                                this.selected[index] = *checked;
-                                cx.notify();
-                            }))
-                    })),
-            )
-        })
-        .child(
-            Button::new("group-start")
-                .primary()
-                .label(if script {
-                    t!("Start on {count} hosts", count = selected_count)
-                } else {
-                    t!("Upload to {count} hosts", count = selected_count)
-                })
-                .disabled(selected_count == 0 || (!script && self.files.is_empty()))
-                .on_click(cx.listener(|this, _, window, cx| this.start(window, cx))),
+            });
+        frame.child(page).child(
+            h_flex()
+                .id("group-task-footer")
+                .test_support()
+                .flex_none()
+                .justify_end()
+                .gap_2()
+                .px_4()
+                .py_3()
+                .border_t_1()
+                .border_color(visual::divider(cx))
+                .child(
+                    Button::new("group-cancel")
+                        .small()
+                        .outline()
+                        .label(t!("Cancel"))
+                        .on_click(|_, window, _| window.remove_window()),
+                )
+                .child(
+                    Button::new("group-start")
+                        .small()
+                        .primary()
+                        .label(if script {
+                            t!("Start on {count} hosts", count = selected_count)
+                        } else {
+                            t!("Upload to {count} hosts", count = selected_count)
+                        })
+                        .disabled(selected_count == 0 || (!script && self.files.is_empty()))
+                        .on_click(cx.listener(|this, _, window, cx| this.start(window, cx))),
+                ),
         )
     }
 }

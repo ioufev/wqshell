@@ -3681,6 +3681,12 @@ fn group_menu_opens_script_and_upload_without_terminal_tabs(cx: &mut TestAppCont
         cx.update_window(task, |_, window, cx| {
             window.render_frame(cx);
             assert!(window.find("group-task").visible());
+            let footer = window.find("group-task-footer").bounds();
+            let cancel = window.find("group-cancel").bounds();
+            let start = window.find("group-start").bounds();
+            assert_eq!(cancel.origin.y, start.origin.y);
+            assert!(cancel.right() < start.origin.x);
+            assert!(footer.bottom() <= window.find("group-task").bounds().bottom());
             assert_eq!(window.try_find("group-command").is_some(), script);
             assert_eq!(window.try_find("group-files").is_some(), !script);
             assert!(window.try_find("group-marker").is_none());

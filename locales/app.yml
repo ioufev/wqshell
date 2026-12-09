@@ -2386,3 +2386,11 @@ _version: 2
 "Clear host selection":
   en: "Clear selection"
   zh-CN: "清空选择"
+
+"Local files":
+  en: "Local files"
+  zh-CN: "本地文件"
+
+"Upload options":
+  en: "Upload options"
+  zh-CN: "上传选项"
