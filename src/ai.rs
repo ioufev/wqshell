@@ -19,6 +19,7 @@ struct Request {
 impl Request {
     fn command(&self) -> anyhow::Result<String> {
         match (self.operation.as_str(), self.unit.as_deref()) {
+            ("uptime", None) => Ok("uptime".into()),
             ("disk", None) => Ok("df -hP".into()),
             ("memory", None) => Ok("free -h".into()),
             (operation @ ("service" | "logs"), Some(unit)) => {
@@ -39,7 +40,9 @@ impl Request {
                     format!("journalctl --no-pager -n 50 -u {unit}")
                 })
             }
-            _ => bail!("use disk or memory without a unit, or service or logs with a systemd unit"),
+            _ => bail!(
+                "use disk, memory or uptime without a unit, or service or logs with a systemd unit"
+            ),
         }
     }
 }
@@ -102,6 +105,7 @@ async fn inspect(request: Request) -> anyhow::Result<Value> {
     };
     Ok(json!({
         "host": host.name,
+        "operation": request.operation,
         "stdout": output.stdout,
         "stderr": output.stderr,
         "exit_code": output.exit_code,
@@ -117,7 +121,7 @@ fn tool() -> Value {
             "type": "object",
             "properties": {
                 "host": {"type": "string"},
-                "operation": {"enum": ["disk", "memory", "service", "logs"]},
+                "operation": {"enum": ["disk", "memory", "uptime", "service", "logs"]},
                 "unit": {"type": "string", "description": "Systemd unit for service or logs"}
             },
             "required": ["host", "operation"],
@@ -155,7 +159,10 @@ async fn mcp_response(message: Value) -> Option<Value> {
                 Err(error) => Err(error.into()),
             };
             match result {
-                Ok(output) => json!({"content": [{"type": "text", "text": output.to_string()}]}),
+                Ok(output) => json!({
+                    "content": [{"type": "text", "text": output.to_string()}],
+                    "structuredContent": output
+                }),
                 Err(error) => {
                     json!({"isError": true, "content": [{"type": "text", "text": error.to_string()}]})
                 }
@@ -195,7 +202,9 @@ pub fn run() -> anyhow::Result<()> {
             println!("{result}");
         }
         [] | [_] if args.is_empty() || args[0] == "--help" => {
-            println!("rssh-ai inspect <host name> <disk|memory|service|logs> [unit]\nrssh-ai mcp");
+            println!(
+                "rssh-ai inspect <host name> <disk|memory|uptime|service|logs> [unit]\nrssh-ai mcp"
+            );
         }
         _ => bail!("invalid arguments; see rssh-ai --help"),
     }

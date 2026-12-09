@@ -125,3 +125,18 @@ cargo build --locked --release --bin rssh-ai
 在 AI 客户端添加本地 MCP 服务时，把命令设为 `rssh-ai` 的绝对路径，参数设为 `mcp`。Windows 使用 `rssh-ai.exe` 的绝对路径。客户端需支持 MCP stdio 和 2025-11-25 或兼容协议版本。连接后可调用 `inspect_host`，传入 `host` 和 `operation`，查询服务或日志时另传 `unit`。
 
 当前操作包括磁盘用量、内存用量、systemd 服务状态和最近 50 条服务日志。服务状态和日志取决于 SSH 登录账户在远端的权限。遇到未信任的 SSH 主机指纹时，先在桌面版中连接并核对指纹。配置本地 MCP 服务后，客户端可查询该账户保存的主机，诊断结果可能包含服务器日志，请只在你信任的 AI 客户端中配置。
+
+例如，在支持本地 MCP 配置的客户端中，可添加以下服务。将路径替换为本机的实际路径。
+
+```json
+{
+  "mcpServers": {
+    "rssh": {
+      "command": "/absolute/path/to/rssh-ai",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+接入后可以说「用 rssh 查看测试机的运行时间和负载」。对应的操作是 `uptime`。CLI 和 MCP 均返回主机名、操作、标准输出、标准错误、退出码和输出截断标记。
