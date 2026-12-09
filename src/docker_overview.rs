@@ -536,6 +536,26 @@ impl DockerOverview {
     }
 }
 
+fn detail_status(
+    id: &'static str,
+    label: impl Into<SharedString>,
+    color: Hsla,
+    cx: &App,
+) -> impl IntoElement {
+    h_flex()
+        .id(id)
+        .test_support()
+        .gap_1()
+        .px_2()
+        .py_1()
+        .rounded(cx.theme().radius)
+        .bg(color.opacity(0.14))
+        .text_color(cx.theme().foreground)
+        .text_xs()
+        .child(div().size(px(6.)).rounded_full().bg(color))
+        .child(label.into())
+}
+
 fn state_label(state: &str) -> std::borrow::Cow<'static, str> {
     match state {
         "running" => t!("Running"),
@@ -711,10 +731,16 @@ impl DockerOverview {
         let state = container["state"].as_str().unwrap_or("");
         let raw_name = container["name"].as_str().unwrap_or("");
         let name = raw_name.trim_start_matches('/').to_owned();
+        let state_color = match state {
+            "running" => cx.theme().success,
+            "restarting" | "paused" => cx.theme().warning,
+            "dead" => cx.theme().danger,
+            _ => cx.theme().muted_foreground,
+        };
         let health = match container["health"].as_str() {
-            Some("healthy") => Some(t!("Healthy")),
-            Some("unhealthy") => Some(t!("Unhealthy")),
-            Some("starting") => Some(t!("Health check starting")),
+            Some("healthy") => Some((t!("Healthy"), cx.theme().success)),
+            Some("unhealthy") => Some((t!("Unhealthy"), cx.theme().danger)),
+            Some("starting") => Some((t!("Health check starting"), cx.theme().warning)),
             _ => None,
         };
         let (engine, info) = &self.instances[self.active];
@@ -731,13 +757,38 @@ impl DockerOverview {
                         .flex_wrap()
                         .gap_2()
                         .text_sm()
-                        .child(state_label(state))
-                        .when_some(health, |line, health| line.child(health))
-                        .when(container["oom"] == true, |line| line.child("OOMKilled"))
+                        .child(detail_status(
+                            "docker-runtime-status",
+                            state_label(state),
+                            state_color,
+                            cx,
+                        ))
+                        .when_some(health, |line, (label, color)| {
+                            line.child(detail_status("docker-health-status", label, color, cx))
+                        })
+                        .when(container["oom"] == true, |line| {
+                            line.child(detail_status(
+                                "docker-oom-status",
+                                "OOMKilled",
+                                cx.theme().danger,
+                                cx,
+                            ))
+                        })
                         .when(state == "exited" || state == "dead", |line| {
-                            line.child(t!(
-                                "Exit code: {code}",
-                                code = text_value(&container["exit_code"])
+                            let code = container["exit_code"].as_i64().unwrap_or(0);
+                            let color = if code == 0 {
+                                cx.theme().muted_foreground
+                            } else {
+                                cx.theme().danger
+                            };
+                            line.child(detail_status(
+                                "docker-exit-status",
+                                t!(
+                                    "Exit code: {code}",
+                                    code = text_value(&container["exit_code"])
+                                ),
+                                color,
+                                cx,
                             ))
                         }),
                 )
@@ -902,11 +953,6 @@ impl DockerOverview {
         }
         let reference = text_value(&container["image_ref"]);
         let digest = array_text(&image["digests"]);
-        let references = if digest == "—" {
-            reference.clone()
-        } else {
-            digest.clone()
-        };
         content.child(
             group(t!("Image"), cx)
                 .child(field(t!("Image reference"), reference, cx))
@@ -925,20 +971,7 @@ impl DockerOverview {
                         text_value(&image["arch"])
                     ),
                     cx,
-                ))
-                .child(
-                    h_flex().child(
-                        Button::new("copy-docker-image-reference")
-                            .outline()
-                            .small()
-                            .icon(IconName::Copy)
-                            .label(t!("Copy image reference"))
-                            .disabled(references == "—")
-                            .on_click(move |_, _, cx| {
-                                cx.write_to_clipboard(ClipboardItem::new_string(references.clone()))
-                            }),
-                    ),
-                ),
+                )),
         )
     }
 
@@ -1637,6 +1670,8 @@ mod tests {
             });
             window.render_frame(cx);
             assert!(window.try_find("docker-inspection").is_some());
+            assert!(window.try_find("docker-runtime-status").is_some());
+            assert!(window.try_find("copy-docker-image-reference").is_none());
             assert!(!opened.get());
             window.click("docker-browse-files", cx);
             assert!(opened.get());

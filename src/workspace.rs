@@ -230,8 +230,8 @@ impl ToolKind {
         Self::Network,
         Self::RouteTrace,
         Self::Command,
-        Self::ContainerFiles,
         Self::Docker,
+        Self::ContainerFiles,
     ];
 
     fn id(self) -> &'static str {

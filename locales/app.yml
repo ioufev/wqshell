@@ -2924,10 +2924,6 @@ _version: 2
   en: "Platform"
   zh-CN: "平台"
 
-"Copy image reference":
-  en: "Copy image reference"
-  zh-CN: "复制镜像引用"
-
 "Running {running} · Stopped {stopped} · Paused {paused}":
   en: "Running {running} · Stopped {stopped} · Paused {paused}"
   zh-CN: "运行 {running} · 停止 {stopped} · 暂停 {paused}"

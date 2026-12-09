@@ -2113,7 +2113,10 @@ fn shell_tabs_switch_host_scoped_tool_tabs(cx: &mut TestAppContext) {
         window.click("tool-container-files", cx);
         window.render_frame(cx);
         assert!(window.try_find("container-files-view").is_some());
-        assert!(window.try_find("tool-docker").is_some());
+        assert!(
+            window.find("tool-docker").bounds().left()
+                < window.find("tool-container-files").bounds().left()
+        );
         window.click("tool-docker", cx);
         window.render_frame(cx);
         assert!(window.try_find("docker-overview").is_some());
