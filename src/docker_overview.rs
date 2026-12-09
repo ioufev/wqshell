@@ -1,0 +1,1373 @@
+//! Read-only Docker instance and container inspection for a terminal session.
+
+use std::{collections::HashSet, rc::Rc};
+
+use anyhow::{Context as _, ensure};
+use gpui_kit::assets::IconName;
+use gpui_kit::component::{
+    ActiveTheme as _, Disableable as _, Sizable as _,
+    button::{Button, ButtonVariants as _},
+    h_flex,
+    input::{Input, InputEvent, InputState},
+    menu::{DropdownMenu as _, PopupMenuItem},
+    v_flex,
+};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::{TestSupportExt as _, *};
+use serde::Deserialize;
+use serde_json::Value;
+
+use crate::{
+    dialog_input::blur_input_on_outside_click,
+    docker::{Container, ENGINE_INFO_FIELDS, Engine, json_template},
+    i18n::t,
+    sftp::file_scroll_pane,
+    terminal::Terminal,
+    visual,
+    workspace::shell_quote,
+};
+
+const RESULT_LIMIT: usize = 512 * 1024;
+
+#[derive(Clone, Deserialize)]
+struct Instance {
+    id: String,
+    server: String,
+    driver: String,
+    root: String,
+    running: u64,
+    stopped: u64,
+    paused: u64,
+    security: Option<Vec<String>>,
+    #[serde(skip)]
+    context: String,
+    #[serde(skip)]
+    endpoint: String,
+    #[serde(skip)]
+    client: String,
+    #[serde(skip)]
+    service_active: String,
+    #[serde(skip)]
+    service_enabled: String,
+    #[serde(skip)]
+    linger: String,
+}
+
+impl Instance {
+    fn rootless(&self) -> bool {
+        self.security.as_ref().is_some_and(|options| {
+            options
+                .iter()
+                .any(|option| option.split(',').any(|part| part == "name=rootless"))
+        })
+    }
+
+    fn label(&self) -> String {
+        let mode = if self.rootless() {
+            t!("Rootless Docker")
+        } else {
+            t!("Rootful Docker")
+        };
+        format!("{mode} · {}", self.server)
+    }
+}
+
+fn discover_command() -> String {
+    let mut commands = Vec::new();
+    for (key, engine) in [
+        ("current", Engine::Current),
+        ("rootless", Engine::RootlessSocket),
+        ("system", Engine::SystemSocket),
+    ] {
+        let docker = engine.command();
+        let template = shell_quote(&json_template(ENGINE_INFO_FIELDS));
+        let endpoint = engine.endpoint_command();
+        let context = match engine {
+            Engine::Current => "docker context show",
+            Engine::RootlessSocket => "printf 'rootless'",
+            Engine::SystemSocket => "printf 'default'",
+        };
+        // A service query on the SSH host would be unrelated to a remote Docker
+        // context. Custom sockets also cannot reliably be matched to a unit.
+        commands.push(format!(
+            r#"
+if info=$({docker} info --format {template} 2>/dev/null); then
+    endpoint=$({endpoint} 2>/dev/null || true)
+    context=$({context} 2>/dev/null || true)
+    client=$({docker} version --format '{{{{.Client.Version}}}}' 2>/dev/null || true)
+    active= enabled= linger=
+    case "$endpoint" in
+        "unix://${{XDG_RUNTIME_DIR:-/run/user/$(id -u)}}/docker.sock")
+            active=$(systemctl --user is-active docker.service 2>/dev/null || true)
+            enabled=$(systemctl --user is-enabled docker.service 2>/dev/null || true)
+            linger=$(loginctl show-user "$(id -u)" -p Linger --value 2>/dev/null || true)
+            ;;
+        unix:///var/run/docker.sock|unix:///run/docker.sock)
+            active=$(systemctl is-active docker.service 2>/dev/null || true)
+            enabled=$(systemctl is-enabled docker.service 2>/dev/null || true)
+            ;;
+    esac
+    printf '%s\0' '{key}' "$info" "$context" "$endpoint" "$client" "$active" "$enabled" "$linger"
+fi
+"#
+        ));
+    }
+    commands.join("\n")
+}
+
+fn parse_instances(output: &str) -> anyhow::Result<Vec<(Engine, Instance)>> {
+    let mut instances = Vec::new();
+    let mut seen = HashSet::new();
+    let mut fields = output.split_terminator('\0');
+    while let Some(key) = fields.next() {
+        let mut next = || {
+            fields
+                .next()
+                .context("incomplete Docker instance information")
+        };
+        let mut instance: Instance = serde_json::from_str(next()?)?;
+        instance.context = next()?.into();
+        instance.endpoint = next()?.into();
+        instance.client = next()?.into();
+        instance.service_active = next()?.into();
+        instance.service_enabled = next()?.into();
+        instance.linger = next()?.into();
+        let engine = match key {
+            "current" => Engine::Current,
+            "rootless" if instance.rootless() => Engine::RootlessSocket,
+            "system" => Engine::SystemSocket,
+            _ => continue,
+        };
+        if !instance.id.is_empty() && seen.insert(instance.id.clone()) {
+            instances.push((engine, instance));
+        }
+    }
+    ensure!(
+        !instances.is_empty(),
+        "{}",
+        t!("No Docker instance is accessible to the SSH login user.")
+    );
+    Ok(instances)
+}
+
+#[derive(Deserialize)]
+struct Summary {
+    #[serde(flatten)]
+    container: Container,
+    #[serde(rename = "Ports", default)]
+    ports: String,
+    #[serde(skip)]
+    project: String,
+    #[serde(skip)]
+    service: String,
+}
+
+const SUMMARY_TEMPLATE: &str = r#"{{json .}}{{printf "\t"}}{{json (.Label "com.docker.compose.project")}}{{printf "\t"}}{{json (.Label "com.docker.compose.service")}}"#;
+
+fn parse_summaries(output: &str) -> anyhow::Result<Vec<Summary>> {
+    let mut summaries = Vec::new();
+    for line in output.lines() {
+        let mut columns = line.splitn(3, '\t');
+        let mut summary: Summary =
+            serde_json::from_str(columns.next().context("missing container row")?)?;
+        summary.project = serde_json::from_str(columns.next().context("missing Compose project")?)?;
+        summary.service = serde_json::from_str(columns.next().context("missing Compose service")?)?;
+        summaries.push(summary);
+    }
+    summaries
+        .sort_by(|a, b| (&a.project, &a.container.names).cmp(&(&b.project, &b.container.names)));
+    Ok(summaries)
+}
+
+const DETAIL_FIELDS: &[(&str, &str)] = &[
+    ("name", ".Name"),
+    ("image_ref", ".Config.Image"),
+    ("image_id", ".Image"),
+    ("state", ".State.Status"),
+    ("exit_code", ".State.ExitCode"),
+    ("oom", ".State.OOMKilled"),
+    ("health", "(.State.Health).Status"),
+    ("created", ".Created"),
+    ("started", ".State.StartedAt"),
+    ("finished", ".State.FinishedAt"),
+    ("restart_count", ".RestartCount"),
+    ("restart", ".HostConfig.RestartPolicy"),
+    ("entrypoint", ".Config.Entrypoint"),
+    ("command", ".Config.Cmd"),
+    ("user", ".Config.User"),
+    ("workdir", ".Config.WorkingDir"),
+    ("memory", ".HostConfig.Memory"),
+    ("nano_cpu", ".HostConfig.NanoCpus"),
+    ("cpu_quota", ".HostConfig.CpuQuota"),
+    ("cpu_period", ".HostConfig.CpuPeriod"),
+    ("ports", ".NetworkSettings.Ports"),
+    ("networks", ".NetworkSettings.Networks"),
+    ("mounts", ".Mounts"),
+];
+
+fn details_command(engine: Engine, instance: &str, id: &str) -> String {
+    let docker = engine.command();
+    let instance = shell_quote(instance);
+    let id = shell_quote(id);
+    let container_template = json_template(DETAIL_FIELDS)
+        // Older engines omit State.Health entirely.
+        .replace(
+            "{{json (.State.Health).Status}}",
+            r#"{{with index .State "Health"}}{{json .Status}}{{else}}null{{end}}"#,
+        );
+    let container_template = shell_quote(&container_template);
+    let image_template = shell_quote(&json_template(&[
+        ("digests", ".RepoDigests"),
+        ("tags", ".RepoTags"),
+        ("os", ".Os"),
+        ("arch", ".Architecture"),
+        ("size", ".Size"),
+    ]));
+    format!(
+        "set -e; test \"$({docker} info --format '{{{{.ID}}}}')\" = {instance}; \
+         {docker} container inspect --format {container_template} {id}; \
+         image=$({docker} container inspect --format '{{{{.Image}}}}' {id}); \
+         {docker} image inspect --format {image_template} \"$image\" 2>/dev/null || printf 'null\\n'"
+    )
+}
+
+type OpenFiles = Rc<dyn Fn(Engine, String, String, &mut Window, &mut App)>;
+
+pub(crate) struct DockerOverview {
+    terminal: Entity<Terminal>,
+    instances: Vec<(Engine, Instance)>,
+    active: usize,
+    selected: Option<String>,
+    rows: Vec<Summary>,
+    detail: Option<(Value, Value)>,
+    search: Entity<InputState>,
+    _search_subscription: Subscription,
+    running_only: bool,
+    expanded_instance: bool,
+    expanded_launch: bool,
+    busy: bool,
+    error: Option<String>,
+    request: u64,
+    list_scroll: ScrollHandle,
+    detail_scroll: ScrollHandle,
+    open_files: OpenFiles,
+}
+
+impl DockerOverview {
+    pub(crate) fn new(
+        terminal: Entity<Terminal>,
+        open_files: OpenFiles,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder(t!("Search containers")));
+        let subscription = cx.subscribe(&search, |_, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.notify();
+            }
+        });
+        let mut view = Self {
+            terminal,
+            instances: Vec::new(),
+            active: 0,
+            selected: None,
+            rows: Vec::new(),
+            detail: None,
+            search,
+            _search_subscription: subscription,
+            running_only: false,
+            expanded_instance: false,
+            expanded_launch: false,
+            busy: false,
+            error: None,
+            request: 0,
+            list_scroll: ScrollHandle::new(),
+            detail_scroll: ScrollHandle::new(),
+            open_files,
+        };
+        view.refresh(window, cx);
+        view
+    }
+
+    pub(crate) fn replace_terminal(&mut self, terminal: Entity<Terminal>) {
+        self.terminal = terminal;
+    }
+
+    fn run(
+        &mut self,
+        command: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        apply: impl FnOnce(&mut Self, String, &mut Window, &mut Context<Self>) -> anyhow::Result<()>
+        + 'static,
+    ) {
+        self.request += 1;
+        let request = self.request;
+        let command = format!("{{ {command}\n}} | head -c {}", RESULT_LIMIT + 1);
+        let command = format!("bash -o pipefail -c {}", shell_quote(&command));
+        let Some(reply) = self.terminal.read(cx).exec(command) else {
+            self.busy = false;
+            self.error = Some(t!("Docker requires an active SSH session.").into_owned());
+            cx.notify();
+            return;
+        };
+        self.error = None;
+        self.busy = true;
+        cx.notify();
+        cx.spawn_in(window, async move |view, cx| {
+            let output = reply.await.ok().and_then(Result::ok);
+            let _ = view.update_in(cx, |this, window, cx| {
+                if this.request != request {
+                    return;
+                }
+                this.busy = false;
+                let result = match output {
+                    Some(output) if output.len() <= RESULT_LIMIT => apply(this, output, window, cx),
+                    _ => Err(anyhow::anyhow!(t!("Could not read Docker information."))),
+                };
+                if let Err(error) = result {
+                    this.error = Some(error.to_string());
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let previous = self
+            .instances
+            .get(self.active)
+            .map(|(_, info)| info.id.clone());
+        self.run(
+            discover_command(),
+            window,
+            cx,
+            move |this, output, window, cx| {
+                let instances = parse_instances(&output)?;
+                let retained = previous
+                    .as_ref()
+                    .and_then(|id| instances.iter().position(|(_, info)| &info.id == id));
+                this.instances = instances;
+                this.load_list(retained.unwrap_or(0), retained.is_some(), window, cx);
+                Ok(())
+            },
+        );
+    }
+
+    fn load_list(
+        &mut self,
+        index: usize,
+        keep_selection: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((engine, info)) = self.instances.get(index) else {
+            return;
+        };
+        let command = format!(
+            "set -e; test \"$({} info --format '{{{{.ID}}}}')\" = {}; {}",
+            engine.command(),
+            shell_quote(&info.id),
+            engine.containers_command(SUMMARY_TEMPLATE),
+        );
+        self.active = index;
+        self.rows.clear();
+        self.detail = None;
+        if !keep_selection {
+            self.selected = None;
+            self.list_scroll.set_offset(point(px(0.), px(0.)));
+        }
+        self.run(command, window, cx, |this, output, window, cx| {
+            this.rows = parse_summaries(&output)?;
+            if let Some(id) = this
+                .selected
+                .clone()
+                .filter(|id| this.rows.iter().any(|row| &row.container.id == id))
+            {
+                this.load_detail(id, true, window, cx);
+            } else {
+                this.selected = None;
+            }
+            Ok(())
+        });
+    }
+
+    fn load_detail(
+        &mut self,
+        id: String,
+        keep_scroll: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((engine, info)) = self.instances.get(self.active) else {
+            return;
+        };
+        let command = details_command(*engine, &info.id, &id);
+        self.selected = Some(id);
+        self.detail = None;
+        if !keep_scroll {
+            self.expanded_launch = false;
+            self.detail_scroll.set_offset(point(px(0.), px(0.)));
+        }
+        self.run(command, window, cx, |this, output, _, _| {
+            let mut lines = output.lines();
+            let container =
+                serde_json::from_str(lines.next().context("missing container inspection")?)?;
+            let image = serde_json::from_str(lines.next().unwrap_or("null"))?;
+            this.detail = Some((container, image));
+            Ok(())
+        });
+    }
+}
+
+fn state_label(state: &str) -> std::borrow::Cow<'static, str> {
+    match state {
+        "running" => t!("Running"),
+        "exited" => t!("Exited"),
+        "created" => t!("Container created"),
+        "restarting" => t!("Restarting"),
+        "paused" => t!("Paused"),
+        "dead" => t!("Dead"),
+        _ => t!("Unknown"),
+    }
+}
+
+fn timestamp(value: &Value) -> String {
+    value
+        .as_str()
+        .and_then(|value| chrono::DateTime::parse_from_rfc3339(value).ok())
+        .filter(|time| time.timestamp() > 0)
+        .map(|time| {
+            time.with_timezone(&chrono::Local)
+                .format("%Y-%m-%d %H:%M:%S")
+                .to_string()
+        })
+        .unwrap_or_else(|| "—".into())
+}
+
+fn text_value(value: &Value) -> String {
+    match value {
+        Value::String(value) if !value.is_empty() => value.clone(),
+        Value::Number(_) => value.to_string(),
+        _ => "—".into(),
+    }
+}
+
+fn array_text(value: &Value) -> String {
+    value
+        .as_array()
+        .filter(|values| !values.is_empty())
+        .map(|values| values.iter().map(text_value).collect::<Vec<_>>().join("\n"))
+        .unwrap_or_else(|| "—".into())
+}
+
+fn field(label: impl Into<SharedString>, value: impl Into<SharedString>, cx: &App) -> Div {
+    let value = value.into();
+    v_flex()
+        .gap_0p5()
+        .min_w_0()
+        .child(
+            div()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(label.into()),
+        )
+        .child(div().text_sm().child(value))
+}
+
+fn group(title: impl Into<SharedString>, cx: &App) -> Div {
+    v_flex()
+        .gap_2()
+        .p_2()
+        .rounded(cx.theme().radius)
+        .border_1()
+        .border_color(visual::divider(cx))
+        .child(
+            div()
+                .text_sm()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(title.into()),
+        )
+}
+
+fn service_value(value: &str) -> std::borrow::Cow<'static, str> {
+    match value {
+        "enabled" | "yes" => t!("Enabled"),
+        "disabled" | "no" => t!("Disabled"),
+        "active" => t!("Running"),
+        "inactive" => t!("Stopped"),
+        "failed" => t!("Failed"),
+        "masked" | "static" | "enabled-runtime" | "generated" => value.to_owned().into(),
+        _ => t!("Unknown"),
+    }
+}
+
+fn port_bindings(ports: &Value) -> Vec<String> {
+    let Some(ports) = ports.as_object() else {
+        return Vec::new();
+    };
+    let mut bindings = Vec::new();
+    for (container, addresses) in ports {
+        if let Some(addresses) = addresses.as_array().filter(|list| !list.is_empty()) {
+            for entry in addresses {
+                let ip = entry["HostIp"].as_str().unwrap_or("");
+                let host = entry["HostPort"].as_str().unwrap_or("—");
+                let endpoint = if ip.contains(':') {
+                    format!("[{ip}]:{host}")
+                } else if ip.is_empty() {
+                    host.to_owned()
+                } else {
+                    format!("{ip}:{host}")
+                };
+                bindings.push(format!("{endpoint} → {container}"));
+            }
+        } else {
+            bindings.push(format!("{container} · {}", t!("Internal only")));
+        }
+    }
+    bindings
+}
+
+fn restart_policy(policy: &Value) -> String {
+    let name = policy["Name"].as_str().unwrap_or("");
+    let detail = match name {
+        "always" => t!("Restarts after exit or when Docker starts."),
+        "unless-stopped" => t!("Restarts except when explicitly stopped."),
+        "on-failure" => t!("Retries after a non-zero exit."),
+        "no" | "" => t!("Automatic restart is disabled."),
+        _ => return name.into(),
+    };
+    let retries = policy["MaximumRetryCount"].as_u64().unwrap_or(0);
+    if name == "on-failure" && retries > 0 {
+        return format!("on-failure:{retries} · {detail}");
+    }
+    format!("{} · {detail}", if name.is_empty() { "no" } else { name })
+}
+
+impl DockerOverview {
+    fn instance_details(info: &Instance, cx: &App) -> impl IntoElement {
+        let mut details = h_flex()
+            .flex_wrap()
+            .gap_4()
+            .px_3()
+            .py_2()
+            .bg(visual::sidebar(cx))
+            .border_b_1()
+            .border_color(visual::divider(cx))
+            .child(field(t!("Docker context"), &*info.context, cx))
+            .child(field(t!("Docker endpoint"), &*info.endpoint, cx))
+            .child(field(t!("CLI version"), &*info.client, cx))
+            .child(field(t!("Storage driver"), &*info.driver, cx))
+            .child(field(t!("Docker data directory"), &*info.root, cx))
+            .child(field(
+                t!("Docker service"),
+                service_value(&info.service_active),
+                cx,
+            ))
+            .child(field(
+                t!("Docker startup configuration"),
+                service_value(&info.service_enabled),
+                cx,
+            ));
+        if info.rootless() {
+            details = details.child(field(t!("User lingering"), service_value(&info.linger), cx));
+        }
+        details
+    }
+
+    fn inspection(&self, cx: &mut Context<Self>) -> Div {
+        let mut content = v_flex().gap_3().p_3();
+        let Some((container, image)) = &self.detail else {
+            let message = if self.busy {
+                t!("Loading Docker information")
+            } else if self.selected.is_some() {
+                t!("Could not read Docker information.")
+            } else {
+                t!("Select a container to view details.")
+            };
+            return content.child(
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(message),
+            );
+        };
+        let state = container["state"].as_str().unwrap_or("");
+        let raw_name = container["name"].as_str().unwrap_or("");
+        let name = raw_name.trim_start_matches('/').to_owned();
+        let health = match container["health"].as_str() {
+            Some("healthy") => Some(t!("Healthy")),
+            Some("unhealthy") => Some(t!("Unhealthy")),
+            Some("starting") => Some(t!("Health check starting")),
+            _ => None,
+        };
+        let (engine, info) = &self.instances[self.active];
+        let open = self.open_files.clone();
+        let instance_id = info.id.clone();
+        let engine = *engine;
+        let id = self.selected.clone().unwrap_or_default();
+        content = content.child(
+            v_flex()
+                .gap_2()
+                .child(div().font_weight(FontWeight::SEMIBOLD).child(name))
+                .child(
+                    h_flex()
+                        .flex_wrap()
+                        .gap_2()
+                        .text_sm()
+                        .child(state_label(state))
+                        .when_some(health, |line, health| line.child(health))
+                        .when(container["oom"] == true, |line| line.child("OOMKilled"))
+                        .when(state == "exited" || state == "dead", |line| {
+                            line.child(t!(
+                                "Exit code: {code}",
+                                code = text_value(&container["exit_code"])
+                            ))
+                        }),
+                )
+                .child(
+                    h_flex().child(
+                        Button::new("docker-browse-files")
+                            .outline()
+                            .small()
+                            .icon(IconName::FolderOpen)
+                            .label(t!("Browse container files"))
+                            .disabled(state != "running")
+                            .on_click(move |_, window, cx| {
+                                open(engine, instance_id.clone(), id.clone(), window, cx)
+                            }),
+                    ),
+                ),
+        );
+        content = content.child(
+            group(t!("Runtime"), cx)
+                .child(field(t!("Created"), timestamp(&container["created"]), cx))
+                .child(field(
+                    t!("Last started"),
+                    timestamp(&container["started"]),
+                    cx,
+                ))
+                .child(field(
+                    t!("Last stopped"),
+                    timestamp(&container["finished"]),
+                    cx,
+                ))
+                .child(field(
+                    t!("Restart count"),
+                    text_value(&container["restart_count"]),
+                    cx,
+                ))
+                .child(field(
+                    t!("Restart policy"),
+                    restart_policy(&container["restart"]),
+                    cx,
+                ))
+                .child(
+                    h_flex().child(
+                        Button::new("docker-launch-details")
+                            .small()
+                            .ghost()
+                            .label(t!("Launch configuration"))
+                            .icon(if self.expanded_launch {
+                                IconName::ChevronDown
+                            } else {
+                                IconName::ChevronRight
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.expanded_launch = !this.expanded_launch;
+                                cx.notify();
+                            })),
+                    ),
+                )
+                .when(self.expanded_launch, |section| {
+                    let memory = container["memory"].as_u64().filter(|size| *size > 0);
+                    let cpus = container["nano_cpu"]
+                        .as_u64()
+                        .filter(|cpus| *cpus > 0)
+                        .map(|cpus| cpus as f64 / 1_000_000_000.)
+                        .or_else(|| {
+                            let quota =
+                                container["cpu_quota"].as_u64().filter(|quota| *quota > 0)?;
+                            let period = container["cpu_period"]
+                                .as_u64()
+                                .filter(|period| *period > 0)
+                                .unwrap_or(100_000);
+                            Some(quota as f64 / period as f64)
+                        });
+                    section
+                        .child(field(
+                            t!("Entrypoint"),
+                            array_text(&container["entrypoint"]),
+                            cx,
+                        ))
+                        .child(field(t!("Command"), array_text(&container["command"]), cx))
+                        .child(field(t!("User"), text_value(&container["user"]), cx))
+                        .child(field(
+                            t!("Working directory"),
+                            text_value(&container["workdir"]),
+                            cx,
+                        ))
+                        .child(field(
+                            t!("Memory limit"),
+                            memory
+                                .map(crate::sftp::format_size)
+                                .unwrap_or_else(|| t!("No limit").into_owned()),
+                            cx,
+                        ))
+                        .child(field(
+                            t!("CPU limit"),
+                            cpus.map(|value| format!("{value:.2}"))
+                                .unwrap_or_else(|| t!("No limit").into_owned()),
+                            cx,
+                        ))
+                }),
+        );
+        let ports = port_bindings(&container["ports"]);
+        let mut network = group(t!("Network"), cx).child(field(
+            t!("Ports"),
+            if ports.is_empty() {
+                "—".into()
+            } else {
+                ports.join("\n")
+            },
+            cx,
+        ));
+        if let Some(networks) = container["networks"].as_object() {
+            for (name, endpoint) in networks {
+                let addresses = ["IPAddress", "GlobalIPv6Address"]
+                    .into_iter()
+                    .filter_map(|key| endpoint[key].as_str().filter(|address| !address.is_empty()))
+                    .collect::<Vec<_>>();
+                network = network.child(field(
+                    name.clone(),
+                    if addresses.is_empty() {
+                        "—".into()
+                    } else {
+                        addresses.join(" · ")
+                    },
+                    cx,
+                ));
+            }
+        }
+        content = content.child(network);
+        if let Some(mounts) = container["mounts"]
+            .as_array()
+            .filter(|mounts| !mounts.is_empty())
+        {
+            let mut section = group(t!("Mounts"), cx);
+            for mount in mounts {
+                let kind = match mount["Type"].as_str() {
+                    Some("bind") => t!("Bind mount"),
+                    Some("volume") => t!("Docker volume"),
+                    _ => t!("Mounted path"),
+                };
+                let mode = if mount["RW"] == true {
+                    t!("Read/write")
+                } else {
+                    t!("Read-only")
+                };
+                let source = if mount["Type"] == "volume" {
+                    &mount["Name"]
+                } else {
+                    &mount["Source"]
+                };
+                section = section.child(field(
+                    format!("{kind} · {mode}"),
+                    format!(
+                        "{} → {}",
+                        text_value(source),
+                        text_value(&mount["Destination"])
+                    ),
+                    cx,
+                ));
+            }
+            content = content.child(section);
+        }
+        let reference = text_value(&container["image_ref"]);
+        let digest = array_text(&image["digests"]);
+        let references = if digest == "—" {
+            reference.clone()
+        } else {
+            digest.clone()
+        };
+        content.child(
+            group(t!("Image"), cx)
+                .child(field(t!("Image reference"), reference, cx))
+                .child(field(
+                    t!("Image ID"),
+                    text_value(&container["image_id"]),
+                    cx,
+                ))
+                .child(field(t!("Registry digests"), digest, cx))
+                .child(field(t!("Local tags"), array_text(&image["tags"]), cx))
+                .child(field(
+                    t!("Platform"),
+                    format!(
+                        "{}/{}",
+                        text_value(&image["os"]),
+                        text_value(&image["arch"])
+                    ),
+                    cx,
+                ))
+                .child(
+                    h_flex().child(
+                        Button::new("copy-docker-image-reference")
+                            .outline()
+                            .small()
+                            .icon(IconName::Copy)
+                            .label(t!("Copy image reference"))
+                            .disabled(references == "—")
+                            .on_click(move |_, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(references.clone()))
+                            }),
+                    ),
+                ),
+        )
+    }
+
+    fn summary_row(&self, row: &Summary, cx: &mut Context<Self>) -> AnyElement {
+        let container = &row.container;
+        let id = container.id.clone();
+        let is_selected = self.selected.as_ref() == Some(&id);
+        let endpoints: Vec<_> = row
+            .ports
+            .split(", ")
+            .filter(|port| port.contains("->"))
+            .collect();
+        let ports = match endpoints.as_slice() {
+            [first, others @ ..] if !others.is_empty() => format!("{first} +{}", others.len()),
+            [first] => first.to_string(),
+            _ => "—".into(),
+        };
+        h_flex()
+            .id(SharedString::from(format!("docker-container-{id}")))
+            .test_support()
+            .h(px(36.))
+            .w_full()
+            .flex_none()
+            .gap_2()
+            .px_2()
+            .items_center()
+            .cursor_pointer()
+            .border_b_1()
+            .border_color(visual::subtle_divider(cx))
+            .hover(|row| row.bg(visual::hover(cx)))
+            .when(is_selected, |row| row.bg(visual::selected(cx)))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.load_detail(id.clone(), false, window, cx)
+            }))
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .text_sm()
+                    .child(div().truncate().child(container.names.clone()))
+                    .when(
+                        !row.service.is_empty() && row.service != container.names,
+                        |cell| {
+                            cell.child(
+                                div()
+                                    .truncate()
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(row.service.clone()),
+                            )
+                        },
+                    ),
+            )
+            .child(
+                v_flex()
+                    .w(px(115.))
+                    .flex_none()
+                    .text_xs()
+                    .min_w_0()
+                    .child(
+                        h_flex()
+                            .gap_1()
+                            .child(div().size(px(6.)).rounded_full().bg(
+                                if container.state == "running" {
+                                    cx.theme().success
+                                } else {
+                                    cx.theme().muted_foreground
+                                },
+                            ))
+                            .child(state_label(&container.state)),
+                    )
+                    .child(
+                        div()
+                            .truncate()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(container.status.clone()),
+                    ),
+            )
+            .child(
+                div()
+                    .w(px(110.))
+                    .flex_none()
+                    .truncate()
+                    .text_xs()
+                    .child(container.image.clone()),
+            )
+            .child(
+                div()
+                    .w(px(120.))
+                    .flex_none()
+                    .truncate()
+                    .text_xs()
+                    .child(ports),
+            )
+            .into_any_element()
+    }
+}
+
+impl Render for DockerOverview {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let target = cx.entity().downgrade();
+        let instances = self.instances.clone();
+        let instance = self
+            .instances
+            .get(self.active)
+            .map(|(_, instance)| instance);
+        let label = instance
+            .map(Instance::label)
+            .unwrap_or_else(|| t!("Docker").into_owned());
+        let filter = self.search.read(cx).value().to_lowercase();
+        let mut rows = Vec::new();
+        let mut previous_project = None;
+        for row in &self.rows {
+            if self.running_only && row.container.state != "running" {
+                continue;
+            }
+            if !filter.is_empty()
+                && ![
+                    &row.container.names,
+                    &row.container.image,
+                    &row.project,
+                    &row.service,
+                    &row.ports,
+                ]
+                .iter()
+                .any(|value| value.to_lowercase().contains(&filter))
+            {
+                continue;
+            }
+            if !row.project.is_empty() && previous_project != Some(row.project.as_str()) {
+                rows.push(
+                    div()
+                        .p_2()
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .bg(visual::sidebar(cx))
+                        .child(row.project.clone())
+                        .into_any_element(),
+                );
+            }
+            previous_project = Some(&row.project);
+            rows.push(self.summary_row(row, cx));
+        }
+        if rows.is_empty() {
+            let message = if self.busy {
+                t!("Loading Docker information")
+            } else {
+                t!("No containers found.")
+            };
+            rows.push(
+                div()
+                    .p_3()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(message)
+                    .into_any_element(),
+            );
+        }
+        let summary = instance.map(|info| {
+            t!(
+                "Running {running} · Stopped {stopped} · Paused {paused}",
+                running = info.running,
+                stopped = info.stopped,
+                paused = info.paused
+            )
+        });
+        v_flex()
+            .id("docker-overview")
+            .test_support()
+            .size_full()
+            .min_h_0()
+            .overflow_hidden()
+            .child(
+                h_flex()
+                    .px_2()
+                    .gap_2()
+                    .h(px(40.))
+                    .flex_none()
+                    .bg(visual::chrome(cx))
+                    .border_b_1()
+                    .border_color(visual::divider(cx))
+                    .child(if self.instances.len() > 1 {
+                        Button::new("docker-instance-picker")
+                            .small()
+                            .outline()
+                            .label(label)
+                            .dropdown_menu(move |menu, _, _| {
+                                instances.iter().enumerate().fold(
+                                    menu,
+                                    |menu, (index, (_, info))| {
+                                        let target = target.clone();
+                                        menu.item(
+                                            PopupMenuItem::new(format!(
+                                                "{} · {}",
+                                                info.label(),
+                                                info.context
+                                            ))
+                                            .on_click(move |_, window, cx| {
+                                                let _ = target.update(cx, |this, cx| {
+                                                    this.load_list(
+                                                        index,
+                                                        index == this.active,
+                                                        window,
+                                                        cx,
+                                                    )
+                                                });
+                                            }),
+                                        )
+                                    },
+                                )
+                            })
+                            .into_any_element()
+                    } else {
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(label)
+                            .into_any_element()
+                    })
+                    .when_some(summary, |toolbar, summary| {
+                        toolbar.child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(summary),
+                        )
+                    })
+                    .child(
+                        Button::new("docker-instance-details")
+                            .small()
+                            .ghost()
+                            .icon(IconName::Info)
+                            .label(t!("Engine details"))
+                            .disabled(instance.is_none())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.expanded_instance = !this.expanded_instance;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("docker-overview-refresh")
+                            .small()
+                            .outline()
+                            .icon(IconName::RefreshCw)
+                            .label(t!("Refresh"))
+                            .disabled(self.busy)
+                            .on_click(cx.listener(|this, _, window, cx| this.refresh(window, cx))),
+                    ),
+            )
+            .when_some(instance.filter(|_| self.expanded_instance), |view, info| {
+                view.child(Self::instance_details(info, cx))
+            })
+            .when_some(self.error.clone(), |view, error| {
+                view.child(
+                    div()
+                        .px_2()
+                        .py_1()
+                        .text_sm()
+                        .text_color(cx.theme().danger)
+                        .child(error),
+                )
+            })
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .child(
+                        v_flex()
+                            .w(relative(0.56))
+                            .min_w_0()
+                            .min_h_0()
+                            .h_full()
+                            .border_r_1()
+                            .border_color(visual::divider(cx))
+                            .child(
+                                h_flex()
+                                    .p_2()
+                                    .gap_1()
+                                    .flex_none()
+                                    .child(
+                                        blur_input_on_outside_click(
+                                            &self.search,
+                                            cx,
+                                            Input::new(&self.search)
+                                                .id("docker-container-search")
+                                                .small(),
+                                        )
+                                        .flex_1()
+                                        .min_w_0(),
+                                    )
+                                    .child(
+                                        Button::new("docker-show-all")
+                                            .small()
+                                            .outline()
+                                            .label(t!("All"))
+                                            .when(!self.running_only, |button| button.primary())
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.running_only = false;
+                                                cx.notify();
+                                            })),
+                                    )
+                                    .child(
+                                        Button::new("docker-show-running")
+                                            .small()
+                                            .outline()
+                                            .label(t!("Running"))
+                                            .when(self.running_only, |button| button.primary())
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.running_only = true;
+                                                cx.notify();
+                                            })),
+                                    ),
+                            )
+                            .child(
+                                v_flex()
+                                    .id("docker-container-columns")
+                                    .flex_1()
+                                    .min_h_0()
+                                    .overflow_x_scroll()
+                                    .child(
+                                        v_flex()
+                                            .min_w(px(460.))
+                                            .w_full()
+                                            .h_full()
+                                            .min_h_0()
+                                            .child(
+                                                h_flex()
+                                                    .h(px(30.))
+                                                    .flex_none()
+                                                    .gap_2()
+                                                    .px_2()
+                                                    .text_xs()
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .bg(visual::chrome(cx))
+                                                    .border_b_1()
+                                                    .border_color(visual::divider(cx))
+                                                    .child(div().flex_1().child(t!("Name")))
+                                                    .child(
+                                                        div()
+                                                            .w(px(115.))
+                                                            .flex_none()
+                                                            .child(t!("Status")),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .w(px(110.))
+                                                            .flex_none()
+                                                            .child(t!("Image")),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .w(px(120.))
+                                                            .flex_none()
+                                                            .child(t!("Ports")),
+                                                    ),
+                                            )
+                                            .child(file_scroll_pane(
+                                                "docker-container-list",
+                                                &self.list_scroll,
+                                                v_flex().children(rows),
+                                            )),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        v_flex()
+                            .id("docker-inspection")
+                            .test_support()
+                            .flex_1()
+                            .min_w_0()
+                            .min_h_0()
+                            .h_full()
+                            .child(file_scroll_pane(
+                                "docker-container-details",
+                                &self.detail_scroll,
+                                self.inspection(cx),
+                            )),
+                    ),
+            )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{cell::Cell, process::Command, rc::Rc};
+
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{AppContext as _, TestAppContext, px, size};
+    use serde_json::{Value, json};
+
+    use super::{
+        DockerOverview, Engine, SUMMARY_TEMPLATE, Terminal, details_command, discover_command,
+        parse_instances, parse_summaries, port_bindings, restart_policy,
+    };
+
+    fn instance() -> String {
+        [
+            "current",
+            r#"{"id":"test","server":"28.0","driver":"overlay2","root":"/home/user/.local/share/docker","running":1,"stopped":0,"paused":0,"security":["name=rootless"]}"#,
+            "rootless", "unix:///run/user/1000/docker.sock", "28.0", "active", "enabled", "yes", "",
+        ].join("\0")
+    }
+
+    fn rows() -> String {
+        [
+            r#"{"ID":"container-id","Names":"web","Image":"nginx:alpine","Status":"Up 2 hours","State":"running","Ports":"127.0.0.1:8080->80/tcp"}"#,
+            r#""deploy""#,
+            r#""web""#,
+        ].join("\t")
+    }
+
+    #[test]
+    fn docker_status_parses_into_grouped_rows_and_port_bindings() {
+        let instances = parse_instances(&instance()).unwrap();
+        assert!(instances[0].1.rootless());
+        assert_eq!(instances[0].1.linger, "yes");
+        let rows = parse_summaries(&rows()).unwrap();
+        assert_eq!(rows[0].project, "deploy");
+        assert_eq!(rows[0].service, "web");
+        let ports = port_bindings(&json!({
+            "80/tcp": [{"HostIp": "::1", "HostPort": "8080"}],
+            "53/udp": null
+        }));
+        assert!(ports.contains(&"[::1]:8080 → 80/tcp".into()));
+        assert!(ports.iter().any(|port| port.starts_with("53/udp")));
+        assert!(
+            restart_policy(&json!({"Name":"on-failure","MaximumRetryCount":3}))
+                .starts_with("on-failure:3")
+        );
+    }
+
+    #[test]
+    #[ignore = "requires a local Docker daemon and the debian:trixie-slim image"]
+    fn docker_cli_returns_instance_summary_and_selected_details() {
+        struct Fixture(String);
+        impl Drop for Fixture {
+            fn drop(&mut self) {
+                let _ = Command::new("docker").args(["stop", &self.0]).output();
+            }
+        }
+        let started = Command::new("docker")
+            .args([
+                "run",
+                "--rm",
+                "-d",
+                "--pull=never",
+                "--stop-timeout",
+                "1",
+                "--label",
+                "com.docker.compose.project=rssh-fixture",
+                "--label",
+                "com.docker.compose.service=web",
+                "--env",
+                "RSSH_FIXTURE_SECRET=never-export-this-value",
+                "--restart",
+                "no",
+                "-p",
+                "127.0.0.1::80",
+                "debian:trixie-slim",
+                "sleep",
+                "60",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            started.status.success(),
+            "{}",
+            String::from_utf8_lossy(&started.stderr)
+        );
+        let fixture = Fixture(String::from_utf8(started.stdout).unwrap().trim().into());
+        let shell = |command: &str| {
+            let result = Command::new("bash").args(["-c", command]).output().unwrap();
+            assert!(
+                result.status.success(),
+                "{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+            String::from_utf8(result.stdout).unwrap()
+        };
+        let instances = parse_instances(&shell(&discover_command())).unwrap();
+        let instance = &instances[0].1;
+        let summaries = parse_summaries(&shell(
+            &Engine::Current.containers_command(SUMMARY_TEMPLATE),
+        ))
+        .unwrap();
+        let row = summaries
+            .iter()
+            .find(|row| row.container.id == fixture.0)
+            .unwrap();
+        assert_eq!(row.project, "rssh-fixture");
+        assert!(!row.ports.is_empty());
+        let out = shell(&details_command(Engine::Current, &instance.id, &fixture.0));
+        assert!(!out.contains("never-export-this-value"));
+        let details: Vec<Value> = out
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(details[0]["state"], "running");
+        assert!(
+            port_bindings(&details[0]["ports"])
+                .iter()
+                .any(|port| port.starts_with("127.0.0.1:"))
+        );
+        assert!(details[1]["arch"].is_string());
+    }
+
+    #[gpui_kit::test]
+    fn details_only_open_files_on_explicit_request(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let opened = Rc::new(Cell::new(false));
+        let callback = opened.clone();
+        let handle = cx.open_window(size(px(1000.), px(600.)), move |window, cx| {
+            let terminal = cx.new(|_| Terminal::new(80, 24));
+            let view = cx.new(|cx| {
+                let mut view = DockerOverview::new(
+                    terminal,
+                    Rc::new(move |_, instance, container, _, _| {
+                        assert_eq!(instance, "test");
+                        assert_eq!(container, "container-id");
+                        callback.set(true);
+                    }),
+                    window,
+                    cx,
+                );
+                view.instances = parse_instances(&instance()).unwrap();
+                view.rows = parse_summaries(&rows()).unwrap();
+                view.selected = Some("container-id".into());
+                view.detail = Some((json!({"name":"/web","state":"running"}), Value::Null));
+                view.error = None;
+                view
+            });
+            gpui_kit::component::Root::new(view, window, cx)
+        });
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("docker-container-container-id").is_some());
+            assert!(window.try_find("docker-inspection").is_some());
+            assert!(!opened.get());
+            window.click("docker-browse-files", cx);
+            assert!(opened.get());
+        })
+        .unwrap();
+    }
+}

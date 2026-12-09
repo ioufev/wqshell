@@ -217,11 +217,12 @@ enum ToolKind {
     Network,
     RouteTrace,
     ContainerFiles,
+    Docker,
     Command,
 }
 
 impl ToolKind {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 9] = [
         Self::Files,
         Self::Transfers,
         Self::Forwarding,
@@ -230,12 +231,14 @@ impl ToolKind {
         Self::RouteTrace,
         Self::Command,
         Self::ContainerFiles,
+        Self::Docker,
     ];
 
     fn id(self) -> &'static str {
         match self {
             Self::Files => "files",
             Self::ContainerFiles => "container-files",
+            Self::Docker => "docker",
             Self::Transfers => "transfers",
             Self::Forwarding => "forwarding",
             Self::Processes => "processes",
@@ -249,6 +252,7 @@ impl ToolKind {
         match self {
             Self::Files => IconName::Folder,
             Self::ContainerFiles => IconName::Package,
+            Self::Docker => IconName::Boxes,
             Self::Transfers => IconName::ArrowDownUp,
             Self::Forwarding => IconName::ArrowLeftRight,
             Self::Processes => IconName::Activity,
@@ -262,6 +266,7 @@ impl ToolKind {
         match self {
             Self::Files => t!("Files"),
             Self::ContainerFiles => t!("Container files"),
+            Self::Docker => t!("Containers"),
             Self::Transfers => t!("Transfers"),
             Self::Forwarding => t!("Port forwarding"),
             Self::Processes => t!("Processes"),
@@ -429,6 +434,7 @@ struct ToolState {
     network_rows: Vec<SocketInfo>,
     route_trace: Option<Entity<RouteTraceView>>,
     container_files: Option<Entity<crate::container_files::ContainerFiles>>,
+    docker: Option<Entity<crate::docker_overview::DockerOverview>>,
     tunnels: HashMap<String, TunnelState>,
     reconnect_tunnels: Option<BTreeSet<String>>,
     reconnect_files_path: Option<String>,
@@ -1321,6 +1327,23 @@ impl Workspace {
                     )
                 }));
             }
+            if kind == ToolKind::Docker
+                && state.docker.is_none()
+                && let Some(terminal) = terminal.clone()
+            {
+                let workspace = cx.entity().downgrade();
+                let open_files = Rc::new(move |engine, instance, container, window: &mut Window, cx: &mut App| {
+                    let _ = workspace.update(cx, |this, cx| {
+                        this.activate_tool(tab_id, ToolKind::ContainerFiles, window, cx);
+                        if let Some(view) = this.tool_states.get(&tab_id).and_then(|state| state.container_files.clone()) {
+                            view.update(cx, |view, cx| view.open_container(engine, instance, container, window, cx));
+                        }
+                    });
+                });
+                state.docker = Some(cx.new(|cx| {
+                    crate::docker_overview::DockerOverview::new(terminal, open_files, window, cx)
+                }));
+            }
             if kind == ToolKind::Transfers {
                 state
                     .transfers
@@ -2075,6 +2098,10 @@ impl Workspace {
                     history_subscription: state.history_subscription.take(),
                     route_trace: state.route_trace.take(),
                     container_files: state.container_files.take().map(|view| {
+                        view.update(cx, |view, _| view.replace_terminal(terminal.clone()));
+                        view
+                    }),
+                    docker: state.docker.take().map(|view| {
                         view.update(cx, |view, _| view.replace_terminal(terminal.clone()));
                         view
                     }),
@@ -3700,6 +3727,12 @@ impl Workspace {
                 .tool_states
                 .get(&tab_id)
                 .and_then(|state| state.container_files.clone())
+                .map_or_else(
+                    || div().child(t!("Docker requires an active SSH session.")).into_any_element(),
+                    IntoElement::into_any_element,
+                ),
+            ToolKind::Docker => self.tool_states.get(&tab_id)
+                .and_then(|state| state.docker.clone())
                 .map_or_else(
                     || div().child(t!("Docker requires an active SSH session.")).into_any_element(),
                     IntoElement::into_any_element,

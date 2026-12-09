@@ -7,6 +7,8 @@ pub mod command_store;
 mod container_files;
 pub mod credential_dialog;
 mod dialog_input;
+mod docker;
+mod docker_overview;
 pub mod file_icons;
 pub mod forward_dialog;
 pub mod group_dialog;

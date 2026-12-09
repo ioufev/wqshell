@@ -22,6 +22,7 @@ use serde::Deserialize;
 
 use crate::{
     dialog_input::blur_input_on_outside_click,
+    docker::{Container, Engine},
     file_icons::{FileIconTheme, entry_icon},
     i18n::t,
     sftp::{
@@ -35,34 +36,6 @@ use crate::{
 
 const LIST_LIMIT: usize = 256 * 1024;
 const FILE_LIMIT: usize = 1024 * 1024;
-const ROOTLESS: &str = "env -u DOCKER_CONTEXT docker --host \"unix://${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/docker.sock\"";
-
-#[derive(Clone, Copy)]
-enum Engine {
-    Current,
-    RootlessSocket,
-}
-
-impl Engine {
-    fn command(self) -> &'static str {
-        match self {
-            Self::Current => "docker",
-            Self::RootlessSocket => ROOTLESS,
-        }
-    }
-}
-
-#[derive(Clone, Deserialize)]
-#[serde(rename_all = "PascalCase")]
-struct Container {
-    #[serde(rename = "ID")]
-    id: String,
-    names: String,
-    image: String,
-    status: String,
-    state: String,
-}
-
 #[derive(Clone)]
 struct Entry {
     name: String,
@@ -235,6 +208,7 @@ pub(crate) struct ContainerFiles {
     mounts: Vec<Mount>,
     physical_path: Option<String>,
     local_docker: bool,
+    pending_container: Option<(Engine, String, String)>,
     open_host_directory: Rc<dyn Fn(String, &mut Window, &mut App)>,
     error: Option<String>,
     _input_events: Subscription,
@@ -366,6 +340,7 @@ impl ContainerFiles {
             mounts: Vec::new(),
             physical_path: None,
             local_docker: false,
+            pending_container: None,
             open_host_directory,
             error: None,
             _input_events: events,
@@ -380,6 +355,68 @@ impl ContainerFiles {
 
     pub(crate) fn set_icon_theme(&mut self, theme: FileIconTheme) {
         self.icon_theme = theme;
+    }
+
+    pub(crate) fn open_container(
+        &mut self,
+        engine: Engine,
+        instance_id: String,
+        container_id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.uploading {
+            window.push_notification(t!("Uploading to container"), cx);
+            return;
+        }
+        if self.busy {
+            self.pending_container = Some((engine, instance_id, container_id));
+            return;
+        }
+        self.pending_container = None;
+        let command = format!(
+            "set -e; test \"$({} info --format '{{{{.ID}}}}')\" = {}; {}",
+            engine.command(),
+            shell_quote(&instance_id),
+            engine.containers_command("{{json .}}"),
+        );
+        self.run(command, window, cx, move |this, output, window, cx| {
+            let containers: Vec<Container> = output
+                .lines()
+                .map(serde_json::from_str)
+                .collect::<Result<_, _>>()?;
+            let container = containers
+                .iter()
+                .find(|item| item.id == container_id && item.state == "running")
+                .cloned()
+                .ok_or_else(|| anyhow::anyhow!(t!("The container is no longer running.")))?;
+            let engine_index = this
+                .engines
+                .iter()
+                .position(|(kind, _)| *kind == engine)
+                .ok_or_else(|| {
+                    anyhow::anyhow!(t!(
+                        "No Docker instance is accessible to the SSH login user."
+                    ))
+                })?;
+            let same_container = this.engine == engine_index
+                && this
+                    .selected
+                    .as_ref()
+                    .is_some_and(|selected| selected.id == container_id);
+            this.engine = engine_index;
+            this.containers = containers;
+            this.selected = Some(container);
+            if !same_container {
+                this.entries.clear();
+                this.reset_tree();
+                this.path = "/".into();
+                this.input
+                    .update(cx, |input, cx| input.set_value("/", window, cx));
+            }
+            this.list(this.path.clone(), window, cx);
+            Ok(())
+        });
     }
 
     fn reset_tree(&mut self) {
@@ -419,14 +456,19 @@ impl ContainerFiles {
                     Some(output) => apply(this, output, window, cx).err().map(|error| error.to_string()),
                     None => Some(t!("Docker request failed. Check the SSH user's Docker permissions and the container's utilities.").into_owned()),
                 };
+                if !this.busy && let Some((engine, instance, container)) = this.pending_container.take() {
+                    this.open_container(engine, instance, container, window, cx);
+                }
                 cx.notify();
             });
         }).detach();
     }
 
     fn discover(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let rootless = Engine::RootlessSocket.command();
+        let system = Engine::SystemSocket.command();
         let command = format!(
-            "printf 'current '; docker info --format '{{{{.ID}}}} {{{{json .SecurityOptions}}}}' 2>/dev/null || printf '\\n'; printf 'rootless '; {ROOTLESS} info --format '{{{{.ID}}}} {{{{json .SecurityOptions}}}}' 2>/dev/null || printf '\\n'"
+            "printf 'current '; docker info --format '{{{{.ID}}}} {{{{json .SecurityOptions}}}}' 2>/dev/null || printf '\\n'; printf 'rootless '; {rootless} info --format '{{{{.ID}}}} {{{{json .SecurityOptions}}}}' 2>/dev/null || printf '\\n'; printf 'system '; {system} info --format '{{{{.ID}}}} {{{{json .SecurityOptions}}}}' 2>/dev/null || printf '\\n'"
         );
         self.run(command, window, cx, |this, output, window, cx| {
             let mut engines = Vec::new();
@@ -443,6 +485,7 @@ impl ContainerFiles {
                 let engine = match label {
                     "current" => Engine::Current,
                     "rootless" if rootless => Engine::RootlessSocket,
+                    "system" => Engine::SystemSocket,
                     _ => continue,
                 };
                 if !ids.contains(&id) {
@@ -467,10 +510,7 @@ impl ContainerFiles {
     }
 
     fn load_containers(&mut self, engine: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let command = format!(
-            "{} ps -a --no-trunc --format '{{{{json .}}}}'",
-            self.engines[engine].0.command()
-        );
+        let command = self.engines[engine].0.containers_command("{{json .}}");
         self.run(command, window, cx, move |this, output, _, _| {
             this.containers = output
                 .lines()
@@ -537,10 +577,7 @@ impl ContainerFiles {
             );
             // A Docker context can point at a different host. Offer SFTP navigation
             // only when its endpoint is an SSH host-local Unix socket.
-            let endpoint = match engine {
-                Engine::RootlessSocket => "printf 'unix://rootless'".to_owned(),
-                Engine::Current => r#"if [ -n "${DOCKER_HOST:-}" ] && [ -z "${DOCKER_CONTEXT:-}" ]; then printf '%s' "$DOCKER_HOST"; else docker context inspect --format '{{.Endpoints.docker.Host}}' "$(docker context show)"; fi"#.to_owned(),
-            };
+            let endpoint = engine.endpoint_command();
             format!(
                 "set -e; {mounts}; printf '%s\\0' \"$({physical} 2>/dev/null || true)\"; printf '%s\\0' \"$({endpoint} 2>/dev/null || true)\"; {find}"
             )

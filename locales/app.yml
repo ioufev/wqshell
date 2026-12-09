@@ -2714,3 +2714,247 @@ _version: 2
 "Read-only in Container files":
   en: "Read-only in Container files"
   zh-CN: "在容器文件页只读"
+
+"Containers":
+  en: "Containers"
+  zh-CN: "容器"
+
+"Docker":
+  en: "Docker"
+  zh-CN: "Docker"
+
+"Rootful Docker":
+  en: "Rootful Docker"
+  zh-CN: "Rootful Docker"
+
+"The container is no longer running.":
+  en: "The container is no longer running."
+  zh-CN: "容器已不再运行。"
+
+"Could not read Docker information.":
+  en: "Could not read Docker information."
+  zh-CN: "无法读取 Docker 信息。"
+
+"Search containers":
+  en: "Search containers"
+  zh-CN: "搜索容器"
+
+"Running":
+  en: "Running"
+  zh-CN: "运行中"
+
+"Exited":
+  en: "Exited"
+  zh-CN: "已退出"
+
+"Created":
+  en: "Created"
+  zh-CN: "创建时间"
+
+"Restarting":
+  en: "Restarting"
+  zh-CN: "重启中"
+
+"Paused":
+  en: "Paused"
+  zh-CN: "已暂停"
+
+"Dead":
+  en: "Dead"
+  zh-CN: "已失效"
+
+"Failed":
+  en: "Failed"
+  zh-CN: "失败"
+
+"All":
+  en: "All"
+  zh-CN: "全部"
+
+"Status":
+  en: "Status"
+  zh-CN: "状态"
+
+"Image":
+  en: "Image"
+  zh-CN: "镜像"
+
+"Ports":
+  en: "Ports"
+  zh-CN: "端口"
+
+"Internal only":
+  en: "Internal only"
+  zh-CN: "仅容器内使用"
+
+"Restarts after exit or when Docker starts.":
+  en: "Restarts after exit or when Docker starts."
+  zh-CN: "退出后或 Docker 启动时重启。"
+
+"Restarts except when explicitly stopped.":
+  en: "Restarts except when explicitly stopped."
+  zh-CN: "自动重启，手动停止后保持停止。"
+
+"Retries after a non-zero exit.":
+  en: "Retries after a non-zero exit."
+  zh-CN: "退出码非零时重试。"
+
+"Automatic restart is disabled.":
+  en: "Automatic restart is disabled."
+  zh-CN: "已关闭自动重启。"
+
+"Docker endpoint":
+  en: "Docker endpoint"
+  zh-CN: "Docker 端点"
+
+"CLI version":
+  en: "CLI version"
+  zh-CN: "客户端版本"
+
+"Storage driver":
+  en: "Storage driver"
+  zh-CN: "存储驱动"
+
+"Docker data directory":
+  en: "Docker data directory"
+  zh-CN: "Docker 数据目录"
+
+"Docker service":
+  en: "Docker service"
+  zh-CN: "Docker 服务"
+
+"Docker startup configuration":
+  en: "Docker startup configuration"
+  zh-CN: "Docker 开机启动配置"
+
+"User lingering":
+  en: "User lingering"
+  zh-CN: "用户进程保留（linger）"
+
+"Loading Docker information":
+  en: "Loading Docker information"
+  zh-CN: "正在读取 Docker 信息"
+
+"Select a container to view details.":
+  en: "Select a container to view details."
+  zh-CN: "选择容器查看详情。"
+
+"Healthy":
+  en: "Healthy"
+  zh-CN: "健康"
+
+"Unhealthy":
+  en: "Unhealthy"
+  zh-CN: "不健康"
+
+"Health check starting":
+  en: "Health check starting"
+  zh-CN: "健康检查启动中"
+
+"Exit code: {code}":
+  en: "Exit code: {code}"
+  zh-CN: "退出码：{code}"
+
+"Browse container files":
+  en: "Browse container files"
+  zh-CN: "浏览容器文件"
+
+"Runtime":
+  en: "Runtime"
+  zh-CN: "运行信息"
+
+"Last started":
+  en: "Last started"
+  zh-CN: "最近启动"
+
+"Last stopped":
+  en: "Last stopped"
+  zh-CN: "最近停止"
+
+"Restart count":
+  en: "Restart count"
+  zh-CN: "重启次数"
+
+"Restart policy":
+  en: "Restart policy"
+  zh-CN: "重启策略"
+
+"Entrypoint":
+  en: "Entrypoint"
+  zh-CN: "入口点"
+
+"Working directory":
+  en: "Working directory"
+  zh-CN: "工作目录"
+
+"Mounts":
+  en: "Mounts"
+  zh-CN: "挂载"
+
+"Bind mount":
+  en: "Bind mount"
+  zh-CN: "绑定挂载"
+
+"Docker volume":
+  en: "Docker volume"
+  zh-CN: "Docker 卷"
+
+"Read/write":
+  en: "Read/write"
+  zh-CN: "可读写"
+
+"Read-only":
+  en: "Read-only"
+  zh-CN: "只读"
+
+"Image reference":
+  en: "Image reference"
+  zh-CN: "镜像引用"
+
+"Image ID":
+  en: "Image ID"
+  zh-CN: "镜像 ID"
+
+"Registry digests":
+  en: "Registry digests"
+  zh-CN: "仓库摘要"
+
+"Local tags":
+  en: "Local tags"
+  zh-CN: "本地标签"
+
+"Platform":
+  en: "Platform"
+  zh-CN: "平台"
+
+"Copy image reference":
+  en: "Copy image reference"
+  zh-CN: "复制镜像引用"
+
+"Running {running} · Stopped {stopped} · Paused {paused}":
+  en: "Running {running} · Stopped {stopped} · Paused {paused}"
+  zh-CN: "运行 {running} · 停止 {stopped} · 暂停 {paused}"
+
+"Engine details":
+  en: "Engine details"
+  zh-CN: "引擎详情"
+
+"Container created":
+  en: "Container created"
+  zh-CN: "已创建"
+
+"Launch configuration":
+  en: "Launch configuration"
+  zh-CN: "启动配置"
+
+"Memory limit":
+  en: "Memory limit"
+  zh-CN: "内存限制"
+
+"CPU limit":
+  en: "CPU limit"
+  zh-CN: "CPU 限制"
+
+"No limit":
+  en: "No limit"
+  zh-CN: "无限制"
