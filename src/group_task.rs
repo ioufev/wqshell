@@ -599,13 +599,21 @@ impl GroupTask {
     }
 }
 
-fn form_row(label: impl Into<SharedString>, content: impl IntoElement) -> impl IntoElement {
-    h_flex()
-        .gap_3()
-        .min_h(px(32.))
-        .items_center()
-        .child(div().w(px(148.)).flex_none().text_sm().child(label.into()))
-        .child(div().flex_1().min_w_0().child(content))
+fn execution_field(
+    label_id: &'static str,
+    label: impl Into<SharedString>,
+    content: impl IntoElement,
+) -> impl IntoElement {
+    v_flex()
+        .gap_1()
+        .child(
+            div()
+                .id(label_id)
+                .test_support()
+                .text_sm()
+                .child(label.into()),
+        )
+        .child(content)
 }
 
 impl Render for GroupTask {
@@ -960,25 +968,25 @@ impl Render for GroupTask {
                 .when(self.show_execution_options, |page| {
                     page.child(
                         v_flex()
-                            .gap_2()
+                            .gap_3()
                             .px_3()
                             .border_l_1()
                             .border_color(visual::divider(cx))
-                            .child(form_row(
+                            .child(execution_field(
+                                "group-directory-label",
                                 t!("Remote directory (optional)"),
                                 form_input(&self.directory, window, cx, |input| {
                                     input.h(px(32.)).px_3().w_full().id("group-directory")
                                 })
-                                .w_full()
-                                .max_w(px(320.)),
+                                .w_full(),
                             ))
-                            .child(form_row(
+                            .child(execution_field(
+                                "group-marker-label",
                                 t!("Success marker (optional)"),
                                 form_input(&self.marker, window, cx, |input| {
                                     input.h(px(32.)).px_3().w_full().id("group-marker")
                                 })
-                                .w_full()
-                                .max_w(px(144.)),
+                                .w_full(),
                             )),
                     )
                 });

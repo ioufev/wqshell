@@ -3730,7 +3730,13 @@ fn group_menu_opens_script_and_upload_without_terminal_tabs(cx: &mut TestAppCont
                 assert!(window.find("group-directory").visible());
                 let marker = window.find("group-marker");
                 let directory = window.find("group-directory").bounds();
-                assert!(marker.bounds().size.width < directory.size.width);
+                let directory_label = window.find("group-directory-label").bounds();
+                let marker_label = window.find("group-marker-label").bounds();
+                assert!(directory_label.bottom() <= directory.origin.y);
+                assert!(marker_label.bottom() <= marker.bounds().origin.y);
+                assert_eq!(directory_label.origin.x, directory.origin.x);
+                assert_eq!(marker_label.origin.x, marker.bounds().origin.x);
+                assert_eq!(marker.bounds().size.width, directory.size.width);
                 assert_eq!(marker.bounds().size.height, directory.size.height);
                 assert_eq!(marker.value().as_deref(), Some(""));
             }
