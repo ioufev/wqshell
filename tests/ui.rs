@@ -3718,6 +3718,7 @@ fn group_menu_opens_script_and_upload_without_terminal_tabs(cx: &mut TestAppCont
                 assert_eq!(label.origin.x, editor.origin.x);
                 assert!(editor.size.width > label.size.width);
                 assert!(editor.bottom() < options.origin.y);
+                assert!(options.size.width < editor.size.width / 2.);
                 window.click("group-execution-options", cx);
                 window.render_frame(cx);
                 assert!(window.find("group-marker").visible());

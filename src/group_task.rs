@@ -8,7 +8,7 @@ use std::{
 use anyhow::{Context as _, ensure};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme, Disableable, Icon, Root, Sizable, StyledExt, WindowExt,
+    ActiveTheme, Disableable, Root, Sizable, StyledExt, WindowExt,
     button::{Button, ButtonVariants as _},
     checkbox::Checkbox,
     h_flex,
@@ -850,6 +850,7 @@ impl Render for GroupTask {
                             .py_1()
                             .child(
                                 Checkbox::new("group-create-directory")
+                                    .small()
                                     .label(t!("Create missing remote directory").into_owned())
                                     .checked(self.create_directory)
                                     .on_click(cx.listener(|this, value, _, cx| {
@@ -859,6 +860,7 @@ impl Render for GroupTask {
                             )
                             .child(
                                 Checkbox::new("group-overwrite")
+                                    .small()
                                     .label(t!("Overwrite existing regular files").into_owned())
                                     .checked(self.overwrite)
                                     .on_click(cx.listener(|this, value, _, cx| {
@@ -889,17 +891,7 @@ impl Render for GroupTask {
                                     Button::new("group-command-size")
                                         .small()
                                         .ghost()
-                                        .icon(if self.command_expanded {
-                                            IconName::Minimize
-                                        } else {
-                                            IconName::Maximize
-                                        })
-                                        .tooltip(if self.command_expanded {
-                                            t!("Collapse command editor")
-                                        } else {
-                                            t!("Expand command editor")
-                                        })
-                                        .accessibility_label(if self.command_expanded {
+                                        .label(if self.command_expanded {
                                             t!("Collapse command editor")
                                         } else {
                                             t!("Expand command editor")
@@ -925,58 +917,39 @@ impl Render for GroupTask {
                         ),
                 )
                 .child(
-                    v_flex()
-                        .rounded_md()
-                        .border_1()
-                        .border_color(visual::divider(cx))
-                        .overflow_hidden()
-                        .child(
-                            Button::new("group-execution-options")
-                                .ghost()
-                                .w_full()
-                                .justify_start()
-                                .bg(visual::canvas(cx))
-                                .accessibility_label(t!("Execution options"))
-                                .child(
-                                    h_flex()
-                                        .w_full()
-                                        .items_center()
-                                        .justify_between()
-                                        .gap_2()
-                                        .child(div().child(t!("Execution options")))
-                                        .child(
-                                            Icon::new(if self.show_execution_options {
-                                                IconName::ChevronDown
-                                            } else {
-                                                IconName::ChevronRight
-                                            })
-                                            .xsmall()
-                                            .text_color(cx.theme().muted_foreground),
-                                        ),
-                                )
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.show_execution_options = !this.show_execution_options;
-                                    cx.notify();
-                                })),
-                        )
-                        .when(self.show_execution_options, |options| {
-                            options.child(
-                                v_flex()
-                                    .gap_1()
-                                    .p_3()
-                                    .border_t_1()
-                                    .border_color(visual::divider(cx))
-                                    .child(form_row(
-                                        t!("Remote directory (optional)"),
-                                        Input::new(&self.directory).small().id("group-directory"),
-                                    ))
-                                    .child(form_row(
-                                        t!("Success marker (optional)"),
-                                        Input::new(&self.marker).small().id("group-marker"),
-                                    )),
-                            )
-                        }),
-                );
+                    h_flex().child(
+                        Button::new("group-execution-options")
+                            .small()
+                            .outline()
+                            .label(t!("Execution options"))
+                            .icon(if self.show_execution_options {
+                                IconName::ChevronDown
+                            } else {
+                                IconName::ChevronRight
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.show_execution_options = !this.show_execution_options;
+                                cx.notify();
+                            })),
+                    ),
+                )
+                .when(self.show_execution_options, |page| {
+                    page.child(
+                        v_flex()
+                            .gap_1()
+                            .px_3()
+                            .border_l_1()
+                            .border_color(visual::divider(cx))
+                            .child(form_row(
+                                t!("Remote directory (optional)"),
+                                Input::new(&self.directory).small().id("group-directory"),
+                            ))
+                            .child(form_row(
+                                t!("Success marker (optional)"),
+                                Input::new(&self.marker).small().id("group-marker"),
+                            )),
+                    )
+                });
         }
         let targets = v_flex()
             .id("group-targets-pane")
