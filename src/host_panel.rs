@@ -845,11 +845,10 @@ impl HostPanel {
         cx.notify();
     }
 
-    fn open_new_key(&mut self, generate: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_new_key(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let panel = cx.entity().clone();
         credential_dialog::open_new_key(
             self.store.clone(),
-            generate,
             Arc::clone(&self.secrets),
             window,
             cx,
@@ -857,6 +856,38 @@ impl HostPanel {
                 panel.update(cx, |panel, cx| panel.reload(cx));
             })),
         );
+    }
+
+    fn open_key_generator(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let store = self.store.clone();
+        let secrets = self.secrets.clone();
+        let panel = cx.entity().downgrade();
+        let result = crate::key_generation::open(
+            "".into(),
+            true,
+            Rc::new(move |key, name, passphrase, window, cx| {
+                match crate::key_generation::save_generated_credential(
+                    &store,
+                    &*secrets,
+                    name.trim().to_owned(),
+                    &key,
+                    &passphrase,
+                ) {
+                    Ok(_) => {
+                        let _ = panel.update(cx, |panel, cx| panel.reload(cx));
+                        true
+                    }
+                    Err(error) => {
+                        window.push_notification(error.to_string(), cx);
+                        false
+                    }
+                }
+            }),
+            cx,
+        );
+        if let Err(error) = result {
+            window.push_notification(error.to_string(), cx);
+        }
     }
 
     fn render_credential_row(&self, credential: &Credential, cx: &mut Context<Self>) -> AnyElement {
@@ -1258,9 +1289,8 @@ impl Render for HostPanel {
                                     .accessibility_label(t!("Add credential"))
                                     .tooltip(t!("Add credential"))
                                     .on_click(move |_, window, cx| {
-                                        create_panel.update(cx, |panel, cx| {
-                                            panel.open_new_key(false, window, cx)
-                                        });
+                                        create_panel
+                                            .update(cx, |panel, cx| panel.open_new_key(window, cx));
                                     })
                                     .into_any_element()
                             }),
@@ -1338,7 +1368,7 @@ impl Render for HostPanel {
                                                 .icon(Icon::new(IconName::KeyRound))
                                                 .on_click(move |_, window, cx| {
                                                     let _ = panel.update(cx, |panel, cx| {
-                                                        panel.open_new_key(true, window, cx)
+                                                        panel.open_key_generator(window, cx)
                                                     });
                                                 }),
                                         )

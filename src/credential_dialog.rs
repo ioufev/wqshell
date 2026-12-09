@@ -47,7 +47,7 @@ struct CredentialsModel {
 
 enum CredentialMode {
     Manage,
-    AddKey { generate: bool },
+    AddKey,
     Edit(Credential),
 }
 
@@ -59,19 +59,36 @@ fn open_generator(
     window: &mut Window,
     cx: &mut App,
 ) {
-    key_generation::open(
+    let source = window.window_handle();
+    let model = model.downgrade();
+    let key_path = key_path.downgrade();
+    let secret = secret.downgrade();
+    if let Err(error) = key_generation::open(
         name.read(cx).value(),
-        Rc::new(move |key, passphrase, window, cx| {
-            key_path.update(cx, |state, cx| state.set_value("", window, cx));
-            secret.update(cx, |state, cx| state.set_value(passphrase, window, cx));
-            model.update(cx, |model, cx| {
-                model.generated = Some(key);
-                cx.notify();
-            });
+        false,
+        Rc::new(move |key, _, passphrase, generator, cx| {
+            let (Some(model), Some(key_path), Some(secret)) =
+                (model.upgrade(), key_path.upgrade(), secret.upgrade())
+            else {
+                generator.push_notification(t!("The credential form has closed."), cx);
+                return false;
+            };
+            source
+                .update(cx, |_, window, cx| {
+                    key_path.update(cx, |state, cx| state.set_value("", window, cx));
+                    secret.update(cx, |state, cx| state.set_value(passphrase, window, cx));
+                    model.update(cx, |model, cx| {
+                        model.generated = Some(key);
+                        cx.notify();
+                    });
+                    window.activate_window();
+                })
+                .is_ok()
         }),
-        window,
         cx,
-    );
+    ) {
+        window.push_notification(error.to_string(), cx);
+    }
 }
 
 /// Manage shared credentials that hosts can reference as their login.
@@ -81,7 +98,6 @@ pub fn open(store: Store, secrets: Arc<dyn SecretStore>, window: &mut Window, cx
 
 pub(crate) fn open_new_key(
     store: Store,
-    generate: bool,
     secrets: Arc<dyn SecretStore>,
     window: &mut Window,
     cx: &mut App,
@@ -93,7 +109,7 @@ pub(crate) fn open_new_key(
         window,
         cx,
         on_change,
-        CredentialMode::AddKey { generate },
+        CredentialMode::AddKey,
     );
 }
 
@@ -123,8 +139,7 @@ fn open_impl(
     on_change: Option<ChangeCallback>,
     mode: CredentialMode,
 ) {
-    let new_key = matches!(mode, CredentialMode::AddKey { .. });
-    let generate = matches!(mode, CredentialMode::AddKey { generate: true });
+    let new_key = matches!(mode, CredentialMode::AddKey);
     let initial = match mode {
         CredentialMode::Edit(credential) => Some(credential),
         _ => None,
@@ -185,14 +200,6 @@ fn open_impl(
     let kind =
         cx.new(|cx| SelectState::new(kind_items(), Some(IndexPath::new(kind_index)), window, cx));
 
-    let generate_fields = generate.then(|| {
-        (
-            model.clone(),
-            name.clone(),
-            secret.clone(),
-            key_path.clone(),
-        )
-    });
     window.open_dialog(cx, move |dialog, _, _| {
         let model = model.clone();
         let store = store.clone();
@@ -541,111 +548,98 @@ fn open_impl(
                             let id = editing.clone().unwrap_or_else(rssh_hosts::new_id);
                             let secret_value = save_secret.read(cx).value();
                             let generated = save_model.read(cx).generated.clone().filter(|_| kind_row == 1 && editing.is_none());
-                            let mut generated_path = None;
-                            let kind = match kind_row {
-                                0 => CredentialKind::Password,
-                                1 => {
-                                    let path = if let Some(key) = generated.as_ref() {
-                                        match key_generation::persist_private_key(key, &secret_value) {
-                                            Ok(path) => {
-                                                let display = path.to_string_lossy().into_owned();
-                                                generated_path = Some(path);
-                                                display
-                                            }
-                                            Err(error) => {
-                                                window.push_notification(error.to_string(), cx);
-                                                return;
-                                            }
-                                        }
-                                    } else {
-                                        save_key_path.read(cx).value().trim().to_string()
-                                    };
-                                    if path.is_empty() {
-                                        window.push_notification(t!("Select a private key file."), cx);
+                            let credential = if let Some(key) = generated {
+                                match key_generation::save_generated_credential(
+                                    &save_store, &*save_secrets, name_value, &key, &secret_value,
+                                ) {
+                                    Ok(credential) => credential,
+                                    Err(error) => {
+                                        window.push_notification(error.to_string(), cx);
                                         return;
                                     }
-                                    CredentialKind::Key { path }
                                 }
-                                _ => CredentialKind::Agent,
-                            };
-                            if generated_path.is_some() && !secret_value.is_empty() {
-                                if let Err(error) = save_secrets.set(&credential_passphrase_key(&id), &secret_value) {
-                                    if let Some(path) = &generated_path { let _ = std::fs::remove_file(path); }
-                                    window.push_notification(error.to_string(), cx);
+                            } else {
+                                let kind = match kind_row {
+                                    0 => CredentialKind::Password,
+                                    1 => {
+                                        let path = save_key_path.read(cx).value().trim().to_string();
+                                        if path.is_empty() {
+                                            window.push_notification(t!("Select a private key file."), cx);
+                                            return;
+                                        }
+                                        CredentialKind::Key { path }
+                                    }
+                                    _ => CredentialKind::Agent,
+                                };
+                                let previous_key_path = editing.as_ref().and_then(|id| {
+                                    save_model.read(cx).credentials.iter().find_map(|credential| {
+                                        match &credential.kind {
+                                            CredentialKind::Key { path } if credential.id == *id => {
+                                                Some(path.clone())
+                                            }
+                                            _ => None,
+                                        }
+                                    })
+                                });
+                                let credential = Credential {
+                                    id,
+                                    name: name_value,
+                                    kind,
+                                };
+                                if let Err(err) = save_store.save_credential(&credential) {
+                                    window.push_notification(format!("{err:#}"), cx);
                                     return;
                                 }
-                            }
-                            let previous_key_path = editing.as_ref().and_then(|id| {
-                                save_model.read(cx).credentials.iter().find_map(|credential| {
-                                    match &credential.kind {
-                                        CredentialKind::Key { path } if credential.id == *id => {
-                                            Some(path.clone())
-                                        }
-                                        _ => None,
-                                    }
-                                })
-                            });
-                            let credential = Credential {
-                                id,
-                                name: name_value,
-                                kind,
-                            };
-                            if let Err(err) = save_store.save_credential(&credential) {
-                                if let Some(path) = &generated_path {
-                                    let _ = std::fs::remove_file(path);
-                                    let _ = save_secrets.delete(&credential_passphrase_key(&credential.id));
-                                }
-                                window.push_notification(format!("{err:#}"), cx);
-                                return;
-                            }
 
-                            let secret_result = (|| -> anyhow::Result<()> {
-                                match &credential.kind {
-                                    CredentialKind::Password => {
-                                        if !secret_value.is_empty() {
-                                            save_secrets.set(
-                                                &credential_password_key(&credential.id),
-                                                &secret_value,
-                                            )?;
-                                        }
-                                        save_secrets.delete(&credential_passphrase_key(
-                                            &credential.id,
-                                        ))?;
-                                    }
-                                    CredentialKind::Key { path } if generated_path.is_none() => {
-                                        if !secret_value.is_empty() {
-                                            save_secrets.set(
-                                                &key_passphrase_key(path),
-                                                &secret_value,
-                                            )?;
-                                        }
-                                        if previous_key_path.as_deref() != Some(path.as_str()) {
+                                let secret_result = (|| -> anyhow::Result<()> {
+                                    match &credential.kind {
+                                        CredentialKind::Password => {
+                                            if !secret_value.is_empty() {
+                                                save_secrets.set(
+                                                    &credential_password_key(&credential.id),
+                                                    &secret_value,
+                                                )?;
+                                            }
                                             save_secrets.delete(&credential_passphrase_key(
                                                 &credential.id,
                                             ))?;
                                         }
-                                        save_secrets.delete(&credential_password_key(
-                                            &credential.id,
-                                        ))?;
+                                        CredentialKind::Key { path } => {
+                                            if !secret_value.is_empty() {
+                                                save_secrets.set(
+                                                    &key_passphrase_key(path),
+                                                    &secret_value,
+                                                )?;
+                                            }
+                                            if previous_key_path.as_deref() != Some(path.as_str()) {
+                                                save_secrets.delete(&credential_passphrase_key(
+                                                    &credential.id,
+                                                ))?;
+                                            }
+                                            save_secrets.delete(&credential_password_key(
+                                                &credential.id,
+                                            ))?;
+                                        }
+                                        CredentialKind::Agent => {
+                                            save_secrets.delete(&credential_password_key(
+                                                &credential.id,
+                                            ))?;
+                                            save_secrets.delete(&credential_passphrase_key(
+                                                &credential.id,
+                                            ))?;
+                                        }
                                     }
-                                    CredentialKind::Key { .. } => {}
-                                    CredentialKind::Agent => {
-                                        save_secrets.delete(&credential_password_key(
-                                            &credential.id,
-                                        ))?;
-                                        save_secrets.delete(&credential_passphrase_key(
-                                            &credential.id,
-                                        ))?;
-                                    }
+                                    Ok(())
+                                })();
+                                if let Err(err) = secret_result {
+                                    window.push_notification(
+                                        t!("Credential saved, but the vault encryption failed: {err:#}", err = err),
+                                        cx,
+                                    );
                                 }
-                                Ok(())
-                            })();
-                            if let Err(err) = secret_result {
-                                window.push_notification(
-                                    t!("Credential saved, but the vault encryption failed: {err:#}", err = err),
-                                    cx,
-                                );
-                            }
+
+                                credential
+                            };
 
                             reset_form(
                                 &save_name,
@@ -720,11 +714,6 @@ fn open_impl(
             })
 
     });
-    if let Some((model, name, secret, key_path)) = generate_fields {
-        window.defer(cx, move |window, cx| {
-            open_generator(model, name, secret, key_path, window, cx)
-        });
-    }
 }
 
 fn reset_form(

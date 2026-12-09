@@ -2492,8 +2492,21 @@ fn host_and_credential_tabs_manage_saved_credentials(cx: &mut TestAppContext) {
         assert_eq!(window.find("cred-name").value().as_deref(), Some(""));
         assert!(window.try_find("cred-choose-key").is_some());
         window.click("cred-generate-key", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let generator = cx.windows().into_iter().find(|window| *window != handle.into()).unwrap();
+    cx.update_window(generator, |_, window, cx| {
         window.render_frame(cx);
         assert!(window.find("key-generator").visible());
+        assert_eq!(window.find("protect-generated-key").checked(), Some(false));
+        assert!(window.try_find("generate-key-passphrase").is_none());
+        window.click("protect-generated-key", cx);
+        window.render_frame(cx);
+        assert!(window.find("generate-key-passphrase").visible());
+        window.click("protect-generated-key", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("generate-key-passphrase").is_none());
         window.click("generate-key", cx);
         window.render_frame(cx);
         assert!(window.find("generated-public-key").visible());
@@ -2501,8 +2514,12 @@ fn host_and_credential_tabs_manage_saved_credentials(cx: &mut TestAppContext) {
         let public = cx.read_from_clipboard().and_then(|item| item.text()).unwrap();
         assert!(public.starts_with("ssh-ed25519 "));
         window.click("use-generated-key", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(!cx.windows().contains(&generator));
+    cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
-        assert!(window.try_find("key-generator").is_none());
         assert!(window.find("cred-discard-generated-key").visible());
         window.click("cancel-edit", cx);
         window.render_frame(cx);

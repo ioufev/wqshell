@@ -2407,9 +2407,6 @@ _version: 2
   en: "Generate SSH key pair"
   zh-CN: "生成 SSH 密钥对"
 
-"Private key passphrase (optional)":
-  en: "Private key passphrase (optional)"
-  zh-CN: "私钥口令（可选）"
 
 "Add the public key to your server to use this login.":
   en: "Add the public key to your server to use this login."
@@ -2430,3 +2427,15 @@ _version: 2
 "Public key copied":
   en: "Public key copied"
   zh-CN: "已复制公钥"
+
+"Protect private key with a passphrase":
+  en: "Protect private key with a passphrase"
+  zh-CN: "为私钥设置保护口令"
+
+"Enter a private key passphrase.":
+  en: "Enter a private key passphrase."
+  zh-CN: "请输入私钥保护口令。"
+
+"The credential form has closed.":
+  en: "The credential form has closed."
+  zh-CN: "凭据表单已关闭。"
