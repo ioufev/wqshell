@@ -296,7 +296,7 @@ impl DockerOverview {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder(t!("Search")));
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder(t!("Search containers")));
         let subscription = cx.subscribe(&search, |_, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 cx.notify();
@@ -458,6 +458,17 @@ impl DockerOverview {
             return;
         }
         self.show_images = images;
+        self.search.update(cx, |search, cx| {
+            search.set_placeholder(
+                if images {
+                    t!("Search images")
+                } else {
+                    t!("Search containers")
+                },
+                window,
+                cx,
+            );
+        });
         self.list_scroll.set_offset(point(px(0.), px(0.)));
         if images && self.images.is_none() {
             self.load_images(window, cx);
@@ -1400,7 +1411,7 @@ impl Render for DockerOverview {
                                 .id("docker-container-search")
                                 .small(),
                         )
-                        .flex_1()
+                        .w(px(280.))
                         .min_w_0(),
                     )
                     .when(!self.show_images, |row| {
@@ -1645,6 +1656,10 @@ mod tests {
             window.render_frame(cx);
             assert!(window.try_find("docker-container-container-id").is_some());
             assert!(window.try_find("docker-inspection").is_none());
+            let search = window.find("docker-container-search").bounds();
+            let filter = window.find("docker-show-all").bounds();
+            assert_eq!(search.size.width, px(280.));
+            assert!(filter.left() - search.right() <= px(8.));
             let divider = window
                 .find(("docker-column-divider", 0usize))
                 .bounds()
