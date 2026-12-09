@@ -2519,18 +2519,26 @@ fn host_and_credential_tabs_manage_saved_credentials(cx: &mut TestAppContext) {
         assert!(window.try_find("key-mouse-preparation").is_none());
         window.click("generate-key", cx);
         window.render_frame(cx);
-        let center = window.find("key-mouse-preparation").bounds().center();
-        for index in 0..20 {
+    })
+    .unwrap();
+    cx.run_until_parked();
+    for index in 0..26 {
+        cx.update_window(generator, |_, window, cx| {
+            let bounds = window.find("key-generator").bounds();
             let offset = if index % 2 == 0 { -25. } else { 25. };
             window.dispatch_event(
                 gpui_kit::MouseMoveEvent {
-                    position: point(center.x + px(offset), center.y),
+                    position: point(bounds.center().x + px(offset), bounds.top() + px(12.)),
                     pressed_button: None,
                     modifiers: Modifiers::none(),
                 }.to_platform_input(),
                 cx,
             );
-        }
+        }).unwrap();
+        cx.background_executor.advance_clock(std::time::Duration::from_millis(100));
+        cx.run_until_parked();
+    }
+    cx.update_window(generator, |_, window, cx| {
         window.render_frame(cx);
         assert!(window.try_find("key-mouse-preparation").is_none());
         window.render_frame(cx);

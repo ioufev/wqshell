@@ -3,6 +3,7 @@ use std::{
     io::Write as _,
     path::{Path, PathBuf},
     rc::Rc,
+    time::Duration,
 };
 
 use anyhow::Context as _;
@@ -70,6 +71,7 @@ pub(crate) fn open(
                     key: None,
                     busy: false,
                     preparation: None,
+                    preparation_task: None,
                     locked_path: None,
                     name: cx.new(|cx| InputState::new(window, cx).default_value(initial_name)),
                     public: cx.new(|cx| TextareaState::new(window, cx).rows(4)),
@@ -97,22 +99,32 @@ pub(crate) fn open(
 
 const RSA_SIZES: [usize; 3] = [2048, 3072, 4096];
 
-const PREPARATION_DISTANCE: f32 = 600.;
+const PREPARATION_TICK: Duration = Duration::from_millis(100);
 
 #[derive(Default)]
 struct MousePreparation {
     previous: Option<Point<Pixels>>,
-    distance: f32,
+    moved: bool,
+    progress: u8,
 }
 
 impl MousePreparation {
-    fn advance(&mut self, position: Point<Pixels>) -> bool {
+    fn record(&mut self, position: Point<Pixels>) {
         if let Some(previous) = self.previous.replace(position) {
-            let dx = (position.x - previous.x).as_f32();
-            let dy = (position.y - previous.y).as_f32();
-            self.distance += dx.hypot(dy).min(40.);
+            self.moved |= (position.x - previous.x)
+                .as_f32()
+                .hypot((position.y - previous.y).as_f32())
+                >= 1.;
         }
-        self.distance >= PREPARATION_DISTANCE
+    }
+
+    fn tick(&mut self) -> bool {
+        if std::mem::take(&mut self.moved) {
+            self.progress = (self.progress + 4).min(100);
+        } else if self.progress < 85 {
+            self.progress += 1;
+        }
+        self.progress == 100
     }
 }
 
@@ -122,6 +134,7 @@ struct Generator {
     key: Option<Rc<GeneratedKey>>,
     busy: bool,
     preparation: Option<MousePreparation>,
+    preparation_task: Option<Task<()>>,
     locked_path: Option<PathBuf>,
     name: Entity<InputState>,
     public: Entity<TextareaState>,
@@ -170,6 +183,32 @@ impl Generator {
                 .update(cx, |state, cx| state.set_value(comment, window, cx));
         }
         self.refresh_public(window, cx);
+    }
+
+    fn prepare(&mut self, cx: &mut Context<Self>, window: &mut Window) {
+        self.preparation = Some(MousePreparation::default());
+        let executor = cx.background_executor().clone();
+        self.preparation_task = Some(cx.spawn_in(window, async move |this, cx| {
+            loop {
+                executor.timer(PREPARATION_TICK).await;
+                let keep_going = this.update_in(cx, |this, window, cx| {
+                    let Some(state) = this.preparation.as_mut() else {
+                        return false;
+                    };
+                    if state.tick() {
+                        this.generate(window, cx);
+                        false
+                    } else {
+                        cx.notify();
+                        true
+                    }
+                });
+                if !matches!(keep_going, Ok(true)) {
+                    break;
+                }
+            }
+        }));
+        cx.notify();
     }
 
     fn generate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -398,7 +437,7 @@ impl Render for Generator {
         let progress = self
             .preparation
             .as_ref()
-            .map_or(0., |state| (state.distance / PREPARATION_DISTANCE).min(1.));
+            .map_or(0., |state| f32::from(state.progress) / 100.);
         let operations = section(t!("Actions"), cx)
             .child(action_row(
                 t!("Generate a key pair"),
@@ -412,10 +451,7 @@ impl Render for Generator {
                         t!("Generate")
                     })
                     .disabled(self.busy || preparing)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.preparation = Some(MousePreparation::default());
-                        cx.notify();
-                    })),
+                    .on_click(cx.listener(|this, _, window, cx| this.prepare(cx, window))),
             ))
             .child(action_row(
                 t!("Load an existing private key"),
@@ -438,20 +474,9 @@ impl Render for Generator {
                         .border_1()
                         .border_color(visual::divider(cx))
                         .bg(visual::canvas(cx))
-                        .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
-                            if let Some(state) = &mut this.preparation {
-                                if state.advance(event.position) {
-                                    this.generate(window, cx);
-                                } else {
-                                    cx.notify();
-                                }
-                            }
-                        }))
-                        .child(
-                            div()
-                                .text_sm()
-                                .child(t!("Move the mouse here to start generating your key.")),
-                        )
+                        .child(div().text_sm().child(t!(
+                            "Move the mouse around this window to speed up preparation."
+                        )))
                         .child(
                             div()
                                 .w_full()
@@ -469,6 +494,7 @@ impl Render for Generator {
                                     .label(t!("Cancel"))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.preparation = None;
+                                        this.preparation_task = None;
                                         cx.notify();
                                     })),
                             ),
@@ -581,6 +607,13 @@ impl Render for Generator {
             .id("key-generator")
             .test_support()
             .size_full()
+            .when(preparing, |body| {
+                body.on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, _| {
+                    if let Some(state) = &mut this.preparation {
+                        state.record(event.position);
+                    }
+                }))
+            })
             .child(
                 v_flex()
                     .id("key-generator-content")
