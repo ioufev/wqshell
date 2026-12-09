@@ -46,7 +46,7 @@ trap 'rm -rf "$STAGING"' EXIT
 
 MACOSX_DEPLOYMENT_TARGET="$MIN_MACOS" cargo build \
     --manifest-path "$ROOT/Cargo.toml" --target-dir "$TARGET_DIR" \
-    --target "$TARGET" --release --locked --bin rssh
+    --target "$TARGET" --release --locked --bin rssh --bin rssh-ai
 
 BINARY="$TARGET_DIR/$TARGET/release/rssh"
 if [[ "$(xcrun lipo -archs "$BINARY")" != "$ARCH" ]]; then
@@ -62,6 +62,7 @@ fi
 
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BINARY" "$APP/Contents/MacOS/rssh"
+cp "${BINARY}-ai" "$APP/Contents/MacOS/rssh-ai"
 cp "$ROOT/assets/icon.icns" "$APP/Contents/Resources/icon.icns"
 cp "$ROOT/LICENSE" "$ROOT/ACKNOWLEDGMENTS.md" "$APP/Contents/Resources/"
 cp "$ROOT/vendor/gpui-pre/LICENSE-APACHE" "$APP/Contents/Resources/GPUI-LICENSE-APACHE"
@@ -74,6 +75,7 @@ cp "$PLIST" "$APP/Contents/Info.plist"
 plutil -lint "$APP/Contents/Info.plist"
 
 codesign --force --sign - --identifier "$BUNDLE_ID" "$APP/Contents/MacOS/rssh"
+codesign --force --sign - --identifier "$BUNDLE_ID.ai" "$APP/Contents/MacOS/rssh-ai"
 codesign --force --sign - --identifier "$BUNDLE_ID" "$APP"
 codesign --verify --deep --strict "$APP"
 

@@ -140,3 +140,5 @@ cargo build --locked --release --bin rssh-ai
 ```
 
 接入后可以说「用 rssh 查看测试机的运行时间和负载」。对应的操作是 `uptime`。CLI 和 MCP 均返回主机名、操作、标准输出、标准错误、退出码和输出截断标记。
+
+也可以打开桌面版的「设置 → AI 接入」，点击「复制 MCP 配置」，再粘贴到 AI 客户端的配置中。macOS 打包脚本会把 `rssh-ai` 放入应用包。Windows 和 Linux 手动制作便携版时，请将编译好的 `rssh-ai.exe` 或 `rssh-ai` 放在桌面程序旁边。

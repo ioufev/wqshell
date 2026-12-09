@@ -2546,3 +2546,31 @@ _version: 2
 "Private key saved to {path}":
   en: "Private key saved to %{path}"
   zh-CN: "私钥已保存到 %{path}"
+
+"AI integration":
+  en: "AI integration"
+  zh-CN: "AI 接入"
+
+"Command line":
+  en: "Command line"
+  zh-CN: "命令行"
+
+"Saved host name":
+  en: "Saved host name"
+  zh-CN: "已保存的主机名称"
+
+"Paste this configuration into your AI client's local MCP settings.":
+  en: "Paste this configuration into your AI client's local MCP settings."
+  zh-CN: "将配置粘贴到 AI 客户端的本地 MCP 设置中。"
+
+"Place the rssh-ai executable next to the rssh executable to enable copying.":
+  en: "Place the rssh-ai executable next to the rssh executable to enable copying."
+  zh-CN: "将 rssh-ai 放在 rssh 可执行文件旁边，即可复制配置。"
+
+"Copy MCP configuration":
+  en: "Copy MCP configuration"
+  zh-CN: "复制 MCP 配置"
+
+"MCP configuration copied":
+  en: "MCP configuration copied"
+  zh-CN: "已复制 MCP 配置"
