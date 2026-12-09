@@ -352,7 +352,6 @@ struct GroupTask {
     reports: Option<Vec<Report>>,
     running: bool,
     details: Option<usize>,
-    show_hosts: bool,
 }
 
 pub(crate) fn open(
@@ -367,16 +366,19 @@ pub(crate) fn open(
     let hosts = hosts.to_vec();
     cx.open_window(
         WindowOptions {
+            kind: WindowKind::Normal,
+            is_resizable: true,
+            is_minimizable: true,
             titlebar: Some(TitlebarOptions {
                 title: Some(operation.title().into()),
                 ..Default::default()
             }),
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
                 None,
-                size(px(680.), px(520.)),
+                size(px(900.), px(580.)),
                 cx,
             ))),
-            window_min_size: Some(size(px(540.), px(450.))),
+            window_min_size: Some(size(px(740.), px(440.))),
             ..Default::default()
         },
         move |window, cx| {
@@ -402,7 +404,6 @@ pub(crate) fn open(
                 reports: None,
                 running: false,
                 details: None,
-                show_hosts: true,
             });
             let weak = task.downgrade();
             window.on_window_should_close(cx, move |window, cx| {
@@ -609,38 +610,61 @@ impl Render for GroupTask {
             .test_support()
             .size_full()
             .bg(visual::surface(cx));
+        let header = h_flex()
+            .id("group-task-toolbar")
+            .test_support()
+            .flex_none()
+            .items_center()
+            .gap_3()
+            .px_4()
+            .py_2()
+            .border_b_1()
+            .border_color(visual::divider(cx))
+            .bg(visual::chrome(cx))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .font_semibold()
+                    .child(self.group.clone()),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(t!(
+                        "{selected} of {total} hosts selected",
+                        selected = selected_count,
+                        total = self.hosts.len()
+                    )),
+            )
+            .when(self.reports.is_none(), |header| {
+                header.child(
+                    Button::new("group-start")
+                        .small()
+                        .primary()
+                        .label(if script {
+                            t!("Start on {count} hosts", count = selected_count)
+                        } else {
+                            t!("Upload to {count} hosts", count = selected_count)
+                        })
+                        .disabled(selected_count == 0 || (!script && self.files.is_empty()))
+                        .on_click(cx.listener(|this, _, window, cx| this.start(window, cx))),
+                )
+            });
+        let frame = frame.child(header);
         let mut page = v_flex()
             .id("group-task-content")
+            .test_support()
             .flex_1()
+            .min_w_0()
             .min_h_0()
-            .gap_2()
+            .gap_3()
             .p_4()
             .text_sm()
-            .overflow_y_scroll()
-            .child(
-                h_flex()
-                    .gap_2()
-                    .items_center()
-                    .pb_2()
-                    .child(
-                        div()
-                            .text_lg()
-                            .font_semibold()
-                            .min_w_0()
-                            .truncate()
-                            .child(self.group.clone()),
-                    )
-                    .child(
-                        div()
-                            .flex_none()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(t!(
-                                "{selected} of {total} hosts selected",
-                                selected = selected_count,
-                                total = self.hosts.len()
-                            )),
-                    ),
-            );
+            .overflow_y_scroll();
         if let Some(reports) = &self.reports {
             let success = reports
                 .iter()
@@ -854,105 +878,87 @@ impl Render for GroupTask {
                     ))
                 });
         }
-        let page = page
+        let targets = v_flex()
+            .id("group-targets-pane")
+            .test_support()
+            .w(px(270.))
+            .flex_none()
+            .min_h_0()
+            .border_l_1()
+            .border_color(visual::divider(cx))
+            .bg(visual::canvas(cx))
             .child(
-                h_flex()
+                v_flex()
                     .gap_2()
-                    .border_t_1()
-                    .border_color(visual::divider(cx))
-                    .pt_2()
+                    .px_3()
+                    .pt_3()
+                    .pb_2()
+                    .flex_none()
+                    .child(div().text_sm().font_semibold().child(t!("Target hosts")))
                     .child(
-                        Button::new("group-targets")
-                            .small()
-                            .ghost()
-                            .label(if self.show_hosts {
-                                t!("Hide target hosts")
-                            } else {
-                                t!("Show target hosts")
-                            })
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.show_hosts = !this.show_hosts;
-                                cx.notify();
-                            })),
-                    )
-                    .when(self.show_hosts, |row| {
-                        row.child(
-                            Button::new("group-select-all")
-                                .small()
-                                .outline()
-                                .label(t!("Select all"))
-                                .disabled(selected_count == self.hosts.len())
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.selected.fill(true);
-                                    cx.notify();
-                                })),
-                        )
-                        .child(
-                            Button::new("group-clear-selection")
-                                .small()
-                                .outline()
-                                .label(t!("Clear host selection"))
-                                .disabled(selected_count == 0)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.selected.fill(false);
-                                    cx.notify();
-                                })),
-                        )
-                    }),
+                        h_flex()
+                            .gap_2()
+                            .child(
+                                Button::new("group-select-all")
+                                    .small()
+                                    .outline()
+                                    .label(t!("Select all"))
+                                    .disabled(selected_count == self.hosts.len())
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.selected.fill(true);
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                Button::new("group-clear-selection")
+                                    .small()
+                                    .ghost()
+                                    .label(t!("Clear host selection"))
+                                    .disabled(selected_count == 0)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.selected.fill(false);
+                                        cx.notify();
+                                    })),
+                            ),
+                    ),
             )
-            .when(self.show_hosts, |page| {
-                page.child(
-                    v_flex()
-                        .id("group-host-list")
-                        .max_h(px(160.))
-                        .overflow_y_scroll()
-                        .gap_1()
-                        .p_2()
-                        .rounded_md()
-                        .border_1()
-                        .border_color(visual::divider(cx))
-                        .bg(visual::canvas(cx))
-                        .children(self.hosts.iter().enumerate().map(|(index, host)| {
-                            Checkbox::new(("group-host", index))
-                                .label(format!("{} · {}:{}", host.name, host.address, host.port))
-                                .checked(self.selected[index])
-                                .on_click(cx.listener(move |this, checked, _, cx| {
-                                    this.selected[index] = *checked;
-                                    cx.notify();
-                                }))
-                        })),
-                )
-            });
-        frame.child(page).child(
+            .child(
+                v_flex()
+                    .id("group-host-list")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .gap_1()
+                    .px_2()
+                    .pb_3()
+                    .children(self.hosts.iter().enumerate().map(|(index, host)| {
+                        div()
+                            .px_1()
+                            .py_1()
+                            .rounded_md()
+                            .overflow_hidden()
+                            .hover(|style| style.bg(visual::selected(cx)))
+                            .child(
+                                Checkbox::new(("group-host", index))
+                                    .label(format!(
+                                        "{} · {}:{}",
+                                        host.name, host.address, host.port
+                                    ))
+                                    .checked(self.selected[index])
+                                    .on_click(cx.listener(move |this, checked, _, cx| {
+                                        this.selected[index] = *checked;
+                                        cx.notify();
+                                    })),
+                            )
+                    })),
+            );
+        frame.child(
             h_flex()
-                .id("group-task-footer")
-                .test_support()
-                .flex_none()
-                .justify_end()
-                .gap_2()
-                .px_4()
-                .py_3()
-                .border_t_1()
-                .border_color(visual::divider(cx))
-                .child(
-                    Button::new("group-cancel")
-                        .small()
-                        .outline()
-                        .label(t!("Cancel"))
-                        .on_click(|_, window, _| window.remove_window()),
-                )
-                .child(
-                    Button::new("group-start")
-                        .small()
-                        .primary()
-                        .label(if script {
-                            t!("Start on {count} hosts", count = selected_count)
-                        } else {
-                            t!("Upload to {count} hosts", count = selected_count)
-                        })
-                        .disabled(selected_count == 0 || (!script && self.files.is_empty()))
-                        .on_click(cx.listener(|this, _, window, cx| this.start(window, cx))),
-                ),
+                .flex_1()
+                .min_h_0()
+                .items_stretch()
+                .child(page)
+                .child(targets),
         )
     }
 }

@@ -2355,13 +2355,7 @@ _version: 2
   en: "File transfer details"
   zh-CN: "文件传输详情"
 
-"Hide target hosts":
-  en: "Hide target hosts"
-  zh-CN: "收起目标主机"
 
-"Show target hosts":
-  en: "Show target hosts"
-  zh-CN: "查看目标主机"
 
 "Upload to {count} hosts":
   en: "Upload to %{count} hosts"
@@ -2402,3 +2396,7 @@ _version: 2
 "Collapse command editor":
   en: "Collapse editor"
   zh-CN: "收起编辑框"
+
+"Target hosts":
+  en: "Target hosts"
+  zh-CN: "目标主机"
