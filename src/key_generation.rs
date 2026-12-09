@@ -5,12 +5,13 @@ use std::{
     rc::Rc,
 };
 
+use gpui_kit::assets::IconName;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     component::{
         ActiveTheme as _, Disableable as _, IndexPath, Root, Sizable as _, StyledExt as _,
         WindowExt as _,
-        button::Button,
+        button::{Button, ButtonVariants as _},
         h_flex,
         input::{InputContentType, InputEvent, InputState, Textarea, TextareaState},
         radio::Radio,
@@ -391,8 +392,8 @@ impl Render for Generator {
             .child(action_row(
                 t!("Generate a key pair"),
                 Button::new("generate-key")
-                    .small()
-                    .outline()
+                    .primary()
+                    .icon(IconName::KeyRound)
                     .w(px(155.))
                     .label(if self.busy {
                         t!("Working…")
@@ -405,10 +406,10 @@ impl Render for Generator {
             .child(action_row(
                 t!("Load an existing private key"),
                 Button::new("load-private-key")
-                    .small()
                     .outline()
+                    .icon(IconName::FolderOpen)
                     .w(px(155.))
-                    .label(t!("Load"))
+                    .label(t!("Load private key"))
                     .disabled(self.busy)
                     .on_click(cx.listener(|this, _, window, cx| this.pick_key(window, cx))),
             ))
