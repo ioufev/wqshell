@@ -4,6 +4,7 @@ rust_i18n::i18n!("locales", fallback = "zh-CN");
 
 pub mod ai;
 pub mod command_store;
+mod container_files;
 pub mod credential_dialog;
 mod dialog_input;
 pub mod file_icons;

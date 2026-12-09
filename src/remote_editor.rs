@@ -1109,7 +1109,7 @@ pub(crate) fn editor_error(error: &anyhow::Error) -> String {
     }
 }
 
-fn register_syntax() {
+pub(crate) fn register_syntax() {
     use gpui_kit::component::highlighter::{LanguageConfig, LanguageRegistry};
     static REGISTER: std::sync::Once = std::sync::Once::new();
     REGISTER.call_once(|| {

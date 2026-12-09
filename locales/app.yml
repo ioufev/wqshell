@@ -2574,3 +2574,63 @@ _version: 2
 "MCP configuration copied":
   en: "MCP configuration copied"
   zh-CN: "已复制 MCP 配置"
+
+"Container files":
+  en: "Container files"
+  zh-CN: "容器文件"
+
+"Docker requires an active SSH session.":
+  en: "Docker requires an active SSH session."
+  zh-CN: "请先建立 SSH 会话，再查看容器文件。"
+
+"Docker request failed. Check the SSH user's Docker permissions and the container's utilities.":
+  en: "Docker request failed. Check the SSH user's Docker permissions and the container's utilities."
+  zh-CN: "Docker 操作失败。请检查 SSH 登录用户的 Docker 权限，以及容器内是否有必需的命令。"
+
+"No Docker instance is accessible to the SSH login user.":
+  en: "No Docker instance is accessible to the SSH login user."
+  zh-CN: "当前 SSH 登录用户没有可访问的 Docker 实例。"
+
+"Enter an absolute container path.":
+  en: "Enter an absolute container path."
+  zh-CN: "请输入容器内的绝对路径。"
+
+"This file exceeds the 1 MiB container file limit.":
+  en: "This file exceeds the 1 MiB container file limit."
+  zh-CN: "该文件超过容器文件功能的 1 MiB 上限。"
+
+"This file is not UTF-8 text.":
+  en: "This file is not UTF-8 text."
+  zh-CN: "该文件不是 UTF-8 文本。"
+
+"Download complete":
+  en: "Download complete"
+  zh-CN: "下载完成"
+
+"Choose a container":
+  en: "Choose a container"
+  zh-CN: "选择容器"
+
+"Loading container files":
+  en: "Loading container files"
+  zh-CN: "正在加载容器文件"
+
+"Directory browsing requires a running container.":
+  en: "Directory browsing requires a running container."
+  zh-CN: "容器运行时才能浏览目录。"
+
+"No containers found.":
+  en: "No containers found."
+  zh-CN: "没有找到容器。"
+
+"Rootless Docker":
+  en: "Rootless Docker"
+  zh-CN: "Rootless Docker"
+
+"Docker context":
+  en: "Docker context"
+  zh-CN: "Docker 上下文"
+
+"This container directory has too many entries to display.":
+  en: "This container directory has too many entries to display."
+  zh-CN: "容器目录条目过多，无法完整显示。"

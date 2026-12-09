@@ -216,11 +216,12 @@ enum ToolKind {
     Processes,
     Network,
     RouteTrace,
+    ContainerFiles,
     Command,
 }
 
 impl ToolKind {
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 8] = [
         Self::Files,
         Self::Transfers,
         Self::Forwarding,
@@ -228,11 +229,13 @@ impl ToolKind {
         Self::Network,
         Self::RouteTrace,
         Self::Command,
+        Self::ContainerFiles,
     ];
 
     fn id(self) -> &'static str {
         match self {
             Self::Files => "files",
+            Self::ContainerFiles => "container-files",
             Self::Transfers => "transfers",
             Self::Forwarding => "forwarding",
             Self::Processes => "processes",
@@ -245,6 +248,7 @@ impl ToolKind {
     fn icon(self) -> IconName {
         match self {
             Self::Files => IconName::Folder,
+            Self::ContainerFiles => IconName::Package,
             Self::Transfers => IconName::ArrowDownUp,
             Self::Forwarding => IconName::ArrowLeftRight,
             Self::Processes => IconName::Activity,
@@ -257,6 +261,7 @@ impl ToolKind {
     fn label(self) -> std::borrow::Cow<'static, str> {
         match self {
             Self::Files => t!("Files"),
+            Self::ContainerFiles => t!("Container files"),
             Self::Transfers => t!("Transfers"),
             Self::Forwarding => t!("Port forwarding"),
             Self::Processes => t!("Processes"),
@@ -423,6 +428,7 @@ struct ToolState {
     network_filter_subscription: Option<Subscription>,
     network_rows: Vec<SocketInfo>,
     route_trace: Option<Entity<RouteTraceView>>,
+    container_files: Option<Entity<crate::container_files::ContainerFiles>>,
     tunnels: HashMap<String, TunnelState>,
     reconnect_tunnels: Option<BTreeSet<String>>,
     reconnect_files_path: Option<String>,
@@ -1282,6 +1288,14 @@ impl Workspace {
         let refresh = {
             let state = self.tool_states.entry(tab_id).or_default();
             state.active = kind;
+            if kind == ToolKind::ContainerFiles
+                && state.container_files.is_none()
+                && let Some(terminal) = terminal.clone()
+            {
+                state.container_files = Some(cx.new(|cx| {
+                    crate::container_files::ContainerFiles::new(terminal, window, cx)
+                }));
+            }
             if kind == ToolKind::Transfers {
                 state
                     .transfers
@@ -2035,6 +2049,10 @@ impl Workspace {
                     history_filter: state.history_filter.take(),
                     history_subscription: state.history_subscription.take(),
                     route_trace: state.route_trace.take(),
+                    container_files: state.container_files.take().map(|view| {
+                        view.update(cx, |view, _| view.replace_terminal(terminal.clone()));
+                        view
+                    }),
                     reconnect_files_path: state.reconnect_files_path.take(),
                     ..ToolState::default()
                 };
@@ -3653,6 +3671,14 @@ impl Workspace {
     ) -> AnyElement {
         let content = match active {
             ToolKind::Files => self.render_files_content(files_index, tab_id, cx),
+            ToolKind::ContainerFiles => self
+                .tool_states
+                .get(&tab_id)
+                .and_then(|state| state.container_files.clone())
+                .map_or_else(
+                    || div().child(t!("Docker requires an active SSH session.")).into_any_element(),
+                    IntoElement::into_any_element,
+                ),
             ToolKind::Transfers => self
                 .tool_states
                 .get(&tab_id)

@@ -154,6 +154,12 @@ terminal_scheme = "finallyshell"
 
 规则在终端下一次连接时生效。跳板机在主机编辑对话框的 **Jump host** 中选择；直接连接使用默认项。
 
+### 容器文件 / Container Files
+
+SSH 会话右下方的「容器文件」用于查看运行中 Docker 容器的目录、只读预览 UTF-8 文本和下载单个文件（最大 1 MiB）。连接使用 SSH 登录用户当前的 Docker 上下文，并尝试发现该用户的标准 rootless Docker socket。两个实例均可访问且不同时，可在标签中选择实例。
+
+当前目录浏览需要容器内有支持 `-printf` 的 `find`，文件读取需要支持 `-c` 的 `head`。宿主机需要 `docker`、`bash`、`head` 和 `base64`。
+
 ## 数据与安全 / Data & Security
 
 macOS 数据目录：
