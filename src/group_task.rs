@@ -401,7 +401,9 @@ pub(crate) fn open(
                 }),
                 command_expanded: false,
                 files: Vec::new(),
-                directory: cx.new(|cx| InputState::new(window, cx).placeholder("/srv/deploy")),
+                directory: cx.new(|cx| {
+                    InputState::new(window, cx).placeholder(t!("For example: /srv/deploy"))
+                }),
                 marker: cx.new(|cx| InputState::new(window, cx).placeholder("DEPLOY_OK")),
                 show_execution_options: false,
                 create_directory: false,
@@ -848,13 +850,17 @@ impl Render for GroupTask {
                 v_flex()
                     .gap_2()
                     .child(div().font_semibold().child(t!("Remote directory")))
-                    .child(form_input(&self.directory, window, cx, |input| {
-                        input.small().id("group-directory")
-                    }))
+                    .child(
+                        form_input(&self.directory, window, cx, |input| {
+                            input.h(px(32.)).px_3().w_full().id("group-directory")
+                        })
+                        .w_full()
+                        .max_w(px(440.)),
+                    )
                     .child(
                         v_flex()
                             .gap_2()
-                            .py_1()
+                            .pt_2()
                             .child(
                                 Checkbox::new("group-create-directory")
                                     .small()

@@ -3694,6 +3694,11 @@ fn group_menu_opens_script_and_upload_without_terminal_tabs(cx: &mut TestAppCont
             assert!(window.try_find("group-marker").is_none());
             assert_eq!(window.try_find("group-directory").is_some(), !script);
             assert_eq!(window.try_find("group-overwrite").is_some(), !script);
+            if !script {
+                let directory = window.find("group-directory").bounds();
+                assert!(directory.size.width <= px(440.));
+                assert!(directory.size.height >= px(30.));
+            }
             let first = ("group-host", 0usize);
             let second = ("group-host", 1usize);
             assert_eq!(window.find(first).checked(), Some(true));

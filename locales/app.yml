@@ -2401,3 +2401,7 @@ _version: 2
 "No files selected":
   en: "No files selected"
   zh-CN: "尚未选择文件"
+
+"For example: /srv/deploy":
+  en: "For example: /srv/deploy"
+  zh-CN: "例如 /srv/deploy"
