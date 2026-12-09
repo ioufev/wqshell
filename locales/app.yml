@@ -2543,3 +2543,8 @@ _version: 2
 "Type of key to generate":
   en: "Type of key to generate"
   zh-CN: "要生成的密钥类型"
+
+
+"Move the mouse here to start generating your key.":
+  en: "Move the mouse here to start generating your key."
+  zh-CN: "在此区域移动鼠标，进度条走满后开始生成。"

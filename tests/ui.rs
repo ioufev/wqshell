@@ -2513,6 +2513,27 @@ fn host_and_credential_tabs_manage_saved_credentials(cx: &mut TestAppContext) {
         window.render_frame(cx);
         window.click("generate-key", cx);
         window.render_frame(cx);
+        assert!(window.find("key-mouse-preparation").visible());
+        window.click("cancel-key-preparation", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("key-mouse-preparation").is_none());
+        window.click("generate-key", cx);
+        window.render_frame(cx);
+        let center = window.find("key-mouse-preparation").bounds().center();
+        for index in 0..20 {
+            let offset = if index % 2 == 0 { -25. } else { 25. };
+            window.dispatch_event(
+                gpui_kit::MouseMoveEvent {
+                    position: point(center.x + px(offset), center.y),
+                    pressed_button: None,
+                    modifiers: Modifiers::none(),
+                }.to_platform_input(),
+                cx,
+            );
+        }
+        window.render_frame(cx);
+        assert!(window.try_find("key-mouse-preparation").is_none());
+        window.render_frame(cx);
         assert!(window.find("generated-public-key").visible());
         window.click("copy-generated-key", cx);
         let public = cx.read_from_clipboard().and_then(|item| item.text()).unwrap();

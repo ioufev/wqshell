@@ -69,6 +69,7 @@ pub(crate) fn open(
                     complete,
                     key: None,
                     busy: false,
+                    preparation: None,
                     locked_path: None,
                     name: cx.new(|cx| InputState::new(window, cx).default_value(initial_name)),
                     public: cx.new(|cx| TextareaState::new(window, cx).rows(4)),
@@ -96,11 +97,31 @@ pub(crate) fn open(
 
 const RSA_SIZES: [usize; 3] = [2048, 3072, 4096];
 
+const PREPARATION_DISTANCE: f32 = 600.;
+
+#[derive(Default)]
+struct MousePreparation {
+    previous: Option<Point<Pixels>>,
+    distance: f32,
+}
+
+impl MousePreparation {
+    fn advance(&mut self, position: Point<Pixels>) -> bool {
+        if let Some(previous) = self.previous.replace(position) {
+            let dx = (position.x - previous.x).as_f32();
+            let dy = (position.y - previous.y).as_f32();
+            self.distance += dx.hypot(dy).min(40.);
+        }
+        self.distance >= PREPARATION_DISTANCE
+    }
+}
+
 struct Generator {
     standalone: bool,
     complete: CompleteKey,
     key: Option<Rc<GeneratedKey>>,
     busy: bool,
+    preparation: Option<MousePreparation>,
     locked_path: Option<PathBuf>,
     name: Entity<InputState>,
     public: Entity<TextareaState>,
@@ -152,6 +173,8 @@ impl Generator {
     }
 
     fn generate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.preparation = None;
+        cx.notify();
         if !self.rsa {
             match GeneratedKey::generate() {
                 Ok(key) => self.install_key(key, false, window, cx),
@@ -371,6 +394,11 @@ impl Render for Generator {
                         .mask_toggle()
                 }),
             ));
+        let preparing = self.preparation.is_some();
+        let progress = self
+            .preparation
+            .as_ref()
+            .map_or(0., |state| (state.distance / PREPARATION_DISTANCE).min(1.));
         let operations = section(t!("Actions"), cx)
             .child(action_row(
                 t!("Generate a key pair"),
@@ -383,8 +411,11 @@ impl Render for Generator {
                     } else {
                         t!("Generate")
                     })
-                    .disabled(self.busy)
-                    .on_click(cx.listener(|this, _, window, cx| this.generate(window, cx))),
+                    .disabled(self.busy || preparing)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.preparation = Some(MousePreparation::default());
+                        cx.notify();
+                    })),
             ))
             .child(action_row(
                 t!("Load an existing private key"),
@@ -393,9 +424,57 @@ impl Render for Generator {
                     .outline()
                     .w(px(155.))
                     .label(t!("Load"))
-                    .disabled(self.busy)
+                    .disabled(self.busy || preparing)
                     .on_click(cx.listener(|this, _, window, cx| this.pick_key(window, cx))),
             ))
+            .when(preparing, |panel| {
+                panel.child(
+                    v_flex()
+                        .id("key-mouse-preparation")
+                        .test_support()
+                        .gap_2()
+                        .p_3()
+                        .rounded_md()
+                        .border_1()
+                        .border_color(visual::divider(cx))
+                        .bg(visual::canvas(cx))
+                        .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
+                            if let Some(state) = &mut this.preparation {
+                                if state.advance(event.position) {
+                                    this.generate(window, cx);
+                                } else {
+                                    cx.notify();
+                                }
+                            }
+                        }))
+                        .child(
+                            div()
+                                .text_sm()
+                                .child(t!("Move the mouse here to start generating your key.")),
+                        )
+                        .child(
+                            div()
+                                .w_full()
+                                .h(px(6.))
+                                .rounded_md()
+                                .overflow_hidden()
+                                .bg(visual::divider(cx))
+                                .child(div().h_full().w(relative(progress)).bg(cx.theme().primary)),
+                        )
+                        .child(
+                            h_flex().gap_2().justify_end().child(
+                                Button::new("cancel-key-preparation")
+                                    .small()
+                                    .ghost()
+                                    .label(t!("Cancel"))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.preparation = None;
+                                        cx.notify();
+                                    })),
+                            ),
+                        ),
+                )
+            })
             .when_some(self.locked_path.clone(), |panel, path| {
                 panel.child(
                     h_flex()
@@ -418,7 +497,7 @@ impl Render for Generator {
                                 .small()
                                 .outline()
                                 .label(t!("Unlock key"))
-                                .disabled(self.busy)
+                                .disabled(self.busy || preparing)
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     let password = this.unlock.read(cx).value().to_string();
                                     this.load(path.clone(), Some(password), window, cx);
@@ -436,7 +515,7 @@ impl Render for Generator {
                             .small()
                             .outline()
                             .label(t!("Copy public key"))
-                            .disabled(!has_key || self.busy)
+                            .disabled(!has_key || self.busy || preparing)
                             .on_click(cx.listener(|this, _, window, cx| {
                                 if let Some(key) = this.current_key(cx) {
                                     copy_public_key(key.public_key(), window, cx);
@@ -448,7 +527,7 @@ impl Render for Generator {
                             .small()
                             .outline()
                             .label(t!("Save public key"))
-                            .disabled(!has_key || self.busy)
+                            .disabled(!has_key || self.busy || preparing)
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.export(false, window, cx)),
                             ),
@@ -458,7 +537,7 @@ impl Render for Generator {
                             .small()
                             .outline()
                             .label(t!("Export OpenSSH private key"))
-                            .disabled(!has_key || self.busy)
+                            .disabled(!has_key || self.busy || preparing)
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.export(true, window, cx)),
                             ),
@@ -541,7 +620,7 @@ impl Render for Generator {
                             } else {
                                 t!("Use this key")
                             })
-                            .disabled(!has_key || self.busy)
+                            .disabled(!has_key || self.busy || preparing)
                             .on_click(cx.listener(|this, _, window, cx| {
                                 let Some(key) = this.current_key(cx) else {
                                     return;
