@@ -1301,7 +1301,7 @@ impl Workspace {
                 && let Some(terminal) = terminal.clone()
             {
                 state.container_files = Some(cx.new(|cx| {
-                    crate::container_files::ContainerFiles::new(terminal, self.file_icon_theme, window, cx)
+                    crate::container_files::ContainerFiles::new(terminal, self.runtime.clone(), self.file_icon_theme, window, cx)
                 }));
             }
             if kind == ToolKind::Transfers {

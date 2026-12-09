@@ -2638,3 +2638,35 @@ _version: 2
 "Other":
   en: "Other"
   zh-CN: "其他"
+
+"Upload items must have distinct, valid file names.":
+  en: "Upload items must have distinct, valid file names."
+  zh-CN: "请上传名称有效且互不重复的文件或文件夹。"
+
+"An upload target is a folder, symbolic link, or special file.":
+  en: "An upload target is a folder, symbolic link, or special file."
+  zh-CN: "目标已存在同名文件夹、符号链接或特殊文件，无法上传。"
+
+"Only a regular file can replace an existing container file.":
+  en: "Only a regular file can replace an existing container file."
+  zh-CN: "只能用普通文件替换容器内的同名文件。"
+
+"Container uploads support regular files and folders only.":
+  en: "Container uploads support regular files and folders only."
+  zh-CN: "容器上传仅支持普通文件和文件夹。"
+
+"The upload destination changed. Drop the files again to retry.":
+  en: "The upload destination changed. Drop the files again to retry."
+  zh-CN: "上传目标已变化，请重新拖入文件。"
+
+"Replace existing container files?":
+  en: "Replace existing container files?"
+  zh-CN: "替换容器内的同名文件？"
+
+"Uploading to container":
+  en: "Uploading to container"
+  zh-CN: "正在上传到容器"
+
+"Container upload complete":
+  en: "Container upload complete"
+  zh-CN: "已上传到容器"

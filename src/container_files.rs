@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::io::Write as _;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use gpui_kit::TestSupportExt as _;
@@ -8,6 +9,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _,
     button::{Button, ButtonVariants as _},
+    dialog::DialogButtonProps,
     h_flex,
     input::{Editor, EditorState, Input, InputEvent, InputState},
     menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem},
@@ -21,7 +23,10 @@ use crate::{
     dialog_input::blur_input_on_outside_click,
     file_icons::{FileIconTheme, entry_icon},
     i18n::t,
-    sftp::{file_list_header, file_scroll_pane, format_modified, format_owner_group, format_size},
+    sftp::{
+        file_list_header, file_scroll_pane, format_modified, format_owner_group, format_size,
+        pack_portable_paths,
+    },
     terminal::Terminal,
     visual,
     workspace::shell_quote,
@@ -102,6 +107,7 @@ fn child_path(parent: &str, name: &str) -> String {
 
 pub(crate) struct ContainerFiles {
     terminal: Entity<Terminal>,
+    runtime: Arc<tokio::runtime::Runtime>,
     engines: Vec<(Engine, bool)>,
     engine: usize,
     containers: Vec<Container>,
@@ -116,13 +122,106 @@ pub(crate) struct ContainerFiles {
     selected_entry: Option<String>,
     icon_theme: FileIconTheme,
     busy: bool,
+    uploading: bool,
     error: Option<String>,
     _input_events: Subscription,
+}
+
+#[derive(Clone)]
+struct ContainerUpload {
+    sources: Vec<PathBuf>,
+    names: Vec<String>,
+    engine: Engine,
+    container: Container,
+    directory: String,
+}
+
+impl ContainerUpload {
+    fn checks(&self) -> String {
+        let script = r#"set -eu
+directory=$1
+shift
+test -d "$directory"
+for name do
+    path="${directory%/}/$name"
+    if [ -L "$path" ]; then
+        printf 'blocked\n'
+    elif [ -f "$path" ]; then
+        printf 'file\n'
+    elif [ -e "$path" ]; then
+        printf 'blocked\n'
+    else
+        printf 'missing\n'
+    fi
+done"#;
+        let mut command = format!(
+            "{} exec {} sh -c {} sh {}",
+            self.engine.command(),
+            shell_quote(&self.container.id),
+            shell_quote(script),
+            shell_quote(&self.directory),
+        );
+        for name in &self.names {
+            command.push(' ');
+            command.push_str(&shell_quote(name));
+        }
+        command
+    }
+
+    fn command(&self, expected: &str, size: u64) -> String {
+        // Stage the complete archive on the SSH host before allowing Docker to extract it.
+        let destination = format!(
+            "{}:{}/.",
+            self.container.id,
+            self.directory.trim_end_matches('/')
+        );
+        let script = format!(
+            "set -eu\narchive=$(mktemp)\ntrap 'rm -f -- \"$archive\"' EXIT\ncat > \"$archive\"\n[ \"$(wc -c < \"$archive\")\" -eq {size} ]\nactual=$({checks})\nif [ \"$actual\" != {expected} ]; then printf '%s\\n' {changed} >&2; exit 1; fi\n{docker} cp - {destination} < \"$archive\"",
+            checks = self.checks(),
+            expected = shell_quote(expected),
+            changed = shell_quote(&t!(
+                "The upload destination changed. Drop the files again to retry."
+            )),
+            docker = self.engine.command(),
+            destination = shell_quote(&destination),
+        );
+        format!("sh -c {}", shell_quote(&script))
+    }
+}
+
+async fn validate_upload_sources(paths: &[PathBuf], statuses: &str) -> anyhow::Result<()> {
+    for (source, status) in paths.iter().zip(statuses.lines()) {
+        let meta = tokio::fs::symlink_metadata(source).await?;
+        anyhow::ensure!(
+            status != "file" || meta.is_file(),
+            "{}",
+            t!("Only a regular file can replace an existing container file.")
+        );
+    }
+
+    let mut pending = paths.to_vec();
+    while let Some(path) = pending.pop() {
+        let meta = tokio::fs::symlink_metadata(&path).await?;
+        if meta.is_dir() {
+            let mut entries = tokio::fs::read_dir(&path).await?;
+            while let Some(entry) = entries.next_entry().await? {
+                pending.push(entry.path());
+            }
+        } else {
+            anyhow::ensure!(
+                meta.is_file(),
+                "{}",
+                t!("Container uploads support regular files and folders only.")
+            );
+        }
+    }
+    Ok(())
 }
 
 impl ContainerFiles {
     pub(crate) fn new(
         terminal: Entity<Terminal>,
+        runtime: Arc<tokio::runtime::Runtime>,
         icon_theme: FileIconTheme,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -135,6 +234,7 @@ impl ContainerFiles {
         });
         let mut view = Self {
             terminal,
+            runtime,
             engines: Vec::new(),
             engine: 0,
             containers: Vec::new(),
@@ -149,6 +249,7 @@ impl ContainerFiles {
             selected_entry: None,
             icon_theme,
             busy: false,
+            uploading: false,
             error: None,
             _input_events: events,
         };
@@ -334,6 +435,168 @@ impl ContainerFiles {
                 Ok(())
             },
         );
+    }
+
+    fn drop_upload(&mut self, paths: &ExternalPaths, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy || paths.paths().is_empty() {
+            return;
+        }
+        let Some(container) = self
+            .selected
+            .clone()
+            .filter(|container| container.state == "running")
+        else {
+            return;
+        };
+        let sources = paths.paths().to_vec();
+        let names: Option<Vec<_>> = sources
+            .iter()
+            .map(|path| {
+                path.file_name()
+                    .and_then(|name| name.to_str())
+                    .filter(|name| {
+                        !name.is_empty()
+                            && !name.contains(['/', '\\', ':'])
+                            && *name != "."
+                            && *name != ".."
+                    })
+                    .map(str::to_owned)
+            })
+            .collect();
+        let Some(names) =
+            names.filter(|names| names.iter().collect::<HashSet<_>>().len() == names.len())
+        else {
+            self.error =
+                Some(t!("Upload items must have distinct, valid file names.").into_owned());
+            cx.notify();
+            return;
+        };
+        let plan = ContainerUpload {
+            sources,
+            names,
+            engine: self.engines[self.engine].0,
+            container,
+            directory: self.path.clone(),
+        };
+        self.run(
+            plan.checks(),
+            window,
+            cx,
+            move |this, output, window, cx| {
+                let statuses = output.trim_end_matches('\n');
+                let states: Vec<_> = statuses.lines().collect();
+                anyhow::ensure!(
+                    states.len() == plan.names.len()
+                        && states
+                            .iter()
+                            .all(|state| matches!(*state, "file" | "missing")),
+                    "{}",
+                    t!("An upload target is a folder, symbolic link, or special file.")
+                );
+                let conflicts = plan
+                    .names
+                    .iter()
+                    .zip(states)
+                    .filter_map(|(name, state)| (state == "file").then_some(name.as_str()))
+                    .collect::<Vec<_>>();
+                if conflicts.is_empty() {
+                    this.start_upload(plan, statuses.to_owned(), window, cx);
+                    return Ok(());
+                }
+                let detail = format!(
+                    "{}:{}\n{}",
+                    plan.container.names,
+                    plan.directory,
+                    conflicts.join("\n")
+                );
+                let expected = statuses.to_owned();
+                let view = cx.entity().downgrade();
+                window.open_alert_dialog(cx, move |alert, _, _| {
+                    let view = view.clone();
+                    let plan = plan.clone();
+                    let expected = expected.clone();
+                    alert
+                        .title(t!("Replace existing container files?"))
+                        .description(
+                            v_flex()
+                                .max_h(px(180.))
+                                .id("container-upload-conflicts")
+                                .overflow_y_scroll()
+                                .children(detail.lines().map(|line| div().child(line.to_owned()))),
+                        )
+                        .button_props(
+                            DialogButtonProps::default()
+                                .show_cancel(true)
+                                .cancel_text(t!("Cancel"))
+                                .ok_text(t!("Replace"))
+                                .on_ok(move |_, window, cx| {
+                                    let plan = plan.clone();
+                                    let expected = expected.clone();
+                                    let _ = view.update(cx, |this, cx| {
+                                        this.start_upload(plan, expected, window, cx)
+                                    });
+                                    true
+                                }),
+                        )
+                });
+                Ok(())
+            },
+        );
+    }
+
+    fn start_upload(
+        &mut self,
+        plan: ContainerUpload,
+        expected: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.busy {
+            return;
+        }
+        self.busy = true;
+        self.uploading = true;
+        self.error = None;
+        cx.notify();
+        let terminal = self.terminal.clone();
+        let sources = plan.sources.clone();
+        let statuses = expected.clone();
+        let prepare = self.runtime.spawn(async move {
+            validate_upload_sources(&sources, &statuses).await?;
+            let archive = tempfile::NamedTempFile::new()?;
+            pack_portable_paths(&sources, archive.path()).await?;
+            let size = tokio::fs::metadata(archive.path()).await?.len();
+            Ok::<_, anyhow::Error>((archive, size))
+        });
+        cx.spawn_in(window, async move |view, cx| {
+            let result = async {
+                let (archive, size) = prepare.await??;
+                let command = plan.command(&expected, size);
+                let reply = cx
+                    .update(|_, cx| {
+                        terminal
+                            .read(cx)
+                            .exec_with_file(command, archive.path().to_owned())
+                    })?
+                    .ok_or_else(|| anyhow::anyhow!(t!("Docker requires an active SSH session.")))?;
+                reply.await??;
+                Ok::<_, anyhow::Error>(())
+            }
+            .await;
+            let _ = view.update_in(cx, |this, window, cx| {
+                this.busy = false;
+                this.uploading = false;
+                match result {
+                    Ok(()) => {
+                        window.push_notification(t!("Container upload complete"), cx);
+                        this.list(plan.directory, window, cx);
+                    }
+                    Err(error) => this.error = Some(error.to_string()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn read_file(
@@ -747,7 +1010,11 @@ impl Render for ContainerFiles {
             .min_h_0()
             .child(toolbar);
         if self.busy {
-            view = view.child(div().text_sm().child(t!("Loading container files")));
+            view = view.child(div().text_sm().child(if self.uploading {
+                t!("Uploading to container")
+            } else {
+                t!("Loading container files")
+            }));
         }
         if let Some(error) = &self.error {
             view = view.child(div().text_sm().child(error.clone()));
@@ -839,6 +1106,18 @@ impl Render for ContainerFiles {
                     .child(
                         v_flex()
                             .id("container-files-table")
+                            .when(!self.busy, |target| {
+                                target
+                                    .drag_over::<ExternalPaths>(|style, _, _, cx| {
+                                        style.bg(visual::selected(cx))
+                                    })
+                                    .on_drop(cx.listener(
+                                        |this, paths: &ExternalPaths, window, cx| {
+                                            cx.stop_propagation();
+                                            this.drop_upload(paths, window, cx);
+                                        },
+                                    ))
+                            })
                             .test_support()
                             .flex_1()
                             .min_w_0()
@@ -908,13 +1187,133 @@ mod tests {
         assert!(parse_entries("f\x00partial\x00").is_err());
     }
 
+    #[test]
+    #[ignore = "requires a local Docker daemon and the debian:trixie-slim image"]
+    fn docker_upload_copies_files_and_rechecks_conflicts() {
+        use std::process::{Command, Stdio};
+
+        use super::{ContainerUpload, Engine, pack_portable_paths};
+
+        struct Fixture(String);
+        impl Drop for Fixture {
+            fn drop(&mut self) {
+                let _ = Command::new("docker").args(["stop", &self.0]).output();
+            }
+        }
+
+        let started = Command::new("docker")
+            .args([
+                "run",
+                "--rm",
+                "-d",
+                "--pull=never",
+                "--stop-timeout",
+                "1",
+                "debian:trixie-slim",
+                "sleep",
+                "90",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            started.status.success(),
+            "{}",
+            String::from_utf8_lossy(&started.stderr)
+        );
+        let fixture = Fixture(String::from_utf8(started.stdout).unwrap().trim().into());
+        let local = tempfile::tempdir().unwrap();
+        let file = local.path().join("config with 'quotes'.yml");
+        let folder = local.path().join("nested");
+        let payload = b"enabled: true\n";
+        std::fs::write(&file, payload).unwrap();
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(folder.join("text.txt"), b"inside").unwrap();
+        let plan = ContainerUpload {
+            sources: vec![file.clone(), folder],
+            names: vec![
+                file.file_name().unwrap().to_str().unwrap().into(),
+                "nested".into(),
+            ],
+            engine: Engine::Current,
+            container: Container {
+                id: fixture.0.clone(),
+                names: "fixture".into(),
+                image: "debian".into(),
+                status: "Up".into(),
+                state: "running".into(),
+            },
+            directory: "/tmp".into(),
+        };
+        let archive = tempfile::NamedTempFile::new().unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime
+            .block_on(pack_portable_paths(&plan.sources, archive.path()))
+            .unwrap();
+        let size = std::fs::metadata(archive.path()).unwrap().len();
+        let upload = |plan: &ContainerUpload, expected, size| {
+            Command::new("sh")
+                .args(["-c", &plan.command(expected, size)])
+                .stdin(Stdio::from(std::fs::File::open(archive.path()).unwrap()))
+                .output()
+                .unwrap()
+        };
+        assert!(!upload(&plan, "missing\nmissing", size + 1).status.success());
+        let result = upload(&plan, "missing\nmissing", size);
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let installed = Command::new("docker")
+            .args(["exec", &fixture.0, "cat", "/tmp/nested/text.txt"])
+            .output()
+            .unwrap();
+        assert_eq!(installed.stdout, b"inside");
+        assert!(!upload(&plan, "missing\nmissing", size).status.success());
+        let mut replacement = plan.clone();
+        replacement.sources.truncate(1);
+        replacement.names.truncate(1);
+        std::fs::write(&file, b"enabled: false\n").unwrap();
+        runtime
+            .block_on(pack_portable_paths(&replacement.sources, archive.path()))
+            .unwrap();
+        let size = std::fs::metadata(archive.path()).unwrap().len();
+        let result = upload(&replacement, "file", size);
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let target = format!("/tmp/{}", replacement.names[0]);
+        let installed = Command::new("docker")
+            .args(["exec", &fixture.0, "cat", &target])
+            .output()
+            .unwrap();
+        assert_eq!(installed.stdout, b"enabled: false\n");
+        assert_ne!(installed.stdout, payload);
+    }
+
     #[gpui_kit::test]
     fn container_browser_shows_tree_path_and_shared_table(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
         let handle = cx.open_window(size(px(1100.), px(600.)), |window, cx| {
             let terminal = cx.new(|_| Terminal::new(80, 24));
             let browser = cx.new(|cx| {
-                let mut browser = ContainerFiles::new(terminal, FileIconTheme::Color, window, cx);
+                let mut browser = ContainerFiles::new(
+                    terminal,
+                    std::sync::Arc::new(
+                        tokio::runtime::Builder::new_current_thread()
+                            .enable_all()
+                            .build()
+                            .unwrap(),
+                    ),
+                    FileIconTheme::Color,
+                    window,
+                    cx,
+                );
                 browser.error = None;
                 browser.selected = Some(Container {
                     id: "example".into(),

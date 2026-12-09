@@ -3807,12 +3807,25 @@ fn dropped_upload_name(paths: &[PathBuf]) -> anyhow::Result<String> {
 }
 
 async fn pack_paths(paths: &[PathBuf], archive: &Path) -> anyhow::Result<()> {
+    pack_paths_with_options(paths, archive, &[]).await
+}
+
+pub(crate) async fn pack_portable_paths(paths: &[PathBuf], archive: &Path) -> anyhow::Result<()> {
+    pack_paths_with_options(paths, archive, &["--no-xattrs", "--no-acls"]).await
+}
+
+async fn pack_paths_with_options(
+    paths: &[PathBuf],
+    archive: &Path,
+    options: &[&str],
+) -> anyhow::Result<()> {
     let archive_dir =
         tokio::fs::canonicalize(archive.parent().context("archive has no parent")?).await?;
     let mut tar = tokio::process::Command::new("tar");
     tar.kill_on_drop(true)
         .env_remove("TAR_OPTIONS")
         .env("COPYFILE_DISABLE", "1")
+        .args(options)
         .arg("-czf")
         .arg(archive);
     for path in paths {

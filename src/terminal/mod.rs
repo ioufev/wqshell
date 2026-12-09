@@ -316,6 +316,14 @@ impl Terminal {
             .and_then(|writer| writer.exec(command).ok())
     }
 
+    pub(crate) fn exec_with_file(
+        &self,
+        command: String,
+        input: std::path::PathBuf,
+    ) -> Option<tokio::sync::oneshot::Receiver<anyhow::Result<()>>> {
+        self.writer.as_ref()?.exec_with_file(command, input).ok()
+    }
+
     pub fn start_forward(
         &self,
         forward: rssh_ssh::Forward,

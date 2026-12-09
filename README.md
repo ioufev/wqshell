@@ -158,6 +158,8 @@ terminal_scheme = "finallyshell"
 
 SSH 会话右下方的「容器文件」用于查看运行中 Docker 容器的目录、只读预览 UTF-8 文本和下载单个文件（最大 1 MiB）。连接使用 SSH 登录用户当前的 Docker 上下文，并尝试发现该用户的标准 rootless Docker socket。两个实例均可访问且不同时，可在标签中选择实例。
 
+将本地文件或文件夹拖到容器文件表格中，即可上传到路径栏显示的目录。同名普通文件确认后可替换，同名文件夹、符号链接和特殊文件会阻止上传。上传使用 SSH 登录用户当前可访问的 Docker 实例，需要容器内有 `sh`，本机有 `tar`。文件先在 SSH 宿主机临时存放，完整接收后由 Docker 写入容器。
+
 当前目录浏览需要容器内有支持 `-printf` 的 `find`，文件读取需要支持 `-c` 的 `head`。宿主机需要 `docker`、`bash`、`head` 和 `base64`。
 
 ## 数据与安全 / Data & Security

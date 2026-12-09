@@ -101,6 +101,11 @@ enum Command {
         command: String,
         reply: oneshot::Sender<anyhow::Result<String>>,
     },
+    ExecWithFile {
+        command: String,
+        input: PathBuf,
+        reply: oneshot::Sender<anyhow::Result<()>>,
+    },
     Close,
 }
 
@@ -206,6 +211,18 @@ impl SessionWriter {
             })
             .map_err(|_| anyhow!("the session is closed"))?;
         Ok(reply_rx)
+    }
+
+    pub fn exec_with_file(
+        &self,
+        command: String,
+        input: PathBuf,
+    ) -> anyhow::Result<oneshot::Receiver<anyhow::Result<()>>> {
+        let (reply, receiver) = oneshot::channel();
+        self.cmd_tx
+            .send(Command::ExecWithFile { command, input, reply })
+            .map_err(|_| anyhow!("the session is closed"))?;
+        Ok(receiver)
     }
 
     pub fn start_forward(
@@ -993,6 +1010,51 @@ async fn exec_command<H: client::Handler<Error = anyhow::Error> + 'static>(
     .map_err(|_| anyhow!("the monitoring command timed out"))?
 }
 
+async fn exec_with_file<H: client::Handler<Error = anyhow::Error> + 'static>(
+    handle: &Handle<H>,
+    command: String,
+    input: PathBuf,
+) -> anyhow::Result<()> {
+    let file = tokio::fs::File::open(input).await?;
+    let channel = tokio::time::timeout(Duration::from_secs(10), handle.channel_open_session())
+        .await
+        .context("SSH upload channel timed out")??;
+    let (mut reader, writer) = channel.split();
+    let transfer = async {
+        writer.exec(true, command).await?;
+        let send = async {
+            writer.data(file).await?;
+            writer.eof().await?;
+            Ok::<_, anyhow::Error>(())
+        };
+        let receive = async {
+            let mut status = None;
+            let mut diagnostic = Vec::new();
+            while let Some(message) = reader.wait().await {
+                match message {
+                    ChannelMsg::ExitStatus { exit_status } => status = Some(exit_status),
+                    ChannelMsg::Data { data } | ChannelMsg::ExtendedData { data, .. } => {
+                        let limit = (8192usize - diagnostic.len()).min(data.len());
+                        diagnostic.extend_from_slice(&data[..limit]);
+                    }
+                    ChannelMsg::Failure => bail!("the server rejected the SSH command"),
+                    ChannelMsg::ExitSignal { signal_name, .. } => bail!("remote command terminated by {signal_name:?}"),
+                    ChannelMsg::Close => break,
+                    _ => {}
+                }
+            }
+            if status != Some(0) {
+                bail!("remote command failed: {}", String::from_utf8_lossy(&diagnostic).trim());
+            }
+            Ok(())
+        };
+        tokio::try_join!(send, receive).map(|_| ())
+    };
+    let result = tokio::time::timeout(Duration::from_secs(15 * 60), transfer).await;
+    let _ = tokio::time::timeout(Duration::from_secs(1), writer.close()).await;
+    result.context("SSH upload timed out")?
+}
+
 enum RunningForward {
     Local(JoinHandle<()>),
     Remote { host: String, port: u32 },
@@ -1045,6 +1107,12 @@ async fn pump<H: client::Handler<Error = anyhow::Error> + 'static>(
                     let handle = Arc::clone(&handle);
                     tokio::spawn(async move {
                         let _ = reply.send(exec_command(&handle, command).await);
+                    });
+                }
+                Some(Command::ExecWithFile { command, input, reply }) => {
+                    let handle = Arc::clone(&handle);
+                    tokio::spawn(async move {
+                        let _ = reply.send(exec_with_file(&handle, command, input).await);
                     });
                 }
                 Some(Command::Close) | None => break,
