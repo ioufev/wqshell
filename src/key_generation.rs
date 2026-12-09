@@ -21,7 +21,11 @@ use gpui_kit::{
 };
 use rssh_ssh::generated_key::GeneratedKey;
 
-use crate::{dialog_input::form_input, i18n::t, visual};
+use crate::{
+    dialog_input::{blur_on_outside_click, form_border_color, form_input},
+    i18n::t,
+    visual,
+};
 
 pub(crate) fn open(initial_comment: SharedString, cx: &mut App) -> anyhow::Result<()> {
     cx.open_window(
@@ -326,11 +330,23 @@ impl Render for Generator {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let has_key = self.key.is_some();
         let show_rsa = self.rsa;
+        let public_focus = self.public.read(cx).focus_handle(cx);
         let details = section(t!("Key"), cx)
             .child(div().text_sm().child(t!("Public key for authorized_keys")))
             .child(
-                div().id("generated-public-key").test_support().child(
+                blur_on_outside_click(
+                    div()
+                        .id("generated-public-key")
+                        .test_support()
+                        .track_focus(&public_focus)
+                        .border_1()
+                        .rounded(cx.theme().radius)
+                        .border_color(form_border_color(public_focus.is_focused(window), cx)),
+                    public_focus,
+                )
+                .child(
                     Textarea::new(&self.public)
+                        .bordered(false)
                         .readonly(true)
                         .h(px(108.))
                         .font(font(cx.theme().mono_font_family.clone())),

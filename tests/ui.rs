@@ -2522,6 +2522,16 @@ fn host_and_credential_tabs_manage_saved_credentials(cx: &mut TestAppContext) {
         window.press(if cfg!(target_os = "macos") { "cmd-a" } else { "ctrl-a" }, cx);
         window.input("deploy key", cx);
         window.render_frame(cx);
+        assert_eq!(window.find("key-comment").focused(), Some(true));
+        window.click_at("key-generator", point(px(4.), px(24.)), cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("key-comment").focused(), Some(false));
+        window.click("generated-public-key", cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("generated-public-key").focused(), Some(true));
+        window.click_at("key-generator", point(px(4.), px(24.)), cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("generated-public-key").focused(), Some(false));
         window.click("export-public-key", cx);
     })
     .unwrap();

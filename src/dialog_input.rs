@@ -5,8 +5,8 @@ use gpui_kit::component::{
     input::{Input, InputState},
 };
 use gpui_kit::{
-    App, Div, Entity, Focusable as _, Hsla, InteractiveElement as _, ParentElement as _,
-    Styled as _, Window, div,
+    App, Div, Entity, FocusHandle, Focusable as _, Hsla, InteractiveElement,
+    ParentElement as _, Styled as _, Window, div,
 };
 
 pub(crate) fn form_border_color(focused: bool, cx: &App) -> Hsla {
@@ -37,14 +37,15 @@ pub(crate) fn blur_input_on_outside_click(
     input: Input,
 ) -> Div {
     let focus = state.read(cx).focus_handle(cx);
-    div()
-        .min_w_0()
-        .on_mouse_down_out(move |_, window, cx| {
-            if focus.is_focused(window) {
-                window.blur(cx);
-            }
-        })
-        .child(input)
+    blur_on_outside_click(div().min_w_0(), focus).child(input)
+}
+
+pub(crate) fn blur_on_outside_click<E: InteractiveElement>(element: E, focus: FocusHandle) -> E {
+    element.on_mouse_down_out(move |_, window, cx| {
+        if focus.is_focused(window) {
+            window.blur(cx);
+        }
+    })
 }
 
 pub(crate) fn focus_name(

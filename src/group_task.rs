@@ -22,7 +22,7 @@ use rssh_sftp::Sftp;
 use rssh_ssh::{Auth, JumpHop};
 
 use crate::{
-    dialog_input::{form_border_color, form_input},
+    dialog_input::{blur_on_outside_click, form_border_color, form_input},
     i18n::t,
     visual,
     workspace::shell_quote,
@@ -925,27 +925,25 @@ impl Render for GroupTask {
                                 ),
                         )
                         .child(
-                            div()
-                                .id("group-command")
-                                .test_support()
-                                .aria_value(self.command.read(cx).value())
-                                .track_focus(&focus)
-                                .border_1()
-                                .rounded(cx.theme().radius)
-                                .border_color(form_border_color(focus.is_focused(window), cx))
-                                .on_mouse_down_out(move |_, window, cx| {
-                                    if focus.is_focused(window) {
-                                        window.blur(cx);
-                                    }
-                                })
-                                .child(
-                                    Textarea::new(&self.command)
-                                        .bordered(false)
-                                        .aria_label(t!("Remote command"))
-                                        .font(font(cx.theme().mono_font_family.clone()))
-                                        .w_full()
-                                        .h(px(if self.command_expanded { 192. } else { 76. })),
-                                ),
+                            blur_on_outside_click(
+                                div()
+                                    .id("group-command")
+                                    .test_support()
+                                    .aria_value(self.command.read(cx).value())
+                                    .track_focus(&focus)
+                                    .border_1()
+                                    .rounded(cx.theme().radius)
+                                    .border_color(form_border_color(focus.is_focused(window), cx)),
+                                focus,
+                            )
+                            .child(
+                                Textarea::new(&self.command)
+                                    .bordered(false)
+                                    .aria_label(t!("Remote command"))
+                                    .font(font(cx.theme().mono_font_family.clone()))
+                                    .w_full()
+                                    .h(px(if self.command_expanded { 192. } else { 76. })),
+                            ),
                         ),
                 )
                 .child(
