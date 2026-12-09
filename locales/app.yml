@@ -749,9 +749,6 @@ _version: 2
 "Calculating…":
   en: Calculating…
   zh-CN: 正在计算…
-"Forwarding":
-  en: Forwarding
-  zh-CN: 隧道
 "Processes":
   en: Processes
   zh-CN: 进程

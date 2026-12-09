@@ -258,7 +258,7 @@ impl ToolKind {
         match self {
             Self::Files => t!("Files"),
             Self::Transfers => t!("Transfers"),
-            Self::Forwarding => t!("Forwarding"),
+            Self::Forwarding => t!("Port forwarding"),
             Self::Processes => t!("Processes"),
             Self::Network => t!("Network"),
             Self::RouteTrace => t!("Route trace"),
@@ -4055,7 +4055,7 @@ impl Workspace {
                             .small()
                             .text_color(cx.theme().primary),
                     )
-                    .child(div().text_sm().child(t!("Forwarding")))
+                    .child(div().text_sm().child(t!("Port forwarding")))
                     .child(div().flex_1())
                     .child(
                         Button::new("new-forward-rule")
