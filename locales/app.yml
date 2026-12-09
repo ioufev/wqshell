@@ -2439,3 +2439,75 @@ _version: 2
 "The credential form has closed.":
   en: "The credential form has closed."
   zh-CN: "凭据表单已关闭。"
+
+"Actions":
+  en: "Actions"
+  zh-CN: "操作"
+
+"Algorithm":
+  en: "Algorithm"
+  zh-CN: "算法"
+
+"Confirm passphrase":
+  en: "Confirm passphrase"
+  zh-CN: "确认口令"
+
+"Existing key passphrase":
+  en: "Existing key passphrase"
+  zh-CN: "已有私钥的口令"
+
+"Export OpenSSH private key":
+  en: "Export OpenSSH private key"
+  zh-CN: "导出 OpenSSH 私钥"
+
+"Generation parameters":
+  en: "Generation parameters"
+  zh-CN: "生成参数"
+
+"Key comment":
+  en: "Key comment"
+  zh-CN: "密钥备注"
+
+"Key file saved":
+  en: "Key file saved"
+  zh-CN: "密钥文件已保存"
+
+"Key information":
+  en: "Key information"
+  zh-CN: "密钥信息"
+
+"Load private key":
+  en: "Load private key"
+  zh-CN: "载入私钥"
+
+"Public key for authorized_keys":
+  en: "Public key for authorized_keys"
+  zh-CN: "可粘贴到 authorized_keys 的公钥"
+
+"RSA key size":
+  en: "RSA key size"
+  zh-CN: "RSA 位数"
+
+"SSH key tool":
+  en: "SSH key tool"
+  zh-CN: "SSH 密钥工具"
+
+"Save as rssh credential":
+  en: "Save as rssh credential"
+  zh-CN: "保存为 rssh 凭据"
+
+"Save public key":
+  en: "Save public key"
+  zh-CN: "保存公钥"
+
+"The passphrases do not match.":
+  en: "The passphrases do not match."
+  zh-CN: "两次输入的口令不一致。"
+
+"Unlock key":
+  en: "Unlock key"
+  zh-CN: "解锁私钥"
+
+"Working…":
+  en: "Working…"
+  zh-CN: "处理中…"

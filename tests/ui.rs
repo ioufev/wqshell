@@ -2504,6 +2504,7 @@ fn host_and_credential_tabs_manage_saved_credentials(cx: &mut TestAppContext) {
         window.click("protect-generated-key", cx);
         window.render_frame(cx);
         assert!(window.find("generate-key-passphrase").visible());
+        assert!(window.find("confirm-key-passphrase").visible());
         window.click("protect-generated-key", cx);
         window.render_frame(cx);
         assert!(window.try_find("generate-key-passphrase").is_none());
@@ -2513,6 +2514,18 @@ fn host_and_credential_tabs_manage_saved_credentials(cx: &mut TestAppContext) {
         window.click("copy-generated-key", cx);
         let public = cx.read_from_clipboard().and_then(|item| item.text()).unwrap();
         assert!(public.starts_with("ssh-ed25519 "));
+        window.click("export-public-key", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(cx.did_prompt_for_new_path());
+    let export_dir = tempfile::tempdir().unwrap();
+    let export_path = export_dir.path().join("test.pub");
+    cx.simulate_new_path_selection(|_| Some(export_path.clone()));
+    cx.run_until_parked();
+    let exported = std::fs::read_to_string(&export_path).unwrap();
+    assert!(exported.starts_with("ssh-ed25519 "));
+    cx.update_window(generator, |_, window, cx| {
         window.click("use-generated-key", cx);
     })
     .unwrap();
