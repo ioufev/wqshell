@@ -8,6 +8,7 @@ mod dialog_input;
 pub mod file_icons;
 pub mod forward_dialog;
 pub mod group_dialog;
+mod group_task;
 pub mod host_dialog;
 pub mod host_panel;
 pub mod i18n;

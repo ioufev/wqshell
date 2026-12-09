@@ -590,6 +590,29 @@ impl Sftp {
         result
     }
 
+    /// Execute a non-interactive command on a separate channel of this SSH connection.
+    pub async fn exec_with_output(
+        &self,
+        command: &str,
+        mut output: impl FnMut(bool, &[u8]),
+    ) -> anyhow::Result<u32> {
+        let mut channel = self.handle.channel_open_session().await?;
+        channel.exec(true, command).await?;
+        channel.eof().await?;
+        let mut status = None;
+        while let Some(message) = channel.wait().await {
+            match message {
+                russh::ChannelMsg::Data { data } => output(false, &data),
+                russh::ChannelMsg::ExtendedData { data, .. } => output(true, &data),
+                russh::ChannelMsg::ExitStatus { exit_status } => status = Some(exit_status),
+                russh::ChannelMsg::ExitSignal { .. } => status = Some(128),
+                russh::ChannelMsg::Close => break,
+                _ => {}
+            }
+        }
+        status.context("the server did not report an exit status")
+    }
+
     pub async fn extract_upload(&self, archive: &str, directory: &str) -> anyhow::Result<()> {
         struct CloseChannel(Option<russh::ChannelWriteHalf<russh::client::Msg>>);
         impl Drop for CloseChannel {

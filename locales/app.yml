@@ -2225,34 +2225,162 @@ _version: 2
   en: "Enter the host address."
   zh-CN: "请输入主机地址。"
 
-"Multi-terminal sync":
-  en: "Multi-terminal sync"
-  zh-CN: "多终端同步"
+"Run script on group":
+  en: "Run script on group"
+  zh-CN: "批量执行脚本"
 
-"Synchronize":
-  en: "Sync input"
-  zh-CN: "同步输入"
+"Upload files to group":
+  en: "Upload files to group"
+  zh-CN: "批量上传文件"
 
-"Synchronization paused":
-  en: "Synchronization paused"
-  zh-CN: "同步已暂停"
+"Waiting for result":
+  en: "Waiting for result"
+  zh-CN: "等待结果"
 
-"{count} synchronized terminals":
-  en: "%{count} synchronized terminals"
-  zh-CN: "同步到 %{count} 个终端"
+"Group connection failed":
+  en: "Group connection failed"
+  zh-CN: "连接失败"
 
-"Select at least two connected terminals.":
-  en: "Select at least two connected terminals."
-  zh-CN: "勾选至少两个已连接的终端即可同步。"
+"Group upload failed":
+  en: "Group upload failed"
+  zh-CN: "上传失败"
 
-"Pause synchronization":
-  en: "Pause synchronization"
-  zh-CN: "暂停同步"
+"Existing files skipped":
+  en: "Existing files skipped"
+  zh-CN: "已跳过同名文件"
 
-"Resume synchronization":
-  en: "Resume synchronization"
-  zh-CN: "恢复同步"
+"Group task succeeded":
+  en: "Group task succeeded"
+  zh-CN: "成功"
 
-"Back to tabs":
-  en: "Back to tabs"
-  zh-CN: "返回标签"
+"Script failed":
+  en: "Script failed"
+  zh-CN: "脚本执行失败"
+
+"Success marker missing":
+  en: "Success marker missing"
+  zh-CN: "未找到成功标志"
+
+"Script result unknown":
+  en: "Script result unknown"
+  zh-CN: "结果未知"
+
+"Remote script timed out":
+  en: "Remote script timed out"
+  zh-CN: "远端脚本执行超时"
+
+"Wait for the group task to finish before closing.":
+  en: "Wait for the group task to finish before closing."
+  zh-CN: "请等待分组操作完成后再关闭窗口。"
+
+"Enter an absolute remote directory.":
+  en: "Enter an absolute remote directory."
+  zh-CN: "请输入远端绝对路径。"
+
+"Choose a script first.":
+  en: "Choose a script first."
+  zh-CN: "请先选择脚本。"
+
+"Choose files or folders first.":
+  en: "Choose files or folders first."
+  zh-CN: "请先选择文件或文件夹。"
+
+"Local items have duplicate names.":
+  en: "Local items have duplicate names."
+  zh-CN: "所选项目包含重复名称。"
+
+"The success marker is too long.":
+  en: "The success marker is too long."
+  zh-CN: "成功标志过长。"
+
+"Invalid script argument.":
+  en: "Invalid script argument."
+  zh-CN: "脚本参数无效。"
+
+"{count} group hosts":
+  en: "%{count} group hosts"
+  zh-CN: "%{count} 台主机"
+
+"{success} succeeded · {failed} failed · {unknown} unknown · {skipped} skipped · {pending} pending":
+  en: "%{success} succeeded · %{failed} failed · %{unknown} unknown · %{skipped} skipped · %{pending} pending"
+  zh-CN: "%{success} 成功 · %{failed} 失败 · %{unknown} 未确认 · %{skipped} 跳过 · %{pending} 等待"
+
+"View details":
+  en: "View details"
+  zh-CN: "查看详情"
+
+"Only the first 64 KiB of each output stream is shown.":
+  en: "Only the first 64 KiB of each output stream is shown."
+  zh-CN: "每种输出只显示前 64 KiB。"
+
+"Choose script":
+  en: "Choose script"
+  zh-CN: "选择脚本"
+
+"The script runs with sh in the remote directory.":
+  en: "The script runs with sh in the remote directory."
+  zh-CN: "脚本在远端目录中通过 sh 执行。"
+
+"Add files":
+  en: "Add files"
+  zh-CN: "添加文件"
+
+"Add folders":
+  en: "Add folders"
+  zh-CN: "添加文件夹"
+
+"Remove":
+  en: "Remove"
+  zh-CN: "移除"
+
+"Remote directory":
+  en: "Remote directory"
+  zh-CN: "远端目录"
+
+"Create missing remote directory":
+  en: "Create missing remote directory"
+  zh-CN: "自动创建不存在的远端目录"
+
+"Overwrite existing regular files":
+  en: "Overwrite existing regular files"
+  zh-CN: "覆盖同名普通文件"
+
+"Success marker (optional)":
+  en: "Success marker (optional)"
+  zh-CN: "成功标志（可选）"
+
+"Arguments (one per line)":
+  en: "Arguments (one per line)"
+  zh-CN: "参数（每行一个）"
+
+"Start on {count} hosts":
+  en: "Start on %{count} hosts"
+  zh-CN: "在 %{count} 台主机上执行"
+
+"Standard output":
+  en: "Standard output"
+  zh-CN: "标准输出"
+
+"Standard error":
+  en: "Standard error"
+  zh-CN: "标准错误"
+
+"Script exit code: {code}":
+  en: "Script exit code: %{code}"
+  zh-CN: "脚本退出码：%{code}"
+
+"File transfer details":
+  en: "File transfer details"
+  zh-CN: "文件传输详情"
+
+"Hide target hosts":
+  en: "Hide target hosts"
+  zh-CN: "收起目标主机"
+
+"Show target hosts":
+  en: "Show target hosts"
+  zh-CN: "查看目标主机"
+
+"Upload to {count} hosts":
+  en: "Upload to %{count} hosts"
+  zh-CN: "上传到 %{count} 台主机"

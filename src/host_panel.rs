@@ -30,6 +30,7 @@ pub enum HostPanelEvent {
     Activate(Host),
     Connect(Host),
     ConnectGroup(Vec<Host>),
+    GroupTask(String, Vec<Host>, crate::group_task::Operation),
     Settings,
     Changed,
 }
@@ -705,6 +706,7 @@ impl HostPanel {
                         let panel_subgroup_for_backup = panel_subgroup.clone();
                         let hosts = panel_subgroup.read(cx).hosts_in_group_tree(&group_id);
                         let connect_panel = panel_subgroup.clone();
+                        let task_hosts = hosts.clone();
                         let menu = if hosts.is_empty() {
                             menu
                         } else {
@@ -717,6 +719,31 @@ impl HostPanel {
                                         });
                                     }),
                             )
+                            .map(|menu| {
+                                [
+                                    crate::group_task::Operation::Script,
+                                    crate::group_task::Operation::Upload,
+                                ]
+                                .into_iter()
+                                .fold(menu, |menu, operation| {
+                                    let panel = panel_subgroup.clone();
+                                    let hosts = task_hosts.clone();
+                                    let name = subgroup.name.clone();
+                                    menu.item(
+                                        PopupMenuItem::new(operation.title())
+                                            .icon(Icon::new(operation.icon()))
+                                            .on_click(move |_, _, cx| {
+                                                panel.update(cx, |_, cx| {
+                                                    cx.emit(HostPanelEvent::GroupTask(
+                                                        name.clone(),
+                                                        hosts.clone(),
+                                                        operation,
+                                                    ));
+                                                });
+                                            }),
+                                    )
+                                })
+                            })
                             .separator()
                         };
                         menu.item(

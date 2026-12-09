@@ -12,7 +12,6 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme, Disableable, Icon, Root, Sizable, TitleBar, WindowExt,
     button::{Button, ButtonVariants as _},
-    checkbox::Checkbox,
     dialog::DialogButtonProps,
     h_flex, h_resizable,
     input::{Input, InputEvent, InputState},
@@ -46,7 +45,7 @@ use crate::shortcuts::{
 };
 use crate::terminal::theme::{TerminalScheme, to_hsla};
 use crate::terminal::{Terminal, TerminalStatus, TerminalView};
-use crate::terminal::{background, broadcast, highlight::HighlightSet};
+use crate::terminal::{background, highlight::HighlightSet};
 use crate::visual;
 
 pub struct Workspace {
@@ -59,9 +58,6 @@ pub struct Workspace {
     monitor: Entity<MonitorPanel>,
     selected_host: Option<Host>,
     tabs: Vec<Tab>,
-    broadcast: Rc<RefCell<broadcast::Members>>,
-    multi_terminal: bool,
-    broadcast_paused: Rc<Cell<bool>>,
     active_tab: Option<usize>,
     terminal_fullscreen: bool,
     macos_top_bar: bool,
@@ -581,6 +577,23 @@ impl Workspace {
                     HostPanelEvent::ConnectGroup(hosts) => {
                         this.open_group_terminals(hosts, cx);
                     }
+                    HostPanelEvent::GroupTask(name, hosts, operation) => {
+                        let store = this.store.clone();
+                        let secrets = this.secrets.clone();
+                        let prepare = Rc::new(move |host: &Host| {
+                            Self::prepare_connection(&store, &*secrets, host)
+                        });
+                        if let Err(error) = crate::group_task::open(
+                            name,
+                            hosts,
+                            *operation,
+                            this.runtime.clone(),
+                            prepare,
+                            cx,
+                        ) {
+                            window.push_notification(error.to_string(), cx);
+                        }
+                    }
                     HostPanelEvent::Settings => this.open_settings(window, cx),
                     HostPanelEvent::Changed => {
                         if let Some(selected) = &this.selected_host {
@@ -629,9 +642,6 @@ impl Workspace {
             monitor,
             selected_host: None,
             tabs: Vec::new(),
-            broadcast: Rc::new(RefCell::new(BTreeMap::new())),
-            multi_terminal: false,
-            broadcast_paused: Rc::new(Cell::new(false)),
             active_tab: None,
             terminal_fullscreen: false,
             macos_top_bar: false,
@@ -1061,13 +1071,6 @@ impl Workspace {
         });
         let id = self.next_tab_id;
         self.next_tab_id += 1;
-        view.update(cx, |view, _| {
-            view.set_broadcast(Rc::new(broadcast::sender(
-                self.broadcast.clone(),
-                self.broadcast_paused.clone(),
-                id,
-            )));
-        });
         let state = self.tool_states.entry(id).or_default();
         if state.terminal.as_ref().map(Entity::entity_id) != Some(terminal.entity_id()) {
             *state = ToolState::default();
@@ -2048,14 +2051,7 @@ impl Workspace {
                         view
                     })
                 });
-                let broadcast = self.broadcast.clone();
-                let paused = self.broadcast_paused.clone();
                 view.update(cx, |view, cx| {
-                    view.set_broadcast(Rc::new(broadcast::sender(
-                        broadcast,
-                        paused,
-                        terminal_tab_id,
-                    )));
                     view.set_terminal_font(
                         terminal_font.0.clone(),
                         terminal_font.1,
@@ -2250,12 +2246,10 @@ impl Workspace {
                 }),
         };
         if closing_terminal {
-            self.broadcast.borrow_mut().remove(&tab_id);
             self.tool_states.remove(&tab_id);
         }
         if self.active_tab.is_none() {
             self.terminal_fullscreen = false;
-            self.multi_terminal = false;
             self.pending_focus = None;
         } else if active_removed {
             self.pending_focus = self
@@ -2290,7 +2284,6 @@ impl Workspace {
             }
             _ => {}
         }
-        self.broadcast.borrow_mut().remove(&tab_id);
         let files_tab = self.files_tab_index(tab_id);
         let state = self.tool_states.entry(tab_id).or_default();
         state.reconnect_tunnels.get_or_insert_with(|| {
@@ -2509,7 +2502,6 @@ impl Workspace {
             .map(|index| self.tabs.remove(index));
         let index = self.terminal_index_by_id(id)?;
         let terminal = self.tabs.remove(index);
-        self.broadcast.borrow_mut().remove(&id);
         let mut tools = self.tool_states.remove(&id).unwrap_or_default();
         tools
             .session_runtime
@@ -2527,7 +2519,6 @@ impl Workspace {
             self.active_tab = None;
             self.pending_focus = None;
             self.terminal_fullscreen = false;
-            self.multi_terminal = false;
             self.sync_monitor(cx);
             cx.notify();
         }
@@ -2551,10 +2542,7 @@ impl Workspace {
         let destination = cx.entity().downgrade();
         if let TabState::Open(view) = &session.terminal.state {
             let destination = destination.clone();
-            let broadcast = self.broadcast.clone();
-            let paused = self.broadcast_paused.clone();
             view.update(cx, |view, _| {
-                view.set_broadcast(Rc::new(broadcast::sender(broadcast, paused, id)));
                 view.set_reconnect(Rc::new(move |automatic, cx| {
                     let _ = destination.update(cx, |workspace, cx| {
                         workspace.reconnect_terminal_inner(id, automatic, cx);
@@ -2779,164 +2767,6 @@ impl Workspace {
         }
     }
 
-    fn broadcast_count(&self, cx: &App) -> usize {
-        self.broadcast
-            .borrow()
-            .values()
-            .filter(|member| member.live(cx).is_some())
-            .count()
-    }
-
-    fn toggle_multi_terminal(&mut self, cx: &mut Context<Self>) {
-        self.multi_terminal = !self.multi_terminal;
-        self.broadcast.borrow_mut().clear();
-        self.broadcast_paused.set(false);
-        self.pending_focus = self.active_terminal_id();
-        cx.notify();
-    }
-
-    fn render_multi_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let indices = self
-            .tabs
-            .iter()
-            .enumerate()
-            .filter_map(|(index, tab)| matches!(tab.state, TabState::Open(_)).then_some(index))
-            .collect::<Vec<_>>();
-        let count = self.broadcast_count(cx);
-        let paused = self.broadcast_paused.get();
-        let status = if paused {
-            t!("Synchronization paused")
-        } else if count < 2 {
-            t!("Select at least two connected terminals.")
-        } else {
-            t!("{count} synchronized terminals", count = count)
-        };
-        let mut grid = v_flex()
-            .id("multi-terminal-grid")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .gap_2()
-            .p_2();
-        let columns = if indices.len() == 1 { 1 } else { 2 };
-        for row in indices.chunks(columns) {
-            let mut panes = h_flex().gap_2().flex_1().min_h(px(180.));
-            for &index in row {
-                let tab = &self.tabs[index];
-                let id = tab.id;
-                let host = tab.host.clone();
-                let TabState::Open(view) = &tab.state else {
-                    continue;
-                };
-                let terminal = view.read(cx).terminal.clone();
-                let connected = terminal.read(cx).is_connected();
-                let checked = self
-                    .broadcast
-                    .borrow()
-                    .get(&id)
-                    .is_some_and(|member| member.live(cx).is_some());
-                let border = if checked && count >= 2 && !paused {
-                    visual::icon(cx)
-                } else {
-                    cx.theme().border
-                };
-                panes = panes.child(
-                    v_flex()
-                        .id(("multi-terminal-pane", id))
-                        .test_support()
-                        .flex_1()
-                        .min_w_0()
-                        .h_full()
-                        .overflow_hidden()
-                        .border_1()
-                        .border_color(border)
-                        .child(
-                            h_flex()
-                                .gap_2()
-                                .px_2()
-                                .h(px(32.))
-                                .flex_none()
-                                .items_center()
-                                .child(div().flex_1().min_w_0().truncate().text_sm().child(
-                                    format!(
-                                        "{} · {}",
-                                        host.name,
-                                        endpoint_label(&host.address, host.port)
-                                    ),
-                                ))
-                                .child(
-                                    Checkbox::new(("multi-terminal-member", id))
-                                        .label(t!("Synchronize").into_owned())
-                                        .checked(checked)
-                                        .disabled(!connected)
-                                        .on_click(cx.listener(move |this, checked, _, cx| {
-                                            if *checked && terminal.read(cx).is_connected() {
-                                                this.broadcast.borrow_mut().insert(
-                                                    id,
-                                                    broadcast::Member::new(&terminal, cx),
-                                                );
-                                            } else {
-                                                this.broadcast.borrow_mut().remove(&id);
-                                            }
-                                            if let Some(index) = this.terminal_index_by_id(id) {
-                                                this.activate_tab(index, cx);
-                                            }
-                                        })),
-                                ),
-                        )
-                        .child(div().flex_1().min_h_0().child(self.render_terminal_panel(
-                            Some(index),
-                            &host,
-                            window,
-                            cx,
-                        ))),
-                );
-            }
-            grid = grid.child(panes);
-        }
-        v_flex()
-            .id("multi-terminal")
-            .test_support()
-            .flex_1()
-            .min_h_0()
-            .child(
-                h_flex()
-                    .items_center()
-                    .gap_2()
-                    .px_2()
-                    .h(px(36.))
-                    .flex_none()
-                    .border_b_1()
-                    .border_color(cx.theme().border)
-                    .child(div().flex_1().text_sm().child(status))
-                    .child(
-                        Button::new("multi-terminal-pause")
-                            .small()
-                            .outline()
-                            .label(if paused {
-                                t!("Resume synchronization")
-                            } else {
-                                t!("Pause synchronization")
-                            })
-                            .disabled(count < 2 && !paused)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.broadcast_paused.set(!this.broadcast_paused.get());
-                                this.pending_focus = this.active_terminal_id();
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        Button::new("multi-terminal-exit")
-                            .small()
-                            .ghost()
-                            .label(t!("Back to tabs"))
-                            .on_click(cx.listener(|this, _, _, cx| this.toggle_multi_terminal(cx))),
-                    ),
-            )
-            .child(grid)
-            .into_any_element()
-    }
-
     fn terminal_tab_menu(
         &self,
         tab_id: usize,
@@ -2955,7 +2785,6 @@ impl Workspace {
         let has_following = self.tabs[index + 1..]
             .iter()
             .any(|item| item.kind == TabKind::Terminal);
-        let broadcast_workspace = workspace.clone();
         let reconnect = workspace.clone();
         let move_session = workspace.clone();
         let new_session = workspace.clone();
@@ -3073,16 +2902,6 @@ impl Workspace {
                 )
             })
         })
-        .separator()
-        .item(
-            PopupMenuItem::new(t!("Multi-terminal sync"))
-                .icon(Icon::new(IconName::Activity))
-                .on_click(move |_, _, cx| {
-                    let _ = broadcast_workspace.update(cx, |this, cx| {
-                        if !this.multi_terminal { this.toggle_multi_terminal(cx); }
-                    });
-                }),
-        )
     }
 
     fn active_terminal_id(&self) -> Option<usize> {
@@ -3172,14 +2991,6 @@ impl Workspace {
         let tab_id = tab.id;
         let workspace = cx.entity().downgrade();
         let active = self.active_tab == Some(index);
-        let broadcasting = !self.broadcast_paused.get()
-            && self.broadcast_count(cx) >= 2
-            && self
-                .broadcast
-                .borrow()
-                .get(&tab_id)
-                .and_then(|member| member.live(cx))
-                .is_some();
         let label = tab.host.name.clone();
         let full_name = label.clone();
         let dragged_tab = self.dragged_tab.clone();
@@ -3250,13 +3061,6 @@ impl Workspace {
                     .justify_center()
                     .child(div().size(px(6.)).rounded_full().bg(status_color)),
             )
-            .when(broadcasting, |tab| {
-                tab.child(
-                    Icon::new(IconName::Activity)
-                        .xsmall()
-                        .text_color(visual::icon(cx)),
-                )
-            })
             .child(
                 div()
                     .flex_grow(1.)
@@ -3320,13 +3124,8 @@ impl Workspace {
             .filter_map(|(index, tab)| (tab.kind == TabKind::Terminal).then_some(index))
             .collect::<Vec<_>>();
         let row_limit = if self.terminal_fullscreen { 1 } else { 3 };
-        let broadcast_visible = !indices.is_empty();
-        let broadcast_width = if broadcast_visible { 28. } else { 0. };
-        let available = window.viewport_size().width.as_f32()
-            - panel_offset
-            - layout_controls_width
-            - broadcast_width
-            - 16.;
+        let available =
+            window.viewport_size().width.as_f32() - panel_offset - layout_controls_width - 16.;
         let columns =
             |width: f32| (((width + TAB_GAP) / (TAB_MIN_WIDTH + TAB_GAP)).floor() as usize).max(1);
         let needs_more = indices.len() > columns(available) * row_limit;
@@ -3482,23 +3281,6 @@ impl Workspace {
                                 }),
                         )
                     })
-                    .when(broadcast_visible, |toolbar| {
-                        toolbar.child(
-                            Button::new("terminal-broadcast")
-                                .ghost()
-                                .small()
-                                .w(px(broadcast_width))
-                                .icon(IconName::Activity)
-                                .when(self.multi_terminal, |button| {
-                                    button.bg(visual::selected(cx))
-                                })
-                                .tooltip(t!("Multi-terminal sync"))
-                                .accessibility_label(t!("Multi-terminal sync"))
-                                .on_click(
-                                    cx.listener(|this, _, _, cx| this.toggle_multi_terminal(cx)),
-                                ),
-                        )
-                    })
                     .child(
                         div()
                             .w(px(layout_controls_width))
@@ -3509,9 +3291,6 @@ impl Workspace {
     }
 
     fn render_tab_content(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        if self.multi_terminal {
-            return self.render_multi_terminal(window, cx);
-        }
         let Some(active) = self.active_tab else {
             return div().into_any_element();
         };
@@ -5387,7 +5166,7 @@ fn parse_process_memory(line: Option<&str>) -> u64 {
         .unwrap_or(0)
 }
 
-fn shell_quote(value: &str) -> String {
+pub(crate) fn shell_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
 

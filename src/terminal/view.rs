@@ -35,7 +35,6 @@ use rssh_hosts::Host;
 use unicode_script::{Script, UnicodeScript};
 
 use super::background;
-use super::broadcast::Input as BroadcastInput;
 use super::highlight::{HighlightSet, NotificationHistory};
 use super::input::{command_paste_text, encode_history_command, encode_key, encode_paste};
 use super::{Terminal, TerminalStatus, normalize_selection, theme};
@@ -46,14 +45,12 @@ const TERMINAL_PADDING_X: f32 = 24.;
 const TERMINAL_PADDING_Y: f32 = 12.;
 
 type Reconnect = Rc<dyn Fn(bool, &mut App)>;
-type Broadcast = Rc<dyn Fn(BroadcastInput<'_>, &mut App)>;
 
 pub struct TerminalView {
     pub host: Host,
     pub terminal: Entity<Terminal>,
     focus_handle: FocusHandle,
     reconnect: Option<Reconnect>,
-    broadcast: Option<Broadcast>,
     last_auto_recovery: Option<std::time::Instant>,
     font_family: String,
     chinese_font_family: Option<gpui_kit::SharedString>,
@@ -85,7 +82,6 @@ impl TerminalView {
             terminal: terminal.clone(),
             focus_handle: cx.focus_handle(),
             reconnect: None,
-            broadcast: None,
             last_auto_recovery: None,
             font_family: settings.terminal_font,
             chinese_font_family: None,
@@ -123,16 +119,6 @@ impl TerminalView {
 
     pub(crate) fn set_reconnect(&mut self, reconnect: Reconnect) {
         self.reconnect = Some(reconnect);
-    }
-
-    pub(crate) fn set_broadcast(&mut self, broadcast: Broadcast) {
-        self.broadcast = Some(broadcast);
-    }
-
-    fn broadcast(&self, input: BroadcastInput<'_>, cx: &mut Context<Self>) {
-        if let Some(broadcast) = &self.broadcast {
-            broadcast(input, cx);
-        }
     }
 
     pub(crate) fn reset_session_input(&mut self) {
@@ -277,7 +263,6 @@ impl TerminalView {
             let bytes = text.as_bytes().to_vec();
             self.terminal
                 .update(cx, |terminal, _| terminal.send_input(bytes));
-            self.broadcast(BroadcastInput::Text(text), cx);
         }
     }
 
@@ -453,7 +438,6 @@ impl TerminalView {
         let mode = self.mode(cx);
         if let Some(bytes) = encode_key(keystroke, mode) {
             self.send_key_input(bytes, cx);
-            self.broadcast(BroadcastInput::Key(keystroke), cx);
             cx.stop_propagation();
         }
     }
@@ -510,13 +494,11 @@ impl Render for TerminalView {
             .on_action(
                 cx.listener(|this, _: &crate::shortcuts::TerminalTab, _, cx| {
                     this.send_key_input(vec![b'\t'], cx);
-                    this.broadcast(BroadcastInput::Tab { backwards: false }, cx);
                 }),
             )
             .on_action(
                 cx.listener(|this, _: &crate::shortcuts::TerminalBackTab, _, cx| {
                     this.send_key_input(b"\x1b[Z".to_vec(), cx);
-                    this.broadcast(BroadcastInput::Tab { backwards: true }, cx);
                 }),
             )
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
@@ -735,7 +717,6 @@ impl EntityInputHandler for TerminalView {
             let bytes = encode_paste(&text, self.mode(cx));
             self.terminal
                 .update(cx, |terminal, _| terminal.send_input(bytes));
-            self.broadcast(BroadcastInput::Paste(&text), cx);
         }
     }
 

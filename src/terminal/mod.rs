@@ -2,7 +2,6 @@
 //! routes emulator events (title, clipboard, PTY replies) back to the session.
 
 pub(crate) mod background;
-pub(crate) mod broadcast;
 pub mod highlight;
 pub mod input;
 pub mod theme;
