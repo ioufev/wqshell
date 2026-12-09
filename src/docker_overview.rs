@@ -20,7 +20,7 @@ use serde_json::Value;
 
 use crate::{
     dialog_input::blur_input_on_outside_click,
-    docker::{Container, ENGINE_INFO_FIELDS, Engine, json_template},
+    docker::{Container, ENGINE_INFO_FIELDS, Engine, is_rootless, json_template},
     docker_compose::{Project, ProjectFiles},
     docker_session::{self, Target},
     i18n::t,
@@ -120,11 +120,7 @@ struct Instance {
 
 impl Instance {
     fn rootless(&self) -> bool {
-        self.security.as_ref().is_some_and(|options| {
-            options
-                .iter()
-                .any(|option| option.split(',').any(|part| part == "name=rootless"))
-        })
+        self.security.as_deref().is_some_and(is_rootless)
     }
 
     fn label(&self) -> String {
@@ -139,19 +135,11 @@ impl Instance {
 
 fn discover_command() -> String {
     let mut commands = Vec::new();
-    for (key, engine) in [
-        ("current", Engine::Current),
-        ("rootless", Engine::RootlessSocket),
-        ("system", Engine::SystemSocket),
-    ] {
+    for (key, engine) in Engine::CANDIDATES {
         let docker = engine.command();
         let template = shell_quote(&json_template(ENGINE_INFO_FIELDS));
         let endpoint = engine.endpoint_command();
-        let context = match engine {
-            Engine::Current => "docker context show",
-            Engine::RootlessSocket => "printf 'rootless'",
-            Engine::SystemSocket => "printf 'default'",
-        };
+        let context = engine.context_command();
         // A service query on the SSH host would be unrelated to a remote Docker
         // context. Custom sockets also cannot reliably be matched to a unit.
         commands.push(format!(
@@ -162,7 +150,7 @@ if info=$({docker} info --format {template} 2>/dev/null); then
     client=$({docker} version --format '{{{{.Client.Version}}}}' 2>/dev/null || true)
     active= enabled= linger=
     case "$endpoint" in
-        "unix://${{XDG_RUNTIME_DIR:-/run/user/$(id -u)}}/docker.sock")
+        "unix://${{XDG_RUNTIME_DIR:-/run/user/$(id -u)}}/docker.sock"|"unix:///run/user/$(id -u)/docker.sock")
             active=$(systemctl --user is-active docker.service 2>/dev/null || true)
             enabled=$(systemctl --user is-enabled docker.service 2>/dev/null || true)
             linger=$(loginctl show-user "$(id -u)" -p Linger --value 2>/dev/null || true)
@@ -197,11 +185,8 @@ fn parse_instances(output: &str) -> anyhow::Result<Vec<(Engine, Instance)>> {
         instance.service_active = next()?.into();
         instance.service_enabled = next()?.into();
         instance.linger = next()?.into();
-        let engine = match key {
-            "current" => Engine::Current,
-            "rootless" if instance.rootless() => Engine::RootlessSocket,
-            "system" => Engine::SystemSocket,
-            _ => continue,
+        let Some(engine) = Engine::from_probe(key, instance.rootless()) else {
+            continue;
         };
         if !instance.id.is_empty() && seen.insert(instance.id.clone()) {
             instances.push((engine, instance));
@@ -2423,6 +2408,57 @@ mod tests {
             r#""/srv/deploy""#,
             r#""/srv/deploy/compose.yaml""#,
         ].join("\t")
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn discovers_user_docker_without_login_profile() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let home = tempfile::tempdir().unwrap();
+        let bin = home.path().join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        let executable = bin.join("docker");
+        std::fs::write(&executable, r#"#!/bin/sh
+case "$1" in
+  --context)
+    [ "$2" = rootless ] && [ -z "${DOCKER_HOST:-}" ] && [ -z "${DOCKER_CONTEXT:-}" ] || exit 1
+    shift 2
+    ;;
+  context)
+    printf 'unix:///custom/runtime/docker.sock\n'
+    exit
+    ;;
+  *) exit 1 ;;
+esac
+case "$1" in
+  info) printf '%s\n' '{"id":"user-daemon","server":"29.1","driver":"overlay2","root":"/home/user/.local/share/docker","security":["name=rootless"]}' ;;
+  version) printf '29.1\n' ;;
+  *) exit 1 ;;
+esac
+"#).unwrap();
+        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let result = Command::new("/bin/sh")
+            .args(["-c", &discover_command()])
+            .env("HOME", home.path())
+            .env("PATH", "/usr/bin:/bin")
+            .env("DOCKER_HOST", "unix:///unavailable/docker.sock")
+            .env("DOCKER_CONTEXT", "unavailable")
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let instances = parse_instances(&String::from_utf8(result.stdout).unwrap()).unwrap();
+        assert_eq!(instances.len(), 1);
+        assert_eq!(instances[0].0, Engine::RootlessContext);
+        assert!(instances[0].1.rootless());
+        assert_eq!(
+            instances[0].1.endpoint,
+            "unix:///custom/runtime/docker.sock"
+        );
     }
 
     #[test]

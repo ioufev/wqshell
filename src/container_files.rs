@@ -22,7 +22,7 @@ use serde::Deserialize;
 
 use crate::{
     dialog_input::blur_input_on_outside_click,
-    docker::{Container, Engine},
+    docker::{Container, Engine, is_rootless},
     file_icons::{FileIconTheme, entry_icon},
     i18n::t,
     sftp::{
@@ -465,11 +465,12 @@ impl ContainerFiles {
     }
 
     fn discover(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let rootless = Engine::RootlessSocket.command();
-        let system = Engine::SystemSocket.command();
-        let command = format!(
-            "printf 'current '; docker info --format '{{{{.ID}}}} {{{{json .SecurityOptions}}}}' 2>/dev/null || printf '\\n'; printf 'rootless '; {rootless} info --format '{{{{.ID}}}} {{{{json .SecurityOptions}}}}' 2>/dev/null || printf '\\n'; printf 'system '; {system} info --format '{{{{.ID}}}} {{{{json .SecurityOptions}}}}' 2>/dev/null || printf '\\n'"
-        );
+        let command = Engine::CANDIDATES.into_iter().map(|(key, engine)| {
+            let docker = engine.command();
+            format!(
+                "if info=$({docker} info --format '{{{{.ID}}}} {{{{json .SecurityOptions}}}}' 2>/dev/null); then printf '%s %s\\n' '{key}' \"$info\"; fi"
+            )
+        }).collect::<Vec<_>>().join("\n");
         self.run(command, window, cx, |this, output, window, cx| {
             let mut engines = Vec::new();
             let mut ids = Vec::new();
@@ -481,12 +482,10 @@ impl ContainerFiles {
                 };
                 let rootless = parts
                     .next()
-                    .is_some_and(|options| options.contains("name=rootless"));
-                let engine = match label {
-                    "current" => Engine::Current,
-                    "rootless" if rootless => Engine::RootlessSocket,
-                    "system" => Engine::SystemSocket,
-                    _ => continue,
+                    .and_then(|options| serde_json::from_str::<Vec<String>>(options).ok())
+                    .is_some_and(|options| is_rootless(&options));
+                let Some(engine) = Engine::from_probe(label, rootless) else {
+                    continue;
                 };
                 if !ids.contains(&id) {
                     ids.push(id);
