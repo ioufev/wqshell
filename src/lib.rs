@@ -14,6 +14,7 @@ pub mod host_panel;
 pub mod i18n;
 pub mod import_dialog;
 pub mod key_fields;
+mod key_generation;
 pub mod logging;
 #[cfg(target_os = "macos")]
 pub mod macos_menu;

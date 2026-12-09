@@ -1,3 +1,4 @@
+use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -20,10 +21,12 @@ use rssh_hosts::{
 };
 
 use crate::dialog_input::form_input;
+use crate::key_generation;
 use crate::{
     i18n::t,
     key_fields::{key_file_picker, watch_saved_passphrase},
 };
+use rssh_ssh::generated_key::{GeneratedKey, read_public_key};
 
 fn kind_items() -> Vec<String> {
     vec![
@@ -39,21 +42,59 @@ struct CredentialsModel {
     credentials: Vec<Credential>,
     editing: Option<String>,
     stored_password: bool,
+    generated: Option<Rc<GeneratedKey>>,
+}
+
+enum CredentialMode {
+    Manage,
+    AddKey { generate: bool },
+    Edit(Credential),
+}
+
+fn open_generator(
+    model: Entity<CredentialsModel>,
+    name: Entity<InputState>,
+    secret: Entity<InputState>,
+    key_path: Entity<InputState>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    key_generation::open(
+        name.read(cx).value(),
+        Rc::new(move |key, passphrase, window, cx| {
+            key_path.update(cx, |state, cx| state.set_value("", window, cx));
+            secret.update(cx, |state, cx| state.set_value(passphrase, window, cx));
+            model.update(cx, |model, cx| {
+                model.generated = Some(key);
+                cx.notify();
+            });
+        }),
+        window,
+        cx,
+    );
 }
 
 /// Manage shared credentials that hosts can reference as their login.
 pub fn open(store: Store, secrets: Arc<dyn SecretStore>, window: &mut Window, cx: &mut App) {
-    open_impl(store, secrets, window, cx, None, None, false);
+    open_impl(store, secrets, window, cx, None, CredentialMode::Manage);
 }
 
 pub(crate) fn open_new_key(
     store: Store,
+    generate: bool,
     secrets: Arc<dyn SecretStore>,
     window: &mut Window,
     cx: &mut App,
     on_change: Option<ChangeCallback>,
 ) {
-    open_impl(store, secrets, window, cx, on_change, None, true);
+    open_impl(
+        store,
+        secrets,
+        window,
+        cx,
+        on_change,
+        CredentialMode::AddKey { generate },
+    );
 }
 
 pub fn open_editing(
@@ -70,8 +111,7 @@ pub fn open_editing(
         window,
         cx,
         on_change,
-        Some(credential),
-        false,
+        CredentialMode::Edit(credential),
     );
 }
 
@@ -81,9 +121,14 @@ fn open_impl(
     window: &mut Window,
     cx: &mut App,
     on_change: Option<ChangeCallback>,
-    initial: Option<Credential>,
-    new_key: bool,
+    mode: CredentialMode,
 ) {
+    let new_key = matches!(mode, CredentialMode::AddKey { .. });
+    let generate = matches!(mode, CredentialMode::AddKey { generate: true });
+    let initial = match mode {
+        CredentialMode::Edit(credential) => Some(credential),
+        _ => None,
+    };
     let credentials = store.credentials().unwrap_or_default();
     let editing = initial.as_ref().map(|credential| credential.id.clone());
     let stored_password = initial.as_ref().is_some_and(|credential| {
@@ -110,6 +155,7 @@ fn open_impl(
         credentials,
         editing,
         stored_password,
+        generated: None,
     });
 
     let name = cx.new(|cx| {
@@ -139,6 +185,14 @@ fn open_impl(
     let kind =
         cx.new(|cx| SelectState::new(kind_items(), Some(IndexPath::new(kind_index)), window, cx));
 
+    let generate_fields = generate.then(|| {
+        (
+            model.clone(),
+            name.clone(),
+            secret.clone(),
+            key_path.clone(),
+        )
+    });
     window.open_dialog(cx, move |dialog, _, _| {
         let model = model.clone();
         let store = store.clone();
@@ -180,6 +234,7 @@ fn open_impl(
             .content(move |content, window, cx| {
                 let credentials = content_model.read(cx).credentials.clone();
                 let editing = content_model.read(cx).editing.is_some();
+                let generated = content_model.read(cx).generated.clone().filter(|_| !editing);
                 let kind_row = content_kind
                     .read(cx)
                     .selected_index(cx)
@@ -352,6 +407,7 @@ fn open_impl(
                                                                     == Some(id.as_str())
                                                                 {
                                                                     m.editing = None;
+                                                                    m.generated = None;
                                                                 }
                                                                 cx.notify();
                                                             });
@@ -379,15 +435,47 @@ fn open_impl(
                             .child(Select::new(&content_kind).focus_ring(false).id("cred-kind")),
                     );
                 if kind_row == 1 {
-                    form = form.child(
-                        field()
-                            .label(t!("Key file").into_owned())
-                            .child(key_file_picker(
-                                &content_key_path,
-                                "cred-choose-key",
-                                cx,
-                            )),
-                    );
+                    let picked = content_key_path.read(cx).value();
+                    let can_copy = editing && !picked.trim().is_empty();
+                    let model = content_model.clone();
+                    let name = content_name.clone();
+                    let secret = content_secret.clone();
+                    let key_path = content_key_path.clone();
+                    let key_options = v_flex().gap_2()
+                        .when(generated.is_none(), |options| {
+                            options.child(key_file_picker(&content_key_path, "cred-choose-key", cx))
+                        })
+                        .when(can_copy, |options| options.child(h_flex().justify_end().child(
+                            Button::new("cred-copy-public-key").small().ghost().label(t!("Copy public key"))
+                                .on_click(move |_, window, cx| {
+                                    key_generation::copy_public_key(read_public_key(Path::new(picked.as_str())), window, cx)
+                                }),
+                        )))
+                        .when(!editing, |options| {
+                            let clear_model = content_model.clone();
+                            let clear_secret = content_secret.clone();
+                            options
+                                .when_some(generated.clone(), |options, key| options.child(
+                                    h_flex().items_center().gap_2()
+                                        .child(div().flex_1().min_w_0().truncate().text_sm().child(key.fingerprint()))
+                                        .child(Button::new("cred-discard-generated-key").small().ghost()
+                                            .label(t!("Remove"))
+                                            .on_click(move |_, window, cx| {
+                                                clear_model.update(cx, |model, cx| {
+                                                    model.generated = None;
+                                                    cx.notify();
+                                                });
+                                                clear_secret.update(cx, |state, cx| state.set_value("", window, cx));
+                                            })),
+                                ))
+                                .child(h_flex().justify_end().child(
+                                    Button::new("cred-generate-key").small().outline().label(t!("Generate SSH key pair"))
+                                        .on_click(move |_, window, cx| {
+                                            open_generator(model.clone(), name.clone(), secret.clone(), key_path.clone(), window, cx);
+                                        }),
+                                ))
+                        });
+                    form = form.child(field().label(t!("Key file").into_owned()).child(key_options));
                 }
                 if kind_row != 2 {
                     let label = if kind_row == 1 {
@@ -449,23 +537,44 @@ fn open_impl(
                                 .selected_index(cx)
                                 .map(|p| p.row)
                                 .unwrap_or(0);
+                            let editing = save_model.read(cx).editing.clone();
+                            let id = editing.clone().unwrap_or_else(rssh_hosts::new_id);
+                            let secret_value = save_secret.read(cx).value();
+                            let generated = save_model.read(cx).generated.clone().filter(|_| kind_row == 1 && editing.is_none());
+                            let mut generated_path = None;
                             let kind = match kind_row {
                                 0 => CredentialKind::Password,
                                 1 => {
-                                    let path =
-                                        save_key_path.read(cx).value().trim().to_string();
+                                    let path = if let Some(key) = generated.as_ref() {
+                                        match key_generation::persist_private_key(key, &secret_value) {
+                                            Ok(path) => {
+                                                let display = path.to_string_lossy().into_owned();
+                                                generated_path = Some(path);
+                                                display
+                                            }
+                                            Err(error) => {
+                                                window.push_notification(error.to_string(), cx);
+                                                return;
+                                            }
+                                        }
+                                    } else {
+                                        save_key_path.read(cx).value().trim().to_string()
+                                    };
                                     if path.is_empty() {
-                                        window.push_notification(
-                                            t!("Select a private key file."),
-                                            cx,
-                                        );
+                                        window.push_notification(t!("Select a private key file."), cx);
                                         return;
                                     }
                                     CredentialKind::Key { path }
                                 }
                                 _ => CredentialKind::Agent,
                             };
-                            let editing = save_model.read(cx).editing.clone();
+                            if generated_path.is_some() && !secret_value.is_empty() {
+                                if let Err(error) = save_secrets.set(&credential_passphrase_key(&id), &secret_value) {
+                                    if let Some(path) = &generated_path { let _ = std::fs::remove_file(path); }
+                                    window.push_notification(error.to_string(), cx);
+                                    return;
+                                }
+                            }
                             let previous_key_path = editing.as_ref().and_then(|id| {
                                 save_model.read(cx).credentials.iter().find_map(|credential| {
                                     match &credential.kind {
@@ -477,16 +586,19 @@ fn open_impl(
                                 })
                             });
                             let credential = Credential {
-                                id: editing.unwrap_or_else(rssh_hosts::new_id),
+                                id,
                                 name: name_value,
                                 kind,
                             };
                             if let Err(err) = save_store.save_credential(&credential) {
+                                if let Some(path) = &generated_path {
+                                    let _ = std::fs::remove_file(path);
+                                    let _ = save_secrets.delete(&credential_passphrase_key(&credential.id));
+                                }
                                 window.push_notification(format!("{err:#}"), cx);
                                 return;
                             }
 
-                            let secret_value = save_secret.read(cx).value();
                             let secret_result = (|| -> anyhow::Result<()> {
                                 match &credential.kind {
                                     CredentialKind::Password => {
@@ -500,7 +612,7 @@ fn open_impl(
                                             &credential.id,
                                         ))?;
                                     }
-                                    CredentialKind::Key { path } => {
+                                    CredentialKind::Key { path } if generated_path.is_none() => {
                                         if !secret_value.is_empty() {
                                             save_secrets.set(
                                                 &key_passphrase_key(path),
@@ -516,6 +628,7 @@ fn open_impl(
                                             &credential.id,
                                         ))?;
                                     }
+                                    CredentialKind::Key { .. } => {}
                                     CredentialKind::Agent => {
                                         save_secrets.delete(&credential_password_key(
                                             &credential.id,
@@ -607,6 +720,11 @@ fn open_impl(
             })
 
     });
+    if let Some((model, name, secret, key_path)) = generate_fields {
+        window.defer(cx, move |window, cx| {
+            open_generator(model, name, secret, key_path, window, cx)
+        });
+    }
 }
 
 fn reset_form(
@@ -626,6 +744,7 @@ fn reset_form(
     });
     model.update(cx, |m, cx| {
         m.editing = None;
+        m.generated = None;
         m.stored_password = false;
         cx.notify();
     });

@@ -845,10 +845,11 @@ impl HostPanel {
         cx.notify();
     }
 
-    fn open_new_key(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_new_key(&mut self, generate: bool, window: &mut Window, cx: &mut Context<Self>) {
         let panel = cx.entity().clone();
         credential_dialog::open_new_key(
             self.store.clone(),
+            generate,
             Arc::clone(&self.secrets),
             window,
             cx,
@@ -904,6 +905,34 @@ impl HostPanel {
                             .text_ellipsis()
                             .child(subtitle),
                     ),
+            )
+            .when_some(
+                match &credential.kind {
+                    CredentialKind::Key { path } => Some(path.clone()),
+                    _ => None,
+                },
+                |row, path| {
+                    row.child(
+                        Button::new(SharedString::from(format!(
+                            "copy-credential-public-{}",
+                            credential.id
+                        )))
+                        .ghost()
+                        .xsmall()
+                        .icon(IconName::Copy)
+                        .accessibility_label(t!("Copy public key"))
+                        .tooltip(t!("Copy public key"))
+                        .on_click(move |_, window, cx| {
+                            crate::key_generation::copy_public_key(
+                                rssh_ssh::generated_key::read_public_key(std::path::Path::new(
+                                    &path,
+                                )),
+                                window,
+                                cx,
+                            );
+                        }),
+                    )
+                },
             )
             .child(
                 Button::new(ElementId::Name(
@@ -1229,8 +1258,9 @@ impl Render for HostPanel {
                                     .accessibility_label(t!("Add credential"))
                                     .tooltip(t!("Add credential"))
                                     .on_click(move |_, window, cx| {
-                                        create_panel
-                                            .update(cx, |panel, cx| panel.open_new_key(window, cx));
+                                        create_panel.update(cx, |panel, cx| {
+                                            panel.open_new_key(false, window, cx)
+                                        });
                                     })
                                     .into_any_element()
                             }),
@@ -1290,7 +1320,31 @@ impl Render for HostPanel {
                             )
                             .into_any_element()
                     } else {
-                        self.render_credentials(cx)
+                        v_flex()
+                            .w_full()
+                            .min_h(relative(1.))
+                            .child(self.render_credentials(cx))
+                            .child(
+                                div()
+                                    .id("credential-tree-blank")
+                                    .test_support()
+                                    .w_full()
+                                    .flex_1()
+                                    .min_h(px(24.))
+                                    .context_menu(move |menu, _, _| {
+                                        let panel = blank_panel.downgrade();
+                                        menu.item(
+                                            PopupMenuItem::new(t!("Generate SSH key pair"))
+                                                .icon(Icon::new(IconName::KeyRound))
+                                                .on_click(move |_, window, cx| {
+                                                    let _ = panel.update(cx, |panel, cx| {
+                                                        panel.open_new_key(true, window, cx)
+                                                    });
+                                                }),
+                                        )
+                                    }),
+                            )
+                            .into_any_element()
                     }),
             )
     }
