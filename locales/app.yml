@@ -3099,3 +3099,31 @@ _version: 2
 "Docker operation in progress":
   en: "Docker operation in progress"
   zh-CN: "正在执行 Docker 操作"
+
+"Import image":
+  en: "Import image"
+  zh-CN: "导入镜像"
+
+"Export image":
+  en: "Export image"
+  zh-CN: "导出镜像"
+
+"Select a Docker image archive":
+  en: "Select a Docker image archive"
+  zh-CN: "选择 Docker 镜像归档"
+
+"Choose a non-empty image archive.":
+  en: "Choose a non-empty image archive."
+  zh-CN: "请选择非空的镜像归档。"
+
+"Docker returned an empty image archive.":
+  en: "Docker returned an empty image archive."
+  zh-CN: "Docker 返回了空的镜像归档。"
+
+"Image imported":
+  en: "Image imported"
+  zh-CN: "镜像已导入"
+
+"Image exported":
+  en: "Image exported"
+  zh-CN: "镜像已导出"

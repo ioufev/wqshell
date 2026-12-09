@@ -101,7 +101,7 @@ enum Command {
         command: String,
         reply: oneshot::Sender<anyhow::Result<String>>,
     },
-    Stream { command: String, events: mpsc::Sender<anyhow::Result<Vec<u8>>> },
+    Stream { command: String, stdout_only: bool, events: mpsc::Sender<anyhow::Result<Vec<u8>>> },
     ExecPty { command: String, reply: oneshot::Sender<anyhow::Result<Session>> },
     ExecWithFile {
         command: String,
@@ -216,8 +216,17 @@ impl SessionWriter {
     }
 
     pub fn stream(&self, command: String) -> anyhow::Result<mpsc::Receiver<anyhow::Result<Vec<u8>>>> {
+        self.open_stream(command, false)
+    }
+
+    /// Stream binary stdout without mixing remote diagnostics into the payload.
+    pub fn stream_stdout(&self, command: String) -> anyhow::Result<mpsc::Receiver<anyhow::Result<Vec<u8>>>> {
+        self.open_stream(command, true)
+    }
+
+    fn open_stream(&self, command: String, stdout_only: bool) -> anyhow::Result<mpsc::Receiver<anyhow::Result<Vec<u8>>>> {
         let (events, receiver) = mpsc::channel(16);
-        self.cmd_tx.send(Command::Stream { command, events }).map_err(|_| anyhow!("the session is closed"))?;
+        self.cmd_tx.send(Command::Stream { command, stdout_only, events }).map_err(|_| anyhow!("the session is closed"))?;
         Ok(receiver)
     }
 
@@ -1070,7 +1079,7 @@ async fn exec_with_file<H: client::Handler<Error = anyhow::Error> + 'static>(
 }
 
 async fn stream_command<H: client::Handler<Error = anyhow::Error>>(
-    handle: &Handle<H>, command: String, events: mpsc::Sender<anyhow::Result<Vec<u8>>>,
+    handle: &Handle<H>, command: String, stdout_only: bool, events: mpsc::Sender<anyhow::Result<Vec<u8>>>,
 ) -> anyhow::Result<()> {
     let mut channel = tokio::time::timeout(Duration::from_secs(10), handle.channel_open_session())
         .await.context("SSH channel timed out")??;
@@ -1078,11 +1087,16 @@ async fn stream_command<H: client::Handler<Error = anyhow::Error>>(
         channel.exec(true, command).await?;
         channel.eof().await?;
         let mut status = None;
+        let mut stderr = Vec::new();
         while let Some(message) = tokio::select! {
             _ = events.closed() => return Ok(()),
             message = channel.wait() => message,
         } {
             match message {
+                ChannelMsg::ExtendedData { data, .. } if stdout_only => {
+                    let available = (8 * 1024usize).saturating_sub(stderr.len());
+                    stderr.extend_from_slice(&data[..data.len().min(available)]);
+                }
                 ChannelMsg::Data { data } | ChannelMsg::ExtendedData { data, .. } => {
                     if events.send(Ok(data.to_vec())).await.is_err() { return Ok(()); }
                 }
@@ -1095,6 +1109,7 @@ async fn stream_command<H: client::Handler<Error = anyhow::Error>>(
         }
         match status {
             Some(0) => Ok(()),
+            Some(_) if !stderr.is_empty() => bail!("{}", String::from_utf8_lossy(&stderr).trim()),
             Some(code) => bail!("remote command exited with status {code}"),
             None => bail!("SSH output stream interrupted"),
         }
@@ -1202,10 +1217,10 @@ async fn pump<H: client::Handler<Error = anyhow::Error> + 'static>(
                         let _ = reply.send(exec_command(&handle, command).await);
                     });
                 }
-                Some(Command::Stream { command, events }) => {
+                Some(Command::Stream { command, stdout_only, events }) => {
                     let handle = Arc::clone(&handle);
                     tokio::spawn(async move {
-                        if let Err(error) = stream_command(&handle, command, events.clone()).await {
+                        if let Err(error) = stream_command(&handle, command, stdout_only, events.clone()).await {
                             let _ = events.send(Err(error)).await;
                         }
                     });

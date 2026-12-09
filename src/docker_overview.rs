@@ -1,6 +1,6 @@
 //! Read-only Docker instance and container inspection for a terminal session.
 
-use std::{collections::HashSet, rc::Rc};
+use std::{collections::HashSet, io::Write as _, path::PathBuf, rc::Rc};
 
 use anyhow::{Context as _, ensure};
 use gpui_kit::assets::IconName;
@@ -1478,6 +1478,126 @@ impl DockerOverview {
         ))
     }
 
+    fn import_image(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        let Some((engine, instance)) = self.instances.get(self.active) else {
+            return;
+        };
+        let writer = self.terminal.read(cx).session_writer();
+        let Some(writer) = writer else {
+            window.push_notification(t!("Docker requires an active SSH session."), cx);
+            return;
+        };
+        let docker = engine.command();
+        let instance = shell_quote(&instance.id);
+        let chooser = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some(t!("Select a Docker image archive").into()),
+        });
+        self.busy = true;
+        cx.notify();
+        cx.spawn_in(window, async move |view, cx| {
+            let result = async {
+                let Some(path) = chooser.await??.and_then(|paths| paths.into_iter().next()) else {
+                    return Ok(false);
+                };
+                let metadata = std::fs::metadata(&path)?;
+                ensure!(metadata.is_file() && metadata.len() > 0, "{}", t!("Choose a non-empty image archive."));
+                let size = metadata.len();
+                let command = format!(
+                    "set -eu; test \"$({docker} info --format '{{{{.ID}}}}')\" = {instance}; archive=$(mktemp); trap 'rm -f -- \"$archive\"' EXIT; cat > \"$archive\"; test \"$(wc -c < \"$archive\")\" -eq {size}; {docker} image load --input \"$archive\""
+                );
+                let _ = view.update_in(cx, |this, _, cx| { this.changing = true; cx.notify(); });
+                writer.exec_with_file(command, path)?.await??;
+                Ok::<_, anyhow::Error>(true)
+            }.await;
+            let _ = view.update_in(cx, |this, window, cx| {
+                this.finish_image_transfer(result, t!("Image imported"), window, cx);
+            });
+        }).detach();
+    }
+
+    fn export_image(
+        &mut self,
+        reference: String,
+        expected_id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.busy {
+            return;
+        }
+        let Some(save) = self.image_command("save", &reference) else {
+            return;
+        };
+        let Some(inspect) = self.image_command("inspect --format '{{.Id}}'", &reference) else {
+            return;
+        };
+        let Some(writer) = self.terminal.read(cx).session_writer() else {
+            window.push_notification(t!("Docker requires an active SSH session."), cx);
+            return;
+        };
+        let changed = shell_quote(&t!("The image reference changed. Refresh and try again."));
+        let command = format!(
+            "identity=$({inspect}) || exit; if [ \"$identity\" != {} ]; then printf '%s\\n' {changed} >&2; exit 1; fi; {save}",
+            shell_quote(&expected_id),
+        );
+        let directory = dirs::download_dir()
+            .or_else(dirs::home_dir)
+            .unwrap_or_else(|| PathBuf::from("."));
+        let name = reference.replace(['/', ':', '@', '\\'], "_");
+        let chooser = cx.prompt_for_new_path(&directory, Some(&format!("{name}.tar")));
+        self.busy = true;
+        cx.notify();
+        cx.spawn_in(window, async move |view, cx| {
+            let result = async {
+                let Some(path) = chooser.await?? else {
+                    return Ok(false);
+                };
+                let stream = writer.stream_stdout(command)?;
+                let _ = view.update_in(cx, |this, _, cx| {
+                    this.changing = true;
+                    cx.notify();
+                });
+                cx.background_executor()
+                    .spawn(save_image_archive(path, stream))
+                    .await?;
+                Ok::<_, anyhow::Error>(true)
+            }
+            .await;
+            let _ = view.update_in(cx, |this, window, cx| {
+                this.finish_image_transfer(result, t!("Image exported"), window, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn finish_image_transfer(
+        &mut self,
+        result: anyhow::Result<bool>,
+        success: std::borrow::Cow<'static, str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.busy = false;
+        self.changing = false;
+        match result {
+            Ok(true) => {
+                window.push_notification(success, cx);
+                self.refresh(window, cx);
+            }
+            Ok(false) => cx.notify(),
+            Err(error) => {
+                window.push_notification(error.to_string(), cx);
+                cx.notify();
+            }
+        }
+    }
+
     fn pull_image(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("nginx:alpine"));
         let view = cx.entity().downgrade();
@@ -1649,6 +1769,9 @@ impl DockerOverview {
                                 .dropdown_menu(move |menu, _, _| {
                                     let history_view = view.clone();
                                     let delete_view = view.clone();
+                                    let export_view = view.clone();
+                                    let export_reference = reference.clone();
+                                    let export_id = image_id.clone();
                                     let id = image_id.clone();
                                     let reference = reference.clone();
                                     let delete_id = image_id.clone();
@@ -1665,6 +1788,18 @@ impl DockerOverview {
                                             },
                                         ),
                                     )
+                                    .item(PopupMenuItem::new(t!("Export image")).on_click(
+                                        move |_, window, cx| {
+                                            let view = export_view.clone();
+                                            let reference = export_reference.clone();
+                                            let id = export_id.clone();
+                                            window.defer(cx, move |window, cx| {
+                                                let _ = view.update(cx, |this, cx| {
+                                                    this.export_image(reference, id, window, cx)
+                                                });
+                                            });
+                                        },
+                                    ))
                                     .item(
                                         PopupMenuItem::new(t!("Delete image")).on_click(
                                             move |_, window, cx| {
@@ -1686,6 +1821,30 @@ impl DockerOverview {
             })
             .collect()
     }
+}
+
+async fn save_image_archive(
+    path: PathBuf,
+    mut stream: tokio::sync::mpsc::Receiver<anyhow::Result<Vec<u8>>>,
+) -> anyhow::Result<()> {
+    let parent = path
+        .parent()
+        .context("image archive destination has no parent")?;
+    let mut file = tempfile::NamedTempFile::new_in(parent)?;
+    let mut written = 0;
+    while let Some(event) = stream.recv().await {
+        let bytes = event?;
+        file.write_all(&bytes)?;
+        written += bytes.len() as u64;
+    }
+    ensure!(
+        written > 0,
+        "{}",
+        t!("Docker returned an empty image archive.")
+    );
+    file.as_file().sync_all()?;
+    file.persist_noclobber(path)?;
+    Ok(())
 }
 
 impl Render for DockerOverview {
@@ -1925,6 +2084,18 @@ impl Render for DockerOverview {
                                     cx.listener(|this, _, window, cx| this.pull_image(window, cx)),
                                 ),
                         )
+                        .child(
+                            Button::new("docker-import-image")
+                                .small()
+                                .outline()
+                                .label(t!("Import image"))
+                                .disabled(self.busy || instance.is_none())
+                                .on_click(
+                                    cx.listener(|this, _, window, cx| {
+                                        this.import_image(window, cx)
+                                    }),
+                                ),
+                        )
                     })
                     .when(!self.show_images, |row| {
                         row.child(
@@ -2019,6 +2190,45 @@ mod tests {
             r#""deploy""#,
             r#""web""#,
         ].join("\t")
+    }
+
+    #[test]
+    fn archive_export_publishes_only_complete_transfers() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("image.tar");
+        let (sender, stream) = tokio::sync::mpsc::channel(4);
+        sender.try_send(Ok(vec![0, 255, 1])).unwrap();
+        sender
+            .try_send(Err(anyhow::anyhow!("connection lost")))
+            .unwrap();
+        drop(sender);
+        assert!(
+            runtime
+                .block_on(super::save_image_archive(path.clone(), stream))
+                .is_err()
+        );
+        assert!(!path.exists());
+        assert_eq!(directory.path().read_dir().unwrap().count(), 0);
+
+        let (sender, stream) = tokio::sync::mpsc::channel(4);
+        sender.try_send(Ok(vec![0, 255, 1])).unwrap();
+        drop(sender);
+        runtime
+            .block_on(super::save_image_archive(path.clone(), stream))
+            .unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), [0, 255, 1]);
+        let (sender, stream) = tokio::sync::mpsc::channel(4);
+        sender.try_send(Ok(vec![2])).unwrap();
+        drop(sender);
+        assert!(
+            runtime
+                .block_on(super::save_image_archive(path.clone(), stream))
+                .is_err()
+        );
+        assert_eq!(std::fs::read(path).unwrap(), [0, 255, 1]);
     }
 
     #[test]
