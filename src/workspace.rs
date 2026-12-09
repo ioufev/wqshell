@@ -1300,8 +1300,25 @@ impl Workspace {
                 && state.container_files.is_none()
                 && let Some(terminal) = terminal.clone()
             {
+                let workspace = cx.entity().downgrade();
+                let open_host_directory = Rc::new(move |path: String, window: &mut Window, cx: &mut App| {
+                    let _ = workspace.update(cx, |this, cx| {
+                        this.activate_tool(tab_id, ToolKind::Files, window, cx);
+                        let view = this.files_tab_index(tab_id).and_then(|index| match &this.tabs[index].state {
+                            TabState::Sftp(view) => Some(view.clone()),
+                            _ => None,
+                        });
+                        if let Some(view) = view {
+                            view.update(cx, |view, cx| view.submit_path(path, cx));
+                        } else {
+                            this.tool_states.entry(tab_id).or_default().reconnect_files_path = Some(path);
+                        }
+                    });
+                });
                 state.container_files = Some(cx.new(|cx| {
-                    crate::container_files::ContainerFiles::new(terminal, self.runtime.clone(), self.file_icon_theme, window, cx)
+                    crate::container_files::ContainerFiles::new(
+                        terminal, self.runtime.clone(), self.file_icon_theme, open_host_directory, window, cx,
+                    )
                 }));
             }
             if kind == ToolKind::Transfers {

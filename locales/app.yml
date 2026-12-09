@@ -2670,3 +2670,47 @@ _version: 2
 "Container upload complete":
   en: "Container upload complete"
   zh-CN: "已上传到容器"
+
+"Mounted paths are read-only in Container files.":
+  en: "Mounted paths are read-only in Container files."
+  zh-CN: "挂载路径在容器文件页中为只读。"
+
+"The linked file will be kept.":
+  en: "The linked file will be kept."
+  zh-CN: "链接指向的文件会保留。"
+
+"Delete symbolic link?":
+  en: "Delete symbolic link?"
+  zh-CN: "删除符号链接？"
+
+"Delete container file?":
+  en: "Delete container file?"
+  zh-CN: "删除容器文件？"
+
+"The container file changed. Check it again before deleting.":
+  en: "The container file changed. Check it again before deleting."
+  zh-CN: "容器文件已变化，请重新检查后再删除。"
+
+"Open host directory":
+  en: "Open host directory"
+  zh-CN: "在宿主机文件中打开"
+
+"Delete link":
+  en: "Delete link"
+  zh-CN: "删除链接"
+
+"Bind mount: {path}":
+  en: "Bind mount: {path}"
+  zh-CN: "绑定挂载：{path}"
+
+"Docker volume: {name}":
+  en: "Docker volume: {name}"
+  zh-CN: "Docker 卷：{name}"
+
+"Mounted path":
+  en: "Mounted path"
+  zh-CN: "挂载路径"
+
+"Read-only in Container files":
+  en: "Read-only in Container files"
+  zh-CN: "在容器文件页只读"

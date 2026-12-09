@@ -691,7 +691,7 @@ impl SftpView {
         self.path_input_path = Some(path);
     }
 
-    fn submit_path(&mut self, path: String, cx: &mut Context<Self>) {
+    pub(crate) fn submit_path(&mut self, path: String, cx: &mut Context<Self>) {
         crate::logging::info(
             "sftp",
             format!("{} path submitted: {path:?}", self.log_target()),

@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::io::Write as _;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -105,6 +106,114 @@ fn child_path(parent: &str, name: &str) -> String {
     format!("{}/{}", parent.trim_end_matches('/'), name)
 }
 
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct Mount {
+    #[serde(rename = "Type")]
+    kind: String,
+    destination: String,
+    #[serde(default)]
+    source: String,
+    #[serde(default)]
+    name: String,
+}
+
+impl Mount {
+    fn relative<'a>(&self, path: &'a str) -> Option<&'a str> {
+        let tail = path.strip_prefix(self.destination.trim_end_matches('/'))?;
+        (tail.is_empty() || tail.starts_with('/')).then_some(tail)
+    }
+
+    fn source_path(&self, path: &str) -> Option<String> {
+        let relative = self.relative(path)?;
+        (self.kind == "bind" && self.source.starts_with('/'))
+            .then(|| format!("{}{relative}", self.source.trim_end_matches('/')))
+    }
+}
+
+// Check the resolved path against the container's live mounts, including mounts
+// such as /etc/hosts that Docker does not report in the inspect Mounts list.
+const MOUNT_GUARD: &str = r#"
+unmounted() {
+    CHECK_PATH="$1" awk '
+    BEGIN {
+        path = ENVIRON["CHECK_PATH"]
+        for (i = 1; i <= length(path); i++) {
+            c = substr(path, i, 1)
+            if (c == "\\") encoded = encoded "\\134"
+            else if (c == " ") encoded = encoded "\\040"
+            else if (c == "\t") encoded = encoded "\\011"
+            else if (c == "\n") encoded = encoded "\\012"
+            else encoded = encoded c
+        }
+    }
+    NF >= 6 {
+        seen = 1
+        if ($5 != "/" && (encoded == $5 || index(encoded, $5 "/") == 1)) blocked = 1
+    }
+    END { if (!seen || blocked) exit 1 }
+    ' /proc/self/mountinfo
+}
+"#;
+
+fn docker_exec(engine: Engine, container: &Container, script: &str, args: &[&str]) -> String {
+    let mut command = format!(
+        "{} exec {} sh -c {} sh",
+        engine.command(),
+        shell_quote(&container.id),
+        shell_quote(script),
+    );
+    for arg in args {
+        command.push(' ');
+        command.push_str(&shell_quote(arg));
+    }
+    command
+}
+
+#[derive(Clone)]
+struct ContainerDelete {
+    engine: Engine,
+    container: Container,
+    directory: String,
+    name: String,
+    link: bool,
+}
+
+impl ContainerDelete {
+    fn command(&self, expected: Option<&str>) -> String {
+        let script = format!(
+            r#"set -eu
+{MOUNT_GUARD}
+cd -P -- "$1"
+path="./$2"
+unmounted "${{PWD%/}}/$2"
+case "$3" in
+    link) test -L "$path" ;;
+    file) test ! -L "$path" && test -f "$path" || exit 1 ;;
+esac
+identity=$(stat -c '%d:%i:%f:%s:%y:%z' -- "$path")
+if [ "$#" -eq 4 ]; then
+    if [ "$identity" != "$4" ]; then
+        printf 'changed\n'
+        exit 0
+    fi
+    rm -- "$path"
+    printf 'deleted\n'
+else
+    printf '%s\n' "$identity"
+fi
+"#
+        );
+        let mut args = vec![
+            self.directory.as_str(),
+            self.name.as_str(),
+            if self.link { "link" } else { "file" },
+        ];
+        args.extend(expected);
+        docker_exec(self.engine, &self.container, &script, &args)
+    }
+}
+
 pub(crate) struct ContainerFiles {
     terminal: Entity<Terminal>,
     runtime: Arc<tokio::runtime::Runtime>,
@@ -123,6 +232,10 @@ pub(crate) struct ContainerFiles {
     icon_theme: FileIconTheme,
     busy: bool,
     uploading: bool,
+    mounts: Vec<Mount>,
+    physical_path: Option<String>,
+    local_docker: bool,
+    open_host_directory: Rc<dyn Fn(String, &mut Window, &mut App)>,
     error: Option<String>,
     _input_events: Subscription,
 }
@@ -138,13 +251,20 @@ struct ContainerUpload {
 
 impl ContainerUpload {
     fn checks(&self) -> String {
-        let script = r#"set -eu
-directory=$1
+        let script = format!(
+            r#"set -eu
+{MOUNT_GUARD}
+cd -P -- "$1"
 shift
-test -d "$directory"
+if ! unmounted "$PWD"; then
+    printf 'mounted\n'
+    exit 0
+fi
 for name do
-    path="${directory%/}/$name"
-    if [ -L "$path" ]; then
+    path="./$name"
+    if ! unmounted "${{PWD%/}}/$name"; then
+        printf 'mounted\n'
+    elif [ -L "$path" ]; then
         printf 'blocked\n'
     elif [ -f "$path" ]; then
         printf 'file\n'
@@ -153,19 +273,11 @@ for name do
     else
         printf 'missing\n'
     fi
-done"#;
-        let mut command = format!(
-            "{} exec {} sh -c {} sh {}",
-            self.engine.command(),
-            shell_quote(&self.container.id),
-            shell_quote(script),
-            shell_quote(&self.directory),
+done"#
         );
-        for name in &self.names {
-            command.push(' ');
-            command.push_str(&shell_quote(name));
-        }
-        command
+        let mut args = vec![self.directory.as_str()];
+        args.extend(self.names.iter().map(String::as_str));
+        docker_exec(self.engine, &self.container, &script, &args)
     }
 
     fn command(&self, expected: &str, size: u64) -> String {
@@ -223,6 +335,7 @@ impl ContainerFiles {
         terminal: Entity<Terminal>,
         runtime: Arc<tokio::runtime::Runtime>,
         icon_theme: FileIconTheme,
+        open_host_directory: Rc<dyn Fn(String, &mut Window, &mut App)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -250,6 +363,10 @@ impl ContainerFiles {
             icon_theme,
             busy: false,
             uploading: false,
+            mounts: Vec::new(),
+            physical_path: None,
+            local_docker: false,
+            open_host_directory,
             error: None,
             _input_events: events,
         };
@@ -267,6 +384,9 @@ impl ContainerFiles {
 
     fn reset_tree(&mut self) {
         self.directories.clear();
+        self.mounts.clear();
+        self.physical_path = None;
+        self.local_docker = false;
         self.expanded.clear();
         self.selected_entry = None;
         self.tree_scroll.set_offset(point(px(0.), px(0.)));
@@ -396,13 +516,38 @@ impl ContainerFiles {
         if self.busy || container.state != "running" {
             return;
         }
-        let command = format!(
+        let engine = self.engines[self.engine].0;
+        let find = format!(
             "{} exec {} find -H {} -mindepth 1 -maxdepth 1 -printf '%y\\0%f\\0%s\\0%T@\\0%M\\0%u\\0%g\\0'",
-            self.engines[self.engine].0.command(),
+            engine.command(),
             shell_quote(&container.id),
             shell_quote(&path)
         );
-        let command = format!("{command} | head -c {}", LIST_LIMIT + 1);
+        let command = if navigate {
+            let mounts = format!(
+                "{} inspect --format '{{{{json .Mounts}}}}' {}",
+                engine.command(),
+                shell_quote(&container.id)
+            );
+            let physical = docker_exec(
+                engine,
+                container,
+                "cd -P -- \"$1\" && printf '%s' \"$PWD\"",
+                &[&path],
+            );
+            // A Docker context can point at a different host. Offer SFTP navigation
+            // only when its endpoint is an SSH host-local Unix socket.
+            let endpoint = match engine {
+                Engine::RootlessSocket => "printf 'unix://rootless'".to_owned(),
+                Engine::Current => r#"if [ -n "${DOCKER_HOST:-}" ] && [ -z "${DOCKER_CONTEXT:-}" ]; then printf '%s' "$DOCKER_HOST"; else docker context inspect --format '{{.Endpoints.docker.Host}}' "$(docker context show)"; fi"#.to_owned(),
+            };
+            format!(
+                "set -e; {mounts}; printf '%s\\0' \"$({physical} 2>/dev/null || true)\"; printf '%s\\0' \"$({endpoint} 2>/dev/null || true)\"; {find}"
+            )
+        } else {
+            find
+        };
+        let command = format!("{{ {command}; }} | head -c {}", LIST_LIMIT + 1);
         self.run(
             format!("bash -o pipefail -c {}", shell_quote(&command)),
             window,
@@ -413,7 +558,31 @@ impl ContainerFiles {
                     "{}",
                     t!("This container directory has too many entries to display.")
                 );
-                let entries = parse_entries(&output)?;
+                let data = if navigate {
+                    let (metadata, rest) = output
+                        .split_once('\n')
+                        .ok_or_else(|| anyhow::anyhow!("missing mount metadata"))?;
+                    let mounts =
+                        serde_json::from_str::<Option<Vec<Mount>>>(metadata)?.unwrap_or_default();
+                    let mut fields = rest.splitn(3, '\0');
+                    let physical_path = fields
+                        .next()
+                        .filter(|path| path.starts_with('/'))
+                        .map(str::to_owned);
+                    let local_docker = fields
+                        .next()
+                        .is_some_and(|endpoint| endpoint.starts_with("unix://"));
+                    let data = fields
+                        .next()
+                        .ok_or_else(|| anyhow::anyhow!("missing container directory listing"))?;
+                    this.mounts = mounts;
+                    this.physical_path = physical_path;
+                    this.local_docker = local_docker;
+                    data
+                } else {
+                    output.as_str()
+                };
+                let entries = parse_entries(data)?;
                 let directories = entries
                     .iter()
                     .filter(|entry| entry.kind == "d")
@@ -435,6 +604,69 @@ impl ContainerFiles {
                 Ok(())
             },
         );
+    }
+
+    fn mount_for(&self, path: &str) -> Option<&Mount> {
+        self.mounts
+            .iter()
+            .filter(|mount| mount.relative(path).is_some())
+            .max_by_key(|mount| mount.destination.len())
+    }
+
+    fn confirm_delete(
+        &mut self,
+        name: String,
+        link: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if name.contains(['/', '\0', '\u{fffd}']) || name == "." || name == ".." {
+            return;
+        }
+        let Some(container) = self.selected.clone() else {
+            return;
+        };
+        let plan = ContainerDelete {
+            engine: self.engines[self.engine].0,
+            container,
+            directory: self.path.clone(),
+            name,
+            link,
+        };
+        self.run(plan.command(None), window, cx, move |_, identity, window, cx| {
+            let identity = identity.trim_end_matches('\n').to_owned();
+            anyhow::ensure!(!identity.is_empty(), "missing file identity");
+            let path = child_path(&plan.directory, &plan.name);
+            let description = format!("{}:{path}", plan.container.names);
+            let view = cx.entity().downgrade();
+            window.open_alert_dialog(cx, move |alert, _, _| {
+                let view = view.clone();
+                let plan = plan.clone();
+                let identity = identity.clone();
+                alert
+                    .title(if plan.link { t!("Delete symbolic link?") } else { t!("Delete container file?") })
+                    .description(v_flex().gap_1().child(description.clone()).when(plan.link, |body| {
+                        body.child(t!("The linked file will be kept."))
+                    }))
+                    .button_props(DialogButtonProps::default().show_cancel(true)
+                        .cancel_text(t!("Cancel"))
+                        .ok_text(t!("Delete"))
+                        .ok_variant(gpui_kit::component::button::ButtonVariant::Danger)
+                        .on_ok(move |_, window, cx| {
+                            let plan = plan.clone();
+                            let identity = identity.clone();
+                            let _ = view.update(cx, |this, cx| {
+                                this.run(plan.command(Some(&identity)), window, cx, move |this, output, window, cx| {
+                                    anyhow::ensure!(output.trim() == "deleted", "{}", t!("The container file changed. Check it again before deleting."));
+                                    this.list(plan.directory, window, cx);
+                                    Ok(())
+                                });
+                            });
+                            true
+                        }))
+            });
+            Ok(())
+        });
     }
 
     fn drop_upload(&mut self, paths: &ExternalPaths, window: &mut Window, cx: &mut Context<Self>) {
@@ -485,6 +717,11 @@ impl ContainerFiles {
             move |this, output, window, cx| {
                 let statuses = output.trim_end_matches('\n');
                 let states: Vec<_> = statuses.lines().collect();
+                anyhow::ensure!(
+                    !states.contains(&"mounted"),
+                    "{}",
+                    t!("Mounted paths are read-only in Container files.")
+                );
                 anyhow::ensure!(
                     states.len() == plan.names.len()
                         && states
@@ -781,6 +1018,26 @@ impl ContainerFiles {
         let clicked = path.clone();
         let opened = name.clone();
         let menu_name = name.clone();
+        let resolved = child_path(self.physical_path.as_deref().unwrap_or(&self.path), &name);
+        let mount = self.mount_for(&resolved);
+        let mounted = mount.is_some();
+        let host_path = mount
+            .filter(|_| self.local_docker)
+            .and_then(|mount| mount.source_path(&resolved))
+            .map(|path| {
+                if directory {
+                    path
+                } else {
+                    path.rsplit_once('/').map_or("/".into(), |(parent, _)| {
+                        if parent.is_empty() {
+                            "/".into()
+                        } else {
+                            parent.into()
+                        }
+                    })
+                }
+            });
+        let open_host = self.open_host_directory.clone();
         let cell = |width, value: String| {
             div()
                 .w(px(width))
@@ -879,6 +1136,31 @@ impl ContainerFiles {
                     );
                 }
                 menu = menu.item(copy_path_item(path.clone()));
+                if let Some(path) = host_path.clone() {
+                    let open_host = open_host.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new(t!("Open host directory"))
+                            .on_click(move |_, window, cx| open_host(path.clone(), window, cx)),
+                    );
+                }
+                if (file || link) && !mounted {
+                    let target = view.clone();
+                    let name = menu_name.clone();
+                    menu = menu.separator().item(
+                        PopupMenuItem::new(if link {
+                            t!("Delete link")
+                        } else {
+                            t!("Delete")
+                        })
+                        .icon(Icon::new(IconName::Trash))
+                        .disabled(busy)
+                        .on_click(move |_, window, cx| {
+                            let _ = target.update(cx, |this, cx| {
+                                this.confirm_delete(name.clone(), link, window, cx)
+                            });
+                        }),
+                    );
+                }
                 if file {
                     let target = view.clone();
                     let name = menu_name.clone();
@@ -1073,6 +1355,39 @@ impl Render for ContainerFiles {
                             })),
                     ),
             );
+            let current = self.physical_path.as_deref().unwrap_or(&self.path);
+            let mount = self.mount_for(current);
+            if let Some(mount) = mount {
+                let detail = match mount.kind.as_str() {
+                    "bind" => t!(
+                        "Bind mount: {path}",
+                        path = mount
+                            .source_path(current)
+                            .unwrap_or_else(|| mount.source.clone())
+                    ),
+                    "volume" => t!("Docker volume: {name}", name = mount.name.clone()),
+                    _ => t!("Mounted path"),
+                };
+                let mut banner = h_flex()
+                    .px_2()
+                    .gap_2()
+                    .text_sm()
+                    .child(detail)
+                    .child(t!("Read-only in Container files"));
+                if self.local_docker
+                    && let Some(path) = mount.source_path(current)
+                {
+                    let open = self.open_host_directory.clone();
+                    banner = banner.child(
+                        Button::new("open-mounted-host-directory")
+                            .small()
+                            .outline()
+                            .label(t!("Open host directory"))
+                            .on_click(move |_, window, cx| open(path.clone(), window, cx)),
+                    );
+                }
+                view = view.child(banner);
+            }
             let mut tree = Vec::new();
             self.tree_rows("/", 0, &mut tree, cx);
             let rows = self
@@ -1106,7 +1421,7 @@ impl Render for ContainerFiles {
                     .child(
                         v_flex()
                             .id("container-files-table")
-                            .when(!self.busy, |target| {
+                            .when(!self.busy && mount.is_none(), |target| {
                                 target
                                     .drag_over::<ExternalPaths>(|style, _, _, cx| {
                                         style.bg(visual::selected(cx))
@@ -1192,7 +1507,7 @@ mod tests {
     fn docker_upload_copies_files_and_rechecks_conflicts() {
         use std::process::{Command, Stdio};
 
-        use super::{ContainerUpload, Engine, pack_portable_paths};
+        use super::{ContainerDelete, ContainerUpload, Engine, Mount, pack_portable_paths};
 
         struct Fixture(String);
         impl Drop for Fixture {
@@ -1209,6 +1524,8 @@ mod tests {
                 "--pull=never",
                 "--stop-timeout",
                 "1",
+                "--tmpfs",
+                "/protected space",
                 "debian:trixie-slim",
                 "sleep",
                 "90",
@@ -1294,6 +1611,81 @@ mod tests {
             .unwrap();
         assert_eq!(installed.stdout, b"enabled: false\n");
         assert_ne!(installed.stdout, payload);
+
+        let remote = |args: &[&str]| {
+            Command::new("docker")
+                .arg("exec")
+                .arg(&fixture.0)
+                .args(args)
+                .output()
+                .unwrap()
+        };
+        let run = |command: &str| Command::new("sh").args(["-c", command]).output().unwrap();
+        assert!(remote(&["touch", "/protected space/keep"]).status.success());
+        assert!(
+            remote(&["ln", "-s", "/protected space", "/tmp/alias"])
+                .status
+                .success()
+        );
+        let mut deleting = ContainerDelete {
+            container: plan.container.clone(),
+            engine: Engine::Current,
+            directory: "/tmp/alias".into(),
+            name: "keep".into(),
+            link: false,
+        };
+        assert!(!run(&deleting.command(None)).status.success());
+        let mut mounted_upload = replacement.clone();
+        mounted_upload.directory = "/tmp/alias".into();
+        assert_eq!(run(&mounted_upload.checks()).stdout, b"mounted\n");
+        assert!(!upload(&mounted_upload, "missing", size).status.success());
+        assert!(
+            remote(&["test", "-f", "/protected space/keep"])
+                .status
+                .success()
+        );
+
+        deleting.directory = "/tmp".into();
+        deleting.name = "alias".into();
+        deleting.link = true;
+        let identity = run(&deleting.command(None));
+        assert!(identity.status.success());
+        let identity = String::from_utf8(identity.stdout).unwrap();
+        assert_eq!(
+            run(&deleting.command(Some(identity.trim_end()))).stdout,
+            b"deleted\n"
+        );
+        assert!(
+            remote(&["test", "-f", "/protected space/keep"])
+                .status
+                .success()
+        );
+
+        deleting.name = replacement.names[0].clone();
+        deleting.link = false;
+        let identity = String::from_utf8(run(&deleting.command(None)).stdout).unwrap();
+        let modified = remote(&["touch", "-t", "200001010000", &target]);
+        assert!(
+            modified.status.success(),
+            "{}",
+            String::from_utf8_lossy(&modified.stderr)
+        );
+        assert_eq!(
+            run(&deleting.command(Some(identity.trim_end()))).stdout,
+            b"changed\n"
+        );
+        let identity = String::from_utf8(run(&deleting.command(None)).stdout).unwrap();
+        assert_eq!(
+            run(&deleting.command(Some(identity.trim_end()))).stdout,
+            b"deleted\n"
+        );
+        assert!(!remote(&["test", "-e", &target]).status.success());
+
+        let mount: Mount =
+            serde_json::from_str(r#"{"Type":"bind","Source":"/srv/app","Destination":"/app"}"#)
+                .unwrap();
+        assert_eq!(mount.source_path("/app/conf"), Some("/srv/app/conf".into()));
+        assert_eq!(mount.source_path("/app2"), None);
     }
 
     #[gpui_kit::test]
@@ -1311,6 +1703,7 @@ mod tests {
                             .unwrap(),
                     ),
                     FileIconTheme::Color,
+                    std::rc::Rc::new(|_, _, _| {}),
                     window,
                     cx,
                 );
