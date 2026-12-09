@@ -1,4 +1,4 @@
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::Cell, rc::Rc};
 
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::component::{
@@ -9,7 +9,6 @@ use gpui_kit::component::{
     input::{InputContentType, InputEvent, InputState, Textarea, TextareaState},
     select::{Select, SelectState},
 };
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use rssh_hosts::{
     AuthMethod, CredentialKind, Group, Host, host_key_passphrase_key, host_password_key,
@@ -188,20 +187,12 @@ enum HostProbeResult {
     Tcp(rssh_ssh::TcpProbe),
 }
 
-#[derive(Default)]
-struct HostProbeState {
-    running: bool,
-    result: Option<String>,
-}
-
 fn host_probe_row(
     address: &Entity<InputState>,
     port: &Entity<InputState>,
     runtime: Option<&tokio::runtime::Handle>,
-    state: &Rc<RefCell<HostProbeState>>,
-    cx: &App,
+    running: &Rc<Cell<bool>>,
 ) -> impl IntoElement {
-    let snapshot = state.borrow();
     let buttons = [
         (HostProbe::Ping, "host-test-ping", t!("Ping")),
         (HostProbe::Tcp, "host-test-tcp", t!("Test TCP port")),
@@ -210,32 +201,20 @@ fn host_probe_row(
         let address = address.clone();
         let port = port.clone();
         let runtime = runtime.cloned();
-        let state = state.clone();
+        let running = running.clone();
         Button::new(id)
             .ghost()
             .small()
             .label(label)
-            .disabled(runtime.is_none() || snapshot.running)
+            .disabled(runtime.is_none() || running.get())
             .on_click(move |_, window, cx| {
                 let Some(runtime) = &runtime else {
                     return;
                 };
-                run_host_probe(kind, &address, &port, runtime, state.clone(), window, cx);
+                run_host_probe(kind, &address, &port, runtime, running.clone(), window, cx);
             })
     });
-    gpui_kit::component::v_flex()
-        .gap_1()
-        .child(gpui_kit::component::h_flex().gap_1().children(buttons))
-        .when_some(snapshot.result.clone(), |row, result| {
-            row.child(
-                div()
-                    .id("host-probe-result")
-                    .test_support()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .children(result.lines().map(|line| div().child(line.to_owned()))),
-            )
-        })
+    gpui_kit::component::h_flex().gap_1().children(buttons)
 }
 
 fn run_host_probe(
@@ -243,11 +222,11 @@ fn run_host_probe(
     address: &Entity<InputState>,
     port: &Entity<InputState>,
     runtime: &tokio::runtime::Handle,
-    state: Rc<RefCell<HostProbeState>>,
+    running: Rc<Cell<bool>>,
     window: &mut Window,
     cx: &mut App,
 ) {
-    if state.borrow().running {
+    if running.get() {
         return;
     }
     let host = address.read(cx).value().trim().to_owned();
@@ -267,16 +246,7 @@ fn run_host_probe(
         0
     };
     let (tx, rx) = tokio::sync::oneshot::channel();
-    state.replace(HostProbeState {
-        running: true,
-        result: Some(
-            match kind {
-                HostProbe::Ping => t!("Sending Ping probes…"),
-                HostProbe::Tcp => t!("Testing TCP connection…"),
-            }
-            .into_owned(),
-        ),
-    });
+    running.set(true);
     let address = host.clone();
     runtime.spawn(async move {
         let result = match kind {
@@ -288,14 +258,14 @@ fn run_host_probe(
         let _ = tx.send(result);
     });
     cx.refresh_windows();
-    let state = Rc::downgrade(&state);
+    let running = Rc::downgrade(&running);
     window
         .spawn(cx, async move |cx| {
             let result = rx.await;
-            let Some(state) = state.upgrade() else {
+            let Some(running) = running.upgrade() else {
                 return;
             };
-            let _ = cx.update(|_, cx| {
+            let _ = cx.update(|window, cx| {
                 let summary = match result {
                     Ok(HostProbeResult::Ping(Ok(output))) => {
                         let scope = t!(
@@ -328,9 +298,21 @@ fn run_host_probe(
                     }
                     Err(_) => t!("The operation was cancelled.").into_owned(),
                 };
-                state.replace(HostProbeState {
-                    running: false,
-                    result: Some(summary),
+                running.set(false);
+                let title = match kind {
+                    HostProbe::Ping => t!("Ping"),
+                    HostProbe::Tcp => t!("Test TCP port"),
+                };
+                window.open_alert_dialog(cx, move |alert, _, _| {
+                    alert
+                        .title(title.clone())
+                        .description(
+                            div()
+                                .id("host-probe-result")
+                                .test_support()
+                                .children(summary.lines().map(|line| div().child(line.to_owned()))),
+                        )
+                        .button_props(DialogButtonProps::default().ok_text(t!("Close")))
                 });
                 cx.refresh_windows();
             });
@@ -512,7 +494,7 @@ fn open(
         t!("New host").into_owned()
     };
 
-    let probe_state = Rc::new(RefCell::new(HostProbeState::default()));
+    let probe_state = Rc::new(Cell::new(false));
     let probe_runtime = panel.read(cx).probe_runtime.clone();
     let initial_selection = existing.as_ref().map(|item| 0..item.name.len());
     let initial_focus = name.clone();
@@ -608,7 +590,7 @@ fn open(
                             .child(form_input(&content_port, window, cx, |input| input.id("host-port"))),
                     )
                     .child(field().col_span(10).child(host_probe_row(
-                        &content_address, &content_port, probe_runtime.as_ref(), &probe_state, cx,
+                        &content_address, &content_port, probe_runtime.as_ref(), &probe_state,
                     )))
                     .child(
                         field()
