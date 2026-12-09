@@ -757,14 +757,6 @@ fn general_page(
             ),
         ))
         .child(preference_row(t!("Appearance"), appearance))
-        .child(preference_row(
-            t!("Open-source licenses"),
-            Button::new("open-source-licenses")
-                .outline()
-                .small()
-                .label(t!("View licenses"))
-                .on_click(|_, window, cx| open_source_licenses(window, cx)),
-        ))
         .into_any_element()
 }
 
@@ -838,6 +830,15 @@ fn about_content() -> impl IntoElement {
                     ),
                 )
                 .child(after.to_owned()),
+        )
+        .child(
+            h_flex().child(
+                Button::new("open-source-licenses")
+                    .outline()
+                    .small()
+                    .label(t!("Open-source licenses"))
+                    .on_click(|_, window, cx| open_source_licenses(window, cx)),
+            ),
         )
 }
 

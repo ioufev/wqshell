@@ -1139,6 +1139,12 @@ fn settings_offer_system_light_and_dark_appearance(cx: &mut TestAppContext) {
             rssh::settings::Appearance::Dark
         );
 
+        assert!(window.try_find("open-source-licenses").is_none());
+
+        window.click("settings-about", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("rssh-about-content").is_some());
+        assert!(window.try_find("rssh-about-icon").is_some());
         window.click("open-source-licenses", cx);
         window.render_frame(cx);
         assert!(window.try_find("open-source-notices").is_some());
@@ -1146,12 +1152,8 @@ fn settings_offer_system_light_and_dark_appearance(cx: &mut TestAppContext) {
         window.press("escape", cx);
         window.render_frame(cx);
         assert!(window.try_find("open-source-notices").is_none());
-        assert!(window.try_find("settings-general-page").is_some());
-
-        window.click("settings-about", cx);
-        window.render_frame(cx);
         assert!(window.try_find("rssh-about-content").is_some());
-        assert!(window.try_find("rssh-about-icon").is_some());
+
         assert!(window.try_find("about-project-GPUI Kit").is_none());
         window.click("open-about-projects", cx);
         window.render_frame(cx);
