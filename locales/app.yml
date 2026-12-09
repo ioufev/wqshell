@@ -3163,3 +3163,15 @@ _version: 2
 "Compose project configuration changed. Refresh and try again.":
   en: "Compose project configuration changed. Refresh and try again."
   zh-CN: "Compose 项目配置已变化，请刷新后重试。"
+
+"Testing…":
+  en: "Testing…"
+  zh-CN: "正在测试…"
+
+"Run test":
+  en: "Run test"
+  zh-CN: "开始测试"
+
+"A TCP connection confirms the port accepts connections. Application health requires a protocol-specific check.":
+  en: "A TCP connection confirms the port accepts connections. Application health requires a protocol-specific check."
+  zh-CN: "TCP 连接成功表示端口接受连接。应用服务是否正常需按其协议进一步检测。"
