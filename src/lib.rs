@@ -2,6 +2,7 @@
 const _: &str = include_str!("../locales/app.yml");
 rust_i18n::i18n!("locales", fallback = "zh-CN");
 
+pub mod cli;
 pub mod command_store;
 mod container_files;
 pub mod credential_dialog;

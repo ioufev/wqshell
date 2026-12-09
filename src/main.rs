@@ -82,7 +82,45 @@ fn register_terminal_fonts(cx: &App) {
     }
 }
 
+// Release builds use the GUI subsystem. Keep redirected stdio intact for MCP,
+// and attach only command-line invocations that need their parent's console.
+#[cfg(windows)]
+fn attach_cli_console() {
+    use std::ffi::c_void;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetStdHandle(kind: u32) -> *mut c_void;
+        fn AttachConsole(process: u32) -> i32;
+    }
+
+    unsafe {
+        let stdout = GetStdHandle((-11i32) as u32);
+        if stdout.is_null() || stdout.addr() == usize::MAX {
+            AttachConsole(u32::MAX);
+        }
+    }
+}
+
 fn main() {
+    let mut args = std::env::args_os().skip(1).peekable();
+    if args.peek().is_some() {
+        #[cfg(windows)]
+        attach_cli_console();
+        let result = args
+            .map(|arg| {
+                arg.into_string()
+                    .map_err(|_| anyhow::anyhow!("arguments must be valid Unicode"))
+            })
+            .collect::<anyhow::Result<Vec<_>>>()
+            .and_then(|args| rssh::cli::run(&args));
+        if let Err(error) = result {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
+        return;
+    }
+
     let data_dir = dirs::data_dir()
         .expect("cannot resolve the user data directory")
         .join("rssh");

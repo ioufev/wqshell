@@ -111,3 +111,30 @@ IBM Plex Mono 和 JetBrains Mono NL。发布二进制时，
 
 发布包同时包含项目的 `LICENSE` 和致谢文件 `ACKNOWLEDGMENTS.md`。
 公开提供二进制下载时，在下载页标明如何免费获取该版本的对应源码及构建脚本。
+
+## CLI 与 MCP
+
+桌面和命令行共用一个可执行文件。直接启动 `rssh` 打开桌面，带参数执行时进入命令行。macOS 应用包内的路径为 `rssh.app/Contents/MacOS/rssh`，Windows 使用 `rssh.exe`。
+
+```sh
+rssh --help
+rssh inspect "测试机" uptime
+rssh inspect "测试机" logs nginx.service
+```
+
+`inspect` 按已保存的主机名称精确匹配。遇到同名请先在桌面版中区分。诊断支持 `disk`、`memory`、`uptime`、`service` 和 `logs`。后两项需指定 systemd 单元。命令使用当前系统用户保存的连接配置、凭据和主机指纹记录。首次遇到未知指纹时，请用桌面版核对。
+
+将支持本地 stdio MCP 的客户端配置为启动同一个可执行文件。示例中的路径需替换为实际绝对路径。已配置客户端可按名称读取该系统用户保存的主机的诊断数据。
+
+```json
+{
+  "mcpServers": {
+    "rssh": {
+      "command": "/Applications/rssh.app/Contents/MacOS/rssh",
+      "args": ["mcp", "stdio"]
+    }
+  }
+}
+```
+
+MCP 工具 `inspect_host` 与 CLI 共用诊断实现，接收 `host`、`operation` 以及查询服务或日志时的 `unit`，返回标准输出、标准错误、退出码及截断标记。MCP 通过标准输入输出通信，支持 2025-11-25 及兼容的旧版握手。
