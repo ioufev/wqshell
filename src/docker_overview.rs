@@ -31,7 +31,7 @@ use crate::{
 };
 
 const RESULT_LIMIT: usize = 512 * 1024;
-const ACTION_WIDTH: f32 = 330.;
+const ACTION_WIDTH: f32 = 450.;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Lifecycle {
@@ -1356,6 +1356,8 @@ impl DockerOverview {
         let actions = Lifecycle::available(&container.state);
         let running = container.state == "running";
         let details_id = id.clone();
+        let files_target = target.clone();
+        let open_files = self.open_files.clone();
         let [name_width, status_width, image_width, port_width] = self.container_widths;
         h_flex()
             .id(SharedString::from(format!("docker-container-{id}")))
@@ -1437,6 +1439,29 @@ impl DockerOverview {
                                 cx.stop_propagation();
                                 this.open_container_details(details_id.clone(), window, cx);
                             })),
+                    )
+                    .child(
+                        Button::new(SharedString::from(format!(
+                            "docker-row-files-{}",
+                            container.id
+                        )))
+                            .small()
+                            .ghost()
+                            .icon(IconName::FolderOpen)
+                            .label(t!("Container files"))
+                            .disabled(!running || files_target.is_none())
+                            .on_click(move |_, window, cx| {
+                                cx.stop_propagation();
+                                if let Some(target) = &files_target {
+                                    open_files(
+                                        target.engine,
+                                        target.instance.clone(),
+                                        target.container.id.clone(),
+                                        window,
+                                        cx,
+                                    );
+                                }
+                            }),
                     )
                     .child(Self::log_button(direct.clone()))
                     .child(
@@ -2666,6 +2691,10 @@ esac
         cx.update_window(handle.into(), |_, window, cx| {
             window.render_frame(cx);
             assert!(window.try_find("docker-container-container-id").is_some());
+            assert!(window.try_find("docker-inspection").is_none());
+            window.click("docker-row-files-container-id", cx);
+            assert!(opened.replace(false));
+            window.render_frame(cx);
             assert!(window.try_find("docker-inspection").is_none());
             window.click("compose-project-deploy", cx);
             window.render_frame(cx);
