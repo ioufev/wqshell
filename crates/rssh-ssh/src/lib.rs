@@ -101,6 +101,8 @@ enum Command {
         command: String,
         reply: oneshot::Sender<anyhow::Result<String>>,
     },
+    Stream { command: String, events: mpsc::Sender<anyhow::Result<Vec<u8>>> },
+    ExecPty { command: String, reply: oneshot::Sender<anyhow::Result<Session>> },
     ExecWithFile {
         command: String,
         input: PathBuf,
@@ -211,6 +213,18 @@ impl SessionWriter {
             })
             .map_err(|_| anyhow!("the session is closed"))?;
         Ok(reply_rx)
+    }
+
+    pub fn stream(&self, command: String) -> anyhow::Result<mpsc::Receiver<anyhow::Result<Vec<u8>>>> {
+        let (events, receiver) = mpsc::channel(16);
+        self.cmd_tx.send(Command::Stream { command, events }).map_err(|_| anyhow!("the session is closed"))?;
+        Ok(receiver)
+    }
+
+    pub fn exec_pty(&self, command: String) -> anyhow::Result<oneshot::Receiver<anyhow::Result<Session>>> {
+        let (reply, receiver) = oneshot::channel();
+        self.cmd_tx.send(Command::ExecPty { command, reply }).map_err(|_| anyhow!("the session is closed"))?;
+        Ok(receiver)
     }
 
     pub fn exec_with_file(
@@ -1055,6 +1069,85 @@ async fn exec_with_file<H: client::Handler<Error = anyhow::Error> + 'static>(
     result.context("SSH upload timed out")?
 }
 
+async fn stream_command<H: client::Handler<Error = anyhow::Error>>(
+    handle: &Handle<H>, command: String, events: mpsc::Sender<anyhow::Result<Vec<u8>>>,
+) -> anyhow::Result<()> {
+    let mut channel = tokio::time::timeout(Duration::from_secs(10), handle.channel_open_session())
+        .await.context("SSH channel timed out")??;
+    let result = async {
+        channel.exec(true, command).await?;
+        channel.eof().await?;
+        let mut status = None;
+        while let Some(message) = tokio::select! {
+            _ = events.closed() => return Ok(()),
+            message = channel.wait() => message,
+        } {
+            match message {
+                ChannelMsg::Data { data } | ChannelMsg::ExtendedData { data, .. } => {
+                    if events.send(Ok(data.to_vec())).await.is_err() { return Ok(()); }
+                }
+                ChannelMsg::ExitStatus { exit_status } => status = Some(exit_status),
+                ChannelMsg::Failure => bail!("SSH command rejected"),
+                ChannelMsg::ExitSignal { signal_name, .. } => bail!("remote command terminated by {signal_name:?}"),
+                ChannelMsg::Close => break,
+                _ => {}
+            }
+        }
+        match status {
+            Some(0) => Ok(()),
+            Some(code) => bail!("remote command exited with status {code}"),
+            None => bail!("SSH output stream interrupted"),
+        }
+    }.await;
+    let _ = channel.close().await;
+    result
+}
+
+async fn exec_pty<H: client::Handler<Error = anyhow::Error>>(
+    handle: &Handle<H>, command: String,
+) -> anyhow::Result<Session> {
+    let mut channel = handle.channel_open_session().await?;
+    channel.request_pty(true, "xterm-256color", 80, 24, 0, 0, &[]).await?;
+    channel.exec(true, command).await?;
+    let (cmd_tx, mut commands) = mpsc::unbounded_channel();
+    let (events_tx, events) = mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        let mut status = None;
+        let mut reason = None;
+        let mut transport_lost = false;
+        loop {
+            tokio::select! {
+                command = commands.recv() => match command {
+                    Some(Command::Write(bytes)) => if channel.data_bytes(bytes).await.is_err() { break; },
+                    Some(Command::Resize { cols, rows }) => {
+                        let _ = channel.window_change(cols, rows, 0, 0).await;
+                    }
+                    Some(Command::Close) | None => break,
+                    _ => {}
+                },
+                message = channel.wait() => match message {
+                    Some(ChannelMsg::Data { data } | ChannelMsg::ExtendedData { data, .. }) => {
+                        if events_tx.send(SessionEvent::Output(data.to_vec())).is_err() { break; }
+                    }
+                    Some(ChannelMsg::ExitStatus { exit_status }) => status = Some(exit_status),
+                    Some(ChannelMsg::Failure) => { reason = Some("SSH rejected the container shell".into()); break; }
+                    Some(ChannelMsg::ExitSignal { signal_name, .. }) => {
+                        reason = Some(format!("remote shell terminated by {signal_name:?}")); break;
+                    }
+                    Some(ChannelMsg::Close) => break,
+                    None => { transport_lost = status.is_none(); break; }
+                    _ => {}
+                },
+            }
+        }
+        let _ = channel.close().await;
+        let reason = reason.or_else(|| status.filter(|code| *code != 0)
+            .map(|code| format!("remote shell exited with status {code}")));
+        let _ = events_tx.send(SessionEvent::Disconnected { reason, transport_lost });
+    });
+    Ok(Session { cmd_tx, next_forward_id: Arc::new(AtomicU64::new(1)), events })
+}
+
 enum RunningForward {
     Local(JoinHandle<()>),
     Remote { host: String, port: u32 },
@@ -1107,6 +1200,22 @@ async fn pump<H: client::Handler<Error = anyhow::Error> + 'static>(
                     let handle = Arc::clone(&handle);
                     tokio::spawn(async move {
                         let _ = reply.send(exec_command(&handle, command).await);
+                    });
+                }
+                Some(Command::Stream { command, events }) => {
+                    let handle = Arc::clone(&handle);
+                    tokio::spawn(async move {
+                        if let Err(error) = stream_command(&handle, command, events.clone()).await {
+                            let _ = events.send(Err(error)).await;
+                        }
+                    });
+                }
+                Some(Command::ExecPty { command, reply }) => {
+                    let handle = Arc::clone(&handle);
+                    tokio::spawn(async move {
+                        let result = tokio::time::timeout(Duration::from_secs(10), exec_pty(&handle, command))
+                            .await.context("SSH shell channel timed out").and_then(|result| result);
+                        let _ = reply.send(result);
                     });
                 }
                 Some(Command::ExecWithFile { command, input, reply }) => {

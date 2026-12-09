@@ -2955,3 +2955,83 @@ _version: 2
 "Search images":
   en: "Search images"
   zh-CN: "搜索镜像"
+
+"Logs":
+  en: "Logs"
+  zh-CN: "日志"
+
+"Details":
+  en: "Details"
+  zh-CN: "详情"
+
+"Enter container":
+  en: "Enter container"
+  zh-CN: "进入容器"
+
+"Shell options":
+  en: "Shell options"
+  zh-CN: "Shell 选项"
+
+"Container default":
+  en: "Container default"
+  zh-CN: "容器默认值"
+
+"Enter an absolute shell path.":
+  en: "Enter an absolute shell path."
+  zh-CN: "请输入 Shell 的绝对路径。"
+
+"Invalid container user.":
+  en: "Invalid container user."
+  zh-CN: "容器用户无效。"
+
+"The Docker instance changed. Refresh and try again.":
+  en: "The Docker instance changed. Refresh and try again."
+  zh-CN: "Docker 实例已变化，请刷新后重试。"
+
+"Filter logs":
+  en: "Filter logs"
+  zh-CN: "筛选日志"
+
+"Log following ended.":
+  en: "Log following ended."
+  zh-CN: "实时跟随已结束。"
+
+"Last {count} lines":
+  en: "Last %{count} lines"
+  zh-CN: "最近 %{count} 行"
+
+"Stop following":
+  en: "Stop following"
+  zh-CN: "停止跟随"
+
+"Follow logs":
+  en: "Follow logs"
+  zh-CN: "实时跟随"
+
+"Latest logs":
+  en: "Latest logs"
+  zh-CN: "最新日志"
+
+"Save logs":
+  en: "Save logs"
+  zh-CN: "保存日志"
+
+"Loaded logs":
+  en: "Loaded logs"
+  zh-CN: "已加载的日志"
+
+"Filtered logs":
+  en: "Filtered logs"
+  zh-CN: "当前筛选结果"
+
+"Log saved":
+  en: "Log saved"
+  zh-CN: "日志已保存"
+
+"New log lines: {count}":
+  en: "New log lines: %{count}"
+  zh-CN: "有 %{count} 条新日志"
+
+"Only the most recent buffered logs are shown.":
+  en: "Only the most recent buffered logs are shown."
+  zh-CN: "仅保留缓冲区内最新的日志。"

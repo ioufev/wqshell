@@ -20,6 +20,7 @@ use serde_json::Value;
 use crate::{
     dialog_input::blur_input_on_outside_click,
     docker::{Container, ENGINE_INFO_FIELDS, Engine, json_template},
+    docker_session::{self, Target},
     i18n::t,
     sftp::file_scroll_pane,
     terminal::Terminal,
@@ -267,6 +268,7 @@ type OpenFiles = Rc<dyn Fn(Engine, String, String, &mut Window, &mut App)>;
 
 pub(crate) struct DockerOverview {
     terminal: Entity<Terminal>,
+    host: rssh_hosts::Host,
     instances: Vec<(Engine, Instance)>,
     active: usize,
     selected: Option<String>,
@@ -292,6 +294,7 @@ pub(crate) struct DockerOverview {
 impl DockerOverview {
     pub(crate) fn new(
         terminal: Entity<Terminal>,
+        host: rssh_hosts::Host,
         open_files: OpenFiles,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -304,6 +307,7 @@ impl DockerOverview {
         });
         let mut view = Self {
             terminal,
+            host,
             instances: Vec::new(),
             active: 0,
             selected: None,
@@ -759,6 +763,11 @@ impl DockerOverview {
         let instance_id = info.id.clone();
         let engine = *engine;
         let id = self.selected.clone().unwrap_or_default();
+        let log_target = self
+            .rows
+            .iter()
+            .find(|row| row.container.id == id)
+            .and_then(|row| self.target(&row.container));
         content = content.child(
             v_flex()
                 .gap_2()
@@ -804,7 +813,7 @@ impl DockerOverview {
                         }),
                 )
                 .child(
-                    h_flex().child(
+                    h_flex().gap_2().child(Self::log_button(log_target)).child(
                         Button::new("docker-browse-files")
                             .outline()
                             .small()
@@ -986,6 +995,34 @@ impl DockerOverview {
         )
     }
 
+    fn target(&self, container: &Container) -> Option<Target> {
+        let (engine, instance) = self.instances.get(self.active)?;
+        Some(Target {
+            host: self.host.clone(),
+            terminal: self.terminal.clone(),
+            engine: *engine,
+            instance: instance.id.clone(),
+            container: container.clone(),
+        })
+    }
+
+    fn log_button(target: Option<Target>) -> Button {
+        Button::new("docker-open-logs")
+            .small()
+            .ghost()
+            .icon(IconName::File)
+            .label(t!("Logs"))
+            .disabled(target.is_none())
+            .on_click(move |_, window, cx| {
+                cx.stop_propagation();
+                if let Some(target) = target.clone()
+                    && let Err(error) = docker_session::logs(target, cx)
+                {
+                    window.push_notification(error.to_string(), cx);
+                }
+            })
+    }
+
     fn summary_row(&self, row: &Summary, cx: &mut Context<Self>) -> AnyElement {
         let container = &row.container;
         let id = container.id.clone();
@@ -999,6 +1036,10 @@ impl DockerOverview {
             [first] => first.to_string(),
             _ => "—".into(),
         };
+        let target = self.target(container);
+        let direct = target.clone();
+        let running = container.state == "running";
+        let details_id = id.clone();
         let [name_width, status_width, image_width, port_width] = self.container_widths;
         h_flex()
             .id(SharedString::from(format!("docker-container-{id}")))
@@ -1065,6 +1106,51 @@ impl DockerOverview {
             )
             .child(Self::table_cell(image_width, container.image.clone()))
             .child(Self::table_cell(port_width, ports))
+            .child(
+                h_flex()
+                    .w(px(295.))
+                    .flex_none()
+                    .gap_1()
+                    .px_2()
+                    .child(
+                        Button::new("docker-row-details")
+                            .small()
+                            .ghost()
+                            .label(t!("Details"))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.open_container_details(details_id.clone(), window, cx);
+                            })),
+                    )
+                    .child(Self::log_button(direct.clone()))
+                    .child(
+                        Button::new("docker-row-shell")
+                            .small()
+                            .ghost()
+                            .label(t!("Enter container"))
+                            .disabled(!running)
+                            .on_click(move |_, window, cx| {
+                                cx.stop_propagation();
+                                if let Some(target) = direct.clone() {
+                                    docker_session::enter(target, false, window, cx);
+                                }
+                            }),
+                    )
+                    .child(
+                        Button::new("docker-row-shell-options")
+                            .small()
+                            .ghost()
+                            .icon(IconName::ChevronDown)
+                            .tooltip(t!("Shell options"))
+                            .disabled(!running)
+                            .on_click(move |_, window, cx| {
+                                cx.stop_propagation();
+                                if let Some(target) = target.clone() {
+                                    docker_session::enter(target, true, window, cx);
+                                }
+                            }),
+                    ),
+            )
             .into_any_element()
     }
 
@@ -1163,6 +1249,9 @@ impl DockerOverview {
                             )
                     }),
             )
+            .when(!self.show_images, |row| {
+                row.child(Self::table_cell(295., t!("Actions")))
+            })
     }
 
     fn image_rows(&self, filter: &str, cx: &App) -> Vec<AnyElement> {
@@ -1269,7 +1358,7 @@ impl Render for DockerOverview {
         let total_width: f32 = if self.show_images {
             self.image_widths.iter().sum()
         } else {
-            self.container_widths.iter().sum()
+            self.container_widths.iter().sum::<f32>() + 295.
         };
         v_flex()
             .id("docker-overview")
@@ -1634,7 +1723,7 @@ mod tests {
         let handle = cx.open_window(size(px(1000.), px(600.)), |window, cx| {
             let terminal = cx.new(|_| Terminal::new(80, 24));
             let view = cx.new(|cx| {
-                let mut view = DockerOverview::new(terminal, Rc::new(move |_, instance, container, _, _| {
+                let mut view = DockerOverview::new(terminal, rssh_hosts::Host::new("test", "127.0.0.1", "user"), Rc::new(move |_, instance, container, _, _| {
                     assert_eq!(instance, "test");
                     assert_eq!(container, "container-id");
                     callback.set(true);

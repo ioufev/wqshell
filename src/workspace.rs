@@ -1299,6 +1299,7 @@ impl Workspace {
                 None
             }
         });
+        let docker_host = self.tabs.iter().find(|tab| tab.id == tab_id).map(|tab| tab.host.clone());
         let refresh = {
             let state = self.tool_states.entry(tab_id).or_default();
             state.active = kind;
@@ -1329,6 +1330,7 @@ impl Workspace {
             }
             if kind == ToolKind::Docker
                 && state.docker.is_none()
+                && let Some(host) = docker_host
                 && let Some(terminal) = terminal.clone()
             {
                 let workspace = cx.entity().downgrade();
@@ -1341,7 +1343,7 @@ impl Workspace {
                     });
                 });
                 state.docker = Some(cx.new(|cx| {
-                    crate::docker_overview::DockerOverview::new(terminal, open_files, window, cx)
+                    crate::docker_overview::DockerOverview::new(terminal, host, open_files, window, cx)
                 }));
             }
             if kind == ToolKind::Transfers {

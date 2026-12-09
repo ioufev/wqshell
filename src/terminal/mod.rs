@@ -316,6 +316,10 @@ impl Terminal {
             .and_then(|writer| writer.exec(command).ok())
     }
 
+    pub(crate) fn session_writer(&self) -> Option<SessionWriter> {
+        self.writer.clone()
+    }
+
     pub(crate) fn exec_with_file(
         &self,
         command: String,
