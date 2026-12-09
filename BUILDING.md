@@ -111,34 +111,3 @@ IBM Plex Mono 和 JetBrains Mono NL。发布二进制时，
 
 发布包同时包含项目的 `LICENSE` 和致谢文件 `ACKNOWLEDGMENTS.md`。
 公开提供二进制下载时，在下载页标明如何免费获取该版本的对应源码及构建脚本。
-
-## 本机 AI 工具接入
-
-`rssh-ai` 是独立的命令行程序，可作为本地 MCP 服务器通过标准输入输出运行。用与 rssh 桌面版相同的系统账户运行，它会读取该账户已有的连接配置。通过连接显示名称精确匹配主机，若有重名，请先在 rssh 中改名。
-
-```sh
-cargo build --locked --release --bin rssh-ai
-./target/release/rssh-ai inspect "测试机" memory
-./target/release/rssh-ai inspect "测试机" logs nginx.service
-```
-
-在 AI 客户端添加本地 MCP 服务时，把命令设为 `rssh-ai` 的绝对路径，参数设为 `mcp`。Windows 使用 `rssh-ai.exe` 的绝对路径。客户端需支持 MCP stdio 和 2025-11-25 或兼容协议版本。连接后可调用 `inspect_host`，传入 `host` 和 `operation`，查询服务或日志时另传 `unit`。
-
-当前操作包括磁盘用量、内存用量、systemd 服务状态和最近 50 条服务日志。服务状态和日志取决于 SSH 登录账户在远端的权限。遇到未信任的 SSH 主机指纹时，先在桌面版中连接并核对指纹。配置本地 MCP 服务后，客户端可查询该账户保存的主机，诊断结果可能包含服务器日志，请只在你信任的 AI 客户端中配置。
-
-例如，在支持本地 MCP 配置的客户端中，可添加以下服务。将路径替换为本机的实际路径。
-
-```json
-{
-  "mcpServers": {
-    "rssh": {
-      "command": "/absolute/path/to/rssh-ai",
-      "args": ["mcp"]
-    }
-  }
-}
-```
-
-接入后可以说「用 rssh 查看测试机的运行时间和负载」。对应的操作是 `uptime`。CLI 和 MCP 均返回主机名、操作、标准输出、标准错误、退出码和输出截断标记。
-
-也可以打开桌面版的「设置 → AI 接入」，点击「复制 MCP 配置」，再粘贴到 AI 客户端的配置中。macOS 打包脚本会把 `rssh-ai` 放入应用包。Windows 和 Linux 手动制作便携版时，请将编译好的 `rssh-ai.exe` 或 `rssh-ai` 放在桌面程序旁边。

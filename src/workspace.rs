@@ -2014,7 +2014,7 @@ impl Workspace {
         Self::prepare_connection(&self.store, &*self.secrets, host)
     }
 
-    pub(crate) fn prepare_connection(
+    fn prepare_connection(
         store: &Store,
         secrets: &dyn SecretStore,
         host: &Host,

@@ -241,7 +241,7 @@ cargo test -p rssh-hosts secrets::tests
 
 ### UDP 会话漫游 / UDP Session Roaming
 
-暂缓接入 [tssh / tsshd](https://github.com/trzsz/tsshd)。现阶段优先完善普通 SSH 的断线提示和重连。AI 诊断使用短连接，当前需求可以通过普通 SSH 满足。
+暂缓接入 [tssh / tsshd](https://github.com/trzsz/tsshd)。现阶段优先完善普通 SSH 的断线提示和重连。
 
 如果用户经常在休眠唤醒或切换网络后需要接回原来的交互式终端，再评估按主机启用的 UDP 模式。届时需验证远端可运行 `tsshd`、网络允许相应 UDP 端口，以及普通 SSH 重连和 SFTP 等既有功能的兼容性。
 

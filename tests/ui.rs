@@ -1141,11 +1141,6 @@ fn settings_offer_system_light_and_dark_appearance(cx: &mut TestAppContext) {
 
         assert!(window.try_find("open-source-licenses").is_none());
 
-        window.click("settings-ai-integration", cx);
-        window.render_frame(cx);
-        assert!(window.try_find("settings-ai-integration-page").is_some());
-        assert!(window.try_find("copy-rssh-mcp-config").is_some());
-
         window.click("settings-about", cx);
         window.render_frame(cx);
         assert!(window.try_find("rssh-about-content").is_some());

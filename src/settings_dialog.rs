@@ -45,7 +45,6 @@ pub struct SettingsCallbacks {
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum SettingsSection {
     General,
-    AiIntegration,
     About,
     TerminalFont,
     TerminalColors,
@@ -451,7 +450,6 @@ fn build_settings(
                                     change_appearance.clone(),
                                     cx,
                                 ),
-                                SettingsSection::AiIntegration => ai_integration_page(cx),
                                 SettingsSection::About => v_flex()
                                     .gap_3()
                                     .child(
@@ -641,87 +639,11 @@ fn settings_navigation(
             ))
         })
         .child(item(
-            "settings-ai-integration",
-            t!("AI integration"),
-            SettingsSection::AiIntegration,
-            false,
-        ))
-        .child(item(
             "settings-about",
             t!("About"),
             SettingsSection::About,
             false,
         ))
-        .into_any_element()
-}
-
-fn ai_integration_page(cx: &App) -> AnyElement {
-    let executable = std::env::current_exe()
-        .ok()
-        .map(|path| path.with_file_name(format!("rssh-ai{}", std::env::consts::EXE_SUFFIX)))
-        .filter(|path| path.is_file());
-    let config = executable.map(|path| {
-        serde_json::json!({
-            "mcpServers": { "rssh": { "command": path, "args": ["mcp"] } }
-        })
-        .to_string()
-    });
-
-    v_flex()
-        .id("settings-ai-integration-page")
-        .test_support()
-        .gap_4()
-        .child(
-            div()
-                .text_lg()
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(t!("AI integration")),
-        )
-        .child(
-            v_flex()
-                .gap_2()
-                .child(div().font_weight(FontWeight::MEDIUM).child(t!("Command line")))
-                .child(
-                    div()
-                        .p_2()
-                        .rounded(cx.theme().radius)
-                        .bg(cx.theme().muted)
-                        .font(font(cx.theme().mono_font_family.clone()))
-                        .text_sm()
-                        .child(format!("rssh-ai inspect {:?} uptime", t!("Saved host name"))),
-                ),
-        )
-        .child(
-            v_flex()
-                .gap_2()
-                .child(div().font_weight(FontWeight::MEDIUM).child("MCP"))
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(if config.is_some() {
-                            t!("Paste this configuration into your AI client's local MCP settings.")
-                        } else {
-                            t!("Place the rssh-ai executable next to the rssh executable to enable copying.")
-                        }),
-                )
-                .child(
-                    h_flex().child(
-                        Button::new("copy-rssh-mcp-config")
-                            .outline()
-                            .small()
-                            .icon(IconName::Copy)
-                            .label(t!("Copy MCP configuration"))
-                            .disabled(config.is_none())
-                            .on_click(move |_, window, cx| {
-                                if let Some(config) = &config {
-                                    cx.write_to_clipboard(ClipboardItem::new_string(config.clone()));
-                                    window.push_notification(t!("MCP configuration copied"), cx);
-                                }
-                            }),
-                    ),
-                ),
-        )
         .into_any_element()
 }
 
