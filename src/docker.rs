@@ -59,9 +59,6 @@ pub(crate) const ENGINE_INFO_FIELDS: &[(&str, &str)] = &[
     ("server", ".ServerVersion"),
     ("driver", ".Driver"),
     ("root", ".DockerRootDir"),
-    ("running", ".ContainersRunning"),
-    ("stopped", ".ContainersStopped"),
-    ("paused", ".ContainersPaused"),
     ("security", ".SecurityOptions"),
 ];
 

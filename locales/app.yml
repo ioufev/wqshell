@@ -2723,9 +2723,6 @@ _version: 2
   en: "Docker"
   zh-CN: "Docker"
 
-"Rootful Docker":
-  en: "Rootful Docker"
-  zh-CN: "Rootful Docker"
 
 "The container is no longer running.":
   en: "The container is no longer running."
@@ -2958,3 +2955,31 @@ _version: 2
 "No limit":
   en: "No limit"
   zh-CN: "无限制"
+
+"Images":
+  en: "Images"
+  zh-CN: "镜像"
+
+"Container details":
+  en: "Container details"
+  zh-CN: "容器详情"
+
+"Repository":
+  en: "Repository"
+  zh-CN: "仓库"
+
+"Tag":
+  en: "Tag"
+  zh-CN: "标签"
+
+"Digest":
+  en: "Digest"
+  zh-CN: "摘要"
+
+"No images found.":
+  en: "No images found."
+  zh-CN: "没有找到镜像。"
+
+"Search":
+  en: "Search"
+  zh-CN: "搜索"
