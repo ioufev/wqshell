@@ -3035,3 +3035,67 @@ _version: 2
 "Only the most recent buffered logs are shown.":
   en: "Only the most recent buffered logs are shown."
   zh-CN: "仅保留缓冲区内最新的日志。"
+
+"More":
+  en: "More"
+  zh-CN: "更多"
+
+"Start container":
+  en: "Start container"
+  zh-CN: "启动容器"
+
+"Stop container":
+  en: "Stop container"
+  zh-CN: "停止容器"
+
+"Restart container":
+  en: "Restart container"
+  zh-CN: "重启容器"
+
+"Pause container":
+  en: "Pause container"
+  zh-CN: "暂停容器"
+
+"Resume container":
+  en: "Resume container"
+  zh-CN: "恢复容器"
+
+"Delete container":
+  en: "Delete container"
+  zh-CN: "删除容器"
+
+"The container service will be interrupted.":
+  en: "The container service will be interrupted."
+  zh-CN: "容器服务将中断。"
+
+"The container and its writable layer will be removed.":
+  en: "The container and its writable layer will be removed."
+  zh-CN: "容器及其可写层将被删除。"
+
+"The container state changed. Refresh and try again.":
+  en: "The container state changed. Refresh and try again."
+  zh-CN: "容器状态已变化，请刷新后重试。"
+
+"Pull image":
+  en: "Pull image"
+  zh-CN: "拉取镜像"
+
+"Delete image":
+  en: "Delete image"
+  zh-CN: "删除镜像"
+
+"Image layer history":
+  en: "Image layer history"
+  zh-CN: "镜像层历史"
+
+"Enter a valid image reference.":
+  en: "Enter a valid image reference."
+  zh-CN: "请输入有效的镜像引用。"
+
+"The image reference changed. Refresh and try again.":
+  en: "The image reference changed. Refresh and try again."
+  zh-CN: "镜像引用已变化，请刷新后重试。"
+
+"Docker operation in progress":
+  en: "Docker operation in progress"
+  zh-CN: "正在执行 Docker 操作"

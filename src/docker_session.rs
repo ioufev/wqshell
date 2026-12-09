@@ -35,7 +35,7 @@ impl Target {
         format!("{} · {}", self.host.name, self.container.names)
     }
 
-    fn command(&self, verb: &str, args: &[&str]) -> String {
+    pub(crate) fn command(&self, verb: &str, args: &[&str]) -> String {
         let docker = self.engine.command();
         let arguments = args
             .iter()

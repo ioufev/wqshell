@@ -6,7 +6,8 @@ use anyhow::{Context as _, ensure};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _,
-    button::{Button, ButtonVariants as _},
+    button::{Button, ButtonVariant, ButtonVariants as _},
+    dialog::DialogButtonProps,
     h_flex,
     input::{Input, InputEvent, InputState},
     menu::{DropdownMenu as _, PopupMenuItem},
@@ -29,6 +30,71 @@ use crate::{
 };
 
 const RESULT_LIMIT: usize = 512 * 1024;
+const ACTION_WIDTH: f32 = 330.;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Lifecycle {
+    Start,
+    Stop,
+    Restart,
+    Pause,
+    Resume,
+    Delete,
+}
+
+impl Lifecycle {
+    fn available(state: &str) -> &'static [Self] {
+        use Lifecycle::*;
+        match state {
+            "created" | "exited" => &[Start, Delete],
+            "running" => &[Stop, Restart, Pause],
+            "paused" => &[Resume],
+            "dead" => &[Delete],
+            _ => &[],
+        }
+    }
+
+    fn verb(self) -> &'static str {
+        match self {
+            Self::Start => "start",
+            Self::Stop => "stop",
+            Self::Restart => "restart",
+            Self::Pause => "pause",
+            Self::Resume => "unpause",
+            Self::Delete => "rm",
+        }
+    }
+
+    fn label(self) -> std::borrow::Cow<'static, str> {
+        match self {
+            Self::Start => t!("Start container"),
+            Self::Stop => t!("Stop container"),
+            Self::Restart => t!("Restart container"),
+            Self::Pause => t!("Pause container"),
+            Self::Resume => t!("Resume container"),
+            Self::Delete => t!("Delete container"),
+        }
+    }
+
+    fn confirmation(self) -> Option<std::borrow::Cow<'static, str>> {
+        match self {
+            Self::Stop | Self::Restart => Some(t!("The container service will be interrupted.")),
+            Self::Delete => Some(t!("The container and its writable layer will be removed.")),
+            _ => None,
+        }
+    }
+
+    fn command(self, target: &Target) -> String {
+        let docker = target.engine.command();
+        let id = shell_quote(&target.container.id);
+        let state = shell_quote(&target.container.state);
+        let changed = shell_quote(&t!("The container state changed. Refresh and try again."));
+        let action = target.command(self.verb(), &["--", &target.container.id]);
+        format!(
+            "state=$({docker} container inspect --format '{{{{.State.Status}}}}' {id}) || exit; if [ \"$state\" != {state} ]; then printf '%s\\n' {changed} >&2; exit 1; fi; {action}"
+        )
+    }
+}
 
 #[derive(Clone, Deserialize)]
 struct Instance {
@@ -284,6 +350,7 @@ pub(crate) struct DockerOverview {
     image_widths: [f32; 5],
     expanded_launch: bool,
     busy: bool,
+    changing: bool,
     error: Option<String>,
     request: u64,
     list_scroll: ScrollHandle,
@@ -323,6 +390,7 @@ impl DockerOverview {
             image_widths: [190., 110., 125., 220., 95.],
             expanded_launch: false,
             busy: false,
+            changing: false,
             error: None,
             request: 0,
             list_scroll: ScrollHandle::new(),
@@ -481,6 +549,9 @@ impl DockerOverview {
     }
 
     fn open_container_details(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
         self.load_detail(id, window, cx);
         let view = cx.entity().clone();
         window.open_dialog(cx, move |dialog, window, _| {
@@ -1023,6 +1094,117 @@ impl DockerOverview {
             })
     }
 
+    fn request_lifecycle(
+        &mut self,
+        action: Lifecycle,
+        target: Target,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(detail) = action.confirmation() {
+            let view = cx.entity().downgrade();
+            let instance = self
+                .instances
+                .get(self.active)
+                .map(|(_, info)| info.label())
+                .unwrap_or_default();
+            let description = format!(
+                "{} · {} · {}",
+                target.host.name, instance, target.container.names
+            );
+            window.open_alert_dialog(cx, move |alert, _, _| {
+                let view = view.clone();
+                let target = target.clone();
+                alert
+                    .title(action.label())
+                    .description(
+                        v_flex()
+                            .gap_1()
+                            .child(description.clone())
+                            .child(detail.clone()),
+                    )
+                    .button_props(
+                        DialogButtonProps::default()
+                            .show_cancel(true)
+                            .cancel_text(t!("Cancel"))
+                            .ok_text(action.label())
+                            .ok_variant(ButtonVariant::Danger)
+                            .on_ok(move |_, window, cx| {
+                                let _ = view.update(cx, |this, cx| {
+                                    this.run_lifecycle(action, target.clone(), window, cx)
+                                });
+                                true
+                            }),
+                    )
+            });
+        } else {
+            self.run_lifecycle(action, target, window, cx);
+        }
+    }
+
+    fn run_lifecycle(
+        &mut self,
+        action: Lifecycle,
+        target: Target,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.run_change(action.command(&target), window, cx);
+    }
+
+    fn run_change(&mut self, command: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        let stream = self
+            .terminal
+            .read(cx)
+            .session_writer()
+            .and_then(|writer| writer.stream(command).ok());
+        let Some(mut stream) = stream else {
+            window.push_notification(t!("Docker requires an active SSH session."), cx);
+            return;
+        };
+        self.busy = true;
+        self.changing = true;
+        self.request += 1;
+        let request = self.request;
+        cx.notify();
+        cx.spawn_in(window, async move |view, cx| {
+            let mut output = Vec::new();
+            let mut failure = None;
+            while let Some(event) = stream.recv().await {
+                match event {
+                    Ok(bytes) => {
+                        let remaining = (8 * 1024usize).saturating_sub(output.len());
+                        output.extend_from_slice(&bytes[..bytes.len().min(remaining)]);
+                    }
+                    Err(error) => failure = Some(error.to_string()),
+                }
+            }
+            let _ = view.update_in(cx, |this, window, cx| {
+                if this.request != request {
+                    return;
+                }
+                this.busy = false;
+                this.changing = false;
+                if let Some(error) = failure {
+                    let detail = String::from_utf8_lossy(&output);
+                    window.push_notification(
+                        if detail.trim().is_empty() {
+                            error
+                        } else {
+                            detail.trim().to_owned()
+                        },
+                        cx,
+                    );
+                }
+                this.refresh(window, cx);
+            });
+        })
+        .detach();
+    }
+
     fn summary_row(&self, row: &Summary, cx: &mut Context<Self>) -> AnyElement {
         let container = &row.container;
         let id = container.id.clone();
@@ -1038,6 +1220,9 @@ impl DockerOverview {
         };
         let target = self.target(container);
         let direct = target.clone();
+        let menu_target = target.clone();
+        let view = cx.entity().downgrade();
+        let actions = Lifecycle::available(&container.state);
         let running = container.state == "running";
         let details_id = id.clone();
         let [name_width, status_width, image_width, port_width] = self.container_widths;
@@ -1108,7 +1293,7 @@ impl DockerOverview {
             .child(Self::table_cell(port_width, ports))
             .child(
                 h_flex()
-                    .w(px(295.))
+                    .w(px(ACTION_WIDTH))
                     .flex_none()
                     .gap_1()
                     .px_2()
@@ -1148,6 +1333,34 @@ impl DockerOverview {
                                 if let Some(target) = target.clone() {
                                     docker_session::enter(target, true, window, cx);
                                 }
+                            }),
+                    )
+                    .child(
+                        Button::new("docker-row-more")
+                            .small()
+                            .ghost()
+                            .label("⋯")
+                            .tooltip(t!("More"))
+                            .disabled(actions.is_empty() || self.busy)
+                            .dropdown_menu(move |menu, _, _| {
+                                actions.iter().copied().fold(menu, |menu, action| {
+                                    let target = menu_target.clone();
+                                    let view = view.clone();
+                                    menu.item(PopupMenuItem::new(action.label()).on_click(
+                                        move |_, window, cx| {
+                                            if let Some(target) = target.clone() {
+                                                let view = view.clone();
+                                                window.defer(cx, move |window, cx| {
+                                                    let _ = view.update(cx, |this, cx| {
+                                                        this.request_lifecycle(
+                                                            action, target, window, cx,
+                                                        )
+                                                    });
+                                                });
+                                            }
+                                        },
+                                    ))
+                                })
                             }),
                     ),
             )
@@ -1249,12 +1462,148 @@ impl DockerOverview {
                             )
                     }),
             )
-            .when(!self.show_images, |row| {
-                row.child(Self::table_cell(295., t!("Actions")))
-            })
+            .child(Self::table_cell(
+                if self.show_images { 100. } else { ACTION_WIDTH },
+                t!("Actions"),
+            ))
     }
 
-    fn image_rows(&self, filter: &str, cx: &App) -> Vec<AnyElement> {
+    fn image_command(&self, verb: &str, argument: &str) -> Option<String> {
+        let (engine, instance) = self.instances.get(self.active)?;
+        let docker = engine.command();
+        Some(format!(
+            "set -e; test \"$({docker} info --format '{{{{.ID}}}}')\" = {}; {docker} image {verb} -- {}",
+            shell_quote(&instance.id),
+            shell_quote(argument)
+        ))
+    }
+
+    fn pull_image(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder("nginx:alpine"));
+        let view = cx.entity().downgrade();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let field = input.clone();
+            let view = view.clone();
+            alert
+                .title(t!("Pull image"))
+                .description(Input::new(&input).small())
+                .button_props(
+                    DialogButtonProps::default()
+                        .show_cancel(true)
+                        .cancel_text(t!("Cancel"))
+                        .ok_text(t!("Pull image"))
+                        .on_ok(move |_, window, cx| {
+                            let reference = field.read(cx).value().trim().to_owned();
+                            if reference.is_empty()
+                                || reference
+                                    .chars()
+                                    .any(|ch| ch.is_whitespace() || ch.is_control())
+                            {
+                                window.push_notification(t!("Enter a valid image reference."), cx);
+                                return false;
+                            }
+                            let _ = view.update(cx, |this, cx| {
+                                if let Some(command) = this.image_command("pull", &reference) {
+                                    this.run_change(command, window, cx);
+                                }
+                            });
+                            true
+                        }),
+                )
+        });
+    }
+
+    fn delete_image(
+        &mut self,
+        reference: String,
+        expected_id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(command) = self.image_command("rm", &reference) else {
+            return;
+        };
+        let Some(inspect) = self.image_command("inspect --format '{{.Id}}'", &reference) else {
+            return;
+        };
+        let changed = shell_quote(&t!("The image reference changed. Refresh and try again."));
+        let command = format!(
+            "identity=$({inspect}) || exit; if [ \"$identity\" != {} ]; then printf '%s\\n' {changed} >&2; exit 1; fi; {command}",
+            shell_quote(&expected_id),
+        );
+        let view = cx.entity().downgrade();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let view = view.clone();
+            let command = command.clone();
+            alert
+                .title(t!("Delete image"))
+                .description(reference.clone())
+                .button_props(
+                    DialogButtonProps::default()
+                        .show_cancel(true)
+                        .cancel_text(t!("Cancel"))
+                        .ok_text(t!("Delete"))
+                        .ok_variant(ButtonVariant::Danger)
+                        .on_ok(move |_, window, cx| {
+                            let _ = view.update(cx, |this, cx| {
+                                this.run_change(command.clone(), window, cx)
+                            });
+                            true
+                        }),
+                )
+        });
+    }
+
+    fn image_history(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(command) = self.image_command("history --no-trunc --format '{{json .}}'", &id)
+        else {
+            return;
+        };
+        self.run(command, window, cx, move |_, output, window, cx| {
+            let layers = output
+                .lines()
+                .map(serde_json::from_str::<Value>)
+                .collect::<Result<Vec<_>, _>>()?;
+            window.open_dialog(cx, move |dialog, window, _| {
+                let height = (window.viewport_size().height.as_f32() - 150.).clamp(180., 560.);
+                let layers = layers.clone();
+                dialog
+                    .title(t!("Image layer history"))
+                    .width(px(680.))
+                    .content(move |body, _, cx| {
+                        body.child(
+                            v_flex()
+                                .id("docker-layer-history")
+                                .max_h(px(height))
+                                .overflow_y_scroll()
+                                .children(layers.iter().map(|layer| {
+                                    v_flex()
+                                        .gap_1()
+                                        .p_2()
+                                        .border_b_1()
+                                        .border_color(visual::subtle_divider(cx))
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(cx.theme().muted_foreground)
+                                                .child(format!(
+                                                    "{} · {}",
+                                                    text_value(&layer["CreatedSince"]),
+                                                    text_value(&layer["Size"])
+                                                )),
+                                        )
+                                        .child(
+                                            div().text_sm().child(text_value(&layer["CreatedBy"])),
+                                        )
+                                })),
+                        )
+                    })
+            });
+            Ok(())
+        });
+    }
+
+    fn image_rows(&self, filter: &str, cx: &mut Context<Self>) -> Vec<AnyElement> {
         self.images
             .iter()
             .flatten()
@@ -1263,13 +1612,21 @@ impl DockerOverview {
                     .iter()
                     .any(|value| value.to_lowercase().contains(filter))
             })
-            .map(|row| {
+            .enumerate()
+            .map(|(index, row)| {
                 let [repository, tag, id, digest, size] = self.image_widths;
                 let short_id = row
                     .id
                     .strip_prefix("sha256:")
                     .and_then(|id| id.get(..12))
                     .unwrap_or(&row.id);
+                let image_id = row.id.clone();
+                let reference = if row.repository == "<none>" || row.tag == "<none>" {
+                    row.id.clone()
+                } else {
+                    format!("{}:{}", row.repository, row.tag)
+                };
+                let view = cx.entity().downgrade();
                 h_flex()
                     .h(px(30.))
                     .flex_none()
@@ -1281,6 +1638,50 @@ impl DockerOverview {
                     .child(Self::table_cell(id, short_id.to_owned()))
                     .child(Self::table_cell(digest, row.digest.clone()))
                     .child(Self::table_cell(size, row.size.clone()))
+                    .child(
+                        h_flex().w(px(100.)).flex_none().child(
+                            Button::new(("docker-image-more", index))
+                                .small()
+                                .ghost()
+                                .label("⋯")
+                                .tooltip(t!("More"))
+                                .disabled(self.busy)
+                                .dropdown_menu(move |menu, _, _| {
+                                    let history_view = view.clone();
+                                    let delete_view = view.clone();
+                                    let id = image_id.clone();
+                                    let reference = reference.clone();
+                                    let delete_id = image_id.clone();
+                                    menu.item(
+                                        PopupMenuItem::new(t!("Image layer history")).on_click(
+                                            move |_, window, cx| {
+                                                let view = history_view.clone();
+                                                let id = id.clone();
+                                                window.defer(cx, move |window, cx| {
+                                                    let _ = view.update(cx, |this, cx| {
+                                                        this.image_history(id, window, cx)
+                                                    });
+                                                });
+                                            },
+                                        ),
+                                    )
+                                    .item(
+                                        PopupMenuItem::new(t!("Delete image")).on_click(
+                                            move |_, window, cx| {
+                                                let view = delete_view.clone();
+                                                let id = delete_id.clone();
+                                                let reference = reference.clone();
+                                                window.defer(cx, move |window, cx| {
+                                                    let _ = view.update(cx, |this, cx| {
+                                                        this.delete_image(reference, id, window, cx)
+                                                    });
+                                                });
+                                            },
+                                        ),
+                                    )
+                                }),
+                        ),
+                    )
                     .into_any_element()
             })
             .collect()
@@ -1356,9 +1757,9 @@ impl Render for DockerOverview {
         }
         let counts = state_counts(&self.rows);
         let total_width: f32 = if self.show_images {
-            self.image_widths.iter().sum()
+            self.image_widths.iter().sum::<f32>() + 100.
         } else {
-            self.container_widths.iter().sum::<f32>() + 295.
+            self.container_widths.iter().sum::<f32>() + ACTION_WIDTH
         };
         v_flex()
             .id("docker-overview")
@@ -1455,6 +1856,16 @@ impl Render for DockerOverview {
                             .on_click(cx.listener(|this, _, window, cx| this.refresh(window, cx))),
                     ),
             )
+            .when(self.changing, |view| {
+                view.child(
+                    div()
+                        .px_2()
+                        .py_1()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(t!("Docker operation in progress")),
+                )
+            })
             .when_some(self.error.clone(), |view, error| {
                 view.child(
                     div()
@@ -1503,6 +1914,18 @@ impl Render for DockerOverview {
                         .w(px(280.))
                         .min_w_0(),
                     )
+                    .when(self.show_images, |row| {
+                        row.child(
+                            Button::new("docker-pull-image")
+                                .small()
+                                .outline()
+                                .label(t!("Pull image"))
+                                .disabled(self.busy || instance.is_none())
+                                .on_click(
+                                    cx.listener(|this, _, window, cx| this.pull_image(window, cx)),
+                                ),
+                        )
+                    })
                     .when(!self.show_images, |row| {
                         row.child(
                             Button::new("docker-show-all")
@@ -1596,6 +2019,20 @@ mod tests {
             r#""deploy""#,
             r#""web""#,
         ].join("\t")
+    }
+
+    #[test]
+    fn lifecycle_actions_follow_container_state() {
+        use super::Lifecycle;
+        use super::Lifecycle::*;
+        assert_eq!(Lifecycle::available("running"), &[Stop, Restart, Pause]);
+        assert_eq!(Lifecycle::available("paused"), &[Resume]);
+        assert_eq!(Lifecycle::available("exited"), &[Start, Delete]);
+        assert!(Lifecycle::available("restarting").is_empty());
+        assert!(Stop.confirmation().is_some());
+        assert!(Restart.confirmation().is_some());
+        assert!(Delete.confirmation().is_some());
+        assert!(Start.confirmation().is_none());
     }
 
     #[test]
