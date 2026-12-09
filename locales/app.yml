@@ -2511,3 +2511,35 @@ _version: 2
 "Working…":
   en: "Working…"
   zh-CN: "处理中…"
+
+"Key":
+  en: "Key"
+  zh-CN: "密钥"
+
+"Key fingerprint":
+  en: "Key fingerprint"
+  zh-CN: "密钥指纹"
+
+"Private key passphrase (optional)":
+  en: "Private key passphrase (optional)"
+  zh-CN: "私钥口令（可选）"
+
+"Generate a key pair":
+  en: "Generate a key pair"
+  zh-CN: "生成公钥和私钥"
+
+"Load an existing private key":
+  en: "Load an existing private key"
+  zh-CN: "载入已有私钥"
+
+"Load":
+  en: "Load"
+  zh-CN: "载入"
+
+"Save or copy the key":
+  en: "Save or copy the key"
+  zh-CN: "保存或复制密钥"
+
+"Type of key to generate":
+  en: "Type of key to generate"
+  zh-CN: "要生成的密钥类型"

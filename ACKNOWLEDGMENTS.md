@@ -8,6 +8,7 @@ rssh drew on the following projects when designing its SSH, terminal, and SFTP w
 | --- | --- |
 | [ShellRS](https://github.com/since2006/shell-rs) | SSH 工作区、端口转发、历史命令、目录标签和 SFTP 路径栏 / SSH workspace, port forwarding, command history, directory bookmarks, and the SFTP path bar |
 | [FinalShell](https://www.hostbuf.com/) | 终端外观、连接分组和系统监控 / Terminal appearance, connection groups, and system monitoring |
+| [PuTTYgen](https://www.chiark.greenend.org.uk/~sgtatham/putty/) | SSH 密钥工具界面布局 / SSH key tool layout |
 | [Finallyshell](https://github.com/TooonyChen/finallyshell) | 传输列表和设置交互 / Transfer list and settings interactions |
 | [Tabby](https://github.com/Eugeny/tabby) | 文件上传流程调研 / Research on file upload workflows |
 | [IntelliJ IDEA](https://github.com/JetBrains/intellij-community) | 应用图标的拼接构图参考 / App icon composition reference |

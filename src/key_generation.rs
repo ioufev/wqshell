@@ -12,9 +12,9 @@ use gpui_kit::{
         ActiveTheme as _, Disableable as _, IndexPath, Root, Sizable as _, StyledExt as _,
         WindowExt as _,
         button::{Button, ButtonVariants as _},
-        checkbox::Checkbox,
         h_flex,
         input::{InputContentType, InputEvent, InputState, Textarea, TextareaState},
+        radio::Radio,
         select::{Select, SelectState},
         v_flex,
     },
@@ -45,10 +45,10 @@ pub(crate) fn open(
             }),
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
                 None,
-                size(px(690.), px(640.)),
+                size(px(780.), px(650.)),
                 cx,
             ))),
-            window_min_size: Some(size(px(530.), px(480.))),
+            window_min_size: Some(size(px(660.), px(480.))),
             ..Default::default()
         },
         move |window, cx| {
@@ -77,14 +77,7 @@ pub(crate) fn open(
                     passphrase: cx.new(|cx| InputState::new(window, cx)),
                     confirmation: cx.new(|cx| InputState::new(window, cx)),
                     unlock: cx.new(|cx| InputState::new(window, cx)),
-                    algorithm: cx.new(|cx| {
-                        SelectState::new(
-                            vec!["Ed25519".to_owned(), "RSA".to_owned()],
-                            Some(IndexPath::new(0)),
-                            window,
-                            cx,
-                        )
-                    }),
+                    rsa: false,
                     rsa_bits: cx.new(|cx| {
                         SelectState::new(
                             RSA_SIZES.iter().map(usize::to_string).collect::<Vec<_>>(),
@@ -93,7 +86,6 @@ pub(crate) fn open(
                             cx,
                         )
                     }),
-                    protect: false,
                 }
             });
             cx.new(|cx| Root::new(generator, window, cx))
@@ -117,19 +109,11 @@ struct Generator {
     passphrase: Entity<InputState>,
     confirmation: Entity<InputState>,
     unlock: Entity<InputState>,
-    algorithm: Entity<SelectState<Vec<String>>>,
+    rsa: bool,
     rsa_bits: Entity<SelectState<Vec<String>>>,
-    protect: bool,
 }
 
 impl Generator {
-    fn selected_rsa(&self, cx: &App) -> bool {
-        self.algorithm
-            .read(cx)
-            .selected_index(cx)
-            .is_some_and(|index| index.row == 1)
-    }
-
     fn current_key(&self, cx: &App) -> Option<GeneratedKey> {
         self.key
             .as_ref()
@@ -168,7 +152,7 @@ impl Generator {
     }
 
     fn generate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.selected_rsa(cx) {
+        if !self.rsa {
             match GeneratedKey::generate() {
                 Ok(key) => self.install_key(key, false, window, cx),
                 Err(error) => window.push_notification(error.to_string(), cx),
@@ -225,7 +209,6 @@ impl Generator {
                             this.confirmation.update(cx, |state, cx| {
                                 state.set_value(password.clone(), window, cx)
                             });
-                            this.protect = true;
                         }
                         this.install_key(key, true, window, cx);
                     }
@@ -266,14 +249,7 @@ impl Generator {
     }
 
     fn checked_secret(&self, window: &mut Window, cx: &mut App) -> Option<String> {
-        if !self.protect {
-            return Some(String::new());
-        }
         let secret = self.passphrase.read(cx).value();
-        if secret.is_empty() {
-            window.push_notification(t!("Enter a private key passphrase."), cx);
-            return None;
-        }
         if secret != self.confirmation.read(cx).value() {
             window.push_notification(t!("The passphrases do not match."), cx);
             return None;
@@ -337,110 +313,89 @@ fn tool_field(label: impl Into<SharedString>, control: impl IntoElement) -> Div 
         .child(div().flex_1().min_w_0().child(control))
 }
 
+fn action_row(label: impl Into<SharedString>, control: impl IntoElement) -> Div {
+    h_flex()
+        .items_center()
+        .justify_between()
+        .gap_2()
+        .child(div().text_sm().child(label.into()))
+        .child(control)
+}
+
 impl Render for Generator {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let has_key = self.key.is_some();
-        let show_rsa = self.selected_rsa(cx);
-        let name = self.name.read(cx).value();
-        let details = section(t!("Key information"), cx)
-            .when(self.standalone, |panel| {
-                panel.child(tool_field(
-                    t!("Name"),
-                    form_input(&self.name, window, cx, |input| {
-                        input.id("generate-key-name").small()
-                    }),
-                ))
-            })
-            .when(!self.standalone && !name.is_empty(), |panel| {
-                panel.child(div().text_sm().child(name))
-            })
-            .when_some(self.key.as_ref(), |panel, key| {
-                panel
-                    .child(div().text_sm().child(t!("Public key for authorized_keys")))
-                    .child(
-                        div().id("generated-public-key").test_support().child(
-                            Textarea::new(&self.public)
-                                .readonly(true)
-                                .h(px(96.))
-                                .font(font(cx.theme().mono_font_family.clone())),
-                        ),
-                    )
-                    .child(div().text_sm().child(format!(
-                        "{} · {}",
-                        key.algorithm(),
-                        key.fingerprint()
-                    )))
-            })
+        let show_rsa = self.rsa;
+        let details = section(t!("Key"), cx)
+            .child(div().text_sm().child(t!("Public key for authorized_keys")))
+            .child(
+                div().id("generated-public-key").test_support().child(
+                    Textarea::new(&self.public)
+                        .readonly(true)
+                        .h(px(108.))
+                        .font(font(cx.theme().mono_font_family.clone())),
+                ),
+            )
+            .child(tool_field(
+                t!("Key fingerprint"),
+                div().text_sm().child(
+                    self.key
+                        .as_ref()
+                        .map(|key| format!("{} · {}", key.algorithm(), key.fingerprint()))
+                        .unwrap_or_default(),
+                ),
+            ))
             .child(tool_field(
                 t!("Key comment"),
                 form_input(&self.comment, window, cx, |input| {
                     input.id("key-comment").small()
                 }),
             ))
-            .child(
-                Checkbox::new("protect-generated-key")
-                    .small()
-                    .label(t!("Protect private key with a passphrase").into_owned())
-                    .checked(self.protect)
-                    .on_click(cx.listener(|this, value: &bool, window, cx| {
-                        this.protect = *value;
-                        if !this.protect {
-                            this.passphrase
-                                .update(cx, |state, cx| state.set_value("", window, cx));
-                            this.confirmation
-                                .update(cx, |state, cx| state.set_value("", window, cx));
-                        }
-                        cx.notify();
-                    })),
-            )
-            .when(self.protect, |panel| {
-                panel
-                    .child(tool_field(
-                        t!("Key passphrase"),
-                        form_input(&self.passphrase, window, cx, |input| {
-                            input
-                                .id("generate-key-passphrase")
-                                .small()
-                                .content_type(InputContentType::Password)
-                                .mask_toggle()
-                        }),
-                    ))
-                    .child(tool_field(
-                        t!("Confirm passphrase"),
-                        form_input(&self.confirmation, window, cx, |input| {
-                            input
-                                .id("confirm-key-passphrase")
-                                .small()
-                                .content_type(InputContentType::Password)
-                                .mask_toggle()
-                        }),
-                    ))
-            });
+            .child(tool_field(
+                t!("Private key passphrase (optional)"),
+                form_input(&self.passphrase, window, cx, |input| {
+                    input
+                        .id("generate-key-passphrase")
+                        .small()
+                        .content_type(InputContentType::Password)
+                        .mask_toggle()
+                }),
+            ))
+            .child(tool_field(
+                t!("Confirm passphrase"),
+                form_input(&self.confirmation, window, cx, |input| {
+                    input
+                        .id("confirm-key-passphrase")
+                        .small()
+                        .content_type(InputContentType::Password)
+                        .mask_toggle()
+                }),
+            ));
         let operations = section(t!("Actions"), cx)
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(
-                        Button::new("generate-key")
-                            .small()
-                            .primary()
-                            .label(if self.busy {
-                                t!("Working…")
-                            } else {
-                                t!("Generate")
-                            })
-                            .disabled(self.busy)
-                            .on_click(cx.listener(|this, _, window, cx| this.generate(window, cx))),
-                    )
-                    .child(
-                        Button::new("load-private-key")
-                            .small()
-                            .outline()
-                            .label(t!("Load private key"))
-                            .disabled(self.busy)
-                            .on_click(cx.listener(|this, _, window, cx| this.pick_key(window, cx))),
-                    ),
-            )
+            .child(action_row(
+                t!("Generate a key pair"),
+                Button::new("generate-key")
+                    .small()
+                    .outline()
+                    .w(px(155.))
+                    .label(if self.busy {
+                        t!("Working…")
+                    } else {
+                        t!("Generate")
+                    })
+                    .disabled(self.busy)
+                    .on_click(cx.listener(|this, _, window, cx| this.generate(window, cx))),
+            ))
+            .child(action_row(
+                t!("Load an existing private key"),
+                Button::new("load-private-key")
+                    .small()
+                    .outline()
+                    .w(px(155.))
+                    .label(t!("Load"))
+                    .disabled(self.busy)
+                    .on_click(cx.listener(|this, _, window, cx| this.pick_key(window, cx))),
+            ))
             .when_some(self.locked_path.clone(), |panel, path| {
                 panel.child(
                     h_flex()
@@ -471,7 +426,8 @@ impl Render for Generator {
                         ),
                 )
             })
-            .child(
+            .child(action_row(
+                t!("Save or copy the key"),
                 h_flex()
                     .gap_2()
                     .flex_wrap()
@@ -507,11 +463,34 @@ impl Render for Generator {
                                 cx.listener(|this, _, window, cx| this.export(true, window, cx)),
                             ),
                     ),
-            );
+            ));
         let parameters = section(t!("Generation parameters"), cx)
             .child(tool_field(
-                t!("Algorithm"),
-                Select::new(&self.algorithm).id("key-algorithm").small(),
+                t!("Type of key to generate"),
+                h_flex()
+                    .gap_6()
+                    .child(
+                        Radio::new("key-algorithm-rsa")
+                            .small()
+                            .label("RSA")
+                            .checked(show_rsa)
+                            .disabled(self.busy)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.rsa = true;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Radio::new("key-algorithm-ed25519")
+                            .small()
+                            .label("Ed25519")
+                            .checked(!show_rsa)
+                            .disabled(self.busy)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.rsa = false;
+                                cx.notify();
+                            })),
+                    ),
             ))
             .when(show_rsa, |panel| {
                 panel.child(tool_field(
@@ -523,40 +502,63 @@ impl Render for Generator {
             .id("key-generator")
             .test_support()
             .size_full()
-            .overflow_y_scroll()
-            .gap_3()
-            .p_4()
-            .child(details)
-            .child(operations)
-            .child(parameters)
             .child(
-                h_flex().justify_end().child(
-                    Button::new("use-generated-key")
-                        .small()
-                        .primary()
-                        .label(if self.standalone {
-                            t!("Save as rssh credential")
-                        } else {
-                            t!("Use this key")
-                        })
-                        .disabled(!has_key || self.busy)
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            let Some(key) = this.current_key(cx) else {
-                                return;
-                            };
-                            let Some(secret) = this.checked_secret(window, cx) else {
-                                return;
-                            };
-                            let name = this.name.read(cx).value();
-                            if this.standalone && name.trim().is_empty() {
-                                window.push_notification(t!("Enter a credential name."), cx);
-                                return;
-                            }
-                            if (this.complete)(Rc::new(key), name, secret.into(), window, cx) {
-                                window.remove_window();
-                            }
-                        })),
-                ),
+                v_flex()
+                    .id("key-generator-content")
+                    .test_support()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .gap_2()
+                    .p_3()
+                    .child(details)
+                    .child(operations)
+                    .child(parameters),
+            )
+            .child(
+                h_flex()
+                    .flex_none()
+                    .gap_2()
+                    .px_3()
+                    .py_2()
+                    .justify_end()
+                    .border_t_1()
+                    .border_color(visual::divider(cx))
+                    .when(self.standalone, |footer| {
+                        footer.child(div().flex_1().child(tool_field(
+                            t!("Name"),
+                            form_input(&self.name, window, cx, |input| {
+                                input.id("generate-key-name").small()
+                            }),
+                        )))
+                    })
+                    .child(
+                        Button::new("use-generated-key")
+                            .small()
+                            .primary()
+                            .label(if self.standalone {
+                                t!("Save as rssh credential")
+                            } else {
+                                t!("Use this key")
+                            })
+                            .disabled(!has_key || self.busy)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                let Some(key) = this.current_key(cx) else {
+                                    return;
+                                };
+                                let Some(secret) = this.checked_secret(window, cx) else {
+                                    return;
+                                };
+                                let name = this.name.read(cx).value();
+                                if this.standalone && name.trim().is_empty() {
+                                    window.push_notification(t!("Enter a credential name."), cx);
+                                    return;
+                                }
+                                if (this.complete)(Rc::new(key), name, secret.into(), window, cx) {
+                                    window.remove_window();
+                                }
+                            })),
+                    ),
             )
     }
 }

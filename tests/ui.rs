@@ -2499,15 +2499,18 @@ fn host_and_credential_tabs_manage_saved_credentials(cx: &mut TestAppContext) {
     cx.update_window(generator, |_, window, cx| {
         window.render_frame(cx);
         assert!(window.find("key-generator").visible());
-        assert_eq!(window.find("protect-generated-key").checked(), Some(false));
-        assert!(window.try_find("generate-key-passphrase").is_none());
-        window.click("protect-generated-key", cx);
-        window.render_frame(cx);
         assert!(window.find("generate-key-passphrase").visible());
         assert!(window.find("confirm-key-passphrase").visible());
-        window.click("protect-generated-key", cx);
+        window.scroll("key-generator-content", ScrollDelta::Lines(point(0., -20.)), cx);
         window.render_frame(cx);
-        assert!(window.try_find("generate-key-passphrase").is_none());
+        window.click("key-algorithm-rsa", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("rsa-key-size").is_some());
+        window.click("key-algorithm-ed25519", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("rsa-key-size").is_none());
+        window.scroll("key-generator-content", ScrollDelta::Lines(point(0., 20.)), cx);
+        window.render_frame(cx);
         window.click("generate-key", cx);
         window.render_frame(cx);
         assert!(window.find("generated-public-key").visible());
