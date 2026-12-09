@@ -896,6 +896,14 @@ impl Workspace {
         };
         self.ask_download_destination = next.ask_download_destination;
         self.file_icon_theme = next.file_icon_theme;
+        for state in self.tool_states.values() {
+            if let Some(view) = &state.container_files {
+                view.update(cx, |view, cx| {
+                    view.set_icon_theme(next.file_icon_theme);
+                    cx.notify();
+                });
+            }
+        }
         self.cursor_style = next.cursor_style;
         self.cursor_blinking = next.cursor_blinking;
         self.highlights = next.highlights;
@@ -1293,7 +1301,7 @@ impl Workspace {
                 && let Some(terminal) = terminal.clone()
             {
                 state.container_files = Some(cx.new(|cx| {
-                    crate::container_files::ContainerFiles::new(terminal, window, cx)
+                    crate::container_files::ContainerFiles::new(terminal, self.file_icon_theme, window, cx)
                 }));
             }
             if kind == ToolKind::Transfers {

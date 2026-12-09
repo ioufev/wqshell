@@ -2875,46 +2875,7 @@ impl SftpView {
             .min_w(px(0.))
             .min_h(px(0.))
             .overflow_hidden()
-            .child(
-                h_flex()
-                    .id("remote-files-header")
-                    .test_support()
-                    .w_full()
-                    .h(px(32.))
-                    .flex_none()
-                    .items_center()
-                    .gap_2()
-                    .px_2()
-                    .bg(visual::chrome(cx))
-                    .border_b_1()
-                    .border_color(visual::divider(cx))
-                    .text_xs()
-                    .font_semibold()
-                    .text_color(cx.theme().foreground)
-                    .child(Icon::new(IconName::File).xsmall())
-                    .child(div().flex_1().child(t!("Name")))
-                    .child(div().w(px(72.)).flex_none().child(t!("Size")))
-                    .child(div().w(px(56.)).flex_none().child(t!("Type")))
-                    .child(div().w(px(132.)).flex_none().child(t!("Modified")))
-                    .child(
-                        div()
-                            .w(px(100.))
-                            .flex_none()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .child(t!("Permissions")),
-                    )
-                    .child(
-                        div()
-                            .w(px(120.))
-                            .flex_none()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .child(t!("Owner/group")),
-                    ),
-            )
+            .child(file_list_header("remote-files-header", cx))
             .child(file_scroll_pane(
                 "remote-files",
                 &self.remote_scroll,
@@ -3143,7 +3104,48 @@ fn show_sudo_password_prompt(view: WeakEntity<SftpView>, window: &mut Window, cx
     focus_name_on_open(&focus, None, window, cx);
 }
 
-fn file_scroll_pane(
+pub(crate) fn file_list_header(id: &'static str, cx: &App) -> impl IntoElement {
+    h_flex()
+        .id(id)
+        .test_support()
+        .w_full()
+        .h(px(32.))
+        .flex_none()
+        .items_center()
+        .gap_2()
+        .px_2()
+        .bg(visual::chrome(cx))
+        .border_b_1()
+        .border_color(visual::divider(cx))
+        .text_xs()
+        .font_semibold()
+        .text_color(cx.theme().foreground)
+        .child(Icon::new(IconName::File).xsmall())
+        .child(div().flex_1().child(t!("Name")))
+        .child(div().w(px(72.)).flex_none().child(t!("Size")))
+        .child(div().w(px(56.)).flex_none().child(t!("Type")))
+        .child(div().w(px(132.)).flex_none().child(t!("Modified")))
+        .child(
+            div()
+                .w(px(100.))
+                .flex_none()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .child(t!("Permissions")),
+        )
+        .child(
+            div()
+                .w(px(120.))
+                .flex_none()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .child(t!("Owner/group")),
+        )
+}
+
+pub(crate) fn file_scroll_pane(
     id: &'static str,
     handle: &ScrollHandle,
     content: impl IntoElement + Styled,
@@ -4316,7 +4318,7 @@ fn valid_remote_name(name: &str) -> bool {
     !name.is_empty() && name != "." && name != ".." && !name.contains('/') && !name.contains('\0')
 }
 
-fn format_modified(seconds: u64) -> String {
+pub(crate) fn format_modified(seconds: u64) -> String {
     DateTime::<Utc>::from_timestamp(seconds as i64, 0)
         .map(|time| {
             time.with_timezone(&Local)
@@ -4326,7 +4328,7 @@ fn format_modified(seconds: u64) -> String {
         .unwrap_or_else(|| "—".into())
 }
 
-fn format_owner_group(owner: Option<&str>, group: Option<&str>) -> String {
+pub(crate) fn format_owner_group(owner: Option<&str>, group: Option<&str>) -> String {
     match (owner, group) {
         (Some(owner), Some(group)) => format!("{owner}/{group}"),
         (Some(owner), None) => owner.into(),
@@ -4335,7 +4337,7 @@ fn format_owner_group(owner: Option<&str>, group: Option<&str>) -> String {
     }
 }
 
-fn format_size(bytes: u64) -> String {
+pub(crate) fn format_size(bytes: u64) -> String {
     const UNITS: [&str; 4] = ["B", "KiB", "MiB", "GiB"];
     let mut value = bytes as f64;
     let mut unit = 0;

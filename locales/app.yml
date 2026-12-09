@@ -2634,3 +2634,7 @@ _version: 2
 "This container directory has too many entries to display.":
   en: "This container directory has too many entries to display."
   zh-CN: "容器目录条目过多，无法完整显示。"
+
+"Other":
+  en: "Other"
+  zh-CN: "其他"
