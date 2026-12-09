@@ -2225,9 +2225,9 @@ _version: 2
   en: "Enter the host address."
   zh-CN: "请输入主机地址。"
 
-"Run script on group":
-  en: "Run script on group"
-  zh-CN: "批量执行脚本"
+"Run command on group":
+  en: "Run command on group"
+  zh-CN: "批量执行"
 
 "Upload files to group":
   en: "Upload files to group"
@@ -2377,3 +2377,11 @@ _version: 2
 "Enter a remote command.":
   en: "Enter a remote command."
   zh-CN: "请输入远端命令。"
+
+"Execution options":
+  en: "Execution options"
+  zh-CN: "执行选项"
+
+"Remote directory (optional)":
+  en: "Remote directory (optional)"
+  zh-CN: "远端目录（可选）"

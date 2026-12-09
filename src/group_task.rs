@@ -37,7 +37,7 @@ pub enum Operation {
 impl Operation {
     pub(crate) fn title(self) -> String {
         match self {
-            Self::Script => t!("Run script on group"),
+            Self::Script => t!("Run command on group"),
             Self::Upload => t!("Upload files to group"),
         }
         .into_owned()
@@ -254,11 +254,12 @@ impl<'a> Marker<'a> {
 }
 
 fn command_for(directory: &str, command: &str) -> String {
-    format!(
-        "cd {} && exec sh -c {}",
-        shell_quote(directory),
-        shell_quote(command)
-    )
+    let invocation = format!("exec sh -c {}", shell_quote(command));
+    if directory.is_empty() {
+        invocation
+    } else {
+        format!("cd {} && {invocation}", shell_quote(directory))
+    }
 }
 
 async fn run(host: Host, auth: Auth, jumps: Vec<JumpHop>, plan: Arc<Plan>) -> Report {
@@ -343,7 +344,7 @@ struct GroupTask {
     files: Vec<PathBuf>,
     directory: Entity<InputState>,
     marker: Entity<InputState>,
-    show_marker: bool,
+    show_execution_options: bool,
     create_directory: bool,
     overwrite: bool,
     reports: Option<Vec<Report>>,
@@ -387,7 +388,7 @@ pub(crate) fn open(
                 files: Vec::new(),
                 directory: cx.new(|cx| InputState::new(window, cx).placeholder("/srv/deploy")),
                 marker: cx.new(|cx| InputState::new(window, cx).placeholder("DEPLOY_OK")),
-                show_marker: false,
+                show_execution_options: false,
                 create_directory: false,
                 overwrite: false,
                 reports: None,
@@ -448,9 +449,10 @@ impl GroupTask {
     fn build_plan(&self, cx: &App) -> anyhow::Result<Plan> {
         let root = self.directory.read(cx).value().trim().to_owned();
         ensure!(
-            root.starts_with('/')
-                && !root.contains('\0')
-                && !root.split('/').any(|part| part == "." || part == ".."),
+            (self.operation == Operation::Script && root.is_empty())
+                || (root.starts_with('/')
+                    && !root.contains('\0')
+                    && !root.split('/').any(|part| part == "." || part == "..")),
             "{}",
             t!("Enter an absolute remote directory.")
         );
@@ -716,11 +718,10 @@ impl Render for GroupTask {
                 );
             }
         }
-        page = page
-            .child(div().child(t!("Remote directory")))
-            .child(Input::new(&self.directory));
         if !script {
             page = page
+                .child(div().child(t!("Remote directory")))
+                .child(Input::new(&self.directory).id("group-directory"))
                 .child(
                     Checkbox::new("group-create-directory")
                         .label(t!("Create missing remote directory").into_owned())
@@ -744,17 +745,20 @@ impl Render for GroupTask {
                 .child(div().child(t!("Remote command")))
                 .child(Input::new(&self.command).id("group-command"))
                 .child(
-                    Button::new("group-marker-options")
+                    Button::new("group-execution-options")
                         .small()
                         .ghost()
-                        .label(t!("Success marker (optional)"))
+                        .label(t!("Execution options"))
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.show_marker = !this.show_marker;
+                            this.show_execution_options = !this.show_execution_options;
                             cx.notify();
                         })),
                 )
-                .when(self.show_marker, |page| {
-                    page.child(Input::new(&self.marker).id("group-marker"))
+                .when(self.show_execution_options, |page| {
+                    page.child(div().child(t!("Remote directory (optional)")))
+                        .child(Input::new(&self.directory).id("group-directory"))
+                        .child(div().child(t!("Success marker (optional)")))
+                        .child(Input::new(&self.marker).id("group-marker"))
                 });
         }
         page.child(
@@ -815,6 +819,7 @@ mod tests {
 
     #[::core::prelude::v1::test]
     fn remote_directory_and_command_are_shell_quoted() {
+        assert_eq!(command_for("", "df -h"), "exec sh -c 'df -h'");
         assert_eq!(
             command_for("/srv/my dir", "printf '%s' \"$HOME\""),
             r#"cd '/srv/my dir' && exec sh -c 'printf '\''%s'\'' "$HOME"'"#

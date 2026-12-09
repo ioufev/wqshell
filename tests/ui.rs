@@ -3679,11 +3679,13 @@ fn group_menu_opens_script_and_upload_without_terminal_tabs(cx: &mut TestAppCont
             assert_eq!(window.try_find("group-command").is_some(), script);
             assert_eq!(window.try_find("group-files").is_some(), !script);
             assert!(window.try_find("group-marker").is_none());
+            assert_eq!(window.try_find("group-directory").is_some(), !script);
             assert_eq!(window.try_find("group-overwrite").is_some(), !script);
             if script {
-                window.click("group-marker-options", cx);
+                window.click("group-execution-options", cx);
                 window.render_frame(cx);
                 assert!(window.find("group-marker").visible());
+                assert!(window.find("group-directory").visible());
             }
         })
         .unwrap();
