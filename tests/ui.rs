@@ -2517,6 +2517,11 @@ fn host_and_credential_tabs_manage_saved_credentials(cx: &mut TestAppContext) {
         window.click("copy-generated-key", cx);
         let public = cx.read_from_clipboard().and_then(|item| item.text()).unwrap();
         assert!(public.starts_with("ssh-ed25519 "));
+        assert!(public.split_whitespace().last().unwrap().starts_with("ed25519-key-"));
+        window.click("key-comment", cx);
+        window.press(if cfg!(target_os = "macos") { "cmd-a" } else { "ctrl-a" }, cx);
+        window.input("deploy key", cx);
+        window.render_frame(cx);
         window.click("export-public-key", cx);
     })
     .unwrap();
@@ -2528,6 +2533,7 @@ fn host_and_credential_tabs_manage_saved_credentials(cx: &mut TestAppContext) {
     cx.run_until_parked();
     let exported = std::fs::read_to_string(&export_path).unwrap();
     assert!(exported.starts_with("ssh-ed25519 "));
+    assert!(exported.trim_end().ends_with(" deploy key"));
     cx.update_window(generator, |_, window, cx| {
         window.render_frame(cx);
         assert!(window.try_find("use-generated-key").is_none());

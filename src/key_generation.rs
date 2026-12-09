@@ -125,13 +125,19 @@ impl Generator {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let comment = key.comment();
+        let comment = if loaded {
+            Some(key.comment())
+        } else if self.comment.read(cx).value().trim().is_empty() {
+            Some(default_key_comment(&key))
+        } else {
+            None
+        };
         self.key = Some(Rc::new(key));
         self.saved_private_path = None;
         self.locked_path = None;
         self.unlock
             .update(cx, |state, cx| state.set_value("", window, cx));
-        if loaded {
+        if let Some(comment) = comment {
             self.comment
                 .update(cx, |state, cx| state.set_value(comment, window, cx));
         }
@@ -256,10 +262,11 @@ impl Generator {
             return;
         };
         let directory = dirs::home_dir().unwrap_or_default();
-        let prompt = cx.prompt_for_new_path(
-            &directory,
-            Some(if private { "ssh-key" } else { "ssh-key.pub" }),
-        );
+        let mut filename = key_filename(&key.comment());
+        if !private {
+            filename.push_str(".pub");
+        }
+        let prompt = cx.prompt_for_new_path(&directory, Some(&filename));
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(Some(path))) = prompt.await {
                 let _ = this.update_in(cx, |this, window, cx| {
@@ -529,6 +536,58 @@ pub(crate) fn copy_public_key(public: anyhow::Result<String>, window: &mut Windo
             window.push_notification(t!("Public key copied"), cx);
         }
         Err(error) => window.push_notification(error.to_string(), cx),
+    }
+}
+
+fn default_key_comment(key: &GeneratedKey) -> String {
+    let algorithm = match key.algorithm().as_str() {
+        "ssh-ed25519" => "ed25519",
+        "ssh-rsa" => "rsa",
+        _ => "ssh",
+    };
+    format!("{algorithm}-key-{}", chrono::Local::now().format("%Y%m%d"))
+}
+
+fn key_filename(comment: &str) -> String {
+    let name: String = comment
+        .trim()
+        .chars()
+        .take(60)
+        .map(|character| {
+            if character.is_control()
+                || matches!(
+                    character,
+                    '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|'
+                )
+            {
+                '-'
+            } else {
+                character
+            }
+        })
+        .collect();
+    let name = name.trim_matches([' ', '.']);
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .trim_end()
+        .to_ascii_uppercase();
+    let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || ["COM", "LPT"].into_iter().any(|prefix| {
+            stem.strip_prefix(prefix).is_some_and(|suffix| {
+                matches!(
+                    suffix,
+                    "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+                )
+            })
+        });
+    if name.is_empty() {
+        "ssh-key".to_owned()
+    } else if reserved {
+        format!("ssh-{name}")
+    } else {
+        name.to_owned()
     }
 }
 
