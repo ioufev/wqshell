@@ -12,7 +12,7 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     checkbox::Checkbox,
     h_flex,
-    input::{Input, InputState},
+    input::{Input, InputState, Textarea, TextareaState},
     v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -341,7 +341,8 @@ struct GroupTask {
     operation: Operation,
     runtime: Arc<tokio::runtime::Runtime>,
     prepare: Prepare,
-    command: Entity<InputState>,
+    command: Entity<TextareaState>,
+    command_expanded: bool,
     files: Vec<PathBuf>,
     directory: Entity<InputState>,
     marker: Entity<InputState>,
@@ -386,7 +387,12 @@ pub(crate) fn open(
                 operation,
                 runtime,
                 prepare,
-                command: cx.new(|cx| InputState::new(window, cx).placeholder("sh ./deploy.sh")),
+                command: cx.new(|cx| {
+                    TextareaState::new(window, cx)
+                        .rows(2)
+                        .placeholder("sh ./deploy.sh")
+                }),
+                command_expanded: false,
                 files: Vec::new(),
                 directory: cx.new(|cx| InputState::new(window, cx).placeholder("/srv/deploy")),
                 marker: cx.new(|cx| InputState::new(window, cx).placeholder("DEPLOY_OK")),
@@ -463,9 +469,9 @@ impl GroupTask {
             collect_entry(path, "", &mut entries)?;
         }
         let command = if self.operation == Operation::Script {
-            let command = self.command.read(cx).value().trim().to_owned();
+            let command = self.command.read(cx).value().to_string();
             ensure!(
-                !command.is_empty() && !command.contains('\0'),
+                !command.trim().is_empty() && !command.contains('\0'),
                 "{}",
                 t!("Enter a remote command.")
             );
@@ -794,7 +800,36 @@ impl Render for GroupTask {
             page = page
                 .child(form_row(
                     t!("Remote command"),
-                    Input::new(&self.command).small().id("group-command"),
+                    v_flex()
+                        .gap_1()
+                        .child(
+                            div()
+                                .id("group-command")
+                                .test_support()
+                                .aria_value(self.command.read(cx).value())
+                                .child(
+                                    Textarea::new(&self.command)
+                                        .aria_label(t!("Remote command"))
+                                        .w_full()
+                                        .h(px(if self.command_expanded { 192. } else { 56. })),
+                                ),
+                        )
+                        .child(
+                            h_flex().justify_end().child(
+                                Button::new("group-command-size")
+                                    .small()
+                                    .ghost()
+                                    .label(if self.command_expanded {
+                                        t!("Collapse command editor")
+                                    } else {
+                                        t!("Expand command editor")
+                                    })
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.command_expanded = !this.command_expanded;
+                                        cx.notify();
+                                    })),
+                            ),
+                        ),
                 ))
                 .child(
                     h_flex().child(

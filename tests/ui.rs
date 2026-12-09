@@ -3722,9 +3722,22 @@ fn group_menu_opens_script_and_upload_without_terminal_tabs(cx: &mut TestAppCont
                 window.click("group-command", cx);
             })
             .unwrap();
-            cx.simulate_input(task, "uptime");
+            let command = format!("# {}\nuptime\nprintf '%s\\n' \"$HOME\"\n", "x".repeat(4096));
             cx.update_window(task, |_, window, cx| {
+                let paste = if cfg!(target_os = "macos") { "cmd-v" } else { "ctrl-v" };
+                cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(command.clone()));
+                window.press(paste, cx);
                 window.render_frame(cx);
+                let compact = window.find("group-command").bounds().size.height;
+                assert_eq!(window.find("group-command").value().as_deref(), Some(command.as_str()));
+                window.click("group-command-size", cx);
+                window.render_frame(cx);
+                assert!(window.find("group-command").bounds().size.height > compact);
+                assert_eq!(window.find("group-command").value().as_deref(), Some(command.as_str()));
+                window.click("group-command-size", cx);
+                window.render_frame(cx);
+                assert_eq!(window.find("group-command").bounds().size.height, compact);
+                assert_eq!(window.find("group-command").value().as_deref(), Some(command.as_str()));
                 window.click("group-start", cx);
                 window.render_frame(cx);
                 assert!(window.find(("group-report", 0usize)).visible());
