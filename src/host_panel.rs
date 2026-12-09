@@ -845,9 +845,9 @@ impl HostPanel {
         cx.notify();
     }
 
-    fn open_credentials(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_new_key(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let panel = cx.entity().clone();
-        credential_dialog::open_with_callback(
+        credential_dialog::open_new_key(
             self.store.clone(),
             Arc::clone(&self.secrets),
             window,
@@ -1229,9 +1229,8 @@ impl Render for HostPanel {
                                     .accessibility_label(t!("Add credential"))
                                     .tooltip(t!("Add credential"))
                                     .on_click(move |_, window, cx| {
-                                        create_panel.update(cx, |panel, cx| {
-                                            panel.open_credentials(window, cx)
-                                        });
+                                        create_panel
+                                            .update(cx, |panel, cx| panel.open_new_key(window, cx));
                                     })
                                     .into_any_element()
                             }),

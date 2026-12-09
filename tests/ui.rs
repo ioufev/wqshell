@@ -2486,6 +2486,15 @@ fn host_and_credential_tabs_manage_saved_credentials(cx: &mut TestAppContext) {
         assert_eq!(window.find("settings").bounds(), settings);
         assert_eq!(window.find("new-credential").bounds(), new_host);
 
+        window.click("new-credential", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("credential-list").is_none());
+        assert_eq!(window.find("cred-name").value().as_deref(), Some(""));
+        assert!(window.try_find("cred-choose-key").is_some());
+        window.click("cancel-edit", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("cred-name").is_none());
+
         assert!(window.try_find("credential-row-cred-tab-test").is_some());
         window.click("edit-credential-cred-tab-test", cx);
         window.render_frame(cx);

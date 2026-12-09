@@ -43,17 +43,17 @@ struct CredentialsModel {
 
 /// Manage shared credentials that hosts can reference as their login.
 pub fn open(store: Store, secrets: Arc<dyn SecretStore>, window: &mut Window, cx: &mut App) {
-    open_impl(store, secrets, window, cx, None, None);
+    open_impl(store, secrets, window, cx, None, None, false);
 }
 
-pub fn open_with_callback(
+pub(crate) fn open_new_key(
     store: Store,
     secrets: Arc<dyn SecretStore>,
     window: &mut Window,
     cx: &mut App,
     on_change: Option<ChangeCallback>,
 ) {
-    open_impl(store, secrets, window, cx, on_change, None);
+    open_impl(store, secrets, window, cx, on_change, None, true);
 }
 
 pub fn open_editing(
@@ -64,7 +64,15 @@ pub fn open_editing(
     cx: &mut App,
     on_change: Option<ChangeCallback>,
 ) {
-    open_impl(store, secrets, window, cx, on_change, Some(credential));
+    open_impl(
+        store,
+        secrets,
+        window,
+        cx,
+        on_change,
+        Some(credential),
+        false,
+    );
 }
 
 fn open_impl(
@@ -74,6 +82,7 @@ fn open_impl(
     cx: &mut App,
     on_change: Option<ChangeCallback>,
     initial: Option<Credential>,
+    new_key: bool,
 ) {
     let credentials = store.credentials().unwrap_or_default();
     let editing = initial.as_ref().map(|credential| credential.id.clone());
@@ -96,7 +105,7 @@ fn open_impl(
             CredentialKind::Key { path } => (path.clone(), 1),
             CredentialKind::Agent => (String::new(), 2),
         })
-        .unwrap_or_default();
+        .unwrap_or_else(|| (String::new(), usize::from(new_key)));
     let model = cx.new(|_| CredentialsModel {
         credentials,
         editing,
@@ -166,7 +175,7 @@ fn open_impl(
         let cancel_kind = kind.clone();
 
         dialog
-            .title(t!("Shared credentials"))
+            .title(if new_key { t!("Add credential") } else { t!("Shared credentials") })
             .width(px(560.))
             .content(move |content, window, cx| {
                 let credentials = content_model.read(cx).credentials.clone();
@@ -191,7 +200,7 @@ fn open_impl(
                             .child(t!("No shared credentials yet.")),
                     );
                 }
-                for (index, credential) in credentials.iter().enumerate() {
+                for (index, credential) in credentials.iter().enumerate().filter(|_| !new_key && !editing) {
                     let edit_model = content_model.clone();
                     let edit_name = content_name.clone();
                     let edit_key_path = content_key_path.clone();
@@ -550,12 +559,19 @@ fn open_impl(
                             if let Some(on_change) = save_on_change.as_ref() {
                                 on_change(cx);
                             }
+                            if new_key {
+                                window.close_dialog(cx);
+                            }
                         });
-                let buttons = if editing {
+                let buttons = if editing || new_key {
                     let cancel_button = Button::new("cancel-edit")
                         .outline()
                         .label(t!("Cancel"))
                         .on_click(move |_, window, cx| {
+                            if new_key {
+                                window.close_dialog(cx);
+                                return;
+                            }
                             reset_form(
                                 &cancel_name,
                                 &cancel_key_path,
@@ -580,14 +596,12 @@ fn open_impl(
                         .id("credential-form")
                         .flex_1()
                         .overflow_y_scroll()
-                        .when(!editing, |content| content.child(list))
+                        .when(!editing && !new_key, |content| content.child(list))
                         .child(form)
-                        .child(
-                            div()
-                                .text_sm()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(t!("Leave the secret blank to keep the stored value.")),
-                        )
+                        .when(!new_key, |content| {
+                            content.child(div().text_sm().text_color(cx.theme().muted_foreground)
+                                .child(t!("Leave the secret blank to keep the stored value.")))
+                        })
                         .child(buttons),
                 )
             })
