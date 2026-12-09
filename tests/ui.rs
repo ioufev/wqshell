@@ -3728,6 +3728,11 @@ fn group_menu_opens_script_and_upload_without_terminal_tabs(cx: &mut TestAppCont
                 window.render_frame(cx);
                 assert!(window.find("group-marker").visible());
                 assert!(window.find("group-directory").visible());
+                let marker = window.find("group-marker");
+                let directory = window.find("group-directory").bounds();
+                assert!(marker.bounds().size.width < directory.size.width);
+                assert_eq!(marker.bounds().size.height, directory.size.height);
+                assert_eq!(marker.value().as_deref(), Some(""));
             }
         })
         .unwrap();
