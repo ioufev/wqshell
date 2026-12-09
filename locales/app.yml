@@ -2543,8 +2543,3 @@ _version: 2
 "Type of key to generate":
   en: "Type of key to generate"
   zh-CN: "要生成的密钥类型"
-
-
-"Move the mouse around this window to speed up preparation.":
-  en: "Move the mouse around this window to speed up preparation."
-  zh-CN: "在窗口内晃动鼠标可加快进度，走满后开始生成。"
