@@ -359,72 +359,22 @@ fn open_impl(
                                     .icon(IconName::Trash)
                                     .tooltip(t!("Delete"))
                                     .on_click(move |_, window, cx| {
-                                        let cred = delete_credential.clone();
-                                        let used_by = delete_store
-                                            .hosts_using_credential(&cred.id)
-                                            .unwrap_or_default();
-                                        let description = if used_by.is_empty() {
-                                            t!("Credential-specific secrets are removed from the encrypted vault. A passphrase shared by key file is kept.")
-                                                .into_owned()
-                                        } else {
-                                            let names: Vec<_> =
-                                                used_by.iter().map(|h| h.name.clone()).collect();
-                                            t!(
-                                                "Used by {count} host(s): {names}. They will fail to connect until you assign another login.",
-                                                count = used_by.len(),
-                                                names = names.join(", ")
-                                            )
-                                            .into_owned()
-                                        };
-                                        let store = delete_store.clone();
-                                        let secrets = Arc::clone(&delete_secrets);
                                         let model = delete_model.clone();
                                         let on_change = delete_on_change.clone();
-                                        window.open_alert_dialog(cx, move |alert, _, _| {
-                                            let store = store.clone();
-                                            let secrets = Arc::clone(&secrets);
-                                            let model = model.clone();
-                                            let on_change = on_change.clone();
-                                            let id = cred.id.clone();
-                                            alert
-                                                .title(t!("Delete credential {name}?", name = &cred.name))
-                                                .description(description.clone())
-                                                .button_props(
-                                                    DialogButtonProps::default()
-                                                        .ok_text(t!("Delete"))
-                                                        .ok_variant(ButtonVariant::Danger)
-                                                        .on_ok(move |_, _, cx| {
-                                                            if let Err(err) =
-                                                                store.delete_credential(&id)
-                                                            {
-                                                                log_error(err);
-                                                                return false;
-                                                            }
-                                                            let _ = secrets.delete(
-                                                                &credential_password_key(&id),
-                                                            );
-                                                            let _ = secrets.delete(
-                                                                &credential_passphrase_key(&id),
-                                                            );
-                                                            let id = id.clone();
-                                                            model.update(cx, |m, cx| {
-                                                                m.credentials
-                                                                    .retain(|c| c.id != id);
-                                                                if m.editing.as_deref()
-                                                                    == Some(id.as_str())
-                                                                {
-                                                                    m.editing = None;
-                                                                    m.generated = None;
-                                                                }
-                                                                cx.notify();
-                                                            });
-                                                            if let Some(on_change) = on_change.as_ref() {
-                                                                on_change(cx);
-                                                            }
-                                                            true
-                                                        }),
-                                                )
-                                        });
+                                        let id = delete_credential.id.clone();
+                                        confirm_delete(
+                                            delete_store.clone(), Arc::clone(&delete_secrets),
+                                            delete_credential.clone(), window, cx,
+                                            Rc::new(move |cx| {
+                                                model.update(cx, |model, cx| {
+                                                    model.credentials.retain(|credential| credential.id != id);
+                                                    cx.notify();
+                                                });
+                                                if let Some(on_change) = &on_change {
+                                                    on_change(cx);
+                                                }
+                                            }),
+                                        );
                                     }),
                             ),
                     );
@@ -716,6 +666,60 @@ fn open_impl(
     });
 }
 
+pub(crate) fn confirm_delete(
+    store: Store,
+    secrets: Arc<dyn SecretStore>,
+    credential: Credential,
+    window: &mut Window,
+    cx: &mut App,
+    on_change: ChangeCallback,
+) {
+    let used_by = match store.hosts_using_credential(&credential.id) {
+        Ok(hosts) => hosts,
+        Err(error) => {
+            window.push_notification(error.to_string(), cx);
+            return;
+        }
+    };
+    let description = if used_by.is_empty() {
+        t!("Credential-specific secrets are removed from the encrypted vault. A passphrase shared by key file is kept.").into_owned()
+    } else {
+        let names = used_by
+            .iter()
+            .map(|host| host.name.as_str())
+            .collect::<Vec<_>>();
+        t!("Used by {count} host(s): {names}. They will fail to connect until you assign another login.",
+            count = names.len(), names = names.join(", ")).into_owned()
+    };
+
+    window.open_alert_dialog(cx, move |alert, _, _| {
+        let store = store.clone();
+        let secrets = Arc::clone(&secrets);
+        let id = credential.id.clone();
+        let on_change = on_change.clone();
+        alert
+            .title(t!("Delete credential {name}?", name = &credential.name))
+            .description(description.clone())
+            .button_props(
+                DialogButtonProps::default()
+                    .show_cancel(true)
+                    .cancel_text(t!("Cancel"))
+                    .ok_text(t!("Delete"))
+                    .ok_variant(ButtonVariant::Danger)
+                    .on_ok(move |_, window, cx| {
+                        if let Err(error) = store.delete_credential(&id) {
+                            window.push_notification(error.to_string(), cx);
+                            return false;
+                        }
+                        let _ = secrets.delete(&credential_password_key(&id));
+                        let _ = secrets.delete(&credential_passphrase_key(&id));
+                        on_change(cx);
+                        true
+                    }),
+            )
+    });
+}
+
 fn reset_form(
     name: &Entity<InputState>,
     key_path: &Entity<InputState>,
@@ -745,8 +749,4 @@ fn kind_label(kind: &CredentialKind) -> String {
         CredentialKind::Key { .. } => t!("Private key configured").into_owned(),
         CredentialKind::Agent => t!("SSH agent").into_owned(),
     }
-}
-
-fn log_error(err: anyhow::Error) {
-    eprintln!("rssh: {err:#}");
 }

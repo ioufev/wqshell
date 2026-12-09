@@ -442,29 +442,13 @@ fn open(
         cx.new(|cx| InputState::new(window, cx).placeholder(t!("Optional; encrypted locally")));
 
     let credentials = store.credentials().unwrap_or_default();
-    let mut auth_items = vec![
+    let auth_items = vec![
         t!("Password").into_owned(),
         t!("No password (agent / default keys)").into_owned(),
         t!("Private key file").into_owned(),
         t!("Shared credential").into_owned(),
     ];
-    let saved_key_start = auth_items.len();
-    let mut saved_key_ids = Vec::new();
-    for credential in &credentials {
-        if matches!(credential.kind, CredentialKind::Key { .. }) {
-            let name = &credential.name;
-            auth_items.push(t!("Saved key: {name}", name = name).into_owned());
-            saved_key_ids.push(credential.id.clone());
-        }
-    }
-    let auth_selection = existing.as_ref().map_or(0, |host| {
-        if let AuthMethod::Credential { id } = &host.auth
-            && let Some(index) = saved_key_ids.iter().position(|key_id| key_id == id)
-        {
-            return saved_key_start + index;
-        }
-        auth_index(&host.auth)
-    });
+    let auth_selection = existing.as_ref().map_or(0, |host| auth_index(&host.auth));
     let auth =
         cx.new(|cx| SelectState::new(auth_items, Some(IndexPath::new(auth_selection)), window, cx));
 
@@ -519,6 +503,7 @@ fn open(
             window,
             cx,
         )
+        .searchable(true)
     });
 
     let title = if existing.is_some() {
@@ -551,7 +536,6 @@ fn open(
         let groups = groups.clone();
         let jump_candidates = jump_candidates.clone();
         let credentials = credentials.clone();
-        let saved_key_ids = saved_key_ids.clone();
 
         let content_name = name.clone();
         let probe_state = probe_state.clone();
@@ -781,20 +765,18 @@ fn open(
                                 .selected_index(cx)
                                 .map(|p| p.row)
                                 .unwrap_or(0);
-                            if ix == 0 {
+                            let Some(selected) = ix.checked_sub(1).and_then(|index| credentials.get(index)) else {
                                 window.push_notification(
                                     t!("Select a shared credential, or create one via the Credentials button in the Hosts panel."),
                                     cx,
                                 );
                                 return false;
-                            }
+                            };
                             AuthMethod::Credential {
-                                id: credentials[ix - 1].id.clone(),
+                                id: selected.id.clone(),
                             }
                         }
-                        index => AuthMethod::Credential {
-                            id: saved_key_ids[index - saved_key_start].clone(),
-                        },
+                        _ => return false,
                     };
                     let group_ix = group
                         .read(cx)

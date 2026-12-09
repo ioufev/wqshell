@@ -2976,6 +2976,13 @@ fn host_can_reference_a_shared_credential(cx: &mut TestAppContext) {
     secrets
         .set(&credential_password_key(&credential.id), "team-secret")
         .unwrap();
+    for index in 0..200 {
+        store.save_credential(&Credential {
+            id: rssh_hosts::new_id(),
+            name: format!("z-key-{index:03}"),
+            kind: CredentialKind::Key { path: "/tmp/test-key".into() },
+        }).unwrap();
+    }
     let store_check = store.clone();
 
     let handle = cx.open_window(size(px(960.), px(800.)), |window, cx| {

@@ -892,6 +892,10 @@ impl HostPanel {
 
     fn render_credential_row(&self, credential: &Credential, cx: &mut Context<Self>) -> AnyElement {
         let edit_credential = credential.clone();
+        let delete_credential = credential.clone();
+        let delete_panel = cx.entity().downgrade();
+        let store = self.store.clone();
+        let secrets = self.secrets.clone();
         let panel = cx.entity().clone();
         let subtitle = match &credential.kind {
             CredentialKind::Password => t!("Password").into_owned(),
@@ -979,6 +983,29 @@ impl HostPanel {
                     });
                 }),
             )
+            .context_menu(move |menu, _, _| {
+                let credential = delete_credential.clone();
+                let store = store.clone();
+                let secrets = secrets.clone();
+                let panel = delete_panel.clone();
+                menu.item(
+                    PopupMenuItem::new(t!("Delete"))
+                        .icon(Icon::new(IconName::Trash))
+                        .on_click(move |_, window, cx| {
+                            let panel = panel.clone();
+                            credential_dialog::confirm_delete(
+                                store.clone(),
+                                secrets.clone(),
+                                credential.clone(),
+                                window,
+                                cx,
+                                Rc::new(move |cx| {
+                                    let _ = panel.update(cx, |panel, cx| panel.reload(cx));
+                                }),
+                            );
+                        }),
+                )
+            })
             .into_any_element()
     }
 
