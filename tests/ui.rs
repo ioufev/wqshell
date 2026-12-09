@@ -3738,6 +3738,11 @@ fn group_menu_opens_script_and_upload_without_terminal_tabs(cx: &mut TestAppCont
                 cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(command.clone()));
                 window.press(paste, cx);
                 window.render_frame(cx);
+                assert_eq!(window.find("group-command").focused(), Some(true));
+                let content = window.find("group-task-content").bounds();
+                window.click_at("group-task-content", point(px(10.), content.size.height - px(10.)), cx);
+                window.render_frame(cx);
+                assert_eq!(window.find("group-command").focused(), Some(false));
                 let compact = window.find("group-command").bounds().size.height;
                 assert_eq!(window.find("group-command").value().as_deref(), Some(command.as_str()));
                 window.click("group-command-size", cx);

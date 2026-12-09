@@ -12,7 +12,7 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     checkbox::Checkbox,
     h_flex,
-    input::{Input, InputState, Textarea, TextareaState},
+    input::{InputState, Textarea, TextareaState},
     v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -21,7 +21,12 @@ use rssh_hosts::Host;
 use rssh_sftp::Sftp;
 use rssh_ssh::{Auth, JumpHop};
 
-use crate::{i18n::t, visual, workspace::shell_quote};
+use crate::{
+    dialog_input::{form_border_color, form_input},
+    i18n::t,
+    visual,
+    workspace::shell_quote,
+};
 
 const OUTPUT_LIMIT: usize = 64 * 1024;
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(30 * 60);
@@ -602,7 +607,7 @@ fn form_row(label: impl Into<SharedString>, content: impl IntoElement) -> impl I
 }
 
 impl Render for GroupTask {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let script = self.operation == Operation::Script;
         let selected_count = self.selected_hosts().count();
         let frame = v_flex()
@@ -843,7 +848,9 @@ impl Render for GroupTask {
                 v_flex()
                     .gap_2()
                     .child(div().font_semibold().child(t!("Remote directory")))
-                    .child(Input::new(&self.directory).small().id("group-directory"))
+                    .child(form_input(&self.directory, window, cx, |input| {
+                        input.small().id("group-directory")
+                    }))
                     .child(
                         v_flex()
                             .gap_2()
@@ -871,6 +878,7 @@ impl Render for GroupTask {
                     ),
             );
         } else {
+            let focus = self.command.read(cx).focus_handle(cx);
             page = page
                 .child(
                     v_flex()
@@ -907,8 +915,18 @@ impl Render for GroupTask {
                                 .id("group-command")
                                 .test_support()
                                 .aria_value(self.command.read(cx).value())
+                                .track_focus(&focus)
+                                .border_1()
+                                .rounded(cx.theme().radius)
+                                .border_color(form_border_color(focus.is_focused(window), cx))
+                                .on_mouse_down_out(move |_, window, cx| {
+                                    if focus.is_focused(window) {
+                                        window.blur(cx);
+                                    }
+                                })
                                 .child(
                                     Textarea::new(&self.command)
+                                        .bordered(false)
                                         .aria_label(t!("Remote command"))
                                         .font(font(cx.theme().mono_font_family.clone()))
                                         .w_full()
@@ -942,11 +960,15 @@ impl Render for GroupTask {
                             .border_color(visual::divider(cx))
                             .child(form_row(
                                 t!("Remote directory (optional)"),
-                                Input::new(&self.directory).small().id("group-directory"),
+                                form_input(&self.directory, window, cx, |input| {
+                                    input.small().id("group-directory")
+                                }),
                             ))
                             .child(form_row(
                                 t!("Success marker (optional)"),
-                                Input::new(&self.marker).small().id("group-marker"),
+                                form_input(&self.marker, window, cx, |input| {
+                                    input.small().id("group-marker")
+                                }),
                             )),
                     )
                 });
