@@ -3127,3 +3127,39 @@ _version: 2
 "Image exported":
   en: "Image exported"
   zh-CN: "镜像已导出"
+
+"Compose files":
+  en: "Compose files"
+  zh-CN: "Compose 配置文件"
+
+"Compose configuration paths are missing or inconsistent.":
+  en: "Compose configuration paths are missing or inconsistent."
+  zh-CN: "Compose 配置路径缺失或不一致。"
+
+"Running replicas: {running}/{total}":
+  en: "Running replicas: %{running}/%{total}"
+  zh-CN: "运行副本：%{running}/%{total}"
+
+"Start service":
+  en: "Start service"
+  zh-CN: "启动服务"
+
+"Stop service":
+  en: "Stop service"
+  zh-CN: "停止服务"
+
+"Start project":
+  en: "Start project"
+  zh-CN: "启动项目"
+
+"Stop project":
+  en: "Stop project"
+  zh-CN: "停止项目"
+
+"Compose project membership changed. Refresh and try again.":
+  en: "Compose project membership changed. Refresh and try again."
+  zh-CN: "Compose 项目成员已变化，请刷新后重试。"
+
+"Compose project configuration changed. Refresh and try again.":
+  en: "Compose project configuration changed. Refresh and try again."
+  zh-CN: "Compose 项目配置已变化，请刷新后重试。"

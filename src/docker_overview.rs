@@ -5,7 +5,7 @@ use std::{collections::HashSet, io::Write as _, path::PathBuf, rc::Rc};
 use anyhow::{Context as _, ensure};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _,
+    ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _,
     button::{Button, ButtonVariant, ButtonVariants as _},
     dialog::DialogButtonProps,
     h_flex,
@@ -21,6 +21,7 @@ use serde_json::Value;
 use crate::{
     dialog_input::blur_input_on_outside_click,
     docker::{Container, ENGINE_INFO_FIELDS, Engine, json_template},
+    docker_compose::{Project, ProjectFiles},
     docker_session::{self, Target},
     i18n::t,
     sftp::file_scroll_pane,
@@ -224,6 +225,8 @@ struct Summary {
     project: String,
     #[serde(skip)]
     service: String,
+    #[serde(skip)]
+    files: ProjectFiles,
 }
 
 #[derive(Deserialize)]
@@ -261,16 +264,20 @@ fn state_counts(rows: &[Summary]) -> [usize; 3] {
 #[derive(Clone)]
 struct DockerColumnDrag(usize);
 
-const SUMMARY_TEMPLATE: &str = r#"{{json .}}{{printf "\t"}}{{json (.Label "com.docker.compose.project")}}{{printf "\t"}}{{json (.Label "com.docker.compose.service")}}"#;
+const SUMMARY_TEMPLATE: &str = r#"{{json .}}{{printf "	"}}{{json (.Label "com.docker.compose.project")}}{{printf "	"}}{{json (.Label "com.docker.compose.service")}}{{printf "	"}}{{json (.Label "com.docker.compose.project.working_dir")}}{{printf "	"}}{{json (.Label "com.docker.compose.project.config_files")}}"#;
 
 fn parse_summaries(output: &str) -> anyhow::Result<Vec<Summary>> {
     let mut summaries = Vec::new();
     for line in output.lines() {
-        let mut columns = line.splitn(3, '\t');
+        let mut columns = line.split('\t');
         let mut summary: Summary =
             serde_json::from_str(columns.next().context("missing container row")?)?;
         summary.project = serde_json::from_str(columns.next().context("missing Compose project")?)?;
         summary.service = serde_json::from_str(columns.next().context("missing Compose service")?)?;
+        summary.files = ProjectFiles {
+            directory: serde_json::from_str(columns.next().unwrap_or(r#""""#))?,
+            config: serde_json::from_str(columns.next().unwrap_or(r#""""#))?,
+        };
         summaries.push(summary);
     }
     summaries
@@ -1066,6 +1073,145 @@ impl DockerOverview {
         )
     }
 
+    fn open_compose_project(&self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let mut rows = self.rows.iter().filter(|row| row.project == name);
+        let Some(first) = rows.next() else { return };
+        let Some(target) = self.target(&first.container) else {
+            return;
+        };
+        let mut project = Project {
+            target,
+            name: name.into(),
+            engine_label: self.instances[self.active].1.label(),
+            files: first.files.clone(),
+            services: Default::default(),
+        };
+        let mut consistent = true;
+        for row in std::iter::once(first).chain(rows) {
+            consistent &= row.files == project.files && !row.service.is_empty();
+            project
+                .services
+                .entry(row.service.clone())
+                .or_default()
+                .containers
+                .push(row.container.clone());
+        }
+        let actionable = consistent && project.files.usable();
+        let parent = cx.entity().downgrade();
+        window.open_dialog(cx, move |dialog, window, _| {
+            let height = (window.viewport_size().height.as_f32() - 160.).clamp(180., 560.);
+            let project = project.clone();
+            let parent = parent.clone();
+            dialog
+                .title(format!("Compose · {}", project.name))
+                .width(px(720.))
+                .content(move |body, _, cx| {
+                    let start = project.services.values().any(|service| service.can_start());
+                    let stop = project.services.values().any(|service| service.can_stop());
+                    let mut content = v_flex()
+                        .id("docker-compose-project")
+                        .test_support()
+                        .max_h(px(height))
+                        .overflow_y_scroll()
+                        .gap_2()
+                        .p_2()
+                        .child(field(
+                            t!("Working directory"),
+                            project.files.directory.clone(),
+                            cx,
+                        ))
+                        .child(field(
+                            t!("Compose files"),
+                            project.files.config.replace(',', "\n"),
+                            cx,
+                        ))
+                        .child(
+                            h_flex()
+                                .gap_2()
+                                .child(compose_action(
+                                    &project,
+                                    &parent,
+                                    None,
+                                    true,
+                                    actionable && start,
+                                ))
+                                .child(compose_action(
+                                    &project,
+                                    &parent,
+                                    None,
+                                    false,
+                                    actionable && stop,
+                                )),
+                        )
+                        .when(!actionable, |content| {
+                            content.child(div().text_sm().child(t!(
+                                "Compose configuration paths are missing or inconsistent."
+                            )))
+                        });
+                    for (index, (name, service)) in project.services.iter().enumerate() {
+                        let source = project.clone();
+                        let service_name = name.clone();
+                        content =
+                            content.child(
+                                group(name.clone(), cx)
+                                    .child(div().text_sm().child(t!(
+                                        "Running replicas: {running}/{total}",
+                                        running = service.running(),
+                                        total = service.containers.len()
+                                    )))
+                                    .children(service.containers.iter().map(|item| {
+                                        div().text_xs().child(format!(
+                                            "{} · {}",
+                                            item.names,
+                                            state_label(&item.state)
+                                        ))
+                                    }))
+                                    .child(
+                                        h_flex()
+                                            .gap_2()
+                                            .child(
+                                                Button::new(("compose-service-logs", index))
+                                                    .small()
+                                                    .outline()
+                                                    .label(t!("Logs"))
+                                                    .disabled(!actionable)
+                                                    .on_click(move |_, window, cx| {
+                                                        if let Err(error) =
+                                                            docker_session::compose_logs(
+                                                                source.clone(),
+                                                                service_name.clone(),
+                                                                cx,
+                                                            )
+                                                        {
+                                                            window.push_notification(
+                                                                error.to_string(),
+                                                                cx,
+                                                            );
+                                                        }
+                                                    }),
+                                            )
+                                            .child(compose_action(
+                                                &project,
+                                                &parent,
+                                                Some(name),
+                                                true,
+                                                actionable && service.can_start(),
+                                            ))
+                                            .child(compose_action(
+                                                &project,
+                                                &parent,
+                                                Some(name),
+                                                false,
+                                                actionable && service.can_stop(),
+                                            )),
+                                    ),
+                            );
+                    }
+                    body.child(content)
+                })
+        });
+    }
+
     fn target(&self, container: &Container) -> Option<Target> {
         let (engine, instance) = self.instances.get(self.active)?;
         Some(Target {
@@ -1823,6 +1969,81 @@ impl DockerOverview {
     }
 }
 
+fn compose_action(
+    project: &Project,
+    parent: &WeakEntity<DockerOverview>,
+    service: Option<&str>,
+    start: bool,
+    enabled: bool,
+) -> Button {
+    let label = match (start, service.is_some()) {
+        (true, true) => t!("Start service"),
+        (false, true) => t!("Stop service"),
+        (true, false) => t!("Start project"),
+        (false, false) => t!("Stop project"),
+    };
+    let project = project.clone();
+    let parent = parent.clone();
+    let service = service.map(str::to_owned);
+    let id = format!(
+        "compose-{}-{}",
+        if start { "start" } else { "stop" },
+        service.as_deref().unwrap_or("project")
+    );
+    Button::new(SharedString::from(id))
+        .small()
+        .outline()
+        .label(label.clone())
+        .disabled(!enabled)
+        .on_click(move |_, window, cx| {
+            let project = project.clone();
+            let parent = parent.clone();
+            let label = label.clone();
+            let service = service.clone();
+            let services = service.clone().unwrap_or_else(|| {
+                project
+                    .services
+                    .keys()
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            });
+            let description = format!(
+                "{} · {}\n{} · {}",
+                project.target.host.name, project.engine_label, project.name, services
+            );
+            window.open_alert_dialog(cx, move |alert, _, _| {
+                let parent = parent.clone();
+                let command = project.command(
+                    if start { "start" } else { "stop" },
+                    service.as_deref(),
+                    &[],
+                );
+                alert
+                    .title(label.clone())
+                    .description(description.clone())
+                    .button_props(
+                        DialogButtonProps::default()
+                            .show_cancel(true)
+                            .cancel_text(t!("Cancel"))
+                            .ok_text(label.clone())
+                            .on_ok(move |_, window, cx| {
+                                let parent = parent.clone();
+                                let command = command.clone();
+                                // Dismiss the project snapshot after the confirmation closes.
+                                window.defer(cx, move |window, cx| {
+                                    window.close_dialog(cx);
+                                    let _ = parent.update(cx, |this, cx| {
+                                        this.run_change(command, window, cx)
+                                    });
+                                });
+                                true
+                            }),
+                    )
+            });
+        })
+}
+
 async fn save_image_archive(
     path: PathBuf,
     mut stream: tokio::sync::mpsc::Receiver<anyhow::Result<Vec<u8>>>,
@@ -1883,13 +2104,23 @@ impl Render for DockerOverview {
                     continue;
                 }
                 if !row.project.is_empty() && previous_project != Some(row.project.as_str()) {
+                    let project = row.project.clone();
                     rows.push(
-                        div()
+                        h_flex()
+                            .id(SharedString::from(format!("compose-project-{project}")))
+                            .test_support()
                             .p_2()
+                            .gap_2()
+                            .cursor_pointer()
                             .text_xs()
                             .font_weight(FontWeight::SEMIBOLD)
                             .bg(visual::sidebar(cx))
-                            .child(row.project.clone())
+                            .hover(|row| row.bg(visual::hover(cx)))
+                            .child(project.clone())
+                            .child(Icon::new(IconName::ChevronRight).xsmall())
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.open_compose_project(&project, window, cx)
+                            }))
                             .into_any_element(),
                     );
                 }
@@ -2189,6 +2420,8 @@ mod tests {
             r#"{"ID":"container-id","Names":"web","Image":"nginx:alpine","Status":"Up 2 hours","State":"running","Ports":"127.0.0.1:8080->80/tcp"}"#,
             r#""deploy""#,
             r#""web""#,
+            r#""/srv/deploy""#,
+            r#""/srv/deploy/compose.yaml""#,
         ].join("\t")
     }
 
@@ -2294,6 +2527,10 @@ mod tests {
                 "com.docker.compose.project=rssh-fixture",
                 "--label",
                 "com.docker.compose.service=web",
+                "--label",
+                "com.docker.compose.project.working_dir=/srv/rssh-fixture",
+                "--label",
+                "com.docker.compose.project.config_files=/srv/rssh-fixture/compose.yaml",
                 "--env",
                 "RSSH_FIXTURE_SECRET=never-export-this-value",
                 "--restart",
@@ -2332,6 +2569,8 @@ mod tests {
             .find(|row| row.container.id == fixture.0)
             .unwrap();
         assert_eq!(row.project, "rssh-fixture");
+        assert_eq!(row.files.directory, "/srv/rssh-fixture");
+        assert_eq!(row.files.config, "/srv/rssh-fixture/compose.yaml");
         assert!(!row.ports.is_empty());
         let out = shell(&details_command(Engine::Current, &instance.id, &fixture.0));
         assert!(!out.contains("never-export-this-value"));
@@ -2392,6 +2631,12 @@ mod tests {
             window.render_frame(cx);
             assert!(window.try_find("docker-container-container-id").is_some());
             assert!(window.try_find("docker-inspection").is_none());
+            window.click("compose-project-deploy", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("docker-compose-project").is_some());
+            assert!(window.try_find("compose-stop-web").is_some());
+            window.close_dialog(cx);
+            window.render_frame(cx);
             let search = window.find("docker-container-search").bounds();
             let filter = window.find("docker-show-all").bounds();
             assert_eq!(search.size.width, px(280.));

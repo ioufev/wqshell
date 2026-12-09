@@ -181,6 +181,7 @@ const MAX_BYTES: usize = 2 * 1024 * 1024;
 
 struct LogView {
     target: Target,
+    compose: Option<(crate::docker_compose::Project, String)>,
     tail: usize,
     follow: bool,
     filter: Entity<InputState>,
@@ -196,8 +197,30 @@ struct LogView {
 }
 
 pub(crate) fn logs(target: Target, cx: &mut App) -> anyhow::Result<()> {
+    let title = target.title();
+    open_logs(target, None, title, cx)
+}
+
+pub(crate) fn compose_logs(
+    project: crate::docker_compose::Project,
+    service: String,
+    cx: &mut App,
+) -> anyhow::Result<()> {
+    let title = format!(
+        "{} · {} / {}",
+        project.target.host.name, project.name, service
+    );
+    open_logs(project.target.clone(), Some((project, service)), title, cx)
+}
+
+fn open_logs(
+    target: Target,
+    compose: Option<(crate::docker_compose::Project, String)>,
+    title: String,
+    cx: &mut App,
+) -> anyhow::Result<()> {
     cx.open_window(
-        window_options(format!("{} · {}", target.title(), t!("Logs"))),
+        window_options(format!("{title} · {}", t!("Logs"))),
         move |window, cx| {
             let view = cx.new(|cx| {
                 let filter =
@@ -209,6 +232,7 @@ pub(crate) fn logs(target: Target, cx: &mut App) -> anyhow::Result<()> {
                 });
                 let mut view = LogView {
                     target,
+                    compose,
                     tail: 200,
                     follow: false,
                     filter,
@@ -280,8 +304,14 @@ impl LogView {
         if self.follow {
             args.push("--follow");
         }
-        args.extend(["--", &self.target.container.id]);
-        let Ok(mut stream) = writer.stream(self.target.command("logs", &args)) else {
+        let command = if let Some((project, service)) = &self.compose {
+            args.push("--no-color");
+            project.command("logs", Some(service), &args)
+        } else {
+            args.extend(["--", &self.target.container.id]);
+            self.target.command("logs", &args)
+        };
+        let Ok(mut stream) = writer.stream(command) else {
             self.follow = false;
             self.status = Some(t!("Docker requires an active SSH session.").into_owned());
             cx.notify();
@@ -363,7 +393,13 @@ impl LogView {
             .join("\n");
         let name = format!(
             "{}-{}.log",
-            self.target.container.names.replace(['/', '\\', ':'], "_"),
+            self.compose
+                .as_ref()
+                .map_or_else(
+                    || self.target.container.names.clone(),
+                    |(project, service)| format!("{}-{service}", project.name),
+                )
+                .replace(['/', '\\', ':'], "_"),
             chrono::Local::now().format("%Y%m%d-%H%M%S")
         );
         let Some(directory) = dirs::download_dir().or_else(dirs::home_dir) else {
