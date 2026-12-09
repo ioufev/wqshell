@@ -253,7 +253,11 @@ impl Store {
     }
 
     pub fn save_host(&self, host: &Host) -> Result<()> {
-        Self::write_host(&self.conn(), host)
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        Self::write_host(&tx, host)?;
+        tx.commit()?;
+        Ok(())
     }
 
     fn write_host(conn: &Connection, host: &Host) -> Result<()> {
@@ -687,11 +691,18 @@ impl Store {
         Ok(())
     }
 
-    /// Deleting a credential leaves hosts that reference it; callers should
-    /// reassign or warn first.
+    /// Delete a credential only when no saved host references it.
     pub fn delete_credential(&self, id: &str) -> Result<()> {
-        let conn = self.conn();
-        conn.execute("DELETE FROM credentials WHERE id = ?1", [id])?;
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let in_use: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM hosts WHERE auth_kind = 'credential' AND auth_ref = ?1)",
+            [id],
+            |row| row.get(0),
+        )?;
+        anyhow::ensure!(!in_use, "credential is in use");
+        tx.execute("DELETE FROM credentials WHERE id = ?1", [id])?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -1078,6 +1089,11 @@ mod tests {
         };
         assert!(store.save_host(&host).is_err());
 
+        assert!(store.delete_credential(&cred.id).is_err());
+        assert_eq!(store.credentials().unwrap(), vec![cred.clone()]);
+
+        host.auth = AuthMethod::None;
+        store.save_host(&host).unwrap();
         store.delete_credential(&cred.id).unwrap();
         assert!(store.credentials().unwrap().is_empty());
     }

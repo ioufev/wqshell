@@ -681,16 +681,29 @@ pub(crate) fn confirm_delete(
             return;
         }
     };
-    let description = if used_by.is_empty() {
-        t!("Credential-specific secrets are removed from the encrypted vault. A passphrase shared by key file is kept.").into_owned()
-    } else {
+    if !used_by.is_empty() {
         let names = used_by
             .iter()
             .map(|host| host.name.as_str())
-            .collect::<Vec<_>>();
-        t!("Used by {count} host(s): {names}. They will fail to connect until you assign another login.",
-            count = names.len(), names = names.join(", ")).into_owned()
-    };
+            .collect::<Vec<_>>()
+            .join(", ");
+        let description = t!(
+            "Reassign these hosts before deleting this credential: {names}",
+            names = names
+        )
+        .into_owned();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            alert
+                .title(t!("Credential is in use"))
+                .description(description.clone())
+                .button_props(
+                    DialogButtonProps::default()
+                        .show_cancel(false)
+                        .ok_text(t!("Close")),
+                )
+        });
+        return;
+    }
 
     window.open_alert_dialog(cx, move |alert, _, _| {
         let store = store.clone();
@@ -699,7 +712,7 @@ pub(crate) fn confirm_delete(
         let on_change = on_change.clone();
         alert
             .title(t!("Delete credential {name}?", name = &credential.name))
-            .description(description.clone())
+            .description(t!("Credential-specific secrets are removed from the encrypted vault. A passphrase shared by key file is kept."))
             .button_props(
                 DialogButtonProps::default()
                     .show_cancel(true)

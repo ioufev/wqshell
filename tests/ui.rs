@@ -2857,14 +2857,25 @@ fn key_credentials_store_passphrases_and_warn_about_usage(cx: &mut TestAppContex
         None
     );
 
-    // A host references the credential; deleting it must still work (with a
-    // warning) and leave the host in place.
+    // A host reference blocks deletion until the login is reassigned.
     let mut host = Host::new("web-1", "10.0.0.5", "deploy");
     host.auth = AuthMethod::Credential {
         id: cred_id.clone(),
     };
     store_check.save_host(&host).unwrap();
 
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("delete-cred-0", cx);
+        window.render_frame(cx);
+        window.click("ok", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("edit-cred-0").is_some());
+    })
+    .unwrap();
+    assert_eq!(store_check.credentials().unwrap().len(), 1);
+    host.auth = AuthMethod::None;
+    store_check.save_host(&host).unwrap();
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
         window.click("delete-cred-0", cx);
@@ -2900,13 +2911,7 @@ fn key_credentials_store_passphrases_and_warn_about_usage(cx: &mut TestAppContex
     );
     let hosts = store_check.hosts().unwrap();
     assert_eq!(hosts.len(), 1);
-    assert_eq!(
-        hosts[0].auth,
-        AuthMethod::Credential {
-            id: cred_id.clone()
-        },
-        "the host keeps its reference and must be reassigned"
-    );
+    assert_eq!(hosts[0].auth, AuthMethod::None);
     cx.update_window(handle.into(), |_, window, cx| {
         release_context_menu(window, cx, "host-management-menu");
     })

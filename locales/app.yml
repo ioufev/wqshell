@@ -389,9 +389,12 @@ _version: 2
 "Credential-specific secrets are removed from the encrypted vault. A passphrase shared by key file is kept.":
   en: Credential-specific secrets are removed from the encrypted vault. A passphrase shared by key file is kept.
   zh-CN: 凭据专属的密码或口令将从加密密码库中移除；按私钥文件共享的口令会保留。
-"Used by {count} host(s): {names}. They will fail to connect until you assign another login.":
-  en: "Used by %{count} host(s): %{names}. They will fail to connect until you assign another login."
-  zh-CN: "被 %{count} 台主机使用：%{names}。重新分配登录方式前，这些主机将无法连接。"
+"Credential is in use":
+  en: "Credential is in use"
+  zh-CN: "凭据正在使用"
+"Reassign these hosts before deleting this credential: {names}":
+  en: "Reassign these hosts before deleting this credential: %{names}"
+  zh-CN: "请先为以下主机更换登录凭据：%{names}"
 "Delete credential {name}?":
   en: "Delete credential %{name}?"
   zh-CN: "删除凭据“%{name}”？"
