@@ -3710,6 +3710,13 @@ fn group_menu_opens_script_and_upload_without_terminal_tabs(cx: &mut TestAppCont
             assert_eq!(window.find(first).checked(), Some(true));
             assert_eq!(window.find(second).checked(), Some(true));
             if script {
+                let label = window.find("group-command-label").bounds();
+                let editor = window.find("group-command").bounds();
+                let options = window.find("group-execution-options").bounds();
+                assert!(label.bottom() <= editor.origin.y);
+                assert_eq!(label.origin.x, editor.origin.x);
+                assert!(editor.size.width > label.size.width);
+                assert!(editor.bottom() < options.origin.y);
                 window.click("group-execution-options", cx);
                 window.render_frame(cx);
                 assert!(window.find("group-marker").visible());

@@ -822,10 +822,36 @@ impl Render for GroupTask {
                 ));
         } else {
             page = page
-                .child(form_row(
-                    t!("Remote command"),
+                .child(
                     v_flex()
-                        .gap_1()
+                        .gap_2()
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .id("group-command-label")
+                                        .test_support()
+                                        .flex_1()
+                                        .font_semibold()
+                                        .child(t!("Remote command")),
+                                )
+                                .child(
+                                    Button::new("group-command-size")
+                                        .small()
+                                        .ghost()
+                                        .label(if self.command_expanded {
+                                            t!("Collapse command editor")
+                                        } else {
+                                            t!("Expand command editor")
+                                        })
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.command_expanded = !this.command_expanded;
+                                            cx.notify();
+                                        })),
+                                ),
+                        )
                         .child(
                             div()
                                 .id("group-command")
@@ -835,48 +861,51 @@ impl Render for GroupTask {
                                     Textarea::new(&self.command)
                                         .aria_label(t!("Remote command"))
                                         .w_full()
-                                        .h(px(if self.command_expanded { 192. } else { 56. })),
+                                        .h(px(if self.command_expanded { 192. } else { 76. })),
                                 ),
-                        )
-                        .child(
-                            h_flex().justify_end().child(
-                                Button::new("group-command-size")
-                                    .small()
-                                    .ghost()
-                                    .label(if self.command_expanded {
-                                        t!("Collapse command editor")
-                                    } else {
-                                        t!("Expand command editor")
-                                    })
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.command_expanded = !this.command_expanded;
-                                        cx.notify();
-                                    })),
-                            ),
                         ),
-                ))
-                .child(
-                    h_flex().child(
-                        Button::new("group-execution-options")
-                            .small()
-                            .ghost()
-                            .label(t!("Execution options"))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.show_execution_options = !this.show_execution_options;
-                                cx.notify();
-                            })),
-                    ),
                 )
-                .when(self.show_execution_options, |page| {
-                    page.child(form_row(
-                        t!("Remote directory (optional)"),
-                        Input::new(&self.directory).small().id("group-directory"),
-                    ))
-                    .child(form_row(
-                        t!("Success marker (optional)"),
-                        Input::new(&self.marker).small().id("group-marker"),
-                    ))
-                });
+                .child(
+                    v_flex()
+                        .rounded_md()
+                        .border_1()
+                        .border_color(visual::divider(cx))
+                        .overflow_hidden()
+                        .child(
+                            Button::new("group-execution-options")
+                                .ghost()
+                                .w_full()
+                                .justify_start()
+                                .bg(visual::canvas(cx))
+                                .icon(if self.show_execution_options {
+                                    IconName::ChevronDown
+                                } else {
+                                    IconName::ChevronRight
+                                })
+                                .label(t!("Execution options"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.show_execution_options = !this.show_execution_options;
+                                    cx.notify();
+                                })),
+                        )
+                        .when(self.show_execution_options, |options| {
+                            options.child(
+                                v_flex()
+                                    .gap_1()
+                                    .p_3()
+                                    .border_t_1()
+                                    .border_color(visual::divider(cx))
+                                    .child(form_row(
+                                        t!("Remote directory (optional)"),
+                                        Input::new(&self.directory).small().id("group-directory"),
+                                    ))
+                                    .child(form_row(
+                                        t!("Success marker (optional)"),
+                                        Input::new(&self.marker).small().id("group-marker"),
+                                    )),
+                            )
+                        }),
+                );
         }
         let targets = v_flex()
             .id("group-targets-pane")
