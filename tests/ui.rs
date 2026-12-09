@@ -3676,8 +3676,15 @@ fn group_menu_opens_script_and_upload_without_terminal_tabs(cx: &mut TestAppCont
         cx.update_window(task, |_, window, cx| {
             window.render_frame(cx);
             assert!(window.find("group-task").visible());
-            assert_eq!(window.try_find("group-script").is_some(), script);
-            assert!(window.find("group-files").visible());
+            assert_eq!(window.try_find("group-command").is_some(), script);
+            assert_eq!(window.try_find("group-files").is_some(), !script);
+            assert!(window.try_find("group-marker").is_none());
+            assert_eq!(window.try_find("group-overwrite").is_some(), !script);
+            if script {
+                window.click("group-marker-options", cx);
+                window.render_frame(cx);
+                assert!(window.find("group-marker").visible());
+            }
         })
         .unwrap();
         cx.update_window(handle.into(), |_, window, cx| {

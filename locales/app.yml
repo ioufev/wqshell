@@ -2277,9 +2277,6 @@ _version: 2
   en: "Enter an absolute remote directory."
   zh-CN: "请输入远端绝对路径。"
 
-"Choose a script first.":
-  en: "Choose a script first."
-  zh-CN: "请先选择脚本。"
 
 "Choose files or folders first.":
   en: "Choose files or folders first."
@@ -2293,9 +2290,6 @@ _version: 2
   en: "The success marker is too long."
   zh-CN: "成功标志过长。"
 
-"Invalid script argument.":
-  en: "Invalid script argument."
-  zh-CN: "脚本参数无效。"
 
 "{count} group hosts":
   en: "%{count} group hosts"
@@ -2313,13 +2307,7 @@ _version: 2
   en: "Only the first 64 KiB of each output stream is shown."
   zh-CN: "每种输出只显示前 64 KiB。"
 
-"Choose script":
-  en: "Choose script"
-  zh-CN: "选择脚本"
 
-"The script runs with sh in the remote directory.":
-  en: "The script runs with sh in the remote directory."
-  zh-CN: "脚本在远端目录中通过 sh 执行。"
 
 "Add files":
   en: "Add files"
@@ -2349,9 +2337,6 @@ _version: 2
   en: "Success marker (optional)"
   zh-CN: "成功标志（可选）"
 
-"Arguments (one per line)":
-  en: "Arguments (one per line)"
-  zh-CN: "参数（每行一个）"
 
 "Start on {count} hosts":
   en: "Start on %{count} hosts"
@@ -2384,3 +2369,11 @@ _version: 2
 "Upload to {count} hosts":
   en: "Upload to %{count} hosts"
   zh-CN: "上传到 %{count} 台主机"
+
+"Remote command":
+  en: "Remote command"
+  zh-CN: "远端命令"
+
+"Enter a remote command.":
+  en: "Enter a remote command."
+  zh-CN: "请输入远端命令。"

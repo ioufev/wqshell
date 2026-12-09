@@ -5,14 +5,14 @@ use std::{
     time::Duration,
 };
 
-use anyhow::{Context as _, bail, ensure};
+use anyhow::{Context as _, ensure};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme, Disableable, Root, Sizable, StyledExt, WindowExt,
     button::{Button, ButtonVariants as _},
     checkbox::Checkbox,
     h_flex,
-    input::{Input, InputState, Textarea, TextareaState},
+    input::{Input, InputState},
     v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -60,9 +60,8 @@ struct FileEntry {
 struct Plan {
     root: String,
     entries: Vec<FileEntry>,
-    script: Option<String>,
+    command: Option<String>,
     marker: String,
-    arguments: Vec<String>,
     create_directory: bool,
     overwrite: bool,
 }
@@ -254,18 +253,11 @@ impl<'a> Marker<'a> {
     }
 }
 
-fn command_for(plan: &Plan, script: &str) -> String {
-    let arguments = plan
-        .arguments
-        .iter()
-        .map(|arg| shell_quote(arg))
-        .collect::<Vec<_>>()
-        .join(" ");
+fn command_for(directory: &str, command: &str) -> String {
     format!(
-        "cd {} && sh {} {}",
-        shell_quote(&plan.root),
-        shell_quote(&format!("./{script}")),
-        arguments
+        "cd {} && exec sh -c {}",
+        shell_quote(directory),
+        shell_quote(command)
     )
 }
 
@@ -289,15 +281,20 @@ async fn run(host: Host, auth: Auth, jumps: Vec<JumpHop>, plan: Arc<Plan>) -> Re
             };
         }
     };
-    match transfer(&sftp, &plan, &mut result).await {
+    let upload = if plan.command.is_none() {
+        transfer(&sftp, &plan, &mut result).await
+    } else {
+        Ok(())
+    };
+    match upload {
         Err(error) => {
             result.status = Status::UploadFailed;
             result.detail = format!("{error:#}");
         }
         Ok(()) if result.skipped > 0 => result.status = Status::Skipped,
         Ok(()) => {
-            if let Some(script) = &plan.script {
-                let command = command_for(&plan, script);
+            if let Some(command) = &plan.command {
+                let command = command_for(&plan.root, command);
                 let mut marker = Marker::new(&plan.marker);
                 let execution = tokio::time::timeout(
                     COMMAND_TIMEOUT,
@@ -342,11 +339,11 @@ struct GroupTask {
     operation: Operation,
     runtime: Arc<tokio::runtime::Runtime>,
     prepare: Prepare,
-    script: Option<PathBuf>,
+    command: Entity<InputState>,
     files: Vec<PathBuf>,
     directory: Entity<InputState>,
     marker: Entity<InputState>,
-    arguments: Entity<TextareaState>,
+    show_marker: bool,
     create_directory: bool,
     overwrite: bool,
     reports: Option<Vec<Report>>,
@@ -386,11 +383,11 @@ pub(crate) fn open(
                 operation,
                 runtime,
                 prepare,
-                script: None,
+                command: cx.new(|cx| InputState::new(window, cx).placeholder("sh ./deploy.sh")),
                 files: Vec::new(),
                 directory: cx.new(|cx| InputState::new(window, cx).placeholder("/srv/deploy")),
                 marker: cx.new(|cx| InputState::new(window, cx).placeholder("DEPLOY_OK")),
-                arguments: cx.new(|cx| TextareaState::new(window, cx).rows(2)),
+                show_marker: false,
                 create_directory: false,
                 overwrite: false,
                 reports: None,
@@ -417,11 +414,11 @@ pub(crate) fn open(
 }
 
 impl GroupTask {
-    fn pick(&mut self, script: bool, directory: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn pick(&mut self, directory: bool, window: &mut Window, cx: &mut Context<Self>) {
         let prompt = cx.prompt_for_paths(PathPromptOptions {
             files: !directory,
             directories: directory,
-            multiple: !script,
+            multiple: true,
             prompt: None,
         });
         cx.spawn_in(window, async move |this, cx| match prompt.await {
@@ -430,13 +427,9 @@ impl GroupTask {
                     if this.reports.is_some() {
                         return;
                     }
-                    if script {
-                        this.script = paths.into_iter().next();
-                    } else {
-                        for path in paths {
-                            if !this.files.contains(&path) {
-                                this.files.push(path);
-                            }
+                    for path in paths {
+                        if !this.files.contains(&path) {
+                            this.files.push(path);
                         }
                     }
                     cx.notify();
@@ -465,26 +458,22 @@ impl GroupTask {
         for path in &self.files {
             collect_entry(path, "", &mut entries)?;
         }
-        let script = if self.operation == Operation::Script {
-            let Some(path) = &self.script else {
-                bail!("{}", t!("Choose a script first."));
-            };
-            collect_entry(path, "", &mut entries)?;
-            let entry = entries.last().context("script is missing")?;
+        let command = if self.operation == Operation::Script {
+            let command = self.command.read(cx).value().trim().to_owned();
             ensure!(
-                !entry.directory && entry.local == *path,
+                !command.is_empty() && !command.contains('\0'),
                 "{}",
-                t!("Choose a script first.")
+                t!("Enter a remote command.")
             );
-            Some(entry.relative.clone())
+            Some(command)
         } else {
+            ensure!(
+                !entries.is_empty(),
+                "{}",
+                t!("Choose files or folders first.")
+            );
             None
         };
-        ensure!(
-            !entries.is_empty(),
-            "{}",
-            t!("Choose files or folders first.")
-        );
         let mut paths = std::collections::BTreeSet::new();
         for entry in &entries {
             ensure!(
@@ -499,24 +488,11 @@ impl GroupTask {
             "{}",
             t!("The success marker is too long.")
         );
-        let arguments: Vec<String> = self
-            .arguments
-            .read(cx)
-            .value()
-            .lines()
-            .map(str::to_owned)
-            .collect();
-        ensure!(
-            !arguments.iter().any(|value| value.contains('\0')),
-            "{}",
-            t!("Invalid script argument.")
-        );
         Ok(Plan {
             root,
             entries,
-            script,
+            command,
             marker,
-            arguments,
             create_directory: self.create_directory,
             overwrite: self.overwrite,
         })
@@ -699,100 +675,87 @@ impl Render for GroupTask {
             }
             return page;
         }
-        if script {
-            page = page
-                .child(
-                    h_flex()
-                        .gap_2()
-                        .child(
-                            Button::new("group-script")
-                                .outline()
-                                .label(t!("Choose script"))
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.pick(true, false, window, cx)
-                                })),
-                        )
-                        .child(
-                            div().truncate().child(
-                                self.script
-                                    .as_ref()
-                                    .map(|p| p.display().to_string())
-                                    .unwrap_or_default(),
-                            ),
-                        ),
-                )
-                .child(
-                    div()
-                        .text_sm()
-                        .child(t!("The script runs with sh in the remote directory.")),
-                );
-        }
-        page = page.child(
-            h_flex()
-                .gap_2()
-                .child(
-                    Button::new("group-files")
-                        .outline()
-                        .label(t!("Add files"))
-                        .on_click(
-                            cx.listener(|this, _, window, cx| this.pick(false, false, window, cx)),
-                        ),
-                )
-                .child(
-                    Button::new("group-folders")
-                        .outline()
-                        .label(t!("Add folders"))
-                        .on_click(
-                            cx.listener(|this, _, window, cx| this.pick(false, true, window, cx)),
-                        ),
-                ),
-        );
-        for (index, path) in self.files.iter().enumerate() {
+        if !script {
             page = page.child(
                 h_flex()
                     .gap_2()
-                    .child(div().flex_1().truncate().child(path.display().to_string()))
                     .child(
-                        Button::new(("group-remove-file", index))
-                            .small()
-                            .ghost()
-                            .label(t!("Remove"))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if index < this.files.len() {
-                                    this.files.remove(index);
-                                }
-                                cx.notify();
-                            })),
+                        Button::new("group-files")
+                            .outline()
+                            .label(t!("Add files"))
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.pick(false, window, cx)),
+                            ),
+                    )
+                    .child(
+                        Button::new("group-folders")
+                            .outline()
+                            .label(t!("Add folders"))
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.pick(true, window, cx)),
+                            ),
                     ),
             );
+            for (index, path) in self.files.iter().enumerate() {
+                page = page.child(
+                    h_flex()
+                        .gap_2()
+                        .child(div().flex_1().truncate().child(path.display().to_string()))
+                        .child(
+                            Button::new(("group-remove-file", index))
+                                .small()
+                                .ghost()
+                                .label(t!("Remove"))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if index < this.files.len() {
+                                        this.files.remove(index);
+                                    }
+                                    cx.notify();
+                                })),
+                        ),
+                );
+            }
         }
         page = page
             .child(div().child(t!("Remote directory")))
-            .child(Input::new(&self.directory))
-            .child(
-                Checkbox::new("group-create-directory")
-                    .label(t!("Create missing remote directory").into_owned())
-                    .checked(self.create_directory)
-                    .on_click(cx.listener(|this, value, _, cx| {
-                        this.create_directory = *value;
-                        cx.notify();
-                    })),
-            )
-            .child(
-                Checkbox::new("group-overwrite")
-                    .label(t!("Overwrite existing regular files").into_owned())
-                    .checked(self.overwrite)
-                    .on_click(cx.listener(|this, value, _, cx| {
-                        this.overwrite = *value;
-                        cx.notify();
-                    })),
-            );
-        if script {
+            .child(Input::new(&self.directory));
+        if !script {
             page = page
-                .child(div().child(t!("Success marker (optional)")))
-                .child(Input::new(&self.marker))
-                .child(div().child(t!("Arguments (one per line)")))
-                .child(Textarea::new(&self.arguments));
+                .child(
+                    Checkbox::new("group-create-directory")
+                        .label(t!("Create missing remote directory").into_owned())
+                        .checked(self.create_directory)
+                        .on_click(cx.listener(|this, value, _, cx| {
+                            this.create_directory = *value;
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    Checkbox::new("group-overwrite")
+                        .label(t!("Overwrite existing regular files").into_owned())
+                        .checked(self.overwrite)
+                        .on_click(cx.listener(|this, value, _, cx| {
+                            this.overwrite = *value;
+                            cx.notify();
+                        })),
+                );
+        } else {
+            page = page
+                .child(div().child(t!("Remote command")))
+                .child(Input::new(&self.command).id("group-command"))
+                .child(
+                    Button::new("group-marker-options")
+                        .small()
+                        .ghost()
+                        .label(t!("Success marker (optional)"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.show_marker = !this.show_marker;
+                            cx.notify();
+                        })),
+                )
+                .when(self.show_marker, |page| {
+                    page.child(Input::new(&self.marker).id("group-marker"))
+                });
         }
         page.child(
             Button::new("group-targets")
@@ -829,11 +792,7 @@ impl Render for GroupTask {
                 } else {
                     t!("Upload to {count} hosts", count = self.hosts.len())
                 })
-                .disabled(if script {
-                    self.script.is_none()
-                } else {
-                    self.files.is_empty()
-                })
+                .disabled(!script && self.files.is_empty())
                 .on_click(cx.listener(|this, _, window, cx| this.start(window, cx))),
         )
     }
@@ -855,19 +814,10 @@ mod tests {
     }
 
     #[::core::prelude::v1::test]
-    fn script_arguments_and_paths_are_shell_quoted() {
-        let plan = Plan {
-            root: "/srv/my dir".into(),
-            entries: Vec::new(),
-            script: None,
-            marker: String::new(),
-            arguments: vec!["$HOME".into(), "a'b".into()],
-            create_directory: false,
-            overwrite: false,
-        };
+    fn remote_directory_and_command_are_shell_quoted() {
         assert_eq!(
-            command_for(&plan, "-deploy.sh"),
-            "cd '/srv/my dir' && sh './-deploy.sh' '$HOME' 'a'\\''b'"
+            command_for("/srv/my dir", "printf '%s' \"$HOME\""),
+            r#"cd '/srv/my dir' && exec sh -c 'printf '\''%s'\'' "$HOME"'"#
         );
     }
 }
