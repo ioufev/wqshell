@@ -1077,12 +1077,16 @@ impl MonitorPanel {
                                 .text_color(visual::success_icon(cx)),
                         )
                         .child(format!("{}/s", format_bytes_compact(up))),
-                )
+                );
+            let mut header = h_flex()
+                .justify_between()
+                .gap_2()
                 .child(
                     h_flex()
+                        .id("monitor-interface-latency")
+                        .test_support()
                         .flex_none()
                         .whitespace_nowrap()
-                        .items_center()
                         .gap_1()
                         .child(
                             Icon::new(IconName::Activity)
@@ -1094,7 +1098,7 @@ impl MonitorPanel {
                             None => "—".to_string(),
                         }),
                 );
-            let mut card = v_flex()
+            let card = v_flex()
                 .id("monitor-interface-card")
                 .test_support()
                 .min_w_0()
@@ -1109,7 +1113,7 @@ impl MonitorPanel {
             if let Some(select) = &self.interface_select {
                 let name = interface.name.clone();
                 let trigger_focus = self.interface_trigger_focus.clone();
-                card = card.child(
+                header = header.child(
                     div()
                         .on_mouse_down_out(move |_, window, cx| {
                             let Some(focus) = trigger_focus.clone() else { return };
@@ -1124,14 +1128,20 @@ impl MonitorPanel {
                         .test_support()
                         .w(px(88.))
                         .max_w_full()
-                        .self_end()
+                        .min_w_0()
                         .tooltip(move |_, cx| cx.new(|_| Tooltip::new(name.clone())).into())
                         .child(Select::new(select).xsmall().placeholder("—")),
                 );
             } else {
-                card = card.child(div().text_right().truncate().child(interface.name.clone()));
+                header = header.child(
+                    div()
+                        .min_w_0()
+                        .text_right()
+                        .truncate()
+                        .child(interface.name.clone()),
+                );
             }
-            children.push(card.child(rates).into_any_element());
+            children.push(card.child(header).child(rates).into_any_element());
             if let Some(history) = self.network_history.get(&interface.name) {
                 children.push(render_network_history(history, cx));
             }

@@ -884,6 +884,10 @@ fn connected_workspace_has_monitoring_connections_and_split_tools(cx: &mut TestA
         let network_card = window.find("monitor-interface-card").bounds();
         let interface = window.find("monitor-interface-select").bounds();
         let rates = window.find("monitor-interface-rates").bounds();
+        let latency = window.find("monitor-interface-latency").bounds();
+        assert_eq!(latency.left(), rates.left());
+        assert!(latency.right() <= interface.left());
+        assert!((latency.center().y - interface.center().y).as_f32().abs() <= 1.);
         assert!(interface.bottom() <= rates.top());
         assert_eq!(interface.right(), rates.right());
         assert!(interface.right() <= network_card.right());
