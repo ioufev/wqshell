@@ -2,9 +2,8 @@
 // Individual themes retain their original licenses and sources.
 use super::{Palette, TerminalGradient, TerminalScheme, TerminalTheme, rgb};
 
-pub const THEME_COUNT: usize = 220;
+pub const THEME_COUNT: usize = 219;
 pub const ALL: [TerminalScheme; THEME_COUNT] = [
-    TerminalScheme::new("finallyshell"),
     TerminalScheme::new("rssh"),
     TerminalScheme::new("ghostty"),
     TerminalScheme::new("0x96f"),
@@ -229,8 +228,8 @@ pub const ALL: [TerminalScheme; THEME_COUNT] = [
 pub static THEMES: &[TerminalTheme] = &[
     // GPL-3.0-only: rssh
     TerminalTheme {
-        scheme: TerminalScheme::new("finallyshell"),
-        label: "rssh Deep Blue",
+        scheme: TerminalScheme::new("rssh"),
+        label: "rssh",
         palette: Palette {
             foreground: rgb(0xffffff),
             background: rgb(0x2d5064),
@@ -257,37 +256,6 @@ pub static THEMES: &[TerminalTheme] = &[
                 top: rgb(0x345a70),
                 bottom: rgb(0x264357),
             }),
-        },
-        license: "GPL-3.0-only",
-        source: "rssh",
-    },
-    // GPL-3.0-only: rssh
-    TerminalTheme {
-        scheme: TerminalScheme::new("rssh"),
-        label: "rssh",
-        palette: Palette {
-            foreground: rgb(0xd6d6d6),
-            background: rgb(0x16181d),
-            cursor: rgb(0xe8e8e8),
-            ansi: [
-                rgb(0x22252a),
-                rgb(0xe06161),
-                rgb(0x87c075),
-                rgb(0xe3b965),
-                rgb(0x6fa8dc),
-                rgb(0xc688d4),
-                rgb(0x64c1c9),
-                rgb(0xd6d6d6),
-                rgb(0x5c6370),
-                rgb(0xf07d7d),
-                rgb(0xa3d791),
-                rgb(0xf2cc82),
-                rgb(0x8cbef0),
-                rgb(0xdca3e7),
-                rgb(0x82d8df),
-                rgb(0xf2f2f2),
-            ],
-            gradient: None,
         },
         license: "GPL-3.0-only",
         source: "rssh",

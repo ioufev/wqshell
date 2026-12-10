@@ -1368,12 +1368,12 @@ fn terminal_color_settings_search_preview_and_reset(cx: &mut TestAppContext) {
         assert!(window.try_find("settings-colors-page").is_some());
         assert!(window.try_find("terminal-scheme-list").is_some());
         assert!(window.try_find("terminal-color-preview").is_some());
-        assert!(window.try_find("terminal-scheme-finallyshell").is_some());
+        assert!(window.try_find("terminal-scheme-rssh").is_some());
         assert!(window.try_find("terminal-scheme-ghostty").is_some());
         assert!(window.try_find("terminal-scheme-molokai").is_some());
         assert!(window.try_find("terminal-scheme-nord").is_some());
 
-        window.click("terminal-scheme-finallyshell", cx);
+        window.click("terminal-scheme-rssh", cx);
         window.render_frame(cx);
         assert_eq!(terminal_scheme.get(), TerminalScheme::default());
 
@@ -1725,13 +1725,13 @@ fn settings_scroll_and_fit_at_the_minimum_window_size(cx: &mut TestAppContext) {
         };
         let search_top = relative_top(window, "terminal-scheme-search");
         let preview_top = relative_top(window, "terminal-preview-viewport");
-        let first_top = relative_top(window, "terminal-scheme-finallyshell");
+        let first_top = relative_top(window, "terminal-scheme-rssh");
         window.scroll(
             "terminal-scheme-list",
             ScrollDelta::Lines(point(0., -4.)),
             cx,
         );
-        assert!(relative_top(window, "terminal-scheme-finallyshell") < first_top);
+        assert!(relative_top(window, "terminal-scheme-rssh") < first_top);
         assert_eq!(relative_top(window, "terminal-scheme-search"), search_top);
         assert_eq!(
             relative_top(window, "terminal-preview-viewport"),

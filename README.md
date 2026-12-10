@@ -37,7 +37,7 @@ RSSH_LANGUAGE=en cargo run --locked
 
 ## 外观与终端配色 / Appearance & Terminal Colors
 
-点击主机面板右上角的齿轮打开设置。「常规」管理界面语言和浅色、深色或跟随系统的外观。「外观」管理界面字体大小。「终端 → 配色」提供可搜索的内置主题、实时预览和恢复默认。默认主题「rssh Deep Blue」使用深蓝渐变背景，终端配色可以独立于界面外观调整。
+点击主机面板右上角的齿轮打开设置。「常规」管理界面语言和浅色、深色或跟随系统的外观。「外观」管理界面字体大小。「终端 → 配色」提供可搜索的内置主题、实时预览和恢复默认。默认主题「rssh」使用深蓝渐变背景，终端配色可以独立于界面外观调整。
 
 应用还会自动读取本机 Ghostty 主题目录（`~/.config/ghostty/themes`、macOS 的 `~/Library/Application Support/com.mitchellh.ghostty/themes`，以及 Windows 的 `%LOCALAPPDATA%/ghostty/themes`）。把标准 Ghostty 主题文件放入这些目录后，重新打开设置即可在配色列表中搜索并使用；无法确认再分发许可的主题不会内置，但可由用户自行安装。
 
@@ -48,7 +48,7 @@ RSSH_LANGUAGE=en cargo run --locked
 ```toml
 language = "zh-CN"
 appearance = "dark"
-terminal_scheme = "finallyshell"
+terminal_scheme = "rssh"
 ```
 
 该文件只保存非敏感界面设置，不保存密码、私钥口令或凭据内容。

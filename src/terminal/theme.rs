@@ -225,12 +225,11 @@ pub struct TerminalTheme {
 
 impl Default for TerminalScheme {
     fn default() -> Self {
-        Self::FINALLYSHELL
+        Self::RSSH
     }
 }
 
 impl TerminalScheme {
-    pub const FINALLYSHELL: Self = Self::new("finallyshell");
     pub const RSSH: Self = Self::new("rssh");
     pub const GHOSTTY: Self = Self::new("ghostty");
     pub const MOLOKAI: Self = Self::new("molokai");
@@ -250,11 +249,15 @@ impl TerminalScheme {
     }
 
     pub fn parse(value: &str) -> Self {
+        let value = value.trim();
+        if value.eq_ignore_ascii_case("finallyshell") {
+            return Self::RSSH;
+        }
         Self::ALL
             .iter()
             .copied()
-            .find(|scheme| scheme.id.eq_ignore_ascii_case(value.trim()))
-            .or_else(|| custom_themes::find(value.trim()))
+            .find(|scheme| scheme.id.eq_ignore_ascii_case(value))
+            .or_else(|| custom_themes::find(value))
             .unwrap_or_default()
     }
 
@@ -316,6 +319,7 @@ mod tests {
             assert_eq!(TerminalScheme::parse(scheme.as_str()), scheme);
         }
         assert_eq!(TerminalScheme::parse("unknown"), TerminalScheme::default());
+        assert_eq!(TerminalScheme::parse("finallyshell"), TerminalScheme::RSSH);
     }
 
     #[test]
@@ -326,7 +330,6 @@ mod tests {
             assert_eq!(palette.indexed_color(16), default_color(16));
             assert_eq!(palette.indexed_color(255), default_color(255));
         }
-        assert_eq!(TerminalScheme::RSSH.palette(), palette());
         assert_ne!(
             TerminalScheme::GHOSTTY.palette().background,
             palette().background
@@ -340,11 +343,12 @@ mod tests {
     }
 
     #[test]
-    fn finally_shell_default_uses_white_text_and_blue_gradient() {
+    fn rssh_default_uses_white_text_and_blue_gradient() {
         let scheme = TerminalScheme::default();
         let palette = scheme.palette();
         let tomorrow = TerminalScheme::parse("tomorrow-night").palette();
-        assert_eq!(scheme, TerminalScheme::FINALLYSHELL);
+        assert_eq!(scheme, TerminalScheme::RSSH);
+        assert_eq!(scheme.label(), "rssh");
         assert_eq!(palette.ansi[12], rgb(0xc1e0ff));
         assert_eq!(palette.foreground, rgb(0xffffff));
         assert_eq!(palette.ansi[7], rgb(0xffffff));
@@ -371,7 +375,7 @@ mod tests {
 
     #[test]
     fn redistributable_catalog_is_complete_and_attributed() {
-        assert_eq!(TerminalScheme::ALL.len(), 220);
+        assert_eq!(TerminalScheme::ALL.len(), 219);
         assert_eq!(THEMES.len(), TerminalScheme::ALL.len());
         for theme in THEMES {
             assert!(!theme.label.is_empty());
