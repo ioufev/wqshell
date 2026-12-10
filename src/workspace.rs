@@ -336,7 +336,7 @@ impl ProcessSort {
             Self::User => t!("User"),
             Self::Memory => t!("Memory"),
             Self::Cpu => t!("CPU %"),
-            Self::Command => t!("Command"),
+            Self::Command => t!("Name"),
         }
     }
 }
@@ -350,6 +350,21 @@ struct ProcessInfo {
     cpu: f32,
     started: String,
     command: String,
+}
+
+impl ProcessInfo {
+    fn name(&self) -> &str {
+        let executable = self
+            .command
+            .split_whitespace()
+            .next()
+            .unwrap_or(&self.command);
+        executable
+            .rsplit('/')
+            .next()
+            .filter(|name| !name.is_empty())
+            .unwrap_or(executable)
+    }
 }
 
 #[derive(Default)]
@@ -429,6 +444,8 @@ struct ToolState {
     process_filter: Option<Entity<InputState>>,
     process_filter_subscription: Option<Subscription>,
     process_refresh: Option<Task<()>>,
+    process_paused: bool,
+    selected_process: Option<(u32, String)>,
     network_filter: Option<Entity<InputState>>,
     network_filter_subscription: Option<Subscription>,
     network_rows: Vec<SocketInfo>,
@@ -637,6 +654,13 @@ impl Workspace {
             if this.appearance == Appearance::System {
                 this.appearance.apply(window, cx);
                 this.refresh_terminal_palettes(cx);
+                cx.notify();
+            }
+        }));
+        subscriptions.push(cx.observe(&monitor, |this, _, cx| {
+            if this.active_terminal_id().and_then(|id| this.tool_states.get(&id))
+                .is_some_and(|state| state.active == ToolKind::Processes && !state.tools_hidden)
+            {
                 cx.notify();
             }
         }));
@@ -1426,7 +1450,9 @@ impl Workspace {
                                             terminal.read(cx).is_connected()
                                         })
                                 });
-                                if active {
+                                if active && this.tool_states.get(&tab_id).is_some_and(|state| {
+                                    !state.process_paused && !state.processes.loading
+                                }) {
                                     this.refresh_remote_tool(tab_id, ToolKind::Processes, cx);
                                 }
                                 active
@@ -1532,7 +1558,7 @@ impl Workspace {
         output.loading = true;
         output.error = None;
         output.started = true;
-        if kind != ToolKind::Command {
+        if kind == ToolKind::Network {
             output.text.clear();
         }
         let Some(terminal) = terminal else {
@@ -1559,6 +1585,8 @@ impl Workspace {
         cx.spawn(async move |this, cx| {
             let result = await_remote_output(receiver, timer).await;
             let _ = this.update(cx, |this, cx| {
+                let cpu_samples = (kind == ToolKind::Processes && result.is_ok())
+                    .then(|| this.monitor.read(cx).process_cpu_samples(terminal_id));
                 if let Some(state) = this.tool_states.get_mut(&tab_id)
                     && kind.output(state).request == request
                     && state.terminal.as_ref().map(Entity::entity_id) == Some(terminal_id)
@@ -1583,7 +1611,16 @@ impl Workspace {
                         }
                         Err(err) => output.error = Some(format!("{err:#}")),
                     }
-                    if let Some(rows) = process_rows {
+                    if let Some(mut rows) = process_rows {
+                        if let Some(samples) = cpu_samples {
+                            for process in &mut rows {
+                                if let Ok(start) = process.started.parse::<u64>()
+                                    && let Some(cpu) = samples.get(&(process.pid, start))
+                                {
+                                    process.cpu = *cpu;
+                                }
+                            }
+                        }
                         state.process_rows = rows;
                     }
                     cx.notify();
@@ -4358,6 +4395,16 @@ impl Workspace {
                     .bg(visual::chrome(cx))
                     .border_b_1()
                     .border_color(visual::divider(cx))
+                    .when(kind == ToolKind::Processes, |toolbar| {
+                        let count = state.map_or(0, |state| state.process_rows.len());
+                        toolbar.child(
+                            div()
+                                .text_xs()
+                                .truncate()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(t!("Loaded processes: %{count}", count = count)),
+                        )
+                    })
                     .child(
                         filter
                             .as_ref()
@@ -4373,6 +4420,7 @@ impl Workspace {
                                             "network-search"
                                         }),
                                 )
+                                .min_w_0()
                                 .w(px(if kind == ToolKind::Processes {
                                     300.
                                 } else {
@@ -4383,6 +4431,40 @@ impl Workspace {
                             .unwrap_or_else(|| div().into_any_element()),
                     )
                     .child(div().flex_1())
+                    .when(kind == ToolKind::Processes, |toolbar| {
+                        let paused = state.is_some_and(|state| state.process_paused);
+                        let label = if paused {
+                            t!("Resume process refresh")
+                        } else {
+                            t!("Pause process refresh")
+                        };
+                        toolbar.child(
+                            Button::new("toggle-process-refresh")
+                                .ghost()
+                                .small()
+                                .icon(if paused {
+                                    IconName::Play
+                                } else {
+                                    IconName::Pause
+                                })
+                                .tooltip(label.clone())
+                                .accessibility_label(label)
+                                .disabled(!connected)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let Some(state) = this.tool_states.get_mut(&tab_id) else {
+                                        return;
+                                    };
+                                    state.process_paused = !state.process_paused;
+                                    if state.process_paused {
+                                        state.processes.request += 1;
+                                        state.processes.loading = false;
+                                    } else {
+                                        this.refresh_remote_tool(tab_id, ToolKind::Processes, cx);
+                                    }
+                                    cx.notify();
+                                })),
+                        )
+                    })
                     .child(
                         Button::new("refresh-remote-tool")
                             .ghost()
@@ -4395,6 +4477,9 @@ impl Workspace {
                             })),
                     ),
             )
+            .when(kind == ToolKind::Processes, |panel| {
+                panel.child(self.monitor.read(cx).render_process_overview(cx))
+            })
             .child(if kind == ToolKind::Processes {
                 self.render_process_table(tab_id, loading, error, cx)
             } else {
@@ -4512,7 +4597,7 @@ impl Workspace {
         } else {
             v_flex()
                 .w_full()
-                .min_w(px(368.))
+                .min_w(px(440.))
                 .h_full()
                 .child(
                     h_flex()
@@ -4525,41 +4610,20 @@ impl Workspace {
                         .border_color(visual::divider(cx))
                         .bg(visual::canvas(cx))
                         .text_xs()
-                        .child(self.render_process_sort_button(
-                            tab_id,
-                            ProcessSort::Pid,
-                            sort,
-                            descending,
-                            cx,
-                        ))
-                        .child(self.render_process_sort_button(
-                            tab_id,
-                            ProcessSort::User,
-                            sort,
-                            descending,
-                            cx,
-                        ))
-                        .child(self.render_process_sort_button(
-                            tab_id,
-                            ProcessSort::Memory,
-                            sort,
-                            descending,
-                            cx,
-                        ))
-                        .child(self.render_process_sort_button(
-                            tab_id,
-                            ProcessSort::Cpu,
-                            sort,
-                            descending,
-                            cx,
-                        ))
-                        .child(self.render_process_sort_button(
-                            tab_id,
-                            ProcessSort::Command,
-                            sort,
-                            descending,
-                            cx,
-                        )),
+                        .children(
+                            [
+                                ProcessSort::Command,
+                                ProcessSort::Pid,
+                                ProcessSort::User,
+                                ProcessSort::Cpu,
+                                ProcessSort::Memory,
+                            ]
+                            .map(|column| {
+                                self.render_process_sort_button(
+                                    tab_id, column, sort, descending, cx,
+                                )
+                            }),
+                        ),
                 )
                 .child(
                     div()
@@ -4573,13 +4637,10 @@ impl Workspace {
                             let command_copy = process.command.clone();
                             let term_process = process.clone();
                             let kill_process = process.clone();
-                            let cpu_color: gpui::Hsla = if process.cpu >= 50. {
-                                cx.theme().danger
-                            } else if process.cpu >= 20. {
-                                rgb(0xf59e0b).into()
-                            } else {
-                                cx.theme().foreground
-                            };
+                            let identity = (pid, process.started.clone());
+                            let selected = state.selected_process.as_ref() == Some(&identity);
+                            let cpu_fill = (process.cpu / 100.).clamp(0., 1.) * 0.18;
+                            let memory_fill = (process.memory_percent / 25.).clamp(0., 1.) * 0.18;
                             let memory_text = if total_memory > 0 {
                                 format!(
                                     "{} ({:.1}%)",
@@ -4602,43 +4663,75 @@ impl Workspace {
                                 .text_xs()
                                 .border_b_1()
                                 .border_color(visual::divider(cx))
-                                .child(div().w(px(64.)).flex_none().child(process.pid.to_string()))
+                                .when(selected, |row| row.bg(visual::selected(cx)))
+                                .hover(|row| row.bg(visual::hover(cx)))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if let Some(state) = this.tool_states.get_mut(&tab_id) {
+                                        state.selected_process = Some(identity.clone());
+                                        cx.notify();
+                                    }
+                                }))
                                 .child(
-                                    div()
-                                        .w(px(72.))
-                                        .flex_none()
-                                        .whitespace_nowrap()
-                                        .text_ellipsis()
-                                        .child(process.user.clone()),
-                                )
-                                .child(
-                                    div()
-                                        .w(px(112.))
-                                        .flex_none()
-                                        .text_color(if process.memory_percent >= 10. {
-                                            cx.theme().danger
-                                        } else {
-                                            cx.theme().foreground
-                                        })
-                                        .child(memory_text),
-                                )
-                                .child(
-                                    div()
-                                        .w(px(72.))
-                                        .flex_none()
-                                        .text_color(cpu_color)
-                                        .child(format!("{:.1}%", process.cpu)),
-                                )
-                                .child(
-                                    div()
+                                    h_flex()
                                         .id(("process-command", pid))
                                         .test_support()
                                         .flex_1()
                                         .min_w_0()
                                         .overflow_hidden()
-                                        .whitespace_nowrap()
-                                        .text_ellipsis()
-                                        .child(process.command.clone()),
+                                        .gap_2()
+                                        .tooltip({
+                                            let command = process.command.clone();
+                                            move |_, cx| {
+                                                cx.new(|_| Tooltip::new(command.clone())).into()
+                                            }
+                                        })
+                                        .child(
+                                            div()
+                                                .max_w_full()
+                                                .truncate()
+                                                .child(process.name().to_owned()),
+                                        )
+                                        .when(process.name() != process.command, |cell| {
+                                            cell.child(
+                                                div()
+                                                    .min_w_0()
+                                                    .truncate()
+                                                    .text_color(cx.theme().muted_foreground)
+                                                    .child(process.command.clone()),
+                                            )
+                                        }),
+                                )
+                                .child(
+                                    div()
+                                        .w(px(64.))
+                                        .flex_none()
+                                        .text_right()
+                                        .child(process.pid.to_string()),
+                                )
+                                .child(
+                                    div()
+                                        .w(px(72.))
+                                        .flex_none()
+                                        .truncate()
+                                        .child(process.user.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .w(px(72.))
+                                        .flex_none()
+                                        .text_right()
+                                        .rounded_sm()
+                                        .bg(visual::icon(cx).opacity(cpu_fill))
+                                        .child(format!("{:.1}%", process.cpu)),
+                                )
+                                .child(
+                                    div()
+                                        .w(px(112.))
+                                        .flex_none()
+                                        .text_right()
+                                        .rounded_sm()
+                                        .bg(visual::purple_icon(cx).opacity(memory_fill))
+                                        .child(memory_text),
                                 )
                                 .context_menu({
                                     let entity = entity.clone();
@@ -4964,23 +5057,41 @@ impl Workspace {
             ProcessSort::Cpu => px(72.),
             ProcessSort::Command => px(0.),
         };
+        let label = column.label();
+        let numeric = matches!(
+            column,
+            ProcessSort::Pid | ProcessSort::Cpu | ProcessSort::Memory
+        );
         Button::new(ElementId::Name(
             format!("process-sort-{}", column.id()).into(),
         ))
         .ghost()
         .xsmall()
-        .icon(if selected == column {
-            if descending {
-                IconName::ArrowDown
-            } else {
-                IconName::ArrowUp
-            }
-        } else {
-            IconName::ArrowDownUp
-        })
-        .label(column.label())
+        .px_0()
+        .accessibility_label(label.clone())
+        .child(
+            h_flex()
+                .w_full()
+                .min_w_0()
+                .gap_1()
+                .when(numeric, |content| content.justify_end())
+                .when(selected == column, |content| {
+                    let arrow = if descending {
+                        IconName::ArrowDown
+                    } else {
+                        IconName::ArrowUp
+                    };
+                    content.child(Icon::new(arrow).xsmall().flex_none())
+                })
+                .child(div().min_w_0().truncate().child(label)),
+        )
         .when(selected == column, |this| {
             this.text_color(cx.theme().primary)
+        })
+        .when(column == ProcessSort::Cpu, |button| {
+            button.tooltip(t!(
+                "CPU uses recent samples when available, otherwise the remote ps value."
+            ))
         })
         .on_click(cx.listener(move |this, _, _, cx| {
             this.sort_processes(tab_id, column, cx);
@@ -5273,7 +5384,7 @@ fn compare_processes(left: &ProcessInfo, right: &ProcessInfo, sort: ProcessSort)
         ProcessSort::User => left.user.cmp(&right.user),
         ProcessSort::Memory => left.memory.cmp(&right.memory),
         ProcessSort::Cpu => left.cpu.partial_cmp(&right.cpu).unwrap_or(Ordering::Equal),
-        ProcessSort::Command => left.command.cmp(&right.command),
+        ProcessSort::Command => left.name().cmp(right.name()),
     }
 }
 

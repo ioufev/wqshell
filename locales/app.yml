@@ -3219,3 +3219,19 @@ _version: 2
 "Automatic: Bash, then sh":
   en: "Automatic: Bash, then sh"
   zh-CN: "自动选择：优先 Bash，其次 sh"
+
+"Loaded processes: %{count}":
+  en: "Loaded processes: %{count}"
+  zh-CN: "已加载 %{count} 个进程"
+
+"Pause process refresh":
+  en: "Pause process refresh"
+  zh-CN: "暂停刷新进程"
+
+"Resume process refresh":
+  en: "Resume process refresh"
+  zh-CN: "恢复刷新进程"
+
+"CPU uses recent samples when available, otherwise the remote ps value.":
+  en: "CPU uses recent samples when available, otherwise the remote ps value."
+  zh-CN: "CPU 优先显示近期采样值，缺少采样时显示远端 ps 的数值。"

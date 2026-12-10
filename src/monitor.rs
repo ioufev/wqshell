@@ -17,7 +17,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext, ClipboardItem, Context, CursorStyle, DragMoveEvent, ElementId,
-    Empty, Entity, FocusHandle, Focusable as _, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Render,
+    Empty, Entity, EntityId, FocusHandle, Focusable as _, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Render,
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, font, px,
     relative, rgb,
 };
@@ -392,6 +392,7 @@ pub struct MonitorPanel {
     request: u64,
     last_network: HashMap<String, (Instant, u64, u64)>,
     network_history: HashMap<String, VecDeque<NetworkSample>>,
+    resource_history: VecDeque<[Option<f32>; 3]>,
     interface_select: Option<Entity<SelectState<Vec<String>>>>,
     interface_subscription: Option<Subscription>,
     interface_trigger_focus: Option<FocusHandle>,
@@ -413,6 +414,7 @@ impl MonitorPanel {
             request: 0,
             last_network: HashMap::new(),
             network_history: HashMap::new(),
+            resource_history: VecDeque::new(),
             mount_path_fraction: 0.23,
             interface_select: None,
             interface_subscription: None,
@@ -435,6 +437,7 @@ impl MonitorPanel {
                     },
                 );
             }
+            self.record_resource_sample(&metrics);
             self.report_metrics_system(&metrics, cx);
             self.metrics = Some(metrics);
         }
@@ -491,6 +494,7 @@ impl MonitorPanel {
         self.error = None;
         self.last_network.clear();
         self.network_history.clear();
+        self.resource_history.clear();
         self.interface_select = None;
         self.interface_subscription = None;
         self.interface_trigger_focus = None;
@@ -500,6 +504,144 @@ impl MonitorPanel {
         } else {
             cx.notify();
         }
+    }
+
+    fn record_resource_sample(&mut self, metrics: &SystemMetrics) {
+        let usage = |value: Option<(u64, u64)>| {
+            value
+                .filter(|(_, total)| *total > 0)
+                .map(|(used, total)| percentage(used, total))
+        };
+        self.resource_history
+            .push_back([metrics.cpu, usage(metrics.memory), usage(metrics.swap)]);
+        if self.resource_history.len() > 40 {
+            self.resource_history.pop_front();
+        }
+    }
+
+    pub(crate) fn process_cpu_samples(&self, terminal: EntityId) -> HashMap<(u32, u64), f32> {
+        if self.terminal.as_ref().map(Entity::entity_id) != Some(terminal) {
+            return HashMap::new();
+        }
+        self.metrics
+            .iter()
+            .flat_map(|metrics| &metrics.processes)
+            .filter_map(|process| {
+                let counter = process.counter?;
+                process
+                    .cpu
+                    .is_finite()
+                    .then_some(((counter.pid, counter.start), process.cpu))
+            })
+            .collect()
+    }
+
+    pub(crate) fn render_process_overview(&self, cx: &App) -> impl IntoElement {
+        let metrics = self.metrics.as_ref();
+        let percent = |value: f32| format!("{value:.0}%");
+        let memory = |value: Option<(u64, u64)>| {
+            value.map(|(used, total)| {
+                format!(
+                    "{} / {}",
+                    format_bytes_compact(used),
+                    format_bytes_compact(total)
+                )
+            })
+        };
+        let interface = self
+            .interface_select
+            .as_ref()
+            .and_then(|select| select.read(cx).selected_value())
+            .or_else(|| {
+                metrics.and_then(|metrics| metrics.interfaces.first().map(|nic| &nic.name))
+            });
+        let network: Vec<u64> = interface
+            .and_then(|name| self.network_history.get(name))
+            .into_iter()
+            .flatten()
+            .map(|sample| sample.down.saturating_add(sample.up))
+            .collect();
+        let network_max = network.iter().copied().max().unwrap_or(1).max(1);
+        let history = |index: usize| {
+            self.resource_history
+                .iter()
+                .map(|sample| sample[index])
+                .collect::<Vec<_>>()
+        };
+        let cards = [
+            (
+                t!("CPU"),
+                metrics.and_then(|m| m.cpu).map(percent),
+                visual::icon(cx),
+                history(0),
+            ),
+            (
+                t!("Memory"),
+                memory(metrics.and_then(|m| m.memory)),
+                visual::purple_icon(cx),
+                history(1),
+            ),
+            (
+                t!("Swap"),
+                memory(metrics.and_then(|m| m.swap)),
+                cx.theme().muted_foreground,
+                history(2),
+            ),
+            (
+                t!("Network"),
+                network
+                    .last()
+                    .map(|value| format!("{}/s", format_bytes_compact(*value))),
+                visual::success_icon(cx),
+                network
+                    .into_iter()
+                    .map(|value| Some(value as f32 * 100. / network_max as f32))
+                    .collect(),
+            ),
+        ];
+
+        h_flex()
+            .id("process-resource-overview")
+            .test_support()
+            .flex_none()
+            .border_b_1()
+            .border_color(visual::divider(cx))
+            .bg(visual::surface(cx))
+            .overflow_hidden()
+            .children(cards.into_iter().enumerate().map(
+                |(index, (label, value, color, series))| {
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .px_2()
+                        .py_1()
+                        .gap_0p5()
+                        .when(index > 0, |card| {
+                            card.border_l_1().border_color(visual::divider(cx))
+                        })
+                        .child(div().text_xs().truncate().text_color(color).child(label))
+                        .child(
+                            div()
+                                .text_sm()
+                                .truncate()
+                                .child(value.unwrap_or_else(|| "—".into())),
+                        )
+                        .child(
+                            h_flex()
+                                .h(px(9.))
+                                .items_end()
+                                .gap(px(1.))
+                                .overflow_hidden()
+                                .children(series.into_iter().map(|value| {
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .h(px(value.map_or(0., |v| (v * 0.09).clamp(1., 9.))))
+                                        .bg(color.opacity(0.65))
+                                })),
+                        )
+                },
+            ))
     }
 
     fn record_network_sample(&mut self, name: String, sample: NetworkSample) {
@@ -593,6 +735,7 @@ impl MonitorPanel {
                             .flatten();
                         update_process_activity(&mut metrics, previous);
                         this.process_generation = Some(generation);
+                        this.record_resource_sample(&metrics);
                         this.report_metrics_system(&metrics, cx);
                         this.metrics = Some(metrics);
                         this.error = None;

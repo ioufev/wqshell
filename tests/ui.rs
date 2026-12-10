@@ -1823,7 +1823,7 @@ fn same_host_sessions_keep_tool_tabs_independent(cx: &mut TestAppContext) {
         window.render_frame(cx);
         assert!(window.try_find("tab-0").is_some());
         assert!(window.try_find("tab-2").is_some());
-        assert_eq!(window.find("tab-bar").bounds().size.height, px(40.));
+        assert_eq!(window.find("tab-bar").bounds().size.height, px(34.));
         assert!(window.find("tab-0").bounds().size.width < px(130.));
         assert_eq!(window.find("tab-0").bounds().size.height, px(32.));
 
@@ -2042,12 +2042,16 @@ fn shell_tabs_switch_host_scoped_tool_tabs(cx: &mut TestAppContext) {
             );
         });
         window.render_frame(cx);
+        let overview = window.find("process-resource-overview").bounds();
+        assert!(overview.bottom() <= window.find("process-table").bounds().top());
+        assert!(window.try_find("toggle-process-refresh").is_some());
         assert!(window.try_find("process-sort-memory").is_some());
         assert!(window.try_find("process-sort-cpu").is_some());
         assert_eq!(window.find("process-sort-cpu").bounds().size.width, px(72.));
         let table = window.find("process-table").bounds();
         let command = window.find(("process-command", 10u32)).bounds();
         assert!(command.right() <= table.right());
+        assert!(command.left() < window.find("process-sort-pid").bounds().left());
         assert_eq!(
             command.size.width,
             window.find("process-sort-command").bounds().size.width
