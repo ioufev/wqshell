@@ -584,10 +584,11 @@ impl DockerOverview {
         };
         window.open_dialog(cx, move |dialog, window, _| {
             let height = (window.viewport_size().height.as_f32() - 150.).clamp(180., 500.);
+            let width = (window.viewport_size().width - px(56.)).clamp(px(0.), px(700.));
             let info = info.clone();
             dialog
                 .title(t!("Engine details"))
-                .width(px(540.))
+                .width(width)
                 .content(move |body, _, cx| {
                     body.child(
                         div()
@@ -2947,7 +2948,7 @@ esac
             window.render_frame(cx);
             window.click("docker-instance-details", cx);
             window.render_frame(cx);
-            assert!(window.try_find("docker-engine-dialog").is_some());
+            assert!(window.find("docker-engine-dialog").bounds().size.width > px(600.));
             assert!(window.try_find(("docker-registry-mirror", 0usize)).is_some());
             assert!(window.try_find(("docker-registry-mirror", 1usize)).is_some());
             window.close_dialog(cx);
