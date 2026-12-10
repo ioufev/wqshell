@@ -696,6 +696,32 @@ fn field(label: impl Into<SharedString>, value: impl Into<SharedString>, cx: &Ap
         .child(div().text_sm().child(value))
 }
 
+fn copyable_detail(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    value: String,
+    cx: &App,
+) -> Div {
+    if value.is_empty() || value == "—" {
+        return field(label, "—", cx);
+    }
+    let text = value.clone();
+    h_flex()
+        .items_start()
+        .gap_2()
+        .child(field(label, value, cx).flex_1())
+        .child(
+            Button::new(id)
+                .small()
+                .ghost()
+                .icon(IconName::Copy)
+                .tooltip(t!("Copy"))
+                .on_click(move |_, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                }),
+        )
+}
+
 fn engine_detail_row(label: impl Into<SharedString>, value: Div, cx: &App) -> Div {
     h_flex()
         .items_start()
@@ -1080,7 +1106,8 @@ impl DockerOverview {
                 }),
         );
         let ports = port_bindings(&container["ports"]);
-        let mut network = group(t!("Network"), cx).child(field(
+        let mut network = group(t!("Network"), cx).child(copyable_detail(
+            "copy-docker-ports",
             t!("Ports"),
             if ports.is_empty() {
                 "—".into()
@@ -1112,7 +1139,7 @@ impl DockerOverview {
             .filter(|mounts| !mounts.is_empty())
         {
             let mut section = group(t!("Mounts"), cx);
-            for mount in mounts {
+            for (index, mount) in mounts.iter().enumerate() {
                 let kind = match mount["Type"].as_str() {
                     Some("bind") => t!("Bind mount"),
                     Some("volume") => t!("Docker volume"),
@@ -1128,15 +1155,26 @@ impl DockerOverview {
                 } else {
                     &mount["Source"]
                 };
-                section = section.child(field(
-                    format!("{kind} · {mode}"),
-                    format!(
-                        "{} → {}",
-                        text_value(source),
-                        text_value(&mount["Destination"])
-                    ),
-                    cx,
-                ));
+                section = section.child(
+                    v_flex()
+                        .gap_1()
+                        .border_t_1()
+                        .border_color(visual::subtle_divider(cx))
+                        .pt_2()
+                        .child(div().text_sm().child(format!("{kind} · {mode}")))
+                        .child(copyable_detail(
+                            ("copy-docker-mount-source", index),
+                            t!("Mount source"),
+                            text_value(source),
+                            cx,
+                        ))
+                        .child(copyable_detail(
+                            ("copy-docker-mount-destination", index),
+                            t!("Container path"),
+                            text_value(&mount["Destination"]),
+                            cx,
+                        )),
+                );
             }
             content = content.child(section);
         }
@@ -1144,7 +1182,12 @@ impl DockerOverview {
         let digest = array_text(&image["digests"]);
         content.child(
             group(t!("Image"), cx)
-                .child(field(t!("Image reference"), reference, cx))
+                .child(copyable_detail(
+                    "copy-docker-image-reference",
+                    t!("Image reference"),
+                    reference,
+                    cx,
+                ))
                 .child(field(
                     t!("Image ID"),
                     text_value(&container["image_id"]),
@@ -2834,13 +2877,23 @@ esac
             window.render_frame(cx);
             window.click("docker-container-container-id", cx);
             state.update(cx, |view, cx| {
-                view.detail = Some((json!({"name":"/web","state":"running"}), Value::Null));
+                view.detail = Some((
+                    json!({
+                        "name": "/web", "state": "running", "image_ref": "nginx:alpine",
+                        "ports": {"80/tcp": [{"HostIp": "127.0.0.1", "HostPort": "8080"}]},
+                        "mounts": [{"Type": "bind", "Source": "/srv/web", "Destination": "/app"}],
+                    }),
+                    Value::Null,
+                ));
                 cx.notify();
             });
             window.render_frame(cx);
             assert!(window.try_find("docker-inspection").is_some());
             assert!(window.try_find("docker-runtime-status").is_some());
-            assert!(window.try_find("copy-docker-image-reference").is_none());
+            assert!(window.try_find("copy-docker-image-reference").is_some());
+            assert!(window.try_find("copy-docker-ports").is_some());
+            assert!(window.try_find(("copy-docker-mount-source", 0usize)).is_some());
+            assert!(window.try_find(("copy-docker-mount-destination", 0usize)).is_some());
             assert!(!opened.get());
             window.click("docker-browse-files", cx);
             assert!(opened.get());
