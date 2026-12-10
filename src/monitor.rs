@@ -1037,18 +1037,16 @@ impl MonitorPanel {
                 .get(&interface.name)
                 .copied()
                 .unwrap_or((0, 0));
-            let mut row = h_flex()
-                .items_center()
+            let rates = h_flex()
+                .id("monitor-interface-rates")
+                .test_support()
+                .min_w_0()
+                .flex_wrap()
                 .gap_2()
-                .p_2()
-                .rounded_md()
-                .border_1()
-                .border_color(visual::divider(cx))
-                .bg(visual::surface(cx))
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
                 .child(
                     h_flex()
+                        .flex_none()
+                        .whitespace_nowrap()
                         .items_center()
                         .gap_1()
                         .child(
@@ -1060,6 +1058,8 @@ impl MonitorPanel {
                 )
                 .child(
                     h_flex()
+                        .flex_none()
+                        .whitespace_nowrap()
                         .items_center()
                         .gap_1()
                         .child(
@@ -1071,6 +1071,8 @@ impl MonitorPanel {
                 )
                 .child(
                     h_flex()
+                        .flex_none()
+                        .whitespace_nowrap()
                         .items_center()
                         .gap_1()
                         .child(
@@ -1082,18 +1084,34 @@ impl MonitorPanel {
                             Some(latency) => format!("{latency:.0} ms"),
                             None => "—".to_string(),
                         }),
-                )
-                .child(div().flex_1());
+                );
+            let mut card = v_flex()
+                .id("monitor-interface-card")
+                .test_support()
+                .min_w_0()
+                .gap_2()
+                .p_2()
+                .rounded_md()
+                .border_1()
+                .border_color(visual::divider(cx))
+                .bg(visual::surface(cx))
+                .text_xs()
+                .text_color(cx.theme().muted_foreground);
             if let Some(select) = &self.interface_select {
-                row = row.child(
+                let name = interface.name.clone();
+                card = card.child(
                     div()
                         .id("monitor-interface-select")
                         .test_support()
                         .w(px(88.))
+                        .max_w_full()
+                        .tooltip(move |_, cx| cx.new(|_| Tooltip::new(name.clone())).into())
                         .child(Select::new(select).xsmall().placeholder("—")),
                 );
+            } else {
+                card = card.child(div().truncate().child(interface.name.clone()));
             }
-            children.push(row.into_any_element());
+            children.push(card.child(rates).into_any_element());
             if let Some(history) = self.network_history.get(&interface.name) {
                 children.push(render_network_history(history, cx));
             }

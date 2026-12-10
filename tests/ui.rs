@@ -881,7 +881,13 @@ fn connected_workspace_has_monitoring_connections_and_split_tools(cx: &mut TestA
         );
         assert!(window.try_find("show-system-info").is_some());
         assert!(window.try_find("refresh-monitor").is_none());
-        assert!(window.try_find("monitor-interface-select").is_some());
+        let network_card = window.find("monitor-interface-card").bounds();
+        let interface = window.find("monitor-interface-select").bounds();
+        let rates = window.find("monitor-interface-rates").bounds();
+        assert!(interface.bottom() <= rates.top());
+        assert_eq!(interface.left(), rates.left());
+        assert!(interface.right() <= network_card.right());
+        assert!(rates.right() <= network_card.right());
         assert!(window.try_find("network-history").is_some());
         assert!(window.try_find("network-traffic-history").is_some());
         assert!(window.try_find("network-upload-history").is_some());
