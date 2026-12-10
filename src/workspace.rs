@@ -6188,7 +6188,7 @@ fi | {
       name=${name%)*}
       stat=${stat##*) }
       set -- $stat
-      started=$20
+      started=${20}
       [ -n "$started" ] || continue
       cmd=$(tr '\000\n\t' '   ' </proc/$pid/cmdline 2>/dev/null)
       [ -n "$cmd" ] || cmd=$args
