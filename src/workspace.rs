@@ -1102,15 +1102,11 @@ impl Workspace {
             cx,
             settings,
             settings_dialog::SettingsCallbacks {
-                sync: Some(Rc::new(move |window, cx| {
-                    crate::sync::dialog::open(
-                        sync_store.clone(),
-                        sync_secrets.clone(),
-                        Rc::new(|cx| cx.set_global(crate::sync::ConnectionsChanged)),
-                        window,
-                        cx,
-                    );
-                })),
+                sync: Some(Rc::new(crate::sync::dialog::page(
+                    sync_store,
+                    sync_secrets,
+                    Rc::new(|cx| cx.set_global(crate::sync::ConnectionsChanged)),
+                ))),
                 language: Rc::new(move |language, window, cx| {
                     language_workspace.update(cx, |workspace, cx| {
                         workspace.set_language(language, window, cx);

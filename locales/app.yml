@@ -3531,3 +3531,19 @@ _version: 2
 "Authorize in browser":
   en: "Authorize in browser"
   zh-CN: "在浏览器授权"
+
+"Sync password set":
+  en: "Sync password set"
+  zh-CN: "同步密码已设置"
+
+"Save sync password":
+  en: "Save sync password"
+  zh-CN: "保存同步密码"
+
+"Set the sync password first.":
+  en: "Set the sync password first."
+  zh-CN: "请先设置同步密码。"
+
+"Correct sync password":
+  en: "Correct sync password"
+  zh-CN: "更正同步密码"

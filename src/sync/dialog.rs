@@ -2,7 +2,7 @@ use std::{collections::BTreeMap, path::PathBuf, rc::Rc, sync::Arc};
 
 use gpui_kit::{
     component::{
-        ActiveTheme, Disableable, Sizable, WindowExt,
+        ActiveTheme, Disableable, Sizable,
         button::{Button, ButtonVariants as _},
         input::{InputContentType, InputState},
     },
@@ -71,25 +71,51 @@ impl Provider {
     }
 }
 
-pub fn open(
+pub fn page(
+    store: Store,
+    secrets: Arc<dyn SecretStore>,
+    reload: Reload,
+) -> impl Fn(&mut Window, &mut App) -> AnyElement {
+    let form = std::cell::RefCell::new(None);
+    move |window, cx| {
+        if form.borrow().is_none() {
+            *form.borrow_mut() =
+                build_form(store.clone(), secrets.clone(), reload.clone(), window, cx);
+        }
+        form.borrow()
+            .as_ref()
+            .map(|form| form.clone().into_any_element())
+            .unwrap_or_else(|| {
+                div()
+                    .child(t!("Cannot locate the local sync folder."))
+                    .into_any_element()
+            })
+    }
+}
+
+fn build_form(
     store: Store,
     secrets: Arc<dyn SecretStore>,
     reload: Reload,
     window: &mut Window,
     cx: &mut App,
-) {
-    let Some(root) = super::config::root() else {
-        window.push_notification(t!("Cannot locate the local sync folder.").into_owned(), cx);
-        return;
-    };
-    let form = cx.new(|cx| {
+) -> Option<Entity<SyncForm>> {
+    let root = super::config::root()?;
+    Some(cx.new(|cx| {
         let saved = super::config::load(&root).ok().flatten();
         let automatic = saved.as_ref().is_none_or(|saved| saved.automatic);
         let editing_connection = saved.is_none();
+        let connected = saved.is_some();
         let location = saved.map(|saved| saved.location);
-        let credentials = location
+        let password_result = super::config::password(&*secrets, location.as_ref());
+        let (saved_password, status) = match password_result {
+            Ok(password) => (password, None),
+            Err(error) => (None, Some((error.to_string(), true))),
+        };
+        let mut stored_token = location
             .as_ref()
-            .and_then(|location| super::config::secrets(&*secrets, location).ok());
+            .and_then(|location| super::config::token(&*secrets, location).ok().flatten())
+            .unwrap_or_default();
         let (provider, address, account, region) = match location {
             Some(Location::Gist(id)) => (Provider::Gist, id, String::new(), String::new()),
             Some(Location::Folder(path)) => (
@@ -127,11 +153,10 @@ pub fn open(
                 .placeholder("us-east-1")
         });
         let destination = cx.new(|cx| InputState::new(window, cx).default_value(address));
-        let (mut password, mut token) = credentials.unwrap_or_default();
-        let token =
-            cx.new(|cx| InputState::new(window, cx).default_value(std::mem::take(&mut *token)));
-        let password =
-            cx.new(|cx| InputState::new(window, cx).default_value(std::mem::take(&mut *password)));
+        let token = cx.new(|cx| {
+            InputState::new(window, cx).default_value(std::mem::take(&mut *stored_token))
+        });
+        let password = cx.new(|cx| InputState::new(window, cx));
         cx.observe(&password, |_, _, cx| cx.notify()).detach();
         cx.observe(&token, |_, _, cx| cx.notify()).detach();
         SyncForm {
@@ -145,28 +170,23 @@ pub fn open(
             region,
             token,
             password,
+            saved_password,
             automatic,
             editing_connection,
+            connected,
             cloud_cancel: None,
             github_advanced: false,
             github_code: None,
             github_attempt: 0,
             running: false,
-            status: None,
+            status,
             entries: Vec::new(),
             conflicts: Vec::new(),
             versions: Default::default(),
             choices: BTreeMap::new(),
             restore: None,
         }
-    });
-    window.open_dialog(cx, move |dialog, _, _| {
-        let form = form.clone();
-        dialog
-            .title(t!("Connection sync"))
-            .width(px(640.))
-            .content(move |body, _, _| body.child(form.clone()))
-    });
+    }))
 }
 
 struct SyncForm {
@@ -180,8 +200,10 @@ struct SyncForm {
     destination: Entity<InputState>,
     token: Entity<InputState>,
     password: Entity<InputState>,
+    saved_password: Option<Zeroizing<String>>,
     automatic: bool,
     editing_connection: bool,
+    connected: bool,
     cloud_cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
     github_advanced: bool,
     github_code: Option<String>,
@@ -217,11 +239,8 @@ impl SyncForm {
         if self.running {
             return;
         }
-        if self.password.read(cx).value().chars().count() < 12 {
-            self.status = Some((
-                t!("Use at least 12 characters for the sync password.").into_owned(),
-                true,
-            ));
+        if self.saved_password.is_none() {
+            self.status = Some((t!("Set the sync password first.").into_owned(), true));
             cx.notify();
             return;
         }
@@ -318,11 +337,8 @@ impl SyncForm {
         if self.running {
             return;
         }
-        if self.password.read(cx).value().chars().count() < 12 {
-            self.status = Some((
-                t!("Use at least 12 characters for the sync password.").into_owned(),
-                true,
-            ));
+        if self.saved_password.is_none() {
+            self.status = Some((t!("Set the sync password first.").into_owned(), true));
             cx.notify();
             return;
         }
@@ -375,14 +391,17 @@ impl SyncForm {
         }
         let destination = self.destination.read(cx).value().trim().to_owned();
         let mut token = Zeroizing::new(self.token.read(cx).value().trim().to_owned());
-        let password = Zeroizing::new(self.password.read(cx).value().to_string());
+        let Some(password) = self.saved_password.clone() else {
+            self.status = Some((t!("Set the sync password first.").into_owned(), true));
+            cx.notify();
+            return;
+        };
         let provider = self.provider;
         let account = self.account.read(cx).value().trim().to_owned();
         let region = self.region.read(cx).value().trim().to_owned();
         let automatic = self.automatic;
-        if password.chars().count() < 12
-            || ((provider.token_label().is_some() || provider.browser_auth().is_some())
-                && token.is_empty())
+        if ((provider.token_label().is_some() || provider.browser_auth().is_some())
+            && token.is_empty())
             || (!create && provider.address_label().is_some() && destination.is_empty())
             || (matches!(provider, Provider::WebDav | Provider::S3) && account.is_empty())
         {
@@ -487,6 +506,7 @@ impl SyncForm {
                     })
                 ) {
                     this.editing_connection = false;
+                    this.connected = true;
                 }
                 this.handle_result(result);
                 reload(cx);
@@ -631,94 +651,167 @@ impl SyncForm {
 
 impl Render for SyncForm {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let max_height = (window.viewport_size().height - px(140.)).max(px(150.));
-        div()
-            .id("sync-form")
-            .max_h(max_height)
-            .overflow_y_scroll()
-            .child(
-                gpui_kit::component::v_flex()
-                    .gap_3()
-                    .when(!self.editing_connection, |body| {
-                        body.child(
+        div().id("sync-form").test_support().child(
+            gpui_kit::component::v_flex()
+                .gap_3()
+                .when(!self.editing_connection, |body| {
+                    body.child(
+                        gpui_kit::component::h_flex()
+                            .gap_2()
+                            .child(div().text_sm().child(self.provider.label()))
+                            .child(
+                                Button::new("edit-sync-connection")
+                                    .small()
+                                    .outline()
+                                    .label(t!("Connection settings"))
+                                    .disabled(self.running)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.editing_connection = true;
+                                        cx.notify();
+                                    })),
+                            ),
+                    )
+                })
+                .when(self.saved_password.is_some(), |body| {
+                    body.child(
+                        gpui_kit::component::h_flex()
+                            .gap_2()
+                            .child(div().text_sm().child(t!("Sync password set")))
+                            .child(
+                                Button::new("copy-saved-sync-password")
+                                    .ghost()
+                                    .small()
+                                    .label(t!("Copy sync password"))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        if let Some(password) = &this.saved_password {
+                                            cx.write_to_clipboard(ClipboardItem::new_string(
+                                                password.to_string(),
+                                            ));
+                                        }
+                                    })),
+                            ),
+                    )
+                })
+                .when(self.saved_password.is_some() && !self.connected, |body| {
+                    body.child(
+                        gpui_kit::component::h_flex().child(
+                            Button::new("correct-sync-password")
+                                .ghost()
+                                .small()
+                                .label(t!("Correct sync password"))
+                                .disabled(self.running)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    match super::config::clear_unconnected_password(
+                                        &this.root,
+                                        &*this.secrets,
+                                    ) {
+                                        Ok(()) => {
+                                            this.saved_password = None;
+                                            this.status = None;
+                                        }
+                                        Err(error) => this.status = Some((error.to_string(), true)),
+                                    }
+                                    cx.notify();
+                                })),
+                        ),
+                    )
+                })
+                .when(self.saved_password.is_none(), |body| {
+                    body.child(div().text_sm().child(t!("Sync password")))
+                        .child(
                             gpui_kit::component::h_flex()
                                 .gap_2()
-                                .child(div().text_sm().child(self.provider.label()))
-                                .child(
-                                    Button::new("edit-sync-connection")
+                                .child(div().flex_1().min_w_0().child(
+                                    crate::dialog_input::form_input(
+                                        &self.password,
+                                        window,
+                                        cx,
+                                        |input| {
+                                            input
+                                                .disabled(self.running)
+                                                .content_type(InputContentType::Password)
+                                        },
+                                    ),
+                                ))
+                                .when(self.password.read(cx).value().is_empty(), |row| {
+                                    row.child(
+                                        Button::new("generate-sync-password")
+                                            .small()
+                                            .outline()
+                                            .label(t!("Generate password"))
+                                            .disabled(self.running)
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                use base64::{
+                                                    Engine as _,
+                                                    engine::general_purpose::URL_SAFE_NO_PAD,
+                                                };
+                                                let mut random = Zeroizing::new([0u8; 24]);
+                                                if getrandom::getrandom(&mut *random).is_ok() {
+                                                    this.password.update(cx, |input, cx| {
+                                                        input.set_value(
+                                                            URL_SAFE_NO_PAD.encode(&*random),
+                                                            window,
+                                                            cx,
+                                                        );
+                                                    });
+                                                }
+                                                cx.notify();
+                                            })),
+                                    )
+                                }),
+                        )
+                        .when(!self.password.read(cx).value().is_empty(), |body| {
+                            body.child(
+                                gpui_kit::component::h_flex().child(
+                                    Button::new("copy-sync-password")
                                         .small()
-                                        .outline()
-                                        .label(t!("Connection settings"))
-                                        .disabled(self.running)
+                                        .ghost()
+                                        .label(t!("Copy sync password"))
                                         .on_click(cx.listener(|this, _, _, cx| {
-                                            this.editing_connection = true;
-                                            cx.notify();
+                                            let password =
+                                                this.password.read(cx).value().to_string();
+                                            cx.write_to_clipboard(ClipboardItem::new_string(
+                                                password,
+                                            ));
                                         })),
                                 ),
-                        )
-                    })
-                    .when(self.editing_connection, |body| {
-                        body.child(div().text_sm().child(t!("Sync password")))
-                            .child(
-                                gpui_kit::component::h_flex()
-                                    .gap_2()
-                                    .child(div().flex_1().min_w_0().child(
-                                        crate::dialog_input::form_input(
-                                            &self.password,
-                                            window,
-                                            cx,
-                                            |input| {
-                                                input
-                                                    .disabled(self.running)
-                                                    .content_type(InputContentType::Password)
-                                            },
-                                        ),
-                                    ))
-                                    .when(self.password.read(cx).value().is_empty(), |row| {
-                                        row.child(
-                                            Button::new("generate-sync-password")
-                                                .small()
-                                                .outline()
-                                                .label(t!("Generate password"))
-                                                .disabled(self.running)
-                                                .on_click(cx.listener(|this, _, window, cx| {
-                                                    use base64::{
-                                                        Engine as _,
-                                                        engine::general_purpose::URL_SAFE_NO_PAD,
-                                                    };
-                                                    let mut random = Zeroizing::new([0u8; 24]);
-                                                    if getrandom::getrandom(&mut *random).is_ok() {
-                                                        this.password.update(cx, |input, cx| {
-                                                            input.set_value(
-                                                                URL_SAFE_NO_PAD.encode(&*random),
-                                                                window,
-                                                                cx,
-                                                            );
-                                                        });
-                                                    }
-                                                    cx.notify();
-                                                })),
-                                        )
-                                    }),
                             )
-                            .when(!self.password.read(cx).value().is_empty(), |body| {
-                                body.child(
-                                    gpui_kit::component::h_flex().child(
-                                        Button::new("copy-sync-password")
-                                            .small()
-                                            .ghost()
-                                            .label(t!("Copy sync password"))
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                let password =
-                                                    this.password.read(cx).value().to_string();
-                                                cx.write_to_clipboard(ClipboardItem::new_string(
-                                                    password,
-                                                ));
-                                            })),
-                                    ),
-                                )
-                            })
-                            .child(div().text_sm().child(t!("Connect storage")))
+                        })
+                        .child(
+                            gpui_kit::component::h_flex().child(
+                                Button::new("save-sync-password")
+                                    .small()
+                                    .primary()
+                                    .label(t!("Save sync password"))
+                                    .disabled(self.password.read(cx).value().chars().count() < 12)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        let password = Zeroizing::new(
+                                            this.password.read(cx).value().to_string(),
+                                        );
+                                        match super::config::save_password(
+                                            &*this.secrets,
+                                            &password,
+                                        ) {
+                                            Ok(()) => {
+                                                this.saved_password = Some(password);
+                                                this.password.update(cx, |input, cx| {
+                                                    input.set_value("", window, cx)
+                                                });
+                                                this.status = None;
+                                            }
+                                            Err(error) => {
+                                                this.status = Some((error.to_string(), true))
+                                            }
+                                        }
+                                        cx.notify();
+                                    })),
+                            ),
+                        )
+                })
+                .when(
+                    self.editing_connection && self.saved_password.is_some(),
+                    |body| {
+                        body.child(div().text_sm().child(t!("Connect storage")))
                             .child(
                                 gpui_kit::component::h_flex().gap_2().flex_wrap().children(
                                     [
@@ -953,236 +1046,236 @@ impl Render for SyncForm {
                                         }),
                                 )
                             })
-                    })
-                    .child(
-                        gpui_kit::component::h_flex()
-                            .gap_2()
-                            .when(
-                                self.editing_connection
-                                    && self.provider == Provider::Gist
-                                    && self.github_advanced,
-                                |row| {
-                                    row.child(
-                                        Button::new("create-sync-gist")
-                                            .small()
-                                            .outline()
-                                            .label(t!("Create Gist"))
-                                            .disabled(self.running)
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                this.submit(true, window, cx)
-                                            })),
-                                    )
-                                },
-                            )
-                            .child(
-                                Button::new("sync-now")
-                                    .small()
-                                    .primary()
-                                    .label(t!("Sync now"))
-                                    .disabled(
-                                        self.running
-                                            || ((self.provider == Provider::Gist
-                                                || self.provider.browser_auth().is_some())
-                                                && self.token.read(cx).value().is_empty())
-                                            || self.conflicts.iter().any(|conflict| {
-                                                !self.choices.contains_key(&conflict.path)
-                                            }),
-                                    )
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.submit(false, window, cx)
-                                    })),
-                            )
-                            .child(
-                                Button::new("sync-history")
-                                    .small()
-                                    .outline()
-                                    .label(t!("History"))
-                                    .disabled(self.running)
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.show_history(window, cx)
-                                    })),
-                            ),
-                    )
-                    .child(
-                        gpui_kit::component::h_flex()
-                            .gap_2()
-                            .child(
-                                Button::new("sync-automatic")
-                                    .small()
-                                    .outline()
-                                    .label(if self.automatic {
-                                        t!("Automatic sync on")
-                                    } else {
-                                        t!("Automatic sync off")
-                                    })
-                                    .disabled(self.running)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.automatic = !this.automatic;
-                                        cx.notify();
-                                    })),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(t!("Applies after the next successful sync.")),
-                            ),
-                    )
-                    .when(self.running, |body| {
-                        body.child(div().text_sm().child(t!("Synchronizing…")))
-                    })
-                    .when_some(self.status.clone(), |body, (message, error)| {
-                        body.child(
-                            div()
-                                .text_sm()
-                                .text_color(if error {
-                                    cx.theme().danger
-                                } else {
-                                    cx.theme().muted_foreground
-                                })
-                                .child(message),
-                        )
-                    })
-                    .children(self.conflicts.iter().enumerate().map(|(index, conflict)| {
-                        gpui_kit::component::v_flex()
-                            .gap_1()
-                            .text_sm()
-                            .child(conflict_title(conflict))
-                            .children(
-                                [
-                                    (Side::Local, t!("Local"), &conflict.local),
-                                    (Side::Remote, t!("Remote"), &conflict.remote),
-                                ]
-                                .into_iter()
-                                .enumerate()
-                                .map(
-                                    |(side_id, (side, label, value))| {
-                                        let path = conflict.path.clone();
-                                        let selected = self.choices.get(&path) == Some(&side);
-                                        gpui_kit::component::h_flex()
-                                            .gap_2()
-                                            .items_start()
-                                            .child(
-                                                Button::new(("sync-choice", index * 2 + side_id))
-                                                    .small()
-                                                    .map(|button| {
-                                                        if selected {
-                                                            button.primary()
-                                                        } else {
-                                                            button.outline()
-                                                        }
-                                                    })
-                                                    .label(label)
-                                                    .disabled(self.running)
-                                                    .on_click(cx.listener(
-                                                        move |this, _, _, cx| {
-                                                            this.choices.insert(path.clone(), side);
-                                                            cx.notify();
-                                                        },
-                                                    )),
-                                            )
-                                            .child(
-                                                div()
-                                                    .flex_1()
-                                                    .min_w_0()
-                                                    .child(conflict_value(value.as_ref())),
-                                            )
-                                    },
-                                ),
-                            )
-                    }))
-                    .children(self.entries.iter().enumerate().map(|(index, entry)| {
-                        let id = entry.id;
-                        let device: String = entry.revision.device.chars().take(8).collect();
-                        let date = chrono::DateTime::from_timestamp(entry.time, 0)
-                            .map(|time| {
-                                time.with_timezone(&chrono::Local)
-                                    .format("%Y-%m-%d %H:%M")
-                                    .to_string()
-                            })
-                            .unwrap_or_default();
-                        let action = match entry.revision.action.as_str() {
-                            "restore" => t!("Restored configuration"),
-                            "merge" => t!("Merged configurations"),
-                            _ => t!("Saved configuration"),
-                        };
-                        gpui_kit::component::h_flex()
-                            .gap_2()
-                            .justify_between()
-                            .text_sm()
-                            .child(
-                                gpui_kit::component::v_flex()
-                                    .min_w_0()
-                                    .child(div().text_ellipsis().child(format!(
-                                        "{date} · {device} #{} · {action}",
-                                        entry.revision.number
-                                    )))
-                                    .when(!entry.changed_objects.is_empty(), |row| {
-                                        let mut names = entry
-                                            .changed_objects
-                                            .iter()
-                                            .take(3)
-                                            .cloned()
-                                            .collect::<Vec<_>>()
-                                            .join(", ");
-                                        if entry.changed_objects.len() > 3 {
-                                            names.push_str(&format!(
-                                                " +{}",
-                                                entry.changed_objects.len() - 3
-                                            ));
-                                        }
-                                        row.child(
-                                            div()
-                                                .text_xs()
-                                                .text_ellipsis()
-                                                .text_color(cx.theme().muted_foreground)
-                                                .child(names),
-                                        )
-                                    }),
-                            )
-                            .child(
-                                Button::new(("sync-restore", index))
-                                    .small()
-                                    .outline()
-                                    .label(t!("Restore"))
-                                    .disabled(self.running)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.restore = Some(id);
-                                        cx.notify();
-                                    })),
-                            )
-                    }))
-                    .when_some(self.restore, |body, id| {
-                        body.child(
-                            div()
-                                .text_sm()
-                                .child(t!("Restore this version of the connection list?")),
-                        )
-                        .child(
-                            gpui_kit::component::h_flex()
-                                .gap_2()
-                                .child(
-                                    Button::new("cancel-sync-restore")
+                    },
+                )
+                .child(
+                    gpui_kit::component::h_flex()
+                        .gap_2()
+                        .when(
+                            self.editing_connection
+                                && self.provider == Provider::Gist
+                                && self.github_advanced,
+                            |row| {
+                                row.child(
+                                    Button::new("create-sync-gist")
                                         .small()
                                         .outline()
-                                        .label(t!("Cancel"))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.restore = None;
-                                            cx.notify();
+                                        .label(t!("Create Gist"))
+                                        .disabled(self.running)
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.submit(true, window, cx)
                                         })),
                                 )
-                                .child(
-                                    Button::new("confirm-sync-restore")
-                                        .small()
-                                        .primary()
-                                        .label(t!("Restore"))
-                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                            this.restore_revision(id, window, cx)
-                                        })),
-                                ),
+                            },
                         )
-                    }),
-            )
+                        .child(
+                            Button::new("sync-now")
+                                .small()
+                                .primary()
+                                .label(t!("Sync now"))
+                                .disabled(
+                                    self.running
+                                        || self.saved_password.is_none()
+                                        || ((self.provider == Provider::Gist
+                                            || self.provider.browser_auth().is_some())
+                                            && self.token.read(cx).value().is_empty())
+                                        || self.conflicts.iter().any(|conflict| {
+                                            !self.choices.contains_key(&conflict.path)
+                                        }),
+                                )
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.submit(false, window, cx)
+                                })),
+                        )
+                        .child(
+                            Button::new("sync-history")
+                                .small()
+                                .outline()
+                                .label(t!("History"))
+                                .disabled(self.running)
+                                .on_click(
+                                    cx.listener(|this, _, window, cx| {
+                                        this.show_history(window, cx)
+                                    }),
+                                ),
+                        ),
+                )
+                .child(
+                    gpui_kit::component::h_flex()
+                        .gap_2()
+                        .child(
+                            Button::new("sync-automatic")
+                                .small()
+                                .outline()
+                                .label(if self.automatic {
+                                    t!("Automatic sync on")
+                                } else {
+                                    t!("Automatic sync off")
+                                })
+                                .disabled(self.running)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.automatic = !this.automatic;
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(t!("Applies after the next successful sync.")),
+                        ),
+                )
+                .when(self.running, |body| {
+                    body.child(div().text_sm().child(t!("Synchronizing…")))
+                })
+                .when_some(self.status.clone(), |body, (message, error)| {
+                    body.child(
+                        div()
+                            .text_sm()
+                            .text_color(if error {
+                                cx.theme().danger
+                            } else {
+                                cx.theme().muted_foreground
+                            })
+                            .child(message),
+                    )
+                })
+                .children(self.conflicts.iter().enumerate().map(|(index, conflict)| {
+                    gpui_kit::component::v_flex()
+                        .gap_1()
+                        .text_sm()
+                        .child(conflict_title(conflict))
+                        .children(
+                            [
+                                (Side::Local, t!("Local"), &conflict.local),
+                                (Side::Remote, t!("Remote"), &conflict.remote),
+                            ]
+                            .into_iter()
+                            .enumerate()
+                            .map(|(side_id, (side, label, value))| {
+                                let path = conflict.path.clone();
+                                let selected = self.choices.get(&path) == Some(&side);
+                                gpui_kit::component::h_flex()
+                                    .gap_2()
+                                    .items_start()
+                                    .child(
+                                        Button::new(("sync-choice", index * 2 + side_id))
+                                            .small()
+                                            .map(|button| {
+                                                if selected {
+                                                    button.primary()
+                                                } else {
+                                                    button.outline()
+                                                }
+                                            })
+                                            .label(label)
+                                            .disabled(self.running)
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.choices.insert(path.clone(), side);
+                                                cx.notify();
+                                            })),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .child(conflict_value(value.as_ref())),
+                                    )
+                            }),
+                        )
+                }))
+                .children(self.entries.iter().enumerate().map(|(index, entry)| {
+                    let id = entry.id;
+                    let device: String = entry.revision.device.chars().take(8).collect();
+                    let date = chrono::DateTime::from_timestamp(entry.time, 0)
+                        .map(|time| {
+                            time.with_timezone(&chrono::Local)
+                                .format("%Y-%m-%d %H:%M")
+                                .to_string()
+                        })
+                        .unwrap_or_default();
+                    let action = match entry.revision.action.as_str() {
+                        "restore" => t!("Restored configuration"),
+                        "merge" => t!("Merged configurations"),
+                        _ => t!("Saved configuration"),
+                    };
+                    gpui_kit::component::h_flex()
+                        .gap_2()
+                        .justify_between()
+                        .text_sm()
+                        .child(
+                            gpui_kit::component::v_flex()
+                                .min_w_0()
+                                .child(div().text_ellipsis().child(format!(
+                                    "{date} · {device} #{} · {action}",
+                                    entry.revision.number
+                                )))
+                                .when(!entry.changed_objects.is_empty(), |row| {
+                                    let mut names = entry
+                                        .changed_objects
+                                        .iter()
+                                        .take(3)
+                                        .cloned()
+                                        .collect::<Vec<_>>()
+                                        .join(", ");
+                                    if entry.changed_objects.len() > 3 {
+                                        names.push_str(&format!(
+                                            " +{}",
+                                            entry.changed_objects.len() - 3
+                                        ));
+                                    }
+                                    row.child(
+                                        div()
+                                            .text_xs()
+                                            .text_ellipsis()
+                                            .text_color(cx.theme().muted_foreground)
+                                            .child(names),
+                                    )
+                                }),
+                        )
+                        .child(
+                            Button::new(("sync-restore", index))
+                                .small()
+                                .outline()
+                                .label(t!("Restore"))
+                                .disabled(self.running)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.restore = Some(id);
+                                    cx.notify();
+                                })),
+                        )
+                }))
+                .when_some(self.restore, |body, id| {
+                    body.child(
+                        div()
+                            .text_sm()
+                            .child(t!("Restore this version of the connection list?")),
+                    )
+                    .child(
+                        gpui_kit::component::h_flex()
+                            .gap_2()
+                            .child(
+                                Button::new("cancel-sync-restore")
+                                    .small()
+                                    .outline()
+                                    .label(t!("Cancel"))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.restore = None;
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                Button::new("confirm-sync-restore")
+                                    .small()
+                                    .primary()
+                                    .label(t!("Restore"))
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.restore_revision(id, window, cx)
+                                    })),
+                            ),
+                    )
+                }),
+        )
     }
 }
 

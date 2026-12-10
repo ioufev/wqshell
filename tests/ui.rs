@@ -1168,6 +1168,11 @@ fn settings_offer_system_light_and_dark_appearance(cx: &mut TestAppContext) {
         assert!(window.try_find("interface-font-size-16").is_some());
         assert!(window.try_find("interface-font-size-18").is_none());
 
+        window.click("settings-sync", cx);
+        window.render_frame(cx);
+        assert!(window.find("sync-form").visible());
+        assert!(window.try_find("open-connection-sync").is_none());
+
         window.click("settings-about", cx);
         window.render_frame(cx);
         assert!(window.try_find("rssh-about-content").is_some());
@@ -1175,7 +1180,7 @@ fn settings_offer_system_light_and_dark_appearance(cx: &mut TestAppContext) {
         window.click("open-source-licenses", cx);
         window.render_frame(cx);
         assert!(window.try_find("open-source-notices").is_some());
-        assert!(window.try_find("copy-open-source-notices").is_some());
+        assert!(window.find("copy-open-source-notices").visible());
         window.press("escape", cx);
         window.render_frame(cx);
         assert!(window.try_find("open-source-notices").is_none());

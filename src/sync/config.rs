@@ -3,13 +3,15 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use rssh_hosts::SecretStore;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
 use super::Location;
+
+const SYNC_PASSWORD_KEY: &str = "sync/encryption-password";
 
 #[derive(Serialize, Deserialize)]
 pub struct Saved {
@@ -19,6 +21,7 @@ pub struct Saved {
 
 #[derive(Serialize, Deserialize)]
 struct Credentials {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     password: String,
     token: String,
 }
@@ -51,19 +54,68 @@ fn key(location: &Location) -> Result<String> {
     ))
 }
 
+fn credentials(vault: &dyn SecretStore, location: &Location) -> Result<Option<Credentials>> {
+    let json = vault.get(&key(location)?)?.map(Zeroizing::new);
+    json.map(|json| serde_json::from_str(&json).map_err(Into::into))
+        .transpose()
+}
+
+pub fn password(
+    vault: &dyn SecretStore,
+    legacy: Option<&Location>,
+) -> Result<Option<Zeroizing<String>>> {
+    if let Some(password) = vault.get(SYNC_PASSWORD_KEY)? {
+        return Ok(Some(Zeroizing::new(password)));
+    }
+    Ok(
+        match legacy
+            .map(|location| credentials(vault, location))
+            .transpose()?
+            .flatten()
+        {
+            Some(mut credentials) if !credentials.password.is_empty() => {
+                Some(Zeroizing::new(std::mem::take(&mut credentials.password)))
+            }
+            _ => None,
+        },
+    )
+}
+
+pub fn save_password(vault: &dyn SecretStore, value: &str) -> Result<()> {
+    ensure!(
+        value.chars().count() >= 12,
+        "sync password must contain at least 12 characters"
+    );
+    match password(vault, None)? {
+        Some(saved) => ensure!(
+            saved.as_str() == value,
+            "a sync password is already configured"
+        ),
+        None => vault.set(SYNC_PASSWORD_KEY, value)?,
+    }
+    Ok(())
+}
+
+pub fn clear_unconnected_password(root: &Path, vault: &dyn SecretStore) -> Result<()> {
+    ensure!(
+        load(root)?.is_none(),
+        "a sync location is already configured"
+    );
+    vault.delete(SYNC_PASSWORD_KEY)
+}
+
+pub fn token(vault: &dyn SecretStore, location: &Location) -> Result<Option<Zeroizing<String>>> {
+    Ok(credentials(vault, location)?
+        .map(|mut credentials| Zeroizing::new(std::mem::take(&mut credentials.token))))
+}
+
 pub fn secrets(
     vault: &dyn SecretStore,
     location: &Location,
 ) -> Result<(Zeroizing<String>, Zeroizing<String>)> {
-    let json = Zeroizing::new(
-        vault
-            .get(&key(location)?)?
-            .context("sync credentials are unavailable")?,
-    );
-    let mut credentials: Credentials = serde_json::from_str(&json)?;
     Ok((
-        Zeroizing::new(std::mem::take(&mut credentials.password)),
-        Zeroizing::new(std::mem::take(&mut credentials.token)),
+        password(vault, Some(location))?.context("sync password is unavailable")?,
+        token(vault, location)?.context("sync credentials are unavailable")?,
     ))
 }
 
@@ -88,10 +140,46 @@ pub fn save_credentials(
     password: &str,
     token: &str,
 ) -> Result<()> {
+    save_password(vault, password)?;
     let json = Zeroizing::new(serde_json::to_string(&Credentials {
-        password: password.to_owned(),
+        password: String::new(),
         token: token.to_owned(),
     })?);
     vault.set(&key(location)?, &json)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rssh_hosts::MemorySecretStore;
+
+    #[test]
+    fn sync_password_migrates_from_legacy_credentials_and_is_shared_by_providers() {
+        let vault = MemorySecretStore::default();
+        let old = Location::Gist("1234".into());
+        let new = Location::GoogleDrive;
+        vault
+            .set(
+                &key(&old).unwrap(),
+                r#"{"password":"legacy password","token":"gist token"}"#,
+            )
+            .unwrap();
+        let (password, token) = secrets(&vault, &old).unwrap();
+        assert_eq!(password.as_str(), "legacy password");
+        assert_eq!(token.as_str(), "gist token");
+        save_credentials(&vault, &old, &password, &token).unwrap();
+        save_credentials(&vault, &new, &password, "drive token").unwrap();
+        let (password, token) = secrets(&vault, &new).unwrap();
+        assert_eq!(password.as_str(), "legacy password");
+        assert_eq!(token.as_str(), "drive token");
+        assert!(
+            !vault
+                .get(&key(&new).unwrap())
+                .unwrap()
+                .unwrap()
+                .contains("legacy password")
+        );
+        assert!(save_password(&vault, "different password").is_err());
+    }
 }

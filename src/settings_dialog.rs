@@ -40,7 +40,7 @@ pub struct SettingsCallbacks {
     pub scheme: Rc<SchemeCallback>,
     pub font: Rc<FontCallback>,
     pub extended: Rc<ExtendedCallback>,
-    pub sync: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
+    pub sync: Option<Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>>,
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -480,21 +480,11 @@ fn build_settings(
                                         .child(preference_row(t!("Interface font size"), controls))
                                         .into_any_element()
                                 }
-                                SettingsSection::Sync => {
-                                    let callback = sync.clone();
-                                    v_flex().gap_3()
-                                        .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(t!("Connection sync")))
-                                        .child(h_flex().child(
-                                            Button::new("open-connection-sync").outline().small()
-                                                .label(t!("Manage synchronization"))
-                                                .disabled(callback.is_none())
-                                                .on_click(move |_, window, cx| {
-                                                    if let Some(callback) = &callback {
-                                                        callback(window, cx);
-                                                    }
-                                                }),
-                                        )).into_any_element()
-                                }
+                                SettingsSection::Sync => v_flex()
+                                    .gap_3()
+                                    .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(t!("Connection sync")))
+                                    .children(sync.as_ref().map(|page| page(window, cx)))
+                                    .into_any_element(),
                                 SettingsSection::About => v_flex()
                                     .gap_3()
                                     .child(
@@ -979,39 +969,21 @@ fn open_source_licenses(window: &mut Window, cx: &mut App) {
     window.open_dialog(cx, |dialog, window, _| {
         let viewport = window.viewport_size();
         let width = (viewport.width - px(48.)).min(px(680.));
-        let height = (viewport.height - px(152.)).clamp(px(160.), px(440.));
+        let height = (viewport.height - px(175.)).clamp(px(48.), px(440.));
         dialog
             .title(t!("Open-source licenses"))
             .width(width)
             .content(move |body, _, _| {
                 body.child(
-                    v_flex()
-                        .gap_3()
-                        .child(
-                            div()
-                                .id("open-source-notices")
-                                .test_support()
-                                .h(height)
-                                .p_3()
-                                .overflow_y_scroll()
-                                .text_sm()
-                                .child(NOTICES),
-                        )
-                        .child(
-                            h_flex().justify_end().child(
-                                Button::new("copy-open-source-notices")
-                                    .outline()
-                                    .small()
-                                    .label(t!("Copy license text"))
-                                    .on_click(|_, _, cx| {
-                                        cx.write_to_clipboard(ClipboardItem::new_string(
-                                            NOTICES.to_owned(),
-                                        ));
-                                    }),
-                            ),
-                        ),
+                    div().id("open-source-notices").test_support()
+                        .h(height).p_3().overflow_y_scroll().text_sm().child(NOTICES),
                 )
             })
+            .footer(gpui_kit::component::dialog::DialogFooter::new().child(
+                Button::new("copy-open-source-notices").outline().small()
+                    .label(t!("Copy license text"))
+                    .on_click(|_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(NOTICES.to_owned()))),
+            ))
     });
 }
 
