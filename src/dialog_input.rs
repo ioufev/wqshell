@@ -5,8 +5,8 @@ use gpui_kit::component::{
     input::{Input, InputState},
 };
 use gpui_kit::{
-    App, Div, Entity, FocusHandle, Focusable as _, Hsla, InteractiveElement,
-    ParentElement as _, Styled as _, Window, div,
+    App, Div, ElementId, Entity, FocusHandle, Focusable as _, Hsla, InteractiveElement,
+    ParentElement as _, Styled as _, Window, div, px,
 };
 
 pub(crate) fn form_border_color(focused: bool, cx: &App) -> Hsla {
@@ -29,6 +29,16 @@ pub(crate) fn form_input(
         .focus_bordered(false)
         .border_color(form_border_color(focus.is_focused(window), cx));
     blur_input_on_outside_click(state, cx, configure(input))
+}
+
+/// Use the file path field's height and type size for tool searches.
+pub(crate) fn tool_search(state: &Entity<InputState>, id: impl Into<ElementId>, cx: &App) -> Div {
+    blur_input_on_outside_click(
+        state,
+        cx,
+        Input::new(state).id(id).w_full().h(px(32.)).text_sm(),
+    )
+    .min_w_0()
 }
 
 pub(crate) fn blur_input_on_outside_click(

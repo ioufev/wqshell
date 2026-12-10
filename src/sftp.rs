@@ -3323,7 +3323,8 @@ impl TransferLog {
         let clear = || {
             Button::new("clear-transfer-history")
                 .ghost()
-                .xsmall()
+                .when(compact, |button| button.xsmall())
+                .when(!compact, |button| button.small())
                 .icon(IconName::Trash)
                 .label(t!("Clear finished transfers"))
                 .disabled(!can_clear)
@@ -3354,12 +3355,6 @@ impl TransferLog {
                         .bg(visual::chrome(cx))
                         .border_b_1()
                         .border_color(visual::divider(cx))
-                        .child(
-                            Icon::new(IconName::ArrowDownUp)
-                                .small()
-                                .text_color(cx.theme().primary),
-                        )
-                        .child(div().text_sm().child(t!("Transfers")))
                         .child(div().flex_1())
                         .child(clear()),
                 )

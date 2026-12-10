@@ -1283,7 +1283,7 @@ impl Render for ContainerFiles {
                         }),
                 );
             } else {
-                toolbar = toolbar.child(div().text_sm().child(label));
+                toolbar = toolbar.child(div().text_xs().text_color(cx.theme().muted_foreground).child(label));
             }
         }
         toolbar = toolbar.child(

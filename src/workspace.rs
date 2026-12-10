@@ -14,7 +14,7 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     dialog::DialogButtonProps,
     h_flex, h_resizable,
-    input::{Input, InputEvent, InputState},
+    input::{InputEvent, InputState},
     menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem},
     resizable::ResizableState,
     resizable_panel,
@@ -31,7 +31,7 @@ use rssh_hosts::{
 use rssh_ssh::{Auth, ConnectionFailure, ConnectionStage, HostKeyChallenge};
 
 use crate::command_store::CommandLibrary;
-use crate::dialog_input::blur_input_on_outside_click;
+use crate::dialog_input::tool_search;
 use crate::host_panel::{HostPanel, HostPanelEvent};
 use crate::i18n::{Language, t};
 use crate::monitor::{MonitorPanel, format_bytes};
@@ -4140,7 +4140,7 @@ impl Workspace {
                             )
                             .child(
                                 div()
-                                    .text_xs()
+                                    .text_sm()
                                     .text_color(cx.theme().muted_foreground)
                                     .font(font(cx.theme().mono_font_family.clone()))
                                     .child(forward_rule_label(rule)),
@@ -4287,15 +4287,8 @@ impl Workspace {
                     .gap_2()
                     .items_center()
                     .children(filter.map(|input| {
-                        blur_input_on_outside_click(
-                            input,
-                            cx,
-                            Input::new(input)
-                                .id("command-history-search")
-                                .small()
-                                .w_full(),
-                        )
-                        .flex_1()
+                        tool_search(input, "command-history-search", cx)
+                            .w(px(320.))
                     }))
                     .child(
                         Button::new("command-history-refresh")
@@ -4363,7 +4356,7 @@ impl Workspace {
                                     .h_full()
                                     .flex()
                                     .items_center()
-                                    .text_xs()
+                                    .text_sm()
                                     .font(font(cx.theme().mono_font_family.clone()))
                                     .whitespace_nowrap()
                                     .text_ellipsis()
@@ -4389,7 +4382,7 @@ impl Workspace {
                                 actions.child(
                                     Button::new(("command-history-run", index))
                                         .ghost()
-                                        .xsmall()
+                                        .small()
                                         .icon(IconName::Play)
                                         .label(t!("Run"))
                                         .w_full()
@@ -4488,19 +4481,11 @@ impl Workspace {
                         filter
                             .as_ref()
                             .map(|input| {
-                                blur_input_on_outside_click(
+                                tool_search(
                                     input,
+                                    if kind == ToolKind::Processes { "process-search" } else { "network-search" },
                                     cx,
-                                    Input::new(input)
-                                        .when(kind == ToolKind::Processes, |input| input.xsmall())
-                                        .w_full()
-                                        .id(if kind == ToolKind::Processes {
-                                            "process-search"
-                                        } else {
-                                            "network-search"
-                                        }),
                                 )
-                                .min_w_0()
                                 .w(px(if kind == ToolKind::Processes {
                                     300.
                                 } else {
@@ -4819,7 +4804,7 @@ impl Workspace {
                                 .items_center()
                                 .gap_3()
                                 .px_2()
-                                .text_xs()
+                                .text_sm()
                                 .border_b_1()
                                 .border_color(visual::subtle_divider(cx).opacity(0.55))
                                 .when(selected, |row| row.bg(visual::selected(cx)))
@@ -4863,6 +4848,7 @@ impl Workspace {
                                                     |cell| {
                                                         cell.child(
                                                             div()
+                                                                .text_xs()
                                                                 .min_w_0()
                                                                 .truncate()
                                                                 .text_color(
@@ -4902,6 +4888,7 @@ impl Workspace {
                                                 cell.child(
                                                     div()
                                                         .flex_none()
+                                                        .text_xs()
                                                         .text_color(cx.theme().muted_foreground)
                                                         .child(percent),
                                                 )
@@ -5119,7 +5106,7 @@ impl Workspace {
                                 .items_center()
                                 .gap_2()
                                 .px_2()
-                                .text_xs()
+                                .text_sm()
                                 .border_b_1()
                                 .border_color(visual::subtle_divider(cx))
                                 .child(div().w(px(54.)).child(if group.pid == 0 {

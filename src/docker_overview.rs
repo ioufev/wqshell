@@ -19,7 +19,6 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::{
-    dialog_input::blur_input_on_outside_click,
     docker::{Container, ENGINE_INFO_FIELDS, Engine, is_rootless, json_template},
     docker_compose::{Project, ProjectFiles},
     docker_session::{self, Target},
@@ -1641,7 +1640,7 @@ impl DockerOverview {
                     .overflow_hidden()
                     .px_2()
                     .gap_1()
-                    .text_xs()
+                    .text_sm()
                     .whitespace_nowrap()
                     .tooltip({
                         let status = container.status.clone();
@@ -1666,6 +1665,7 @@ impl DockerOverview {
                         div()
                             .min_w_0()
                             .truncate()
+                            .text_xs()
                             .text_color(cx.theme().muted_foreground)
                             .child(container.status.clone()),
                     ),
@@ -1777,7 +1777,7 @@ impl DockerOverview {
             .px_2()
             .flex_none()
             .truncate()
-            .text_xs()
+            .text_sm()
             .child(value.into())
     }
 
@@ -2532,6 +2532,7 @@ impl Render for DockerOverview {
                     .child(
                         Button::new("docker-list-containers")
                             .small()
+                            .h(px(32.))
                             .outline()
                             .label(t!("Containers"))
                             .disabled(self.busy)
@@ -2543,6 +2544,7 @@ impl Render for DockerOverview {
                     .child(
                         Button::new("docker-list-images")
                             .small()
+                            .h(px(32.))
                             .outline()
                             .label(t!("Images"))
                             .disabled(self.busy || instance.is_none())
@@ -2552,13 +2554,7 @@ impl Render for DockerOverview {
                             })),
                     )
                     .child(
-                        blur_input_on_outside_click(
-                            &self.search,
-                            cx,
-                            Input::new(&self.search)
-                                .id("docker-container-search")
-                                .small(),
-                        )
+                        crate::dialog_input::tool_search(&self.search, "docker-container-search", cx)
                         .w(px(280.))
                         .min_w_0(),
                     )
@@ -2566,6 +2562,7 @@ impl Render for DockerOverview {
                         row.child(
                             Button::new("docker-pull-image")
                                 .small()
+                                .h(px(32.))
                                 .outline()
                                 .label(t!("Pull image"))
                                 .disabled(self.busy || instance.is_none())
@@ -2576,6 +2573,7 @@ impl Render for DockerOverview {
                         .child(
                             Button::new("docker-import-image")
                                 .small()
+                                .h(px(32.))
                                 .outline()
                                 .label(t!("Import image"))
                                 .disabled(self.busy || instance.is_none())
@@ -2590,6 +2588,7 @@ impl Render for DockerOverview {
                         row.child(
                             Button::new("docker-show-all")
                                 .small()
+                                .h(px(32.))
                                 .outline()
                                 .label(t!("All"))
                                 .when(!self.running_only, |button| button.primary())
@@ -2601,6 +2600,7 @@ impl Render for DockerOverview {
                         .child(
                             Button::new("docker-show-running")
                                 .small()
+                                .h(px(32.))
                                 .outline()
                                 .label(t!("Running"))
                                 .when(self.running_only, |button| button.primary())

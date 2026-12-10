@@ -2066,6 +2066,7 @@ fn shell_tabs_switch_host_scoped_tool_tabs(cx: &mut TestAppContext) {
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
         assert!(window.try_find("process-resource-overview").is_none());
+        assert_eq!(window.find("process-search").bounds().size.height, px(32.));
         assert!(window.try_find("toggle-process-refresh").is_some());
         assert!(window.try_find("process-sort-memory").is_some());
         assert!(window.try_find("process-sort-cpu").is_some());
@@ -2109,7 +2110,7 @@ fn shell_tabs_switch_host_scoped_tool_tabs(cx: &mut TestAppContext) {
         assert!(window.try_find("command-panel").is_some());
         assert!(window.try_find("remote-command-bar").is_none());
         assert!(window.try_find("remote-command-input").is_none());
-        assert!(window.try_find("command-history-search").is_some());
+        assert_eq!(window.find("command-history-search").bounds().size.height, px(32.));
         assert!(window.try_find("command-history-refresh").is_some());
         assert!(window.try_find("manage-quick-commands").is_none());
 

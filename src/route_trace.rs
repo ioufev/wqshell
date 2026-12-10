@@ -417,6 +417,7 @@ impl TableDelegate for RouteTable {
         let full_value = value.clone();
         div()
             .id(("route-cell", row * 5 + col))
+            .text_sm()
             .truncate()
             .when((col == 1 || col == 4) && full_value != "—", |cell| {
                 cell.tooltip(move |_, cx| cx.new(|_| Tooltip::new(full_value.clone())).into())
