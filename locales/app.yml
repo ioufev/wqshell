@@ -3251,3 +3251,83 @@ _version: 2
 "Switch network view back to login user":
   en: "Switch network view back to login user"
   zh-CN: "切回登录用户查看网络"
+
+"Parent process":
+  en: "Parent process"
+  zh-CN: "父进程"
+
+"Start time":
+  en: "Start time"
+  zh-CN: "启动时间"
+
+"Running time":
+  en: "Running time"
+  zh-CN: "运行时长"
+
+"CPU time":
+  en: "CPU time"
+  zh-CN: "累计 CPU 时间"
+
+"Resident memory":
+  en: "Resident memory"
+  zh-CN: "常驻内存"
+
+"Virtual memory":
+  en: "Virtual memory"
+  zh-CN: "虚拟内存"
+
+"Threads":
+  en: "Threads"
+  zh-CN: "线程数"
+
+"Priority":
+  en: "Priority"
+  zh-CN: "优先级"
+
+"Nice":
+  en: "Nice"
+  zh-CN: "Nice"
+
+"Direct children":
+  en: "Direct children"
+  zh-CN: "直接子进程"
+
+"All descendants":
+  en: "All descendants"
+  zh-CN: "全部后代进程"
+
+"More information":
+  en: "More information"
+  zh-CN: "更多信息"
+
+"Full command":
+  en: "Full command"
+  zh-CN: "完整命令"
+
+"Process detail unavailable":
+  en: "Process detail unavailable"
+  zh-CN: "无法读取更多进程信息。进程可能已退出或远端限制了访问。"
+
+"Process running":
+  en: "Process running"
+  zh-CN: "运行中"
+
+"Process sleeping":
+  en: "Process sleeping"
+  zh-CN: "休眠"
+
+"Process uninterruptible sleep":
+  en: "Process uninterruptible sleep"
+  zh-CN: "不可中断睡眠"
+
+"Process idle":
+  en: "Process idle"
+  zh-CN: "空闲"
+
+"Process stopped":
+  en: "Process stopped"
+  zh-CN: "已停止"
+
+"Process zombie":
+  en: "Process zombie"
+  zh-CN: "僵尸进程"
