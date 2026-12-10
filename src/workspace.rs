@@ -518,6 +518,7 @@ struct ToolState {
     process_rows: Vec<ProcessInfo>,
     process_sort: ProcessSortState,
     process_column_widths: [Option<Pixels>; 5],
+    network_column_widths: [Option<Pixels>; 9],
     process_filter: Option<Entity<InputState>>,
     process_filter_subscription: Option<Subscription>,
     process_refresh: Option<Task<()>>,
@@ -538,6 +539,9 @@ struct ToolState {
 }
 
 struct ProcessColumnDrag(usize);
+
+#[derive(Clone)]
+struct NetworkColumnDrag(usize);
 
 #[derive(Clone)]
 struct SessionTabDrag {
@@ -5295,10 +5299,28 @@ impl Workspace {
         error: Option<String>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        const CONNECTIONS_WIDTH: f32 = 88.;
         let Some(state) = self.tool_states.get(&tab_id) else {
             return div().into_any_element();
         };
+        let defaults = [88., 100., 120., 48., 88., 64., 88., 82., 82.];
+        let widths = std::array::from_fn::<_, 9, _>(|index| {
+            state.network_column_widths[index].unwrap_or(px(defaults[index]))
+        });
+        let table_width = widths.iter().copied().fold(px(80.), |sum, width| sum + width);
+        let cell = |index: usize| {
+            div().w(widths[index]).flex_none().whitespace_nowrap().text_ellipsis()
+        };
+        let columns = [
+            ("network-pid-header", t!("PID")),
+            ("network-name-header", t!("Name")),
+            ("network-address-header", t!("Listen IP")),
+            ("network-port-header", t!("Port")),
+            ("network-protocol-header", t!("Protocol")),
+            ("network-remote-ips-header", t!("Remote IPs")),
+            ("network-connections-header", t!("Connections")),
+            ("network-uploaded-header", t!("Uploaded")),
+            ("network-downloaded-header", t!("Downloaded")),
+        ];
         let filter = state
             .network_filter
             .as_ref()
@@ -5338,7 +5360,7 @@ impl Workspace {
                 .into_any_element()
         } else {
             v_flex()
-                .min_w(px(868.))
+                .min_w(table_width)
                 .h_full()
                 .child(
                     h_flex()
@@ -5347,36 +5369,52 @@ impl Workspace {
                         .h(px(30.))
                         .flex_none()
                         .items_center()
-                        .gap_2()
-                        .px_2()
+                        .gap(px(8.))
+                        .px(px(8.))
                         .bg(visual::canvas(cx))
                         .border_b_1()
                         .border_color(visual::divider(cx))
                         .text_xs()
                         .text_color(cx.theme().muted_foreground)
-                        .child(div().w(px(54.)).child(t!("PID")))
-                        .child(div().w(px(100.)).child(t!("Name")))
-                        .child(div().w(px(120.)).child(t!("Listen IP")))
-                        .child(div().w(px(48.)).child(t!("Port")))
-                        .child(
+                        .children(columns.into_iter().enumerate().map(|(index, (id, label))| {
                             div()
-                                .id("network-protocol-header")
+                                .id(id)
                                 .test_support()
-                                .w(px(88.))
-                                .child(t!("Protocol")),
-                        )
-                        .child(div().w(px(64.)).child(t!("Remote IPs")))
-                        .child(
-                            div()
-                                .id("network-connections-header")
-                                .test_support()
-                                .w(px(CONNECTIONS_WIDTH))
+                                .relative()
+                                .w(widths[index])
                                 .flex_none()
-                                .whitespace_nowrap()
-                                .child(t!("Connections")),
-                        )
-                        .child(div().w(px(82.)).child(t!("Uploaded")))
-                        .child(div().w(px(82.)).child(t!("Downloaded"))),
+                                .on_drag_move(cx.listener(
+                                    move |this, drag: &DragMoveEvent<NetworkColumnDrag>, _, cx| {
+                                        if drag.drag(cx).0 == index
+                                            && let Some(state) = this.tool_states.get_mut(&tab_id)
+                                        {
+                                            let width = drag.event.position.x - drag.bounds.left();
+                                            state.network_column_widths[index] =
+                                                Some(width.clamp(px(40.), px(1000.)));
+                                            cx.notify();
+                                        }
+                                    },
+                                ))
+                                .child(cell(index).child(label))
+                                .child(
+                                    div()
+                                        .id(("network-column-divider", index))
+                                        .test_support()
+                                        .absolute()
+                                        .right(px(-4.))
+                                        .top_0()
+                                        .bottom_0()
+                                        .w(px(8.))
+                                        .cursor(gpui_kit::CursorStyle::ResizeLeftRight)
+                                        .on_drag(NetworkColumnDrag(index), |_, _, _, cx| {
+                                            cx.new(|_| Empty)
+                                        })
+                                        .child(
+                                            div().ml(px(3.)).w(px(1.)).h_full()
+                                                .bg(visual::subtle_divider(cx)),
+                                        ),
+                                )
+                        })),
                 )
                 .child(
                     div()
@@ -5400,17 +5438,17 @@ impl Workspace {
                                 .h(px(28.))
                                 .flex_none()
                                 .items_center()
-                                .gap_2()
-                                .px_2()
+                                .gap(px(8.))
+                                .px(px(8.))
                                 .text_sm()
                                 .border_b_1()
                                 .border_color(visual::subtle_divider(cx))
-                                .child(div().w(px(54.)).child(if group.pid == 0 {
+                                .child(cell(0).child(if group.pid == 0 {
                                     "—".into()
                                 } else {
                                     group.pid.to_string()
                                 }))
-                                .child(div().w(px(100.)).whitespace_nowrap().text_ellipsis().child(
+                                .child(cell(1).child(
                                     if group.process.is_empty() {
                                         "—".to_string()
                                     } else {
@@ -5418,37 +5456,32 @@ impl Workspace {
                                     },
                                 ))
                                 .child(
-                                    div()
-                                        .w(px(120.))
+                                    cell(2)
                                         .font(font(cx.theme().mono_font_family.clone()))
                                         .text_ellipsis()
                                         .child(socket_host(&group.local).to_string()),
                                 )
                                 .child(
-                                    div()
-                                        .w(px(48.))
+                                    cell(3)
                                         .font(font(cx.theme().mono_font_family.clone()))
                                         .child(socket_port(&group.local).to_string()),
                                 )
-                                .child(div().w(px(88.)).child(group.protocol.to_uppercase()))
+                                .child(cell(4).child(group.protocol.to_uppercase()))
                                 .child(
-                                    div()
-                                        .w(px(64.))
+                                    cell(5)
                                         .text_color(cx.theme().muted_foreground)
                                         .child(group.remote_hosts.len().to_string()),
                                 )
                                 .child(
-                                    div()
-                                        .w(px(CONNECTIONS_WIDTH))
-                                        .flex_none()
+                                    cell(6)
                                         .child(group.connections.to_string()),
                                 )
-                                .child(div().w(px(82.)).child(if group.sent == 0 {
+                                .child(cell(7).child(if group.sent == 0 {
                                     "—".into()
                                 } else {
                                     format_bytes(group.sent)
                                 }))
-                                .child(div().w(px(82.)).child(if group.received == 0 {
+                                .child(cell(8).child(if group.received == 0 {
                                     "—".into()
                                 } else {
                                     format_bytes(group.received)

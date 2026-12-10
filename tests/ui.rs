@@ -2023,6 +2023,18 @@ fn shell_tabs_switch_host_scoped_tool_tabs(cx: &mut TestAppContext) {
             px(88.)
         );
 
+        let pid = window.find("network-pid-header").bounds();
+        assert_eq!(pid.size.width, px(88.));
+        let divider = window.find(("network-column-divider", 0usize)).bounds().center();
+        window.drag(divider, point(divider.x + px(36.), divider.y), cx);
+        window.render_frame(cx);
+        let resized_pid = window.find("network-pid-header").bounds();
+        assert!(resized_pid.size.width > pid.size.width + px(24.));
+        assert_eq!(
+            window.find("network-name-header").bounds().left(),
+            resized_pid.right() + px(8.)
+        );
+
         window.click("tool-route-trace", cx);
         window.render_frame(cx);
         assert!(window.find("route-trace-panel").visible());
