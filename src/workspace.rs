@@ -320,6 +320,47 @@ impl Default for ProcessSortState {
 }
 
 impl ProcessSort {
+    const COLUMNS: [Self; 5] = [
+        Self::Command,
+        Self::Cpu,
+        Self::Memory,
+        Self::Pid,
+        Self::User,
+    ];
+
+    fn minimum_width(self) -> Pixels {
+        px(match self {
+            Self::Command => 96.,
+            Self::Cpu => 52.,
+            Self::Memory => 110.,
+            Self::Pid => 48.,
+            Self::User => 56.,
+        })
+    }
+
+    fn default_width(self) -> Pixels {
+        px(match self {
+            Self::Command => 0.,
+            Self::Cpu => 72.,
+            Self::Memory => 140.,
+            Self::Pid => 64.,
+            Self::User => 88.,
+        })
+    }
+
+    fn cell(self, cell: Div, widths: &[Option<Pixels>; 5]) -> Div {
+        let index = Self::COLUMNS
+            .iter()
+            .position(|column| *column == self)
+            .unwrap();
+        let cell = cell.min_w(self.minimum_width());
+        match widths[index] {
+            Some(width) => cell.w(width).flex_none(),
+            None if self == Self::Command => cell.w(relative(0.45)),
+            None => cell.w(self.default_width()).flex_none(),
+        }
+    }
+
     fn id(self) -> &'static str {
         match self {
             Self::Pid => "pid",
@@ -441,6 +482,7 @@ struct ToolState {
     history_subscription: Option<Subscription>,
     process_rows: Vec<ProcessInfo>,
     process_sort: ProcessSortState,
+    process_column_widths: [Option<Pixels>; 5],
     process_filter: Option<Entity<InputState>>,
     process_filter_subscription: Option<Subscription>,
     process_refresh: Option<Task<()>>,
@@ -457,6 +499,8 @@ struct ToolState {
     reconnect_files_path: Option<String>,
     resume_file_transfer: bool,
 }
+
+struct ProcessColumnDrag(usize);
 
 #[derive(Clone)]
 struct SessionTabDrag {
@@ -4542,6 +4586,21 @@ impl Workspace {
         let Some(state) = self.tool_states.get(&tab_id) else {
             return div().into_any_element();
         };
+        let widths = &state.process_column_widths;
+        let min_width =
+            ProcessSort::COLUMNS
+                .iter()
+                .zip(widths)
+                .fold(px(48.), |total, (column, width)| {
+                    total
+                        + width.unwrap_or_else(|| {
+                            if *column == ProcessSort::Command {
+                                column.minimum_width()
+                            } else {
+                                column.default_width()
+                            }
+                        })
+                });
         let sort = state.process_sort.column;
         let entity = cx.entity();
         let descending = state.process_sort.descending;
@@ -4597,7 +4656,7 @@ impl Workspace {
         } else {
             v_flex()
                 .w_full()
-                .min_w(px(440.))
+                .min_w(min_width)
                 .h_full()
                 .child(
                     h_flex()
@@ -4610,20 +4669,59 @@ impl Workspace {
                         .border_color(visual::divider(cx))
                         .bg(visual::canvas(cx))
                         .text_xs()
-                        .children(
-                            [
-                                ProcessSort::Command,
-                                ProcessSort::Pid,
-                                ProcessSort::User,
-                                ProcessSort::Cpu,
-                                ProcessSort::Memory,
-                            ]
-                            .map(|column| {
-                                self.render_process_sort_button(
-                                    tab_id, column, sort, descending, cx,
+                        .children(ProcessSort::COLUMNS.into_iter().enumerate().map(
+                            |(index, column)| {
+                                column.cell(
+                                    div()
+                                        .relative()
+                                        .on_drag_move(cx.listener(
+                                            move |this,
+                                                  drag: &DragMoveEvent<ProcessColumnDrag>,
+                                                  _,
+                                                  cx| {
+                                                if drag.drag(cx).0 == index
+                                                    && let Some(state) =
+                                                        this.tool_states.get_mut(&tab_id)
+                                                {
+                                                    let width =
+                                                        drag.event.position.x - drag.bounds.left();
+                                                    state.process_column_widths[index] =
+                                                        Some(width.clamp(
+                                                            column.minimum_width(),
+                                                            px(1000.),
+                                                        ));
+                                                    cx.notify();
+                                                }
+                                            },
+                                        ))
+                                        .child(self.render_process_sort_button(
+                                            tab_id, column, sort, descending, cx,
+                                        ))
+                                        .child(
+                                            div()
+                                                .id(("process-column-divider", index))
+                                                .test_support()
+                                                .absolute()
+                                                .right(px(-4.))
+                                                .top_0()
+                                                .bottom_0()
+                                                .w(px(8.))
+                                                .cursor(gpui_kit::CursorStyle::ResizeLeftRight)
+                                                .on_drag(ProcessColumnDrag(index), |_, _, _, cx| {
+                                                    cx.new(|_| Empty)
+                                                })
+                                                .child(
+                                                    div()
+                                                        .ml(px(3.))
+                                                        .w(px(1.))
+                                                        .h_full()
+                                                        .bg(visual::subtle_divider(cx)),
+                                                ),
+                                        ),
+                                    widths,
                                 )
-                            }),
-                        ),
+                            },
+                        )),
                 )
                 .child(
                     div()
@@ -4641,15 +4739,10 @@ impl Workspace {
                             let selected = state.selected_process.as_ref() == Some(&identity);
                             let cpu_fill = (process.cpu / 100.).clamp(0., 1.) * 0.18;
                             let memory_fill = (process.memory_percent / 25.).clamp(0., 1.) * 0.18;
-                            let memory_text = if total_memory > 0 {
-                                format!(
-                                    "{} ({:.1}%)",
-                                    format_bytes(process.memory),
-                                    process.memory as f64 * 100. / total_memory as f64
-                                )
-                            } else {
-                                format_bytes(process.memory)
-                            };
+                            let memory_percent = (total_memory > 0)
+                                .then(|| format!("({:.1}%)", process.memory_percent));
+                            let memory_text = format_bytes(process.memory);
+                            let mono = font(cx.theme().mono_font_family.clone());
                             h_flex()
                                 .id(ElementId::Name(
                                     format!("process-row-{}", process.pid).into(),
@@ -4662,7 +4755,7 @@ impl Workspace {
                                 .px_2()
                                 .text_xs()
                                 .border_b_1()
-                                .border_color(visual::divider(cx))
+                                .border_color(visual::subtle_divider(cx))
                                 .when(selected, |row| row.bg(visual::selected(cx)))
                                 .hover(|row| row.bg(visual::hover(cx)))
                                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -4672,66 +4765,93 @@ impl Workspace {
                                     }
                                 }))
                                 .child(
-                                    h_flex()
-                                        .id(("process-command", pid))
-                                        .test_support()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .overflow_hidden()
-                                        .gap_2()
-                                        .tooltip({
-                                            let command = process.command.clone();
-                                            move |_, cx| {
-                                                cx.new(|_| Tooltip::new(command.clone())).into()
-                                            }
-                                        })
-                                        .child(
-                                            div()
-                                                .max_w_full()
-                                                .truncate()
-                                                .child(process.name().to_owned()),
-                                        )
-                                        .when(process.name() != process.command, |cell| {
-                                            cell.child(
-                                                div()
-                                                    .min_w_0()
-                                                    .truncate()
-                                                    .text_color(cx.theme().muted_foreground)
-                                                    .child(process.command.clone()),
-                                            )
-                                        }),
+                                    ProcessSort::Command.cell(
+                                        div().child(
+                                            h_flex()
+                                                .id(("process-command", pid))
+                                                .test_support()
+                                                .w_full()
+                                                .min_w_0()
+                                                .overflow_hidden()
+                                                .gap_2()
+                                                .tooltip({
+                                                    let command = process.command.clone();
+                                                    move |_, cx| {
+                                                        cx.new(|_| Tooltip::new(command.clone()))
+                                                            .into()
+                                                    }
+                                                })
+                                                .child(
+                                                    div()
+                                                        .max_w_full()
+                                                        .truncate()
+                                                        .child(process.name().to_owned()),
+                                                )
+                                                .when(
+                                                    process.name() != process.command.trim(),
+                                                    |cell| {
+                                                        cell.child(
+                                                            div()
+                                                                .min_w_0()
+                                                                .truncate()
+                                                                .text_color(
+                                                                    cx.theme().muted_foreground,
+                                                                )
+                                                                .child(process.command.clone()),
+                                                        )
+                                                    },
+                                                ),
+                                        ),
+                                        widths,
+                                    ),
                                 )
                                 .child(
-                                    div()
-                                        .w(px(64.))
-                                        .flex_none()
-                                        .text_right()
-                                        .child(process.pid.to_string()),
+                                    ProcessSort::Cpu.cell(
+                                        div()
+                                            .text_right()
+                                            .truncate()
+                                            .font(mono.clone())
+                                            .rounded_sm()
+                                            .bg(visual::icon(cx).opacity(cpu_fill))
+                                            .child(format!("{:.1}%", process.cpu)),
+                                        widths,
+                                    ),
                                 )
                                 .child(
-                                    div()
-                                        .w(px(72.))
-                                        .flex_none()
-                                        .truncate()
-                                        .child(process.user.clone()),
+                                    ProcessSort::Memory.cell(
+                                        h_flex()
+                                            .justify_end()
+                                            .gap_1()
+                                            .overflow_hidden()
+                                            .whitespace_nowrap()
+                                            .font(mono.clone())
+                                            .rounded_sm()
+                                            .bg(visual::usage_amber_meter().opacity(memory_fill))
+                                            .child(div().flex_none().child(memory_text))
+                                            .when_some(memory_percent, |cell, percent| {
+                                                cell.child(
+                                                    div()
+                                                        .flex_none()
+                                                        .text_color(cx.theme().muted_foreground)
+                                                        .child(percent),
+                                                )
+                                            }),
+                                        widths,
+                                    ),
                                 )
                                 .child(
-                                    div()
-                                        .w(px(72.))
-                                        .flex_none()
-                                        .text_right()
-                                        .rounded_sm()
-                                        .bg(visual::icon(cx).opacity(cpu_fill))
-                                        .child(format!("{:.1}%", process.cpu)),
+                                    ProcessSort::Pid.cell(
+                                        div()
+                                            .text_right()
+                                            .truncate()
+                                            .font(mono)
+                                            .child(process.pid.to_string()),
+                                        widths,
+                                    ),
                                 )
                                 .child(
-                                    div()
-                                        .w(px(112.))
-                                        .flex_none()
-                                        .text_right()
-                                        .rounded_sm()
-                                        .bg(visual::purple_icon(cx).opacity(memory_fill))
-                                        .child(memory_text),
+                                    ProcessSort::User
+                                        .cell(div().truncate().child(process.user.clone()), widths),
                                 )
                                 .context_menu({
                                     let entity = entity.clone();
@@ -5050,13 +5170,6 @@ impl Workspace {
         descending: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let width = match column {
-            ProcessSort::Pid => px(64.),
-            ProcessSort::User => px(72.),
-            ProcessSort::Memory => px(112.),
-            ProcessSort::Cpu => px(72.),
-            ProcessSort::Command => px(0.),
-        };
         let label = column.label();
         let numeric = matches!(
             column,
@@ -5096,13 +5209,7 @@ impl Workspace {
         .on_click(cx.listener(move |this, _, _, cx| {
             this.sort_processes(tab_id, column, cx);
         }))
-        .map(|button| {
-            if column == ProcessSort::Command {
-                button.flex_1().min_w(px(0.))
-            } else {
-                button.w(width).flex_none()
-            }
-        })
+        .w_full()
         .into_any_element()
     }
 

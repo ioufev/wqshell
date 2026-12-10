@@ -2051,7 +2051,12 @@ fn shell_tabs_switch_host_scoped_tool_tabs(cx: &mut TestAppContext) {
         let table = window.find("process-table").bounds();
         let command = window.find(("process-command", 10u32)).bounds();
         assert!(command.right() <= table.right());
-        assert!(command.left() < window.find("process-sort-pid").bounds().left());
+        let cpu = window.find("process-sort-cpu").bounds();
+        let memory = window.find("process-sort-memory").bounds();
+        let pid = window.find("process-sort-pid").bounds();
+        assert!(command.right() <= cpu.left());
+        assert!(cpu.right() <= memory.left());
+        assert!(memory.right() <= pid.left());
         assert_eq!(
             command.size.width,
             window.find("process-sort-command").bounds().size.width
@@ -2060,6 +2065,16 @@ fn shell_tabs_switch_host_scoped_tool_tabs(cx: &mut TestAppContext) {
             window.find("process-row-10").bounds().origin.y
                 < window.find("process-row-20").bounds().origin.y
         );
+        let name_divider = window.find(("process-column-divider", 0usize)).bounds().center();
+        window.drag(name_divider, point(name_divider.x + px(40.), name_divider.y), cx);
+        window.render_frame(cx);
+        let wider_name = window.find(("process-command", 10u32)).bounds();
+        assert!(wider_name.size.width > command.size.width + px(24.));
+        assert_eq!(wider_name.size.width, window.find("process-sort-command").bounds().size.width);
+        let cpu_divider = window.find(("process-column-divider", 1usize)).bounds().center();
+        window.drag(cpu_divider, point(cpu_divider.x + px(24.), cpu_divider.y), cx);
+        window.render_frame(cx);
+        assert!(window.find("process-sort-cpu").bounds().size.width > px(90.));
         window.click("process-sort-memory", cx);
         window.render_frame(cx);
         assert!(

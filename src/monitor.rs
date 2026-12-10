@@ -538,13 +538,19 @@ impl MonitorPanel {
 
     pub(crate) fn render_process_overview(&self, cx: &App) -> impl IntoElement {
         let metrics = self.metrics.as_ref();
-        let percent = |value: f32| format!("{value:.0}%");
+        let quantity = |bytes: u64| {
+            let compact = format_bytes_compact(bytes);
+            let magnitude =
+                compact.trim_end_matches(|character: char| character.is_ascii_alphabetic());
+            let unit = &compact[magnitude.len()..];
+            (magnitude.to_owned(), unit.to_owned())
+        };
         let memory = |value: Option<(u64, u64)>| {
             value.map(|(used, total)| {
-                format!(
-                    "{} / {}",
-                    format_bytes_compact(used),
-                    format_bytes_compact(total)
+                let (magnitude, unit) = quantity(used);
+                (
+                    magnitude,
+                    format!("{unit} / {}", format_bytes_compact(total)),
                 )
             })
         };
@@ -571,14 +577,16 @@ impl MonitorPanel {
         let cards = [
             (
                 t!("CPU"),
-                metrics.and_then(|m| m.cpu).map(percent),
+                metrics
+                    .and_then(|m| m.cpu)
+                    .map(|value| (format!("{value:.0}"), "%".into())),
                 visual::icon(cx),
                 history(0),
             ),
             (
                 t!("Memory"),
                 memory(metrics.and_then(|m| m.memory)),
-                visual::purple_icon(cx),
+                visual::usage_amber_meter(),
                 history(1),
             ),
             (
@@ -589,9 +597,10 @@ impl MonitorPanel {
             ),
             (
                 t!("Network"),
-                network
-                    .last()
-                    .map(|value| format!("{}/s", format_bytes_compact(*value))),
+                network.last().map(|value| {
+                    let (magnitude, unit) = quantity(*value);
+                    (magnitude, format!("{unit}/s"))
+                }),
                 visual::success_icon(cx),
                 network
                     .into_iter()
@@ -610,25 +619,42 @@ impl MonitorPanel {
             .overflow_hidden()
             .children(cards.into_iter().enumerate().map(
                 |(index, (label, value, color, series))| {
+                    let (number, detail) = value.unwrap_or_else(|| ("—".into(), String::new()));
                     v_flex()
                         .flex_1()
                         .min_w_0()
-                        .px_2()
-                        .py_1()
-                        .gap_0p5()
+                        .px_3()
+                        .py_2()
+                        .gap_1()
                         .when(index > 0, |card| {
                             card.border_l_1().border_color(visual::divider(cx))
                         })
-                        .child(div().text_xs().truncate().text_color(color).child(label))
                         .child(
-                            div()
-                                .text_sm()
-                                .truncate()
-                                .child(value.unwrap_or_else(|| "—".into())),
+                            h_flex()
+                                .gap_1()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(div().size(px(5.)).flex_none().rounded_full().bg(color))
+                                .child(div().min_w_0().truncate().child(label)),
                         )
                         .child(
                             h_flex()
-                                .h(px(9.))
+                                .items_baseline()
+                                .gap_1()
+                                .overflow_hidden()
+                                .child(div().text_size(px(21.)).truncate().child(number))
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .text_xs()
+                                        .truncate()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child(detail),
+                                ),
+                        )
+                        .child(
+                            h_flex()
+                                .h(px(12.))
                                 .items_end()
                                 .gap(px(1.))
                                 .overflow_hidden()
@@ -636,7 +662,7 @@ impl MonitorPanel {
                                     div()
                                         .flex_1()
                                         .min_w_0()
-                                        .h(px(value.map_or(0., |v| (v * 0.09).clamp(1., 9.))))
+                                        .h(px(value.map_or(0., |v| (v * 0.12).clamp(1., 12.))))
                                         .bg(color.opacity(0.65))
                                 })),
                         )
