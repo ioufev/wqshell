@@ -878,6 +878,7 @@ impl MonitorPanel {
                         h_flex()
                             .id("monitor-process-header")
                             .test_support()
+                            .gap_2()
                             .px_1p5()
                             .py_1()
                             .rounded_sm()
@@ -890,15 +891,22 @@ impl MonitorPanel {
                                     .xsmall()
                                     .flex_1()
                                     .min_w(px(0.))
-                                    .justify_start()
-                                    .label(
-                                        if self.process_sort == ProcessSort::Activity
-                                            && metrics.process_clock.is_some()
-                                        {
-                                            t!("Process activity")
-                                        } else {
-                                            t!("Top processes")
-                                        },
+                                    .px_0()
+                                    .child(
+                                        div()
+                                            .w_full()
+                                            .min_w_0()
+                                            .text_left()
+                                            .text_ellipsis()
+                                            .child(
+                                                if self.process_sort == ProcessSort::Activity
+                                                    && metrics.process_clock.is_some()
+                                                {
+                                                    t!("Process activity")
+                                                } else {
+                                                    t!("Top processes")
+                                                },
+                                            ),
                                     )
                                     .tooltip(t!("View process details"))
                                     .accessibility_label(t!("View process details"))
@@ -950,6 +958,7 @@ impl MonitorPanel {
                                     .id(ElementId::Name(format!("monitor-process-{index}").into()))
                                     .test_support()
                                     .px_1p5()
+                                    .gap_2()
                                     .text_xs()
                                     .when_some(detail, |this, detail| {
                                         this.rounded_sm()
@@ -975,6 +984,7 @@ impl MonitorPanel {
                                             .test_support()
                                             .flex_none()
                                             .w(px(PROCESS_MEMORY_COLUMN_WIDTH))
+                                            .text_right()
                                             .when(memory_spike, |this| {
                                                 this.text_color(cx.theme().warning)
                                             })
@@ -992,6 +1002,7 @@ impl MonitorPanel {
                                             .test_support()
                                             .flex_none()
                                             .w(px(PROCESS_CPU_COLUMN_WIDTH))
+                                            .text_right()
                                             .when(cpu_spike, |this| {
                                                 this.text_color(cx.theme().warning)
                                             })
@@ -1249,8 +1260,18 @@ impl MonitorPanel {
             .w(px(width))
             .accessibility_label(tooltip.clone())
             .tooltip(tooltip)
-            .label(label)
-            .when(selected, |button| button.icon(IconName::ArrowDown))
+            .px_0()
+            .child(
+                h_flex()
+                    .w_full()
+                    .min_w_0()
+                    .justify_end()
+                    .gap_1()
+                    .when(selected, |content| {
+                        content.child(Icon::new(IconName::ArrowDown).xsmall().flex_none())
+                    })
+                    .child(div().min_w_0().text_ellipsis().child(label)),
+            )
             .on_click(cx.listener(move |this, _, _, cx| {
                 cx.stop_propagation();
                 this.process_sort = if selected {

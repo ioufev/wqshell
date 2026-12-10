@@ -900,6 +900,10 @@ fn connected_workspace_has_monitoring_connections_and_split_tools(cx: &mut TestA
         assert_eq!(narrower_bar.right(), mount_bar.right());
         assert!(window.try_find("monitor-process-header").is_some());
         assert!(window.try_find("process-cpu-0").is_some());
+        assert_eq!(
+            window.find("monitor-open-processes").bounds().left(),
+            window.find(("monitor-process-name", 0usize)).bounds().left(),
+        );
         for (header, cell) in [
             (
                 window.find("monitor-sort-memory").bounds(),
