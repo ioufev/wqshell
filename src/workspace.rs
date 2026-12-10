@@ -3062,7 +3062,6 @@ impl Workspace {
         &self,
         index: usize,
         width: Pixels,
-        inside_titlebar: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let tab = &self.tabs[index];
@@ -3101,9 +3100,6 @@ impl Workspace {
             )
             .w(width)
             .min_w_0()
-            .when(inside_titlebar, |tab| {
-                tab.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            })
             .on_drag(
                 SessionTabDrag {
                     source: workspace.clone(),
@@ -3124,9 +3120,6 @@ impl Workspace {
             }))
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.activate_tab(index, cx);
-                if inside_titlebar {
-                    cx.stop_propagation();
-                }
             }))
             .child(
                 div()
@@ -3185,12 +3178,10 @@ impl Workspace {
     fn render_tab_bar(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         const ROW_HEIGHT: f32 = 32.;
         const MORE_WIDTH: f32 = 28.;
+        const FIRST_ROW_HEIGHT: f32 = 34.;
 
-        let inside_titlebar = self.macos_top_bar && self.terminal_fullscreen;
         let layout_controls_width = if self.terminal_fullscreen { 44. } else { 72. };
-        let panel_offset = if inside_titlebar {
-            if window.is_fullscreen() { 92. } else { 80. }
-        } else if self.terminal_fullscreen {
+        let panel_offset = if self.terminal_fullscreen {
             0.
         } else {
             self.workspace_sidebar_width.as_f32()
@@ -3253,13 +3244,6 @@ impl Workspace {
             })
             .collect::<Vec<_>>();
         let row_count = visible.len().div_ceil(columns).max(1);
-        let first_row_height = if inside_titlebar {
-            33.
-        } else if self.macos_top_bar {
-            34.
-        } else {
-            40.
-        };
         let workspace = cx.entity().downgrade();
         let drop_layout = self.tab_drop_layout.clone();
         h_flex()
@@ -3280,14 +3264,13 @@ impl Workspace {
             .w_full()
             .min_w_0()
             .h(px(
-                first_row_height + (row_count - 1) as f32 * (ROW_HEIGHT + TAB_GAP)
+                FIRST_ROW_HEIGHT + (row_count - 1) as f32 * (ROW_HEIGHT + TAB_GAP)
             ))
             .flex_none()
             .items_start()
             .bg(visual::canvas(cx))
-            .when(!inside_titlebar, |bar| {
-                bar.border_b_1().border_color(visual::divider(cx))
-            })
+            .border_b_1()
+            .border_color(visual::divider(cx))
             .child(
                 v_flex()
                     .id("terminal-tabs-scroll")
@@ -3295,7 +3278,7 @@ impl Workspace {
                     .flex_1()
                     .gap_1()
                     .px_2()
-                    .when(!self.macos_top_bar, |tabs| tabs.pt_1p5())
+                    .pt(px(1.))
                     .children(
                         preferred
                             .chunks(columns)
@@ -3310,12 +3293,7 @@ impl Workspace {
                                         fit_tab_row(preferred, available, self.active_tab)
                                             .into_iter()
                                             .map(|(index, width)| {
-                                                self.render_terminal_tab(
-                                                    index,
-                                                    width,
-                                                    inside_titlebar,
-                                                    cx,
-                                                )
+                                                self.render_terminal_tab(index, width, cx)
                                             }),
                                     )
                             }),
@@ -3323,12 +3301,9 @@ impl Workspace {
             )
             .child(
                 h_flex()
-                    .h(px(first_row_height))
+                    .h(px(FIRST_ROW_HEIGHT))
                     .items_center()
                     .flex_none()
-                    .when(inside_titlebar, |toolbar| {
-                        toolbar.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    })
                     .when(needs_more, |toolbar| {
                         toolbar.child(
                             Button::new("more-terminal-tabs")
@@ -5784,17 +5759,15 @@ impl Render for Workspace {
                         ),
                     }
                 } else {
-                    let tabs = self.render_tab_bar(window, cx);
-                    let tabs = if self.macos_top_bar && self.terminal_fullscreen {
-                        TitleBar::new()
-                            .bg(visual::canvas(cx))
-                            .border_color(visual::divider(cx))
-                            .child(tabs)
-                            .into_any_element()
-                    } else {
-                        tabs
-                    };
-                    this.child(tabs).child(self.render_tab_content(window, cx))
+                    this.when(self.macos_top_bar && self.terminal_fullscreen, |main| {
+                        main.child(
+                            TitleBar::new()
+                                .bg(visual::canvas(cx))
+                                .border_color(visual::divider(cx)),
+                        )
+                    })
+                    .child(self.render_tab_bar(window, cx))
+                    .child(self.render_tab_content(window, cx))
                 }
             })
             .into_any_element();
@@ -6246,6 +6219,8 @@ mod tests {
             let sidebar = window.find("connection-sidebar").bounds();
             let terminal = window.find("terminal-panel").bounds();
             let previous_tools = window.find("tools-panel").bounds().size.height;
+            let tab_bar_height = window.find("tab-bar").bounds().size.height;
+            assert_eq!(tab_bar_height, px(34.));
             let right_divider = point(sidebar.right(), sidebar.top() + px(100.));
             window.drag(right_divider, right_divider + point(px(50.), px(0.)), cx);
             let lower_divider = point(terminal.left() + px(100.), terminal.bottom());
@@ -6267,6 +6242,7 @@ mod tests {
             assert!(window.try_find("connection-sidebar").is_none());
             assert!(window.try_find("tools-panel").is_none());
             assert!(window.try_find("tab-0").is_some());
+            assert_eq!(window.find("tab-bar").bounds().size.height, tab_bar_height);
             assert!(window.find("terminal-panel").bounds().size.width > terminal.size.width);
 
             window.click("terminal-fullscreen-toggle", cx);
