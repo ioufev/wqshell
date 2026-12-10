@@ -2042,8 +2042,26 @@ fn shell_tabs_switch_host_scoped_tool_tabs(cx: &mut TestAppContext) {
             );
         });
         window.render_frame(cx);
-        let overview = window.find("process-resource-overview").bounds();
-        assert!(overview.bottom() <= window.find("process-table").bounds().top());
+        assert!(window.try_find("process-resource-overview").is_none());
+        assert!(window.try_find("process-summary-cpu").is_some());
+        assert!(window.try_find("process-summary-memory").is_some());
+        let terminal = window.find("terminal-panel").bounds();
+        let divider = point(terminal.left() + px(100.), terminal.bottom());
+        window.drag(divider, divider - point(px(0.), px(220.)), cx);
+        window.render_frame(cx);
+    }).unwrap();
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("process-resource-overview").is_some());
+        assert!(window.try_find("process-summary-cpu").is_none());
+        let terminal = window.find("terminal-panel").bounds();
+        let divider = point(terminal.left() + px(100.), terminal.bottom());
+        window.drag(divider, divider + point(px(0.), px(220.)), cx);
+        window.render_frame(cx);
+    }).unwrap();
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("process-resource-overview").is_none());
         assert!(window.try_find("toggle-process-refresh").is_some());
         assert!(window.try_find("process-sort-memory").is_some());
         assert!(window.try_find("process-sort-cpu").is_some());

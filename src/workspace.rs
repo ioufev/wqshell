@@ -487,6 +487,7 @@ struct ToolState {
     process_filter_subscription: Option<Subscription>,
     process_refresh: Option<Task<()>>,
     process_paused: bool,
+    process_overview_visible: bool,
     selected_process: Option<(u32, String)>,
     network_filter: Option<Entity<InputState>>,
     network_filter_subscription: Option<Subscription>,
@@ -4421,6 +4422,36 @@ impl Workspace {
             .test_support()
             .size_full()
             .min_h(px(0.));
+        let overview_visible = state.is_some_and(|state| state.process_overview_visible);
+        if kind == ToolKind::Processes {
+            let workspace = cx.entity().downgrade();
+            panel = panel.relative().child(
+                canvas(
+                    move |bounds, window, cx| {
+                        // Leave room for the toolbar, header, overview and nine 26px rows.
+                        // Require one extra row before expanding again.
+                        let threshold = if overview_visible { 430. } else { 456. };
+                        let visible = bounds.size.height >= px(threshold);
+                        if visible != overview_visible {
+                            let workspace = workspace.clone();
+                            window.defer(cx, move |_, cx| {
+                                let _ = workspace.update(cx, |this, cx| {
+                                    if let Some(state) = this.tool_states.get_mut(&tab_id)
+                                        && state.process_overview_visible != visible
+                                    {
+                                        state.process_overview_visible = visible;
+                                        cx.notify();
+                                    }
+                                });
+                            });
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full(),
+            );
+        }
         let filter = if kind == ToolKind::Processes {
             state.and_then(|state| state.process_filter.clone())
         } else {
@@ -4521,7 +4552,7 @@ impl Workspace {
                             })),
                     ),
             )
-            .when(kind == ToolKind::Processes, |panel| {
+            .when(kind == ToolKind::Processes && overview_visible, |panel| {
                 panel.child(self.monitor.read(cx).render_process_overview(cx))
             })
             .child(if kind == ToolKind::Processes {
@@ -4586,6 +4617,8 @@ impl Workspace {
         let Some(state) = self.tool_states.get(&tab_id) else {
             return div().into_any_element();
         };
+        let compact = !state.process_overview_visible;
+        let (cpu, memory) = self.monitor.read(cx).process_summary();
         let widths = &state.process_column_widths;
         let min_width =
             ProcessSort::COLUMNS
@@ -4660,9 +4693,10 @@ impl Workspace {
                 .h_full()
                 .child(
                     h_flex()
-                        .h(px(30.))
+                        .h(px(if compact { 44. } else { 30. }))
                         .flex_none()
-                        .items_center()
+                        .items_end()
+                        .pb_1()
                         .gap_3()
                         .px_2()
                         .border_b_1()
@@ -4694,9 +4728,36 @@ impl Workspace {
                                                 }
                                             },
                                         ))
-                                        .child(self.render_process_sort_button(
-                                            tab_id, column, sort, descending, cx,
-                                        ))
+                                        .child(
+                                            v_flex()
+                                                .when(compact, |header| {
+                                                    let value = match column {
+                                                        ProcessSort::Cpu => cpu,
+                                                        ProcessSort::Memory => memory,
+                                                        _ => return header,
+                                                    };
+                                                    header.child(
+                                                        div()
+                                                            .id(ElementId::Name(
+                                                                format!(
+                                                                    "process-summary-{}",
+                                                                    column.id()
+                                                                )
+                                                                .into(),
+                                                            ))
+                                                            .test_support()
+                                                            .text_right()
+                                                            .text_sm()
+                                                            .child(value.map_or_else(
+                                                                || "—".into(),
+                                                                |value| format!("{value:.0}%"),
+                                                            )),
+                                                    )
+                                                })
+                                                .child(self.render_process_sort_button(
+                                                    tab_id, column, sort, descending, cx,
+                                                )),
+                                        )
                                         .child(
                                             div()
                                                 .id(("process-column-divider", index))

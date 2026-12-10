@@ -536,6 +536,19 @@ impl MonitorPanel {
             .collect()
     }
 
+    pub(crate) fn process_summary(&self) -> (Option<f32>, Option<f32>) {
+        let Some(metrics) = &self.metrics else {
+            return (None, None);
+        };
+        (
+            metrics.cpu,
+            metrics
+                .memory
+                .filter(|(_, total)| *total > 0)
+                .map(|(used, total)| percentage(used, total)),
+        )
+    }
+
     pub(crate) fn render_process_overview(&self, cx: &App) -> impl IntoElement {
         let metrics = self.metrics.as_ref();
         let quantity = |bytes: u64| {
