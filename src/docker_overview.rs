@@ -696,30 +696,29 @@ fn field(label: impl Into<SharedString>, value: impl Into<SharedString>, cx: &Ap
         .child(div().text_sm().child(value))
 }
 
-fn copyable_detail(
-    id: impl Into<ElementId>,
-    label: impl Into<SharedString>,
-    value: String,
-    cx: &App,
-) -> Div {
-    if value.is_empty() || value == "—" {
-        return field(label, "—", cx);
-    }
-    let text = value.clone();
+fn selectable_detail(id: impl Into<ElementId>, value: &str, cx: &App) -> Div {
+    use gpui_kit::component::text::TextView;
+
+    // Render remote values as literal text, including markup characters.
+    let escaped = value
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;");
+    let html = format!("<p>{}</p>", escaped.replace('\n', "<br>"));
+    div()
+        .min_w_0()
+        .text_sm()
+        .font(font(cx.theme().mono_font_family.clone()))
+        .child(TextView::html(id, html).selectable(true).w_full().min_w_0())
+}
+
+fn mount_row(source: Div, destination: Div, permissions: Div) -> Div {
     h_flex()
         .items_start()
-        .gap_2()
-        .child(field(label, value, cx).flex_1())
-        .child(
-            Button::new(id)
-                .small()
-                .ghost()
-                .icon(IconName::Copy)
-                .tooltip(t!("Copy"))
-                .on_click(move |_, _, cx| {
-                    cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
-                }),
-        )
+        .gap_3()
+        .child(source.flex_1().min_w_0())
+        .child(destination.flex_1().min_w_0())
+        .child(permissions.w(px(84.)).flex_none())
 }
 
 fn engine_detail_row(label: impl Into<SharedString>, value: Div, cx: &App) -> Div {
@@ -1106,29 +1105,30 @@ impl DockerOverview {
                 }),
         );
         let ports = port_bindings(&container["ports"]);
-        let mut network = group(t!("Network"), cx).child(copyable_detail(
-            "copy-docker-ports",
+        let ports = if ports.is_empty() {
+            "—".into()
+        } else {
+            ports.join("\n")
+        };
+        let mut network = group(t!("Network"), cx).child(engine_detail_row(
             t!("Ports"),
-            if ports.is_empty() {
-                "—".into()
-            } else {
-                ports.join("\n")
-            },
+            selectable_detail("docker-detail-ports", &ports, cx),
             cx,
         ));
         if let Some(networks) = container["networks"].as_object() {
-            for (name, endpoint) in networks {
+            for (index, (name, endpoint)) in networks.iter().enumerate() {
                 let addresses = ["IPAddress", "GlobalIPv6Address"]
                     .into_iter()
                     .filter_map(|key| endpoint[key].as_str().filter(|address| !address.is_empty()))
                     .collect::<Vec<_>>();
-                network = network.child(field(
+                let value = if addresses.is_empty() {
+                    "—".into()
+                } else {
+                    addresses.join("\n")
+                };
+                network = network.child(engine_detail_row(
                     name.clone(),
-                    if addresses.is_empty() {
-                        "—".into()
-                    } else {
-                        addresses.join(" · ")
-                    },
+                    selectable_detail(("docker-detail-network", index), &value, cx),
                     cx,
                 ));
             }
@@ -1138,70 +1138,116 @@ impl DockerOverview {
             .as_array()
             .filter(|mounts| !mounts.is_empty())
         {
-            let mut section = group(t!("Mounts"), cx);
+            let heading = |label: std::borrow::Cow<'static, str>| {
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(label)
+            };
+            let mut section = group(t!("Mounts"), cx).child(mount_row(
+                heading(t!("Mount source")),
+                heading(t!("Container path")),
+                heading(t!("Permissions")),
+            ));
             for (index, mount) in mounts.iter().enumerate() {
-                let kind = match mount["Type"].as_str() {
-                    Some("bind") => t!("Bind mount"),
-                    Some("volume") => t!("Docker volume"),
-                    _ => t!("Mounted path"),
-                };
+                let is_volume = mount["Type"] == "volume";
+                let source = text_value(if is_volume {
+                    &mount["Name"]
+                } else {
+                    &mount["Source"]
+                });
+                let destination = text_value(&mount["Destination"]);
                 let mode = if mount["RW"] == true {
                     t!("Read/write")
                 } else {
                     t!("Read-only")
                 };
-                let source = if mount["Type"] == "volume" {
-                    &mount["Name"]
-                } else {
-                    &mount["Source"]
-                };
-                section = section.child(
-                    v_flex()
-                        .gap_1()
+                section =
+                    section.child(
+                        mount_row(
+                            selectable_detail(("docker-detail-mount-source", index), &source, cx)
+                                .when(is_volume, |value| {
+                                    value.child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(cx.theme().muted_foreground)
+                                            .child(t!("Docker volume")),
+                                    )
+                                }),
+                            selectable_detail(
+                                ("docker-detail-mount-destination", index),
+                                &destination,
+                                cx,
+                            ),
+                            div().text_xs().child(mode),
+                        )
+                        .id(("docker-detail-mount-row", index))
+                        .test_support()
                         .border_t_1()
                         .border_color(visual::subtle_divider(cx))
-                        .pt_2()
-                        .child(div().text_sm().child(format!("{kind} · {mode}")))
-                        .child(copyable_detail(
-                            ("copy-docker-mount-source", index),
-                            t!("Mount source"),
-                            text_value(source),
-                            cx,
-                        ))
-                        .child(copyable_detail(
-                            ("copy-docker-mount-destination", index),
-                            t!("Container path"),
-                            text_value(&mount["Destination"]),
-                            cx,
-                        )),
-                );
+                        .pt_2(),
+                    );
             }
             content = content.child(section);
         }
         let reference = text_value(&container["image_ref"]);
-        let digest = array_text(&image["digests"]);
+        let image_reference = h_flex()
+            .items_start()
+            .gap_1()
+            .child(selectable_detail(
+                "docker-detail-image-reference",
+                &reference,
+                cx,
+            ))
+            .when(reference != "—", |row| {
+                row.child(
+                    Button::new("copy-docker-image-reference")
+                        .xsmall()
+                        .ghost()
+                        .icon(IconName::Copy)
+                        .tooltip(t!("Copy"))
+                        .on_click(move |_, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(reference.clone()));
+                        }),
+                )
+            });
         content.child(
             group(t!("Image"), cx)
-                .child(copyable_detail(
-                    "copy-docker-image-reference",
+                .child(engine_detail_row(
                     t!("Image reference"),
-                    reference,
+                    image_reference,
                     cx,
                 ))
-                .child(field(
+                .child(engine_detail_row(
                     t!("Image ID"),
-                    text_value(&container["image_id"]),
+                    selectable_detail(
+                        "docker-detail-image-id",
+                        &text_value(&container["image_id"]),
+                        cx,
+                    ),
                     cx,
                 ))
-                .child(field(t!("Registry digests"), digest, cx))
-                .child(field(t!("Local tags"), array_text(&image["tags"]), cx))
-                .child(field(
+                .child(engine_detail_row(
+                    t!("Registry digests"),
+                    selectable_detail(
+                        "docker-detail-image-digests",
+                        &array_text(&image["digests"]),
+                        cx,
+                    ),
+                    cx,
+                ))
+                .child(engine_detail_row(
+                    t!("Local tags"),
+                    selectable_detail("docker-detail-image-tags", &array_text(&image["tags"]), cx),
+                    cx,
+                ))
+                .child(engine_detail_row(
                     t!("Platform"),
-                    format!(
+                    div().child(format!(
                         "{}/{}",
                         text_value(&image["os"]),
                         text_value(&image["arch"])
-                    ),
+                    )),
                     cx,
                 )),
         )
@@ -2891,9 +2937,10 @@ esac
             assert!(window.try_find("docker-inspection").is_some());
             assert!(window.try_find("docker-runtime-status").is_some());
             assert!(window.try_find("copy-docker-image-reference").is_some());
-            assert!(window.try_find("copy-docker-ports").is_some());
-            assert!(window.try_find(("copy-docker-mount-source", 0usize)).is_some());
-            assert!(window.try_find(("copy-docker-mount-destination", 0usize)).is_some());
+            assert!(window.try_find("copy-docker-ports").is_none());
+            assert!(window.try_find(("copy-docker-mount-source", 0usize)).is_none());
+            assert!(window.try_find(("copy-docker-mount-destination", 0usize)).is_none());
+            assert!(window.try_find(("docker-detail-mount-row", 0usize)).is_some());
             assert!(!opened.get());
             window.click("docker-browse-files", cx);
             assert!(opened.get());
