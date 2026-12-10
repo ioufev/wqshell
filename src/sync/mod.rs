@@ -1,5 +1,6 @@
 mod backend;
 mod cloud;
+mod cloud_auth;
 mod config;
 mod crypto;
 pub mod dialog;
@@ -73,15 +74,42 @@ fn open_history(path: &Path) -> Result<(fs::File, History, String)> {
     Ok((lock, history, device))
 }
 
+#[cfg(test)]
 pub fn run(
     store: &Store,
     path: &Path,
     location: &Location,
     password: Zeroizing<String>,
-    token: Zeroizing<String>,
+    mut token: Zeroizing<String>,
+    resolution: Option<Resolution>,
+) -> Result<Report> {
+    run_authorized(
+        store, path, location, &password, &mut token, None, resolution,
+    )
+}
+
+pub fn run_authorized(
+    store: &Store,
+    path: &Path,
+    location: &Location,
+    password: &str,
+    stored_token: &mut Zeroizing<String>,
+    vault: Option<&dyn rssh_hosts::SecretStore>,
     resolution: Option<Resolution>,
 ) -> Result<Report> {
     let (_lock, history, device) = open_history(path)?;
+    let saved_token = vault
+        .and_then(|vault| config::secrets(vault, location).ok())
+        .map(|(_, token)| token);
+    let previously_saved = saved_token.as_ref() == Some(stored_token);
+    let token = cloud_auth::access(location, stored_token)?;
+    if previously_saved
+        && saved_token.as_ref() != Some(stored_token)
+        && let Some(vault) = vault
+    {
+        // Persist a rotated refresh token even if the storage request later fails.
+        config::save_credentials(vault, location, password, stored_token)?;
+    }
     let (current, local) = capture_pending(store, &history, &device)?;
     let mut backend: Box<dyn Backend> = match location {
         Location::Folder(path) => {
@@ -122,7 +150,7 @@ pub fn run(
         &history,
         &device,
         &mut *backend,
-        &password,
+        password,
         resolution,
         current,
         local,
@@ -307,8 +335,16 @@ pub fn background(store: &Store, secrets: &dyn rssh_hosts::SecretStore) -> Resul
     let Some(settings) = config::load(&root)?.filter(|settings| settings.automatic) else {
         return Ok(false);
     };
-    let (password, token) = config::secrets(secrets, &settings.location)?;
-    let report = run(store, &root, &settings.location, password, token, None)?;
+    let (password, mut token) = config::secrets(secrets, &settings.location)?;
+    let report = run_authorized(
+        store,
+        &root,
+        &settings.location,
+        &password,
+        &mut token,
+        Some(secrets),
+        None,
+    )?;
     Ok(matches!(
         report.outcome,
         Outcome::Updated { changed: true, .. }

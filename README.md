@@ -171,7 +171,7 @@ SSH 会话右下方的「容器文件」用于查看运行中 Docker 容器的�
 
 从「设置 → 同步 → 管理同步」进入。rssh 将主机、分组、远程目录书签和端口转发规则记录在本地 Git 历史里，先加密再同步。SSH 密码、私钥和本机认证绑定留在本机。
 
-可使用 GitHub Gist、Google Drive、OneDrive、WebDAV、S3 或文件夹。同步功能目前处于预览。Gist 浏览器授权需要在发行构建中配置 OAuth Client ID，Google Drive 和 OneDrive 当前需要访问令牌。各渠道的配置和限制见[连接同步说明](BUILDING.md#连接同步)。
+可使用 GitHub Gist、Google Drive、OneDrive、WebDAV、S3 或文件夹。同步功能目前处于预览。Gist、Google Drive 和 OneDrive 的浏览器授权需要发行构建配置各自的 OAuth 应用。各渠道的配置和限制见[连接同步说明](BUILDING.md#连接同步)。
 
 ## 数据与安全 / Data & Security
 

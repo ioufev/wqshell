@@ -144,8 +144,8 @@ MCP 工具 `inspect_host` 与 CLI 共用诊断实现，接收 `host`、`operatio
 在「设置 → 同步 → 管理同步」选择一个同步位置。先在一台电脑同步，再在其他电脑填写相同的位置和同步密码。同步覆盖主机、分组、远程目录书签和端口转发规则。SSH 认证绑定和转发启用状态由每台设备管理。新同步来的连接，以及远端修改了连接参数的连接，需要在本机重新选择登录方式。同步密码至少 12 个字符，和后端访问凭据一起保存在本机加密密码库。
 
 - **GitHub Gist**：先设置同步密码，再点击「使用 GitHub 授权」，将应用显示的验证码输入 GitHub。授权后会查找账号里的 rssh Gist，找不到时才新建。若有多个同步 Gist，可在「高级」指定链接。「高级」也可填写具有 Gist 权限的 GitHub 令牌。发行构建需配置自己注册的 GitHub OAuth App，开启 Device Flow，并在构建前设置公开的客户端 ID（`RSSH_GITHUB_CLIENT_ID`）。开发版也可在启动程序前设置同名环境变量。无需把客户端密钥放进应用。
-- **Google Drive**：使用同一 OAuth 应用签发且具有 `drive.appdata` 权限的访问令牌。账户的应用专用目录保存各设备同步文件。令牌过期时需重新填写。
-- **OneDrive**：使用同一 OAuth 应用签发且具有 `Files.ReadWrite.AppFolder` 委托权限的 Microsoft Graph 访问令牌。令牌过期时需重新填写。
+- **Google Drive**：通过浏览器授权，使用 `drive.appdata` 范围。发行构建配置 `RSSH_GOOGLE_CLIENT_ID`，使用启用了 Drive API 的 Google Desktop OAuth 客户端。如果该客户端要求交换参数，再配置 `RSSH_GOOGLE_DESKTOP_CLIENT_SECRET`。仅使用桌面客户端的此参数。
+- **OneDrive**：通过浏览器授权，使用 `Files.ReadWrite.AppFolder` 和 `offline_access`。发行构建配置 `RSSH_ONEDRIVE_CLIENT_ID`，在 Microsoft 的应用注册中配置移动和桌面应用平台及 `http://localhost` 回调地址。
 - **WebDAV**：输入已存在的 HTTPS 文件夹、用户名和应用密码。
 - **S3**：输入路径式 HTTPS 地址，例如 `https://s3.example.com/my-bucket/rssh/`，然后填写区域和密钥。同步凭据需要该前缀的列出、获取和写入权限。
 - **本地文件夹**：选同一个共享或网盘同步文件夹。rssh 会在里面创建 `rssh-sync-v1` 子目录。

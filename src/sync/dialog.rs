@@ -42,6 +42,14 @@ impl Provider {
         }
     }
 
+    fn browser_auth(self) -> Option<super::cloud_auth::CloudAuth> {
+        match self {
+            Self::GoogleDrive => Some(super::cloud_auth::CloudAuth::Google),
+            Self::OneDrive => Some(super::cloud_auth::CloudAuth::Microsoft),
+            _ => None,
+        }
+    }
+
     fn address_label(self) -> Option<std::borrow::Cow<'static, str>> {
         match self {
             Self::Gist => Some(t!("Gist ID or URL")),
@@ -58,7 +66,7 @@ impl Provider {
             Self::Gist => Some(t!("GitHub token with Gist permission")),
             Self::WebDav => Some(t!("WebDAV password")),
             Self::S3 => Some(t!("S3 secret access key")),
-            Self::GoogleDrive | Self::OneDrive => Some(t!("OAuth access token")),
+            Self::GoogleDrive | Self::OneDrive => None,
         }
     }
 }
@@ -77,6 +85,7 @@ pub fn open(
     let form = cx.new(|cx| {
         let saved = super::config::load(&root).ok().flatten();
         let automatic = saved.as_ref().is_none_or(|saved| saved.automatic);
+        let editing_connection = saved.is_none();
         let location = saved.map(|saved| saved.location);
         let credentials = location
             .as_ref()
@@ -124,6 +133,7 @@ pub fn open(
         let password =
             cx.new(|cx| InputState::new(window, cx).default_value(std::mem::take(&mut *password)));
         cx.observe(&password, |_, _, cx| cx.notify()).detach();
+        cx.observe(&token, |_, _, cx| cx.notify()).detach();
         SyncForm {
             store,
             secrets,
@@ -136,6 +146,8 @@ pub fn open(
             token,
             password,
             automatic,
+            editing_connection,
+            cloud_cancel: None,
             github_advanced: false,
             github_code: None,
             github_attempt: 0,
@@ -169,6 +181,8 @@ struct SyncForm {
     token: Entity<InputState>,
     password: Entity<InputState>,
     automatic: bool,
+    editing_connection: bool,
+    cloud_cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
     github_advanced: bool,
     github_code: Option<String>,
     github_attempt: u64,
@@ -179,6 +193,14 @@ struct SyncForm {
     versions: std::collections::BTreeSet<git2::Oid>,
     choices: BTreeMap<Vec<String>, Side>,
     restore: Option<git2::Oid>,
+}
+
+impl Drop for SyncForm {
+    fn drop(&mut self) {
+        if let Some(cancel) = self.cloud_cancel.take() {
+            cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
 }
 
 impl SyncForm {
@@ -289,19 +311,78 @@ impl SyncForm {
         cx.notify();
     }
 
+    fn authorize_cloud(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(provider) = self.provider.browser_auth() else {
+            return;
+        };
+        if self.running {
+            return;
+        }
+        if self.password.read(cx).value().chars().count() < 12 {
+            self.status = Some((
+                t!("Use at least 12 characters for the sync password.").into_owned(),
+                true,
+            ));
+            cx.notify();
+            return;
+        }
+        let flow = match super::cloud_auth::BrowserFlow::begin(provider) {
+            Ok(flow) => flow,
+            Err(error) => {
+                self.status = Some((error.to_string(), true));
+                cx.notify();
+                return;
+            }
+        };
+        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        self.cloud_cancel = Some(cancel.clone());
+        self.running = true;
+        self.status = None;
+        cx.open_url(flow.url.as_str());
+        let executor = cx.background_executor().clone();
+        cx.spawn_in(window, async move |view, cx| {
+            let signal = cancel.clone();
+            let result = executor.spawn(async move { flow.finish(&signal) }).await;
+            let _ = view.update_in(cx, |this, window, cx| {
+                if !this
+                    .cloud_cancel
+                    .as_ref()
+                    .is_some_and(|active| Arc::ptr_eq(active, &cancel))
+                {
+                    return;
+                }
+                this.cloud_cancel = None;
+                this.running = false;
+                match result {
+                    Ok(mut token) => {
+                        this.token.update(cx, |input, cx| {
+                            input.set_value(std::mem::take(&mut *token), window, cx)
+                        });
+                        this.submit(false, window, cx);
+                    }
+                    Err(error) => this.status = Some((error.to_string(), true)),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
     fn submit(&mut self, create: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.running {
             return;
         }
         let destination = self.destination.read(cx).value().trim().to_owned();
-        let token = Zeroizing::new(self.token.read(cx).value().trim().to_owned());
+        let mut token = Zeroizing::new(self.token.read(cx).value().trim().to_owned());
         let password = Zeroizing::new(self.password.read(cx).value().to_string());
         let provider = self.provider;
         let account = self.account.read(cx).value().trim().to_owned();
         let region = self.region.read(cx).value().trim().to_owned();
         let automatic = self.automatic;
         if password.chars().count() < 12
-            || (provider.token_label().is_some() && token.is_empty())
+            || ((provider.token_label().is_some() || provider.browser_auth().is_some())
+                && token.is_empty())
             || (!create && provider.address_label().is_some() && destination.is_empty())
             || (matches!(provider, Provider::WebDav | Provider::S3) && account.is_empty())
         {
@@ -327,7 +408,7 @@ impl SyncForm {
         self.status = None;
         let executor = cx.background_executor().clone();
         cx.spawn_in(window, async move |view, cx| {
-            let (destination, result) = executor
+            let (destination, mut token, result) = executor
                 .spawn(async move {
                     let created = if create {
                         super::create_gist(&token)
@@ -336,7 +417,7 @@ impl SyncForm {
                     };
                     let address = match created {
                         Ok(id) => id,
-                        Err(error) => return (destination, Err(error)),
+                        Err(error) => return (destination, token, Err(error)),
                     };
                     let result = (|| {
                         let location = match provider {
@@ -365,12 +446,13 @@ impl SyncForm {
                             Provider::GoogleDrive => Location::GoogleDrive,
                             Provider::OneDrive => Location::OneDrive,
                         };
-                        let result = super::run(
+                        let result = super::run_authorized(
                             &store,
                             &root,
                             &location,
-                            password.clone(),
-                            token.clone(),
+                            &password,
+                            &mut token,
+                            Some(&*secrets),
                             resolution,
                         )?;
                         if matches!(result.outcome, Outcome::Updated { .. }) {
@@ -387,13 +469,25 @@ impl SyncForm {
                         }
                         Ok(result)
                     })();
-                    (address, result)
+                    (address, token, result)
                 })
                 .await;
             let _ = view.update_in(cx, |this, window, cx| {
                 this.running = false;
                 this.destination
                     .update(cx, |input, cx| input.set_value(destination, window, cx));
+                this.token.update(cx, |input, cx| {
+                    input.set_value(std::mem::take(&mut *token), window, cx)
+                });
+                if matches!(
+                    result,
+                    Ok(Report {
+                        outcome: Outcome::Updated { .. },
+                        ..
+                    })
+                ) {
+                    this.editing_connection = false;
+                }
                 this.handle_result(result);
                 reload(cx);
                 cx.notify();
@@ -545,262 +639,328 @@ impl Render for SyncForm {
             .child(
                 gpui_kit::component::v_flex()
                     .gap_3()
-                    .child(
-                        gpui_kit::component::h_flex().gap_2().flex_wrap().children(
-                            [
-                                Provider::Gist,
-                                Provider::GoogleDrive,
-                                Provider::OneDrive,
-                                Provider::WebDav,
-                                Provider::S3,
-                                Provider::Folder,
-                            ]
-                            .into_iter()
-                            .enumerate()
-                            .map(|(index, provider)| {
-                                Button::new(("sync-backend", index))
-                                    .small()
-                                    .map(|button| {
-                                        if provider == self.provider {
-                                            button.primary()
-                                        } else {
-                                            button.outline()
-                                        }
-                                    })
-                                    .label(provider.label())
-                                    .disabled(self.running)
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        if this.provider != provider {
-                                            this.provider = provider;
-                                            for field in [
-                                                &this.destination,
-                                                &this.token,
-                                                &this.account,
-                                                &this.region,
-                                            ] {
-                                                field.update(cx, |input, cx| {
-                                                    input.set_value("", window, cx)
-                                                });
-                                            }
-                                            this.clear_conflicts();
+                    .when(!self.editing_connection, |body| {
+                        body.child(
+                            gpui_kit::component::h_flex()
+                                .gap_2()
+                                .child(div().text_sm().child(self.provider.label()))
+                                .child(
+                                    Button::new("edit-sync-connection")
+                                        .small()
+                                        .outline()
+                                        .label(t!("Connection settings"))
+                                        .disabled(self.running)
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.editing_connection = true;
                                             cx.notify();
-                                        }
-                                    }))
-                            }),
-                        ),
-                    )
-                    .when_some(
-                        self.provider.address_label().filter(|_| {
-                            self.provider != Provider::Gist
-                                || self.github_advanced
-                                || !self.destination.read(cx).value().trim().is_empty()
-                        }),
-                        |body, label| {
-                            body.child(div().text_sm().child(label)).child(
+                                        })),
+                                ),
+                        )
+                    })
+                    .when(self.editing_connection, |body| {
+                        body.child(div().text_sm().child(t!("Sync password")))
+                            .child(
                                 gpui_kit::component::h_flex()
                                     .gap_2()
                                     .child(div().flex_1().min_w_0().child(
                                         crate::dialog_input::form_input(
-                                            &self.destination,
+                                            &self.password,
                                             window,
                                             cx,
-                                            |input| input.disabled(self.running),
+                                            |input| {
+                                                input
+                                                    .disabled(self.running)
+                                                    .content_type(InputContentType::Password)
+                                            },
                                         ),
                                     ))
-                                    .when(self.provider == Provider::Folder, |row| {
+                                    .when(self.password.read(cx).value().is_empty(), |row| {
                                         row.child(
-                                            Button::new("sync-pick-folder")
+                                            Button::new("generate-sync-password")
                                                 .small()
                                                 .outline()
-                                                .label(t!("Select folder"))
+                                                .label(t!("Generate password"))
                                                 .disabled(self.running)
                                                 .on_click(cx.listener(|this, _, window, cx| {
-                                                    this.pick_folder(window, cx)
+                                                    use base64::{
+                                                        Engine as _,
+                                                        engine::general_purpose::URL_SAFE_NO_PAD,
+                                                    };
+                                                    let mut random = Zeroizing::new([0u8; 24]);
+                                                    if getrandom::getrandom(&mut *random).is_ok() {
+                                                        this.password.update(cx, |input, cx| {
+                                                            input.set_value(
+                                                                URL_SAFE_NO_PAD.encode(&*random),
+                                                                window,
+                                                                cx,
+                                                            );
+                                                        });
+                                                    }
+                                                    cx.notify();
                                                 })),
                                         )
                                     }),
                             )
-                        },
-                    )
-                    .when(
-                        matches!(self.provider, Provider::WebDav | Provider::S3),
-                        |body| {
-                            body.child(div().text_sm().child(if self.provider == Provider::S3 {
-                                t!("S3 access key ID")
-                            } else {
-                                t!("Username")
-                            }))
-                            .child(crate::dialog_input::form_input(
-                                &self.account,
-                                window,
-                                cx,
-                                |input| input.disabled(self.running),
-                            ))
-                        },
-                    )
-                    .when(self.provider == Provider::S3, |body| {
-                        body.child(div().text_sm().child(t!("S3 region"))).child(
-                            crate::dialog_input::form_input(&self.region, window, cx, |input| {
-                                input.disabled(self.running)
-                            }),
-                        )
-                    })
-                    .when_some(
-                        self.provider
-                            .token_label()
-                            .filter(|_| self.provider != Provider::Gist || self.github_advanced),
-                        |body, label| {
-                            body.child(div().text_sm().child(label)).child(
-                                crate::dialog_input::form_input(&self.token, window, cx, |input| {
-                                    input
-                                        .disabled(self.running)
-                                        .content_type(InputContentType::Password)
-                                }),
-                            )
-                        },
-                    )
-                    .child(div().text_sm().child(t!("Sync password")))
-                    .child(
-                        gpui_kit::component::h_flex()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .child(crate::dialog_input::form_input(
-                                        &self.password,
-                                        window,
-                                        cx,
-                                        |input| {
-                                            input
-                                                .disabled(self.running)
-                                                .content_type(InputContentType::Password)
-                                        },
-                                    )),
-                            )
-                            .when(
-                                self.provider == Provider::Gist
-                                    && self.password.read(cx).value().is_empty(),
-                                |row| {
-                                    row.child(
-                                        Button::new("generate-sync-password")
+                            .when(!self.password.read(cx).value().is_empty(), |body| {
+                                body.child(
+                                    gpui_kit::component::h_flex().child(
+                                        Button::new("copy-sync-password")
                                             .small()
-                                            .outline()
-                                            .label(t!("Generate password"))
-                                            .disabled(self.running)
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                use base64::{
-                                                    Engine as _,
-                                                    engine::general_purpose::URL_SAFE_NO_PAD,
-                                                };
-                                                let mut random = Zeroizing::new([0u8; 24]);
-                                                if getrandom::getrandom(&mut *random).is_ok() {
-                                                    this.password.update(cx, |input, cx| {
-                                                        input.set_value(
-                                                            URL_SAFE_NO_PAD.encode(&*random),
-                                                            window,
-                                                            cx,
-                                                        );
-                                                    });
-                                                }
-                                                cx.notify();
+                                            .ghost()
+                                            .label(t!("Copy sync password"))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                let password =
+                                                    this.password.read(cx).value().to_string();
+                                                cx.write_to_clipboard(ClipboardItem::new_string(
+                                                    password,
+                                                ));
                                             })),
+                                    ),
+                                )
+                            })
+                            .child(div().text_sm().child(t!("Connect storage")))
+                            .child(
+                                gpui_kit::component::h_flex().gap_2().flex_wrap().children(
+                                    [
+                                        Provider::Gist,
+                                        Provider::GoogleDrive,
+                                        Provider::OneDrive,
+                                        Provider::WebDav,
+                                        Provider::S3,
+                                        Provider::Folder,
+                                    ]
+                                    .into_iter()
+                                    .enumerate()
+                                    .map(
+                                        |(index, provider)| {
+                                            Button::new(("sync-backend", index))
+                                                .small()
+                                                .map(|button| {
+                                                    if provider == self.provider {
+                                                        button.primary()
+                                                    } else {
+                                                        button.outline()
+                                                    }
+                                                })
+                                                .label(provider.label())
+                                                .disabled(self.running)
+                                                .on_click(cx.listener(
+                                                    move |this, _, window, cx| {
+                                                        if this.provider != provider {
+                                                            this.provider = provider;
+                                                            for field in [
+                                                                &this.destination,
+                                                                &this.token,
+                                                                &this.account,
+                                                                &this.region,
+                                                            ] {
+                                                                field.update(cx, |input, cx| {
+                                                                    input.set_value("", window, cx)
+                                                                });
+                                                            }
+                                                            this.clear_conflicts();
+                                                            cx.notify();
+                                                        }
+                                                    },
+                                                ))
+                                        },
+                                    ),
+                                ),
+                            )
+                            .when_some(
+                                self.provider.address_label().filter(|_| {
+                                    self.provider != Provider::Gist
+                                        || self.github_advanced
+                                        || !self.destination.read(cx).value().trim().is_empty()
+                                }),
+                                |body, label| {
+                                    body.child(div().text_sm().child(label)).child(
+                                        gpui_kit::component::h_flex()
+                                            .gap_2()
+                                            .child(div().flex_1().min_w_0().child(
+                                                crate::dialog_input::form_input(
+                                                    &self.destination,
+                                                    window,
+                                                    cx,
+                                                    |input| input.disabled(self.running),
+                                                ),
+                                            ))
+                                            .when(self.provider == Provider::Folder, |row| {
+                                                row.child(
+                                                    Button::new("sync-pick-folder")
+                                                        .small()
+                                                        .outline()
+                                                        .label(t!("Select folder"))
+                                                        .disabled(self.running)
+                                                        .on_click(cx.listener(
+                                                            |this, _, window, cx| {
+                                                                this.pick_folder(window, cx)
+                                                            },
+                                                        )),
+                                                )
+                                            }),
                                     )
                                 },
-                            ),
-                    )
-                    .when(
-                        self.provider == Provider::Gist
-                            && !self.password.read(cx).value().is_empty(),
-                        |body| {
-                            body.child(
-                                gpui_kit::component::h_flex().child(
-                                    Button::new("copy-sync-password")
-                                        .small()
-                                        .ghost()
-                                        .label(t!("Copy sync password"))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            let password =
-                                                this.password.read(cx).value().to_string();
-                                            cx.write_to_clipboard(ClipboardItem::new_string(
-                                                password,
-                                            ));
-                                        })),
-                                ),
                             )
-                        },
-                    )
-                    .when(self.provider == Provider::Gist, |body| {
-                        body.child(
-                            gpui_kit::component::h_flex()
-                                .gap_2()
-                                .child(
-                                    Button::new("authorize-github-gist")
-                                        .small()
-                                        .primary()
-                                        .label(t!("Authorize with GitHub"))
-                                        .disabled(self.running)
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.authorize_github(window, cx)
-                                        })),
+                            .when(
+                                matches!(self.provider, Provider::WebDav | Provider::S3),
+                                |body| {
+                                    body.child(div().text_sm().child(
+                                        if self.provider == Provider::S3 {
+                                            t!("S3 access key ID")
+                                        } else {
+                                            t!("Username")
+                                        },
+                                    ))
+                                    .child(
+                                        crate::dialog_input::form_input(
+                                            &self.account,
+                                            window,
+                                            cx,
+                                            |input| input.disabled(self.running),
+                                        ),
+                                    )
+                                },
+                            )
+                            .when(self.provider == Provider::S3, |body| {
+                                body.child(div().text_sm().child(t!("S3 region"))).child(
+                                    crate::dialog_input::form_input(
+                                        &self.region,
+                                        window,
+                                        cx,
+                                        |input| input.disabled(self.running),
+                                    ),
                                 )
-                                .child(
-                                    Button::new("gist-advanced")
-                                        .small()
-                                        .ghost()
-                                        .label(t!("Advanced"))
-                                        .disabled(self.running)
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.github_advanced = !this.github_advanced;
-                                            cx.notify();
-                                        })),
-                                ),
-                        )
-                        .when_some(
-                            self.github_code.clone(),
-                            |body, code| {
+                            })
+                            .when_some(
+                                self.provider.token_label().filter(|_| {
+                                    self.provider != Provider::Gist || self.github_advanced
+                                }),
+                                |body, label| {
+                                    body.child(div().text_sm().child(label)).child(
+                                        crate::dialog_input::form_input(
+                                            &self.token,
+                                            window,
+                                            cx,
+                                            |input| {
+                                                input
+                                                    .disabled(self.running)
+                                                    .content_type(InputContentType::Password)
+                                            },
+                                        ),
+                                    )
+                                },
+                            )
+                            .when(self.provider == Provider::Gist, |body| {
                                 body.child(
-                                    div()
-                                        .text_sm()
-                                        .child(t!("Enter this code in GitHub to authorize rssh.")),
-                                )
-                                .child(
                                     gpui_kit::component::h_flex()
                                         .gap_2()
-                                        .child(div().child(code.clone()))
                                         .child(
-                                            Button::new("copy-github-code")
+                                            Button::new("authorize-github-gist")
                                                 .small()
-                                                .outline()
-                                                .label(t!("Copy"))
-                                                .on_click(move |_, _, cx| {
-                                                    cx.write_to_clipboard(
-                                                        ClipboardItem::new_string(code.clone()),
-                                                    )
-                                                }),
+                                                .primary()
+                                                .label(t!("Authorize with GitHub"))
+                                                .disabled(self.running)
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    this.authorize_github(window, cx)
+                                                })),
                                         )
                                         .child(
-                                            Button::new("cancel-github-authorization")
+                                            Button::new("gist-advanced")
                                                 .small()
-                                                .outline()
-                                                .label(t!("Cancel"))
+                                                .ghost()
+                                                .label(t!("Advanced"))
+                                                .disabled(self.running)
                                                 .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.github_attempt =
-                                                        this.github_attempt.wrapping_add(1);
-                                                    this.github_code = None;
-                                                    this.running = false;
+                                                    this.github_advanced = !this.github_advanced;
                                                     cx.notify();
                                                 })),
                                         ),
                                 )
-                            },
-                        )
+                                .when_some(
+                                    self.github_code.clone(),
+                                    |body, code| {
+                                        body.child(div().text_sm().child(t!(
+                                            "Enter this code in GitHub to authorize rssh."
+                                        )))
+                                        .child(
+                                            gpui_kit::component::h_flex()
+                                                .gap_2()
+                                                .child(div().child(code.clone()))
+                                                .child(
+                                                    Button::new("copy-github-code")
+                                                        .small()
+                                                        .outline()
+                                                        .label(t!("Copy"))
+                                                        .on_click(move |_, _, cx| {
+                                                            cx.write_to_clipboard(
+                                                                ClipboardItem::new_string(
+                                                                    code.clone(),
+                                                                ),
+                                                            )
+                                                        }),
+                                                )
+                                                .child(
+                                                    Button::new("cancel-github-authorization")
+                                                        .small()
+                                                        .outline()
+                                                        .label(t!("Cancel"))
+                                                        .on_click(cx.listener(|this, _, _, cx| {
+                                                            this.github_attempt =
+                                                                this.github_attempt.wrapping_add(1);
+                                                            this.github_code = None;
+                                                            this.running = false;
+                                                            cx.notify();
+                                                        })),
+                                                ),
+                                        )
+                                    },
+                                )
+                            })
+                            .when(self.provider.browser_auth().is_some(), |body| {
+                                body.child(
+                                    gpui_kit::component::h_flex()
+                                        .gap_2()
+                                        .child(
+                                            Button::new("authorize-cloud-storage")
+                                                .small()
+                                                .primary()
+                                                .label(t!("Authorize in browser"))
+                                                .disabled(self.running)
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    this.authorize_cloud(window, cx)
+                                                })),
+                                        )
+                                        .when(self.cloud_cancel.is_some(), |row| {
+                                            row.child(
+                                                Button::new("cancel-cloud-authorization")
+                                                    .small()
+                                                    .outline()
+                                                    .label(t!("Cancel"))
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        if let Some(cancel) =
+                                                            this.cloud_cancel.take()
+                                                        {
+                                                            cancel.store(
+                                                            true,
+                                                            std::sync::atomic::Ordering::Relaxed,
+                                                        );
+                                                        }
+                                                        this.running = false;
+                                                        cx.notify();
+                                                    })),
+                                            )
+                                        }),
+                                )
+                            })
                     })
                     .child(
                         gpui_kit::component::h_flex()
                             .gap_2()
                             .when(
-                                self.provider == Provider::Gist && self.github_advanced,
+                                self.editing_connection
+                                    && self.provider == Provider::Gist
+                                    && self.github_advanced,
                                 |row| {
                                     row.child(
                                         Button::new("create-sync-gist")
@@ -821,6 +981,9 @@ impl Render for SyncForm {
                                     .label(t!("Sync now"))
                                     .disabled(
                                         self.running
+                                            || ((self.provider == Provider::Gist
+                                                || self.provider.browser_auth().is_some())
+                                                && self.token.read(cx).value().is_empty())
                                             || self.conflicts.iter().any(|conflict| {
                                                 !self.choices.contains_key(&conflict.path)
                                             }),

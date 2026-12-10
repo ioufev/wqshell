@@ -74,14 +74,24 @@ pub fn save(
     password: &str,
     token: &str,
 ) -> Result<()> {
-    let json = Zeroizing::new(serde_json::to_string(&Credentials {
-        password: password.to_owned(),
-        token: token.to_owned(),
-    })?);
-    vault.set(&key(&settings.location)?, &json)?;
+    save_credentials(vault, &settings.location, password, token)?;
     let mut file = tempfile::NamedTempFile::new_in(root)?;
     serde_json::to_writer(file.as_file_mut(), settings)?;
     file.as_file().sync_all()?;
     file.persist(root.join("location.json"))?;
+    Ok(())
+}
+
+pub fn save_credentials(
+    vault: &dyn SecretStore,
+    location: &Location,
+    password: &str,
+    token: &str,
+) -> Result<()> {
+    let json = Zeroizing::new(serde_json::to_string(&Credentials {
+        password: password.to_owned(),
+        token: token.to_owned(),
+    })?);
+    vault.set(&key(location)?, &json)?;
     Ok(())
 }

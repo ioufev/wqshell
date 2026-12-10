@@ -3519,3 +3519,15 @@ _version: 2
 "Copy sync password":
   en: "Copy sync password"
   zh-CN: "复制同步密码"
+
+"Connection settings":
+  en: "Connection settings"
+  zh-CN: "连接设置"
+
+"Connect storage":
+  en: "Connect storage"
+  zh-CN: "连接存储"
+
+"Authorize in browser":
+  en: "Authorize in browser"
+  zh-CN: "在浏览器授权"
