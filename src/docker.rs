@@ -109,6 +109,7 @@ pub(crate) const ENGINE_INFO_FIELDS: &[(&str, &str)] = &[
     ("driver", ".Driver"),
     ("root", ".DockerRootDir"),
     ("security", ".SecurityOptions"),
+    ("registry", ".RegistryConfig"),
 ];
 
 pub(crate) fn json_template(fields: &[(&str, &str)]) -> String {

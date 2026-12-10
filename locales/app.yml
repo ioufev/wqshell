@@ -3175,3 +3175,15 @@ _version: 2
 "A TCP connection confirms the port accepts connections. Application health requires a protocol-specific check.":
   en: "A TCP connection confirms the port accepts connections. Application health requires a protocol-specific check."
   zh-CN: "TCP 连接成功表示端口接受连接。应用服务是否正常需按其协议进一步检测。"
+
+"Docker Hub mirrors":
+  en: "Docker Hub mirrors"
+  zh-CN: "Docker Hub 镜像加速器"
+
+"No mirrors configured":
+  en: "No mirrors configured"
+  zh-CN: "未配置镜像加速器"
+
+"Mirror information unavailable":
+  en: "Mirror information unavailable"
+  zh-CN: "无法获取镜像加速器信息"

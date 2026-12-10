@@ -104,6 +104,7 @@ struct Instance {
     driver: String,
     root: String,
     security: Option<Vec<String>>,
+    registry: Option<RegistryConfig>,
     #[serde(skip)]
     context: String,
     #[serde(skip)]
@@ -116,6 +117,12 @@ struct Instance {
     service_enabled: String,
     #[serde(skip)]
     linger: String,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+struct RegistryConfig {
+    #[serde(rename = "Mirrors")]
+    mirrors: Option<Vec<String>>,
 }
 
 impl Instance {
@@ -773,6 +780,41 @@ impl DockerOverview {
             .child(field(t!("CLI version"), &*info.client, cx))
             .child(field(t!("Storage driver"), &*info.driver, cx))
             .child(field(t!("Docker data directory"), &*info.root, cx))
+            .child(match &info.registry {
+                Some(registry) => match registry.mirrors.as_deref().unwrap_or_default() {
+                    [] => field(t!("Docker Hub mirrors"), t!("No mirrors configured"), cx),
+                    mirrors => group(t!("Docker Hub mirrors"), cx).children(
+                        mirrors.iter().enumerate().map(|(index, mirror)| {
+                            let address = mirror.clone();
+                            h_flex()
+                                .id(("docker-registry-mirror", index))
+                                .test_support()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .text_sm()
+                                        .whitespace_normal()
+                                        .child(mirror.clone()),
+                                )
+                                .child(
+                                    Button::new(("copy-docker-registry-mirror", index))
+                                        .small()
+                                        .ghost()
+                                        .icon(IconName::Copy)
+                                        .tooltip(t!("Copy"))
+                                        .on_click(move |_, _, cx| {
+                                            cx.write_to_clipboard(
+                                                ClipboardItem::new_string(address.clone()),
+                                            );
+                                        }),
+                                )
+                        }),
+                    ),
+                },
+                None => field(t!("Docker Hub mirrors"), t!("Mirror information unavailable"), cx),
+            })
             .child(field(
                 t!("Docker service"),
                 service_value(&info.service_active),
@@ -2420,7 +2462,7 @@ mod tests {
     fn instance() -> String {
         [
             "current",
-            r#"{"id":"test","server":"28.0","driver":"overlay2","root":"/home/user/.local/share/docker","running":1,"stopped":0,"paused":0,"security":["name=rootless"]}"#,
+            r#"{"id":"test","server":"28.0","driver":"overlay2","root":"/home/user/.local/share/docker","running":1,"stopped":0,"paused":0,"security":["name=rootless"],"registry":{"Mirrors":["https://mirror.example/","https://backup.example/"]}}"#,
             "rootless", "unix:///run/user/1000/docker.sock", "28.0", "active", "enabled", "yes", "",
         ].join("\0")
     }
@@ -2716,6 +2758,8 @@ esac
             window.click("docker-instance-details", cx);
             window.render_frame(cx);
             assert!(window.try_find("docker-engine-dialog").is_some());
+            assert!(window.try_find(("docker-registry-mirror", 0usize)).is_some());
+            assert!(window.try_find(("docker-registry-mirror", 1usize)).is_some());
             window.close_dialog(cx);
             window.render_frame(cx);
             window.click("docker-list-images", cx);
