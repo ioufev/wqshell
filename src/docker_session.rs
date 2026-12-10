@@ -78,7 +78,7 @@ fn open_shell(
     cx: &mut App,
 ) -> anyhow::Result<()> {
     anyhow::ensure!(
-        shell.starts_with('/') && !shell.contains('\0'),
+        shell.is_empty() || (shell.starts_with('/') && !shell.contains('\0')),
         "{}",
         t!("Enter an absolute shell path.")
     );
@@ -95,7 +95,18 @@ fn open_shell(
     if !directory.is_empty() {
         args.extend(["--workdir", directory]);
     }
-    args.extend(["--", &target.container.id, shell]);
+    args.extend(["--", &target.container.id]);
+    if shell.is_empty() {
+        // Choose once inside the container with the requested user and workdir.
+        // Starting Bash with exec preserves its exit status and avoids a second shell.
+        args.extend([
+            "/bin/sh",
+            "-c",
+            "if command -v bash >/dev/null 2>&1; then exec bash; fi; exec /bin/sh",
+        ]);
+    } else {
+        args.push(shell);
+    }
     let writer = target
         .terminal
         .read(cx)
@@ -138,14 +149,15 @@ fn open_shell(
 
 pub(crate) fn enter(target: Target, configure: bool, window: &mut Window, cx: &mut App) {
     if !configure {
-        if let Err(error) = open_shell(target, "", "", "/bin/sh", cx) {
+        if let Err(error) = open_shell(target, "", "", "", cx) {
             window.push_notification(error.to_string(), cx);
         }
         return;
     }
     let user = cx.new(|cx| InputState::new(window, cx).placeholder(t!("Container default")));
     let directory = cx.new(|cx| InputState::new(window, cx).placeholder(t!("Container default")));
-    let shell = cx.new(|cx| InputState::new(window, cx).default_value("/bin/sh"));
+    let shell =
+        cx.new(|cx| InputState::new(window, cx).placeholder(t!("Automatic: Bash, then sh")));
     window.open_alert_dialog(cx, move |alert, _, _| {
         let fields = [
             (&user, t!("User")),

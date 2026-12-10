@@ -3215,3 +3215,7 @@ _version: 2
 "Copy visible logs":
   en: "Copy visible logs"
   zh-CN: "复制当前筛选的日志"
+
+"Automatic: Bash, then sh":
+  en: "Automatic: Bash, then sh"
+  zh-CN: "自动选择：优先 Bash，其次 sh"
