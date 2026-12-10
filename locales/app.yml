@@ -3187,3 +3187,19 @@ _version: 2
 "Mirror information unavailable":
   en: "Mirror information unavailable"
   zh-CN: "无法获取镜像加速器信息"
+
+"Engine":
+  en: "Engine"
+  zh-CN: "引擎"
+
+"Engine version":
+  en: "Engine version"
+  zh-CN: "引擎版本"
+
+"Storage and connection":
+  en: "Storage and connection"
+  zh-CN: "存储与连接"
+
+"Service":
+  en: "Service"
+  zh-CN: "服务"

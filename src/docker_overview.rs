@@ -696,6 +696,22 @@ fn field(label: impl Into<SharedString>, value: impl Into<SharedString>, cx: &Ap
         .child(div().text_sm().child(value))
 }
 
+fn engine_detail_row(label: impl Into<SharedString>, value: Div, cx: &App) -> Div {
+    h_flex()
+        .items_start()
+        .gap_3()
+        .text_sm()
+        .child(
+            div()
+                .w(px(168.))
+                .flex_none()
+                .whitespace_normal()
+                .text_color(cx.theme().muted_foreground)
+                .child(label.into()),
+        )
+        .child(value.flex_1().min_w_0())
+}
+
 fn group(title: impl Into<SharedString>, cx: &App) -> Div {
     v_flex()
         .gap_2()
@@ -767,37 +783,35 @@ fn restart_policy(policy: &Value) -> String {
 
 impl DockerOverview {
     fn instance_details(info: &Instance, cx: &App) -> impl IntoElement {
-        let mut details = v_flex()
-            .gap_4()
-            .px_3()
-            .py_2()
-            .bg(visual::sidebar(cx))
-            .border_b_1()
-            .border_color(visual::divider(cx))
-            .child(field(t!("Version"), info.label(), cx))
-            .child(field(t!("Docker context"), &*info.context, cx))
-            .child(field(t!("Docker endpoint"), &*info.endpoint, cx))
-            .child(field(t!("CLI version"), &*info.client, cx))
-            .child(field(t!("Storage driver"), &*info.driver, cx))
-            .child(field(t!("Docker data directory"), &*info.root, cx))
-            .child(match &info.registry {
+        let section = |title: std::borrow::Cow<'static, str>| {
+            v_flex().gap_2().child(
+                div()
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(cx.theme().muted_foreground)
+                    .child(title),
+            )
+        };
+        let divider = || div().border_t_1().border_color(visual::divider(cx));
+        let value = |text: SharedString| div().whitespace_normal().child(text);
+        let technical =
+            |text: SharedString| value(text).font(font(cx.theme().mono_font_family.clone()));
+        let empty = |message: std::borrow::Cow<'static, str>| {
+            value(message.into()).text_color(cx.theme().muted_foreground)
+        };
+        let mirrors =
+            match &info.registry {
                 Some(registry) => match registry.mirrors.as_deref().unwrap_or_default() {
-                    [] => field(t!("Docker Hub mirrors"), t!("No mirrors configured"), cx),
-                    mirrors => group(t!("Docker Hub mirrors"), cx).children(
-                        mirrors.iter().enumerate().map(|(index, mirror)| {
+                    [] => empty(t!("No mirrors configured")),
+                    mirrors => v_flex().gap_1().children(mirrors.iter().enumerate().map(
+                        |(index, mirror)| {
                             let address = mirror.clone();
                             h_flex()
                                 .id(("docker-registry-mirror", index))
                                 .test_support()
+                                .items_start()
                                 .gap_2()
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .text_sm()
-                                        .whitespace_normal()
-                                        .child(mirror.clone()),
-                                )
+                                .child(technical(mirror.clone().into()).flex_1().min_w_0())
                                 .child(
                                     Button::new(("copy-docker-registry-mirror", index))
                                         .small()
@@ -805,30 +819,80 @@ impl DockerOverview {
                                         .icon(IconName::Copy)
                                         .tooltip(t!("Copy"))
                                         .on_click(move |_, _, cx| {
-                                            cx.write_to_clipboard(
-                                                ClipboardItem::new_string(address.clone()),
-                                            );
+                                            cx.write_to_clipboard(ClipboardItem::new_string(
+                                                address.clone(),
+                                            ));
                                         }),
                                 )
-                        }),
-                    ),
+                        },
+                    )),
                 },
-                None => field(t!("Docker Hub mirrors"), t!("Mirror information unavailable"), cx),
-            })
-            .child(field(
-                t!("Docker service"),
-                service_value(&info.service_active),
-                cx,
-            ))
-            .child(field(
-                t!("Docker startup configuration"),
-                service_value(&info.service_enabled),
-                cx,
-            ));
-        if info.rootless() {
-            details = details.child(field(t!("User lingering"), service_value(&info.linger), cx));
-        }
-        details
+                None => empty(t!("Mirror information unavailable")),
+            };
+
+        v_flex()
+            .gap_3()
+            .px_3()
+            .py_2()
+            .child(
+                section(t!("Engine"))
+                    .child(engine_detail_row(
+                        t!("Engine version"),
+                        value(info.label().into()),
+                        cx,
+                    ))
+                    .child(engine_detail_row(
+                        t!("CLI version"),
+                        value(info.client.clone().into()),
+                        cx,
+                    ))
+                    .child(engine_detail_row(
+                        t!("Docker context"),
+                        value(info.context.clone().into()),
+                        cx,
+                    )),
+            )
+            .child(divider())
+            .child(
+                section(t!("Storage and connection"))
+                    .child(engine_detail_row(
+                        t!("Docker endpoint"),
+                        technical(info.endpoint.clone().into()),
+                        cx,
+                    ))
+                    .child(engine_detail_row(
+                        t!("Storage driver"),
+                        value(info.driver.clone().into()),
+                        cx,
+                    ))
+                    .child(engine_detail_row(
+                        t!("Docker data directory"),
+                        technical(info.root.clone().into()),
+                        cx,
+                    ))
+                    .child(engine_detail_row(t!("Docker Hub mirrors"), mirrors, cx)),
+            )
+            .child(divider())
+            .child(
+                section(t!("Service"))
+                    .child(engine_detail_row(
+                        t!("Docker service"),
+                        value(service_value(&info.service_active).into()),
+                        cx,
+                    ))
+                    .child(engine_detail_row(
+                        t!("Docker startup configuration"),
+                        value(service_value(&info.service_enabled).into()),
+                        cx,
+                    ))
+                    .when(info.rootless(), |section| {
+                        section.child(engine_detail_row(
+                            t!("User lingering"),
+                            value(service_value(&info.linger).into()),
+                            cx,
+                        ))
+                    }),
+            )
     }
 
     fn inspection(&self, cx: &mut Context<Self>) -> Div {
