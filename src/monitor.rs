@@ -613,7 +613,10 @@ impl MonitorPanel {
             .id("process-resource-overview")
             .test_support()
             .flex_none()
-            .border_b_1()
+            .mx_2()
+            .my_2()
+            .rounded_md()
+            .border_1()
             .border_color(visual::divider(cx))
             .bg(visual::surface(cx))
             .overflow_hidden()
@@ -653,18 +656,40 @@ impl MonitorPanel {
                                 ),
                         )
                         .child(
-                            h_flex()
-                                .h(px(12.))
-                                .items_end()
-                                .gap(px(1.))
-                                .overflow_hidden()
-                                .children(series.into_iter().map(|value| {
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .h(px(value.map_or(0., |v| (v * 0.12).clamp(1., 12.))))
-                                        .bg(color.opacity(0.65))
-                                })),
+                            gpui_kit::canvas(
+                                |_, _, _| (),
+                                move |bounds, (), window, _| {
+                                    let step = bounds.size.width / 39.;
+                                    let mut path = gpui_kit::PathBuilder::stroke(px(1.25));
+                                    let mut previous = None;
+                                    for (index, value) in series.iter().enumerate() {
+                                        let Some(value) = value.filter(|value| value.is_finite())
+                                        else {
+                                            previous = None;
+                                            continue;
+                                        };
+                                        let x = bounds.right()
+                                            - px(1.)
+                                            - step * (series.len() - 1 - index) as f32;
+                                        let y = bounds.bottom()
+                                            - px(1.)
+                                            - (bounds.size.height - px(2.))
+                                                * (value.clamp(0., 100.) / 100.);
+                                        let position = gpui_kit::point(x.max(bounds.left()), y);
+                                        if previous.is_some() {
+                                            path.line_to(position);
+                                        } else {
+                                            path.move_to(position);
+                                        }
+                                        previous = Some(position);
+                                    }
+                                    if let Ok(path) = path.build() {
+                                        window.paint_path(path, color);
+                                    }
+                                },
+                            )
+                            .w_full()
+                            .h(px(19.)),
                         )
                 },
             ))

@@ -4591,7 +4591,7 @@ impl Workspace {
             ProcessSort::COLUMNS
                 .iter()
                 .zip(widths)
-                .fold(px(48.), |total, (column, width)| {
+                .fold(px(64.), |total, (column, width)| {
                     total
                         + width.unwrap_or_else(|| {
                             if *column == ProcessSort::Command {
@@ -4663,7 +4663,7 @@ impl Workspace {
                         .h(px(30.))
                         .flex_none()
                         .items_center()
-                        .gap_2()
+                        .gap_3()
                         .px_2()
                         .border_b_1()
                         .border_color(visual::divider(cx))
@@ -4742,7 +4742,7 @@ impl Workspace {
                             let memory_percent = (total_memory > 0)
                                 .then(|| format!("({:.1}%)", process.memory_percent));
                             let memory_text = format_bytes(process.memory);
-                            let mono = font(cx.theme().mono_font_family.clone());
+                            let muted = cx.theme().muted_foreground;
                             h_flex()
                                 .id(ElementId::Name(
                                     format!("process-row-{}", process.pid).into(),
@@ -4751,11 +4751,11 @@ impl Workspace {
                                 .h(px(26.))
                                 .flex_none()
                                 .items_center()
-                                .gap_2()
+                                .gap_3()
                                 .px_2()
                                 .text_xs()
                                 .border_b_1()
-                                .border_color(visual::subtle_divider(cx))
+                                .border_color(visual::subtle_divider(cx).opacity(0.55))
                                 .when(selected, |row| row.bg(visual::selected(cx)))
                                 .hover(|row| row.bg(visual::hover(cx)))
                                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -4784,11 +4784,16 @@ impl Workspace {
                                                 .child(
                                                     div()
                                                         .max_w_full()
+                                                        .flex_none()
                                                         .truncate()
                                                         .child(process.name().to_owned()),
                                                 )
                                                 .when(
-                                                    process.name() != process.command.trim(),
+                                                    process.name()
+                                                        != process
+                                                            .command
+                                                            .trim()
+                                                            .trim_end_matches(':'),
                                                     |cell| {
                                                         cell.child(
                                                             div()
@@ -4810,9 +4815,9 @@ impl Workspace {
                                         div()
                                             .text_right()
                                             .truncate()
-                                            .font(mono.clone())
                                             .rounded_sm()
                                             .bg(visual::icon(cx).opacity(cpu_fill))
+                                            .when(process.cpu == 0., |cell| cell.text_color(muted))
                                             .child(format!("{:.1}%", process.cpu)),
                                         widths,
                                     ),
@@ -4824,7 +4829,6 @@ impl Workspace {
                                             .gap_1()
                                             .overflow_hidden()
                                             .whitespace_nowrap()
-                                            .font(mono.clone())
                                             .rounded_sm()
                                             .bg(visual::usage_amber_meter().opacity(memory_fill))
                                             .child(div().flex_none().child(memory_text))
@@ -4844,7 +4848,7 @@ impl Workspace {
                                         div()
                                             .text_right()
                                             .truncate()
-                                            .font(mono)
+                                            .text_color(muted)
                                             .child(process.pid.to_string()),
                                         widths,
                                     ),
