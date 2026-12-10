@@ -45,6 +45,7 @@ pub struct SettingsCallbacks {
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum SettingsSection {
     General,
+    Appearance,
     About,
     TerminalFont,
     TerminalColors,
@@ -450,6 +451,32 @@ fn build_settings(
                                     change_appearance.clone(),
                                     cx,
                                 ),
+                                SettingsSection::Appearance => {
+                                    let size = extended_settings.borrow().interface_font_size;
+                                    let controls = ButtonGroup::new("settings-interface-font-size")
+                                        .small()
+                                        .outline()
+                                        .children([14, 16, 18, 20].into_iter().map(|value| {
+                                            let settings = extended_settings.clone();
+                                            let change = on_extended_change.clone();
+                                            preference_segment(
+                                                format!("interface-font-size-{value}"),
+                                                size == value,
+                                                cx,
+                                            )
+                                            .label(value.to_string())
+                                            .on_click(move |_, window, cx| {
+                                                let mut next = settings.borrow().clone();
+                                                next.interface_font_size = value;
+                                                change(next, window, cx);
+                                            })
+                                        }));
+                                    v_flex()
+                                        .gap_3()
+                                        .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(t!("Appearance")))
+                                        .child(preference_row(t!("Interface font size"), controls))
+                                        .into_any_element()
+                                }
                                 SettingsSection::About => v_flex()
                                     .gap_3()
                                     .child(
@@ -573,6 +600,12 @@ fn settings_navigation(
             "settings-general",
             t!("General"),
             SettingsSection::General,
+            false,
+        ))
+        .child(item(
+            "settings-appearance",
+            t!("Appearance"),
+            SettingsSection::Appearance,
             false,
         ))
         .child(item(

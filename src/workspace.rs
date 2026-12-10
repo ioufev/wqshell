@@ -623,6 +623,7 @@ impl Workspace {
         let mut settings = settings;
         crate::shortcuts::apply(&settings.shortcut_overrides, cx);
         settings.appearance.apply(window, cx);
+        gpui_kit::component::theme::Theme::global_mut(cx).font_size = px(settings.interface_font_size as f32);
         settings.normalize_terminal_font(cx);
         let monitor = cx.new(MonitorPanel::new);
         let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -774,10 +775,11 @@ impl Workspace {
         self.host_panel.clone()
     }
 
-    fn current_settings(&self) -> Settings {
+    fn current_settings(&self, cx: &App) -> Settings {
         Settings {
             language: self.language,
             appearance: self.appearance,
+            interface_font_size: cx.theme().font_size.as_f32().round() as u32,
             terminal_scheme: self.terminal_scheme,
             terminal_font: self.terminal_font.clone(),
             terminal_cjk_font: self.terminal_cjk_font.clone(),
@@ -812,7 +814,7 @@ impl Workspace {
     }
 
     fn save_settings(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if let Err(err) = self.current_settings().save() {
+        if let Err(err) = self.current_settings(cx).save() {
             window.push_notification(format!("{err:#}"), cx);
             return false;
         }
@@ -938,6 +940,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<String> {
+        gpui_kit::component::theme::Theme::global_mut(cx).font_size = px(next.interface_font_size as f32);
         if self.terminal_cjk_font != next.terminal_cjk_font {
             self.terminal_cjk_font = next.terminal_cjk_font;
             self.refresh_terminal_fonts(cx);
@@ -1021,9 +1024,10 @@ impl Workspace {
         let scheme_workspace = cx.entity().clone();
         let font_workspace = cx.entity().clone();
         let extended_workspace = cx.entity().clone();
+        let settings = self.current_settings(cx);
         match settings_dialog::open_window(
             cx,
-            self.current_settings(),
+            settings,
             settings_dialog::SettingsCallbacks {
                 language: Rc::new(move |language, window, cx| {
                     language_workspace.update(cx, |workspace, cx| {
@@ -2340,7 +2344,7 @@ impl Workspace {
             }));
             view.set_change_download_directory(Arc::new(move |path, window, cx| {
                 let _ = workspace.update(cx, |workspace, cx| {
-                    let mut settings = workspace.current_settings();
+                    let mut settings = workspace.current_settings(cx);
                     settings.download_directory = path;
                     workspace.apply_extended_settings(settings, window, cx);
                 });
@@ -2882,7 +2886,7 @@ impl Workspace {
         let source = cx.entity().downgrade();
         let store = self.store.clone();
         let secrets = self.secrets.clone();
-        let settings = self.current_settings();
+        let settings = self.current_settings(cx);
         let result = cx.open_window(
             WindowOptions {
                 titlebar: Some(if cfg!(target_os = "macos") {
@@ -4477,7 +4481,7 @@ impl Workspace {
                                 .text_xs()
                                 .truncate()
                                 .text_color(cx.theme().muted_foreground)
-                                .child(t!("Loaded processes: %{count}", count = count)),
+                                .child(t!("%{count} processes", count = count)),
                         )
                     })
                     .child(
@@ -4488,6 +4492,7 @@ impl Workspace {
                                     input,
                                     cx,
                                     Input::new(input)
+                                        .when(kind == ToolKind::Processes, |input| input.xsmall())
                                         .w_full()
                                         .id(if kind == ToolKind::Processes {
                                             "process-search"

@@ -44,6 +44,7 @@ impl Appearance {
     }
 
     pub fn apply(self, window: &mut Window, cx: &mut App) {
+        let font_size = cx.theme().font_size;
         crate::visual::configure_theme_palettes(cx);
         match self {
             Self::System => Theme::sync_system_appearance(Some(window), cx),
@@ -58,6 +59,7 @@ impl Appearance {
                 cx,
             ),
         }
+        Theme::global_mut(cx).font_size = font_size;
         configure_editor_gutter(cx);
         window.refresh();
     }
@@ -327,6 +329,7 @@ pub struct SettingsExtras {
 pub struct Settings {
     pub language: Language,
     pub appearance: Appearance,
+    pub interface_font_size: u32,
     pub terminal_scheme: TerminalScheme,
     pub terminal_font: String,
     pub terminal_cjk_font: Option<String>,
@@ -348,6 +351,7 @@ impl Default for Settings {
         Self {
             language: Language::default(),
             appearance: Appearance::default(),
+            interface_font_size: 16,
             terminal_scheme: TerminalScheme::default(),
             terminal_font: default_terminal_font().to_string(),
             terminal_cjk_font: cfg!(target_os = "windows").then(|| "Microsoft YaHei UI".into()),
@@ -465,6 +469,11 @@ impl Settings {
             match key.trim() {
                 "language" => settings.language = Language::parse(value),
                 "appearance" => settings.appearance = Appearance::parse(value),
+                "interface_font_size" => {
+                    if let Ok(size) = value.parse::<u32>() {
+                        settings.interface_font_size = size.clamp(14, 20);
+                    }
+                }
                 "terminal_scheme" => {
                     settings.terminal_scheme = TerminalScheme::parse(value);
                 }
@@ -490,9 +499,10 @@ impl Settings {
 
     pub fn serialize(self) -> String {
         let mut contents = format!(
-            "language = \"{}\"\nappearance = \"{}\"\nterminal_scheme = \"{}\"\nterminal_font = {}\nterminal_font_size = {}\nterminal_line_height = {:.2}\n",
+            "language = \"{}\"\nappearance = \"{}\"\ninterface_font_size = {}\nterminal_scheme = \"{}\"\nterminal_font = {}\nterminal_font_size = {}\nterminal_line_height = {:.2}\n",
             self.language.as_str(),
             self.appearance.as_str(),
+            self.interface_font_size,
             self.terminal_scheme.as_str(),
             toml::Value::String(self.terminal_font.clone()),
             self.terminal_font_size,
@@ -648,6 +658,15 @@ mod tests {
         let serialized = settings.serialize();
         assert!(!serialized.contains("accent_color"));
         assert_eq!(Settings::parse(&serialized).appearance, Appearance::Dark);
+    }
+
+    #[test]
+    fn interface_font_size_round_trips_independently_of_terminal_size() {
+        let settings = Settings::parse("interface_font_size = 18\nterminal_font_size = 14");
+        let saved = Settings::parse(&settings.serialize());
+        assert_eq!(saved.interface_font_size, 18);
+        assert_eq!(saved.terminal_font_size, 14);
+        assert_eq!(Settings::parse("").interface_font_size, 16);
     }
 
     #[test]

@@ -3220,9 +3220,9 @@ _version: 2
   en: "Automatic: Bash, then sh"
   zh-CN: "自动选择：优先 Bash，其次 sh"
 
-"Loaded processes: %{count}":
-  en: "Loaded processes: %{count}"
-  zh-CN: "已加载 %{count} 个进程"
+"%{count} processes":
+  en: "%{count} processes"
+  zh-CN: "%{count} 个进程"
 
 "Pause process refresh":
   en: "Pause process refresh"
@@ -3235,3 +3235,7 @@ _version: 2
 "CPU uses recent samples when available, otherwise the remote ps value.":
   en: "CPU uses recent samples when available, otherwise the remote ps value."
   zh-CN: "CPU 优先显示近期采样值，缺少采样时显示远端 ps 的数值。"
+
+"Interface font size":
+  en: "Interface font size"
+  zh-CN: "界面字号"
