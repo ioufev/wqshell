@@ -230,7 +230,7 @@ pub static THEMES: &[TerminalTheme] = &[
     // GPL-3.0-only: rssh
     TerminalTheme {
         scheme: TerminalScheme::new("finallyshell"),
-        label: "FinalShell",
+        label: "rssh Deep Blue",
         palette: Palette {
             foreground: rgb(0xffffff),
             background: rgb(0x2d5064),

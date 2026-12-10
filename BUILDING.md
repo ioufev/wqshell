@@ -5,9 +5,9 @@
 | 平台 | Rust 目标 | 当前验证范围 | 发布产物 |
 | --- | --- | --- | --- |
 | macOS Apple Silicon | `aarch64-apple-darwin` | 发布构建、打包和签名已验证 | `dist/rssh-macos-arm64.zip` |
-| macOS Intel | `x86_64-apple-darwin` | 已在 Apple Silicon Mac 上验证交叉构建、打包和签名，Intel 实机运行待验证 | `dist/rssh-macos-x86_64.zip` |
-| Windows x64 | `x86_64-pc-windows-msvc` | 已验证交叉编译及 ZIP 完整性，Windows 运行待验证 | `rssh.exe`，可制成 ZIP |
-| Linux ARM64 | `aarch64-unknown-linux-gnu` | Debian 13 ARM64 容器中 `cargo check` 通过，发布链接和桌面运行待验证 | ELF 可执行文件，可制成 `.tar.gz` |
+| macOS Intel | `x86_64-apple-darwin` | 引入同步依赖前已验证交叉构建、打包和签名，当前版本和 Intel 实机待验证 | `dist/rssh-macos-x86_64.zip` |
+| Windows x64 | `x86_64-pc-windows-msvc` | 引入同步依赖前已验证交叉编译及 ZIP 完整性，当前版本和 Windows 实机待验证 | `rssh.exe`，可制成 ZIP |
+| Linux ARM64 | `aarch64-unknown-linux-gnu` | 引入同步依赖前在 Debian 13 ARM64 容器中通过 `cargo check`，当前版本和桌面运行待验证 | ELF 可执行文件，可制成 `.tar.gz` |
 | Linux x64 | `x86_64-unknown-linux-gnu` | 依赖解析通过，原生编译和运行待验证 | ELF 可执行文件，可制成 `.tar.gz` |
 
 示例以仓库根目录为起点，保留 `Cargo.lock`，使用 `--locked` 构建。macOS 构建机可通过显式选择目标生成两种架构的应用包。Windows 和 Linux 以下演示原生构建。可用 `rustc -Vv` 检查当前工具链。

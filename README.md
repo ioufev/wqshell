@@ -2,27 +2,20 @@
 
 **原生 SSH 客户端 / Native SSH Client**
 
-rssh 是一个使用 Rust、GPUI 和 gpui-kit 构建的桌面 SSH 客户端。当前版本已实现主机管理、终端、SFTP、端口转发、跳板机、共享凭据和 OpenSSH 配置导入，可作为日常自用版本运行。
+rssh 是使用 Rust 和 GPUI 构建的桌面 SSH 客户端，目前处于开发预览。它把终端、远程文件、主机监控和容器管理放在同一个 SSH 工作区。
 
 ## 功能 / Features
 
-- 主机与分组管理，支持新建、编辑、删除、折叠和搜索
-- 浏览器式多 Shell 标签，顶部切换会话，底部工具标签按主机同步刷新
-- 远程文件管理，支持目录树、文件列表、上传、下载、新建目录和删除
-- 本地 `-L` 与远程 `-R` 端口转发
-- 单跳板机链连接，并在连接前检测循环引用
-- 密码、私钥文件、SSH agent 和共享凭据
-- 从 `~/.ssh/config` 导入主机，支持 `HostName`、`User`、`Port`、`IdentityFile`、`ProxyJump` 和 `Include`
-- macOS `.app` 打包与应用图标
-- 简体中文与英文界面，支持跟随系统、应用内即时切换和持久化选择
-- 跟随系统、浅色和深色外观，默认终端始终使用深色背景以保持清晰对比
-- FinallyShell 风格双栏设置、220 套内置终端配色、本机 Ghostty 主题加载、搜索、实时预览与一键恢复默认
-- 分层侧栏、工具栏与文件列表，强化面板边界和监控信息卡片
-- 系统资源监控、系统信息预览与可排序进程表
+- **连接管理**：主机分组、共享凭据、OpenSSH 配置导入、主机指纹确认、跳板机和本地、远程及动态端口转发。
+- **终端**：多标签、多窗口、会话重连、历史命令，以及可配置的字体、配色、背景图片和关键字高亮。
+- **远程文件**：SFTP、目录书签、拖拽和打包传输、文本编辑及语法高亮。
+- **监控和诊断**：资源概览、进程详情、网络连接、TCP 端口检测、Ping 和路由追踪。
+- **Docker**：容器和镜像列表、日志、容器终端、Compose 项目，以及独立的容器文件浏览。
+- **批量操作与同步**：按分组上传文件或执行命令。连接配置支持加密同步、冲突处理和历史恢复。
 
 ## 平台支持与构建 / Platform Support & Build
 
-Apple Silicon macOS 已验证编译与打包，Linux ARM64 已通过编译检查。各平台的验证范围、依赖与产物步骤参见 [编译、打包与平台支持](BUILDING.md)。
+包含同步功能的当前版本已在 Apple Silicon macOS 上验证编译、打包和签名。其他平台的既往验证和当前待验证项见构建文档。各平台的验证范围、依赖与产物步骤参见 [编译、打包与平台支持](BUILDING.md)。
 
 安装目标平台的构建依赖后，在仓库根目录运行：
 
@@ -44,7 +37,7 @@ RSSH_LANGUAGE=en cargo run --locked
 
 ## 外观与终端配色 / Appearance & Terminal Colors
 
-点击主机面板右上角的齿轮按钮打开 **Settings**。左侧 **General** 可设置界面语言，并选择 **Follow system**、**Light** 或 **Dark** 外观；跟随系统模式会随桌面外观变化。默认 `FinalShell` 终端配色使用深蓝渐变背景和 Tomorrow Night 基础色，并在浅色界面中保持命令区清晰独立。在 **设置 → 常规 → 强调色** 可选择蓝色或绿色，开关、复选框、焦点边框和选中项会一起更新。左侧 **Terminal → Color scheme** 提供 220 套内置配色，包含 Ghostty 目录中允许随 GPL-3.0 应用分发的主题，支持搜索、ANSI 实时预览、恢复默认，并立即应用到所有已打开的终端及之后的新连接。
+点击主机面板右上角的齿轮打开设置。「常规」管理界面语言和浅色、深色或跟随系统的外观。「外观」管理界面字体大小。「终端 → 配色」提供可搜索的内置主题、实时预览和恢复默认。默认主题「rssh Deep Blue」使用深蓝渐变背景，终端配色可以独立于界面外观调整。
 
 应用还会自动读取本机 Ghostty 主题目录（`~/.config/ghostty/themes`、macOS 的 `~/Library/Application Support/com.mitchellh.ghostty/themes`，以及 Windows 的 `%LOCALAPPDATA%/ghostty/themes`）。把标准 Ghostty 主题文件放入这些目录后，重新打开设置即可在配色列表中搜索并使用；无法确认再分发许可的主题不会内置，但可由用户自行安装。
 
@@ -130,9 +123,7 @@ terminal_scheme = "finallyshell"
 
 文件夹右键的 **打包下载** 将远程文件夹保存为本地 `.tar.gz`，并遵循下载目录设置。在列表空白处选择 **打包上传** 可将本地文件夹压缩成 `.tar.gz`，上传到当前远程目录。压缩在本机完成，打包下载需要本地临时空间；遇到远程符号链接或特殊文件会停止并提示。
 
-右侧下方固定显示 **文件、传输、端口转发、进程、网络、命令** 六个标签，每个终端会话独立记住选中的工具标签。传输页显示实时进度与最近 50 条历史；端口转发页管理转发规则；进程与网络页通过 SSH 执行远程查询；命令页可在独立通道运行命令而不干扰当前终端。
-
-命令页支持查看命令历史和管理快捷命令。点击已保存的快捷命令会立即在当前连接执行，并在命令页显示输出。终端光标、关键字高亮和键盘快捷键可在设置中调整。
+终端下方的工具区包含文件、传输、端口转发、进程、网络、路由追踪、历史命令、容器和容器文件。各会话独立保留当前工具页和文件浏览路径。历史命令页可搜索远端 Shell 的命令历史，并在当前终端重复执行。
 
 文件工具栏的 **sudo** 可以把当前文件标签切换到远端 `root` 身份。它使用现有 SSH 登录连接单独开启 SFTP 通道，需要远端安装 OpenSSH 的 `sftp-server`，且登录用户拥有对应的 sudo 权限。需要密码时会单独提示，切换后点 **root** 可返回登录用户。此状态随会话结束而清除，终端和其他标签的身份各自独立。root 模式下的批量或目录上传通过 SFTP 逐项上传。
 
@@ -175,6 +166,12 @@ SSH 会话右下方的「容器文件」用于查看运行中 Docker 容器的�
 容器自身的普通文件和符号链接可通过右键菜单删除，确认时会显示容器名与完整路径。删除链接会保留目标文件。挂载路径在容器文件页仅供浏览，写入与删除前会检查容器的实际挂载。使用 SSH 主机本地 Docker 套接字时，绑定挂载可以跳转到宿主机文件页；命名卷显示卷名。写操作需要容器里的 `sh` 和 `awk`，删除还需要 `stat` 和 `rm`。
 
 当前目录浏览需要容器内有支持 `-printf` 的 `find`，文件读取需要支持 `-c` 的 `head`。宿主机需要 `docker`、`bash`、`head` 和 `base64`。
+
+## 连接同步 / Connection Sync
+
+从「设置 → 同步 → 管理同步」进入。rssh 将主机、分组、远程目录书签和端口转发规则记录在本地 Git 历史里，先加密再同步。SSH 密码、私钥和本机认证绑定留在本机。
+
+可使用 GitHub Gist、Google Drive、OneDrive、WebDAV、S3 或文件夹。同步功能目前处于预览。Gist 浏览器授权需要在发行构建中配置 OAuth Client ID，Google Drive 和 OneDrive 当前需要访问令牌。各渠道的配置和限制见[连接同步说明](BUILDING.md#连接同步)。
 
 ## 数据与安全 / Data & Security
 
@@ -228,12 +225,10 @@ tests/                  GPUI 与纯逻辑集成测试
 ## 测试 / Tests
 
 ```bash
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
+cargo test --locked --workspace -- --test-threads=1
 ```
 
-自动测试覆盖加密存储、密文篡改检测、密钥文件丢失、SSH 配置解析、跳板循环、转发规则、终端逻辑和主要 GPUI 交互。可单独运行密码库测试：
+自动测试覆盖加密存储、密文篡改检测、密钥文件丢失、SSH 配置解析、跳板循环、转发规则、终端逻辑和主要 GPUI 交互。界面测试串行运行，避免并行修改应用语言。可单独运行密码库测试：
 
 ```bash
 cargo test -p rssh-hosts secrets::tests
@@ -243,7 +238,7 @@ cargo test -p rssh-hosts secrets::tests
 
 ## 当前状态 / Status
 
-阶段 1–6 的功能、阶段 7 的简体中文支持、应用内中英文切换、外观设置和终端配色方案已完成。当前适合自用和继续迭代；意外断线后自动尝试重连，仍可按 Enter 手动重连。known_hosts 管理界面与正式公证分发尚未实现。
+当前面向开发预览和自用。意外断线后会尝试重连，也可以按 Enter 手动重连。Apple Silicon macOS 包使用临时签名，尚未公证。其他平台以及各云同步服务的当前验证状态见 [BUILDING.md](BUILDING.md)。
 
 ### UDP 会话漫游 / UDP Session Roaming
 
@@ -251,10 +246,12 @@ cargo test -p rssh-hosts secrets::tests
 
 如果用户经常在休眠唤醒或切换网络后需要接回原来的交互式终端，再评估按主机启用的 UDP 模式。届时需验证远端可运行 `tsshd`、网络允许相应 UDP 端口，以及普通 SSH 重连和 SFTP 等既有功能的兼容性。
 
+安全问题的报告方式见 [SECURITY.md](SECURITY.md)。
+
 ## 许可 / License
 
 - 根应用 `rssh`：[GPL-3.0-only](LICENSE)
-- `rssh-hosts`、`rssh-ssh`、`rssh-sftp`：MIT
+- MIT：[`rssh-hosts`](crates/rssh-hosts/LICENSE)、[`rssh-ssh`](crates/rssh-ssh/LICENSE)、[`rssh-sftp`](crates/rssh-sftp/LICENSE)
 - 内置 Ghostty 配色数据：各主题保留原始许可与来源，完整清单见 `src/terminal/ghostty_themes.rs`
 
 依赖项遵循各自许可证。参考项目、内置字体及字形的来源见[致谢与来源 / Acknowledgments](ACKNOWLEDGMENTS.md)。
