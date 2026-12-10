@@ -988,15 +988,7 @@ impl MonitorPanel {
                                             .min_w_0()
                                             .text_left()
                                             .text_ellipsis()
-                                            .child(
-                                                if self.process_sort == ProcessSort::Activity
-                                                    && metrics.process_clock.is_some()
-                                                {
-                                                    t!("Process activity")
-                                                } else {
-                                                    t!("Top processes")
-                                                },
-                                            ),
+                                            .child(t!("Processes")),
                                     )
                                     .tooltip(t!("View process details"))
                                     .accessibility_label(t!("View process details"))
