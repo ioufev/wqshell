@@ -50,6 +50,8 @@ fn embed_open_source_notices() {
         PathBuf::from("vendor/gpui-pre/LICENSE-APACHE"),
         PathBuf::from("vendor/russh-sftp/LICENSE"),
         PathBuf::from("assets/licenses/tree-sitter-nginx-MIT.txt"),
+        PathBuf::from("assets/licenses/libgit2-GPL2-linking-exception.txt"),
+        PathBuf::from("assets/licenses/openssl-Apache-2.0.txt"),
     ]
     .into_iter()
     .chain(fonts)

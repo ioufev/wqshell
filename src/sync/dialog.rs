@@ -1,0 +1,856 @@
+use std::{collections::BTreeMap, path::PathBuf, rc::Rc, sync::Arc};
+
+use gpui_kit::{
+    component::{
+        ActiveTheme, Disableable, Sizable, WindowExt,
+        button::{Button, ButtonVariants as _},
+        input::{InputContentType, InputState},
+    },
+    prelude::FluentBuilder as _,
+    *,
+};
+use rssh_hosts::{
+    SecretStore, Store,
+    sync::{Conflict, Merge, Side},
+};
+use zeroize::Zeroizing;
+
+use super::{Entry, Location, Outcome, Report, Resolution};
+use crate::i18n::t;
+
+type Reload = Rc<dyn Fn(&mut App)>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Provider {
+    Gist,
+    Folder,
+    WebDav,
+    S3,
+    GoogleDrive,
+    OneDrive,
+}
+
+impl Provider {
+    fn label(self) -> std::borrow::Cow<'static, str> {
+        match self {
+            Self::Gist => t!("GitHub Gist"),
+            Self::Folder => t!("Folder"),
+            Self::WebDav => "WebDAV".into(),
+            Self::S3 => "S3".into(),
+            Self::GoogleDrive => "Google Drive".into(),
+            Self::OneDrive => "OneDrive".into(),
+        }
+    }
+
+    fn address_label(self) -> Option<std::borrow::Cow<'static, str>> {
+        match self {
+            Self::Gist => Some(t!("Gist ID or URL")),
+            Self::Folder => Some(t!("Sync folder")),
+            Self::WebDav => Some(t!("WebDAV folder URL")),
+            Self::S3 => Some(t!("S3 endpoint, bucket and prefix URL")),
+            Self::GoogleDrive | Self::OneDrive => None,
+        }
+    }
+
+    fn token_label(self) -> Option<std::borrow::Cow<'static, str>> {
+        match self {
+            Self::Folder => None,
+            Self::Gist => Some(t!("GitHub token with Gist permission")),
+            Self::WebDav => Some(t!("WebDAV password")),
+            Self::S3 => Some(t!("S3 secret access key")),
+            Self::GoogleDrive | Self::OneDrive => Some(t!("OAuth access token")),
+        }
+    }
+}
+
+pub fn open(
+    store: Store,
+    secrets: Arc<dyn SecretStore>,
+    reload: Reload,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let Some(root) = super::config::root() else {
+        window.push_notification(t!("Cannot locate the local sync folder.").into_owned(), cx);
+        return;
+    };
+    let form = cx.new(|cx| {
+        let saved = super::config::load(&root).ok().flatten();
+        let automatic = saved.as_ref().is_none_or(|saved| saved.automatic);
+        let location = saved.map(|saved| saved.location);
+        let credentials = location
+            .as_ref()
+            .and_then(|location| super::config::secrets(&*secrets, location).ok());
+        let (provider, address, account, region) = match location {
+            Some(Location::Gist(id)) => (Provider::Gist, id, String::new(), String::new()),
+            Some(Location::Folder(path)) => (
+                Provider::Folder,
+                path.to_string_lossy().into_owned(),
+                String::new(),
+                String::new(),
+            ),
+            Some(Location::WebDav { address, username }) => {
+                (Provider::WebDav, address, username, String::new())
+            }
+            Some(Location::S3 {
+                address,
+                region,
+                access_key,
+            }) => (Provider::S3, address, access_key, region),
+            Some(Location::GoogleDrive) => (
+                Provider::GoogleDrive,
+                String::new(),
+                String::new(),
+                String::new(),
+            ),
+            Some(Location::OneDrive) => (
+                Provider::OneDrive,
+                String::new(),
+                String::new(),
+                String::new(),
+            ),
+            None => (Provider::Gist, String::new(), String::new(), String::new()),
+        };
+        let account = cx.new(|cx| InputState::new(window, cx).default_value(account));
+        let region = cx.new(|cx| {
+            InputState::new(window, cx)
+                .default_value(region)
+                .placeholder("us-east-1")
+        });
+        let destination = cx.new(|cx| InputState::new(window, cx).default_value(address));
+        let (mut password, mut token) = credentials.unwrap_or_default();
+        let token =
+            cx.new(|cx| InputState::new(window, cx).default_value(std::mem::take(&mut *token)));
+        let password =
+            cx.new(|cx| InputState::new(window, cx).default_value(std::mem::take(&mut *password)));
+        SyncForm {
+            store,
+            secrets,
+            root,
+            reload,
+            provider,
+            destination,
+            account,
+            region,
+            token,
+            password,
+            automatic,
+            running: false,
+            status: None,
+            entries: Vec::new(),
+            conflicts: Vec::new(),
+            versions: Default::default(),
+            choices: BTreeMap::new(),
+            restore: None,
+        }
+    });
+    window.open_dialog(cx, move |dialog, _, _| {
+        let form = form.clone();
+        dialog
+            .title(t!("Connection sync"))
+            .width(px(640.))
+            .content(move |body, _, _| body.child(form.clone()))
+    });
+}
+
+struct SyncForm {
+    store: Store,
+    secrets: Arc<dyn SecretStore>,
+    root: PathBuf,
+    reload: Reload,
+    provider: Provider,
+    account: Entity<InputState>,
+    region: Entity<InputState>,
+    destination: Entity<InputState>,
+    token: Entity<InputState>,
+    password: Entity<InputState>,
+    automatic: bool,
+    running: bool,
+    status: Option<(String, bool)>,
+    entries: Vec<Entry>,
+    conflicts: Vec<Conflict>,
+    versions: std::collections::BTreeSet<git2::Oid>,
+    choices: BTreeMap<Vec<String>, Side>,
+    restore: Option<git2::Oid>,
+}
+
+impl SyncForm {
+    fn clear_conflicts(&mut self) {
+        self.conflicts.clear();
+        self.choices.clear();
+        self.versions.clear();
+    }
+
+    fn submit(&mut self, create: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.running {
+            return;
+        }
+        let destination = self.destination.read(cx).value().trim().to_owned();
+        let token = Zeroizing::new(self.token.read(cx).value().trim().to_owned());
+        let password = Zeroizing::new(self.password.read(cx).value().to_string());
+        let provider = self.provider;
+        let account = self.account.read(cx).value().trim().to_owned();
+        let region = self.region.read(cx).value().trim().to_owned();
+        let automatic = self.automatic;
+        if password.chars().count() < 12
+            || (provider.token_label().is_some() && token.is_empty())
+            || (!create && provider.address_label().is_some() && destination.is_empty())
+            || (matches!(provider, Provider::WebDav | Provider::S3) && account.is_empty())
+        {
+            self.status = Some((
+                t!(
+                    "Enter the sync location, credentials and a password of at least 12 characters."
+                )
+                .into_owned(),
+                true,
+            ));
+            cx.notify();
+            return;
+        }
+        let resolution = (!self.choices.is_empty()).then(|| Resolution {
+            versions: self.versions.clone(),
+            choices: self.choices.clone(),
+        });
+        let root = self.root.clone();
+        let store = self.store.clone();
+        let secrets = self.secrets.clone();
+        let reload = self.reload.clone();
+        self.running = true;
+        self.status = None;
+        let executor = cx.background_executor().clone();
+        cx.spawn_in(window, async move |view, cx| {
+            let (destination, result) = executor
+                .spawn(async move {
+                    let created = if create {
+                        super::create_gist(&token)
+                    } else {
+                        Ok(destination.clone())
+                    };
+                    let address = match created {
+                        Ok(id) => id,
+                        Err(error) => return (destination, Err(error)),
+                    };
+                    let result = (|| {
+                        let location = match provider {
+                            Provider::Gist => {
+                                let id = address
+                                    .trim_end_matches('/')
+                                    .rsplit('/')
+                                    .next()
+                                    .unwrap_or(&address);
+                                Location::Gist(id.trim_end_matches(".git").to_owned())
+                            }
+                            Provider::Folder => Location::Folder(PathBuf::from(&address)),
+                            Provider::WebDav => Location::WebDav {
+                                address: address.clone(),
+                                username: account,
+                            },
+                            Provider::S3 => Location::S3 {
+                                address: address.clone(),
+                                access_key: account,
+                                region: if region.is_empty() {
+                                    "us-east-1".to_owned()
+                                } else {
+                                    region
+                                },
+                            },
+                            Provider::GoogleDrive => Location::GoogleDrive,
+                            Provider::OneDrive => Location::OneDrive,
+                        };
+                        let result = super::run(
+                            &store,
+                            &root,
+                            &location,
+                            password.clone(),
+                            token.clone(),
+                            resolution,
+                        )?;
+                        if matches!(result.outcome, Outcome::Updated { .. }) {
+                            super::config::save(
+                                &root,
+                                &*secrets,
+                                &super::config::Saved {
+                                    location,
+                                    automatic,
+                                },
+                                &password,
+                                &token,
+                            )?;
+                        }
+                        Ok(result)
+                    })();
+                    (address, result)
+                })
+                .await;
+            let _ = view.update_in(cx, |this, window, cx| {
+                this.running = false;
+                this.destination
+                    .update(cx, |input, cx| input.set_value(destination, window, cx));
+                this.handle_result(result);
+                reload(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn handle_result(&mut self, result: anyhow::Result<Report>) {
+        match result {
+            Ok(Report {
+                outcome: Outcome::Updated { entries, .. },
+                ..
+            }) => {
+                self.clear_conflicts();
+                self.entries = entries;
+                self.status = Some((t!("Connections synchronized.").into_owned(), false));
+            }
+            Ok(Report {
+                outcome: Outcome::Conflict(Merge::Conflicts(conflicts)),
+                versions,
+            }) => {
+                if self.versions != versions {
+                    self.choices.clear();
+                }
+                self.versions = versions;
+                self.conflicts = conflicts;
+                self.status = Some((
+                    t!("Choose a value for each conflict, then sync again.").into_owned(),
+                    true,
+                ));
+            }
+            Ok(Report {
+                outcome: Outcome::Conflict(Merge::InvalidReferences(error)),
+                ..
+            }) => {
+                self.clear_conflicts();
+                self.status = Some((
+                    format!(
+                        "{} {error}",
+                        t!("The changes reference a deleted or moved connection or group.")
+                    ),
+                    true,
+                ));
+            }
+            Ok(Report {
+                outcome: Outcome::LocalChanged,
+                ..
+            }) => {
+                self.clear_conflicts();
+                self.status = Some((
+                    t!("Connections changed during sync. Sync again to include your changes.")
+                        .into_owned(),
+                    true,
+                ));
+            }
+            Ok(Report {
+                outcome: Outcome::Conflict(Merge::Clean(_)),
+                ..
+            }) => unreachable!(),
+            Err(error) => self.status = Some((error.to_string(), true)),
+        }
+    }
+
+    fn show_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.running = true;
+        let root = self.root.clone();
+        let executor = cx.background_executor().clone();
+        cx.spawn_in(window, async move |view, cx| {
+            let result = executor.spawn(async move { super::entries(&root) }).await;
+            let _ = view.update(cx, |this, cx| {
+                this.running = false;
+                match result {
+                    Ok(entries) => this.entries = entries,
+                    Err(error) => this.status = Some((error.to_string(), true)),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn restore_revision(&mut self, id: git2::Oid, window: &mut Window, cx: &mut Context<Self>) {
+        self.running = true;
+        self.restore = None;
+        let root = self.root.clone();
+        let store = self.store.clone();
+        let reload = self.reload.clone();
+        let executor = cx.background_executor().clone();
+        cx.spawn_in(window, async move |view, cx| {
+            let result = executor
+                .spawn(async move { super::restore(&store, &root, id) })
+                .await;
+            let _ = view.update(cx, |this, cx| {
+                this.running = false;
+                match result {
+                    Ok(entries) => {
+                        this.entries = entries;
+                        this.clear_conflicts();
+                        this.status = Some((
+                            t!("Version restored locally. Sync to send it to other devices.")
+                                .into_owned(),
+                            false,
+                        ));
+                        reload(cx);
+                    }
+                    Err(error) => this.status = Some((error.to_string(), true)),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn pick_folder(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let prompt = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some(t!("Select a sync folder").into()),
+        });
+        cx.spawn_in(window, async move |view, cx| {
+            if let Ok(Ok(Some(paths))) = prompt.await
+                && let Some(folder) = paths.first()
+            {
+                let _ = view.update_in(cx, |this, window, cx| {
+                    this.destination.update(cx, |input, cx| {
+                        input.set_value(folder.to_string_lossy().into_owned(), window, cx)
+                    });
+                    this.clear_conflicts();
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+}
+
+impl Render for SyncForm {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let max_height = (window.viewport_size().height - px(140.)).max(px(150.));
+        div()
+            .id("sync-form")
+            .max_h(max_height)
+            .overflow_y_scroll()
+            .child(
+                gpui_kit::component::v_flex()
+                    .gap_3()
+                    .child(
+                        gpui_kit::component::h_flex().gap_2().flex_wrap().children(
+                            [
+                                Provider::Gist,
+                                Provider::GoogleDrive,
+                                Provider::OneDrive,
+                                Provider::WebDav,
+                                Provider::S3,
+                                Provider::Folder,
+                            ]
+                            .into_iter()
+                            .enumerate()
+                            .map(|(index, provider)| {
+                                Button::new(("sync-backend", index))
+                                    .small()
+                                    .map(|button| {
+                                        if provider == self.provider {
+                                            button.primary()
+                                        } else {
+                                            button.outline()
+                                        }
+                                    })
+                                    .label(provider.label())
+                                    .disabled(self.running)
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        if this.provider != provider {
+                                            this.provider = provider;
+                                            for field in [
+                                                &this.destination,
+                                                &this.token,
+                                                &this.account,
+                                                &this.region,
+                                            ] {
+                                                field.update(cx, |input, cx| {
+                                                    input.set_value("", window, cx)
+                                                });
+                                            }
+                                            this.clear_conflicts();
+                                            cx.notify();
+                                        }
+                                    }))
+                            }),
+                        ),
+                    )
+                    .when_some(self.provider.address_label(), |body, label| {
+                        body.child(div().text_sm().child(label)).child(
+                            gpui_kit::component::h_flex()
+                                .gap_2()
+                                .child(div().flex_1().min_w_0().child(
+                                    crate::dialog_input::form_input(
+                                        &self.destination,
+                                        window,
+                                        cx,
+                                        |input| input.disabled(self.running),
+                                    ),
+                                ))
+                                .when(self.provider == Provider::Folder, |row| {
+                                    row.child(
+                                        Button::new("sync-pick-folder")
+                                            .small()
+                                            .outline()
+                                            .label(t!("Select folder"))
+                                            .disabled(self.running)
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.pick_folder(window, cx)
+                                            })),
+                                    )
+                                }),
+                        )
+                    })
+                    .when(
+                        matches!(self.provider, Provider::WebDav | Provider::S3),
+                        |body| {
+                            body.child(div().text_sm().child(if self.provider == Provider::S3 {
+                                t!("S3 access key ID")
+                            } else {
+                                t!("Username")
+                            }))
+                            .child(crate::dialog_input::form_input(
+                                &self.account,
+                                window,
+                                cx,
+                                |input| input.disabled(self.running),
+                            ))
+                        },
+                    )
+                    .when(self.provider == Provider::S3, |body| {
+                        body.child(div().text_sm().child(t!("S3 region"))).child(
+                            crate::dialog_input::form_input(&self.region, window, cx, |input| {
+                                input.disabled(self.running)
+                            }),
+                        )
+                    })
+                    .when_some(self.provider.token_label(), |body, label| {
+                        body.child(div().text_sm().child(label)).child(
+                            crate::dialog_input::form_input(&self.token, window, cx, |input| {
+                                input
+                                    .disabled(self.running)
+                                    .content_type(InputContentType::Password)
+                            }),
+                        )
+                    })
+                    .child(div().text_sm().child(t!("Sync password")))
+                    .child(crate::dialog_input::form_input(
+                        &self.password,
+                        window,
+                        cx,
+                        |input| {
+                            input
+                                .disabled(self.running)
+                                .content_type(InputContentType::Password)
+                        },
+                    ))
+                    .child(
+                        gpui_kit::component::h_flex()
+                            .gap_2()
+                            .when(self.provider == Provider::Gist, |row| {
+                                row.child(
+                                    Button::new("create-sync-gist")
+                                        .small()
+                                        .outline()
+                                        .label(t!("Create Gist"))
+                                        .disabled(self.running)
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.submit(true, window, cx)
+                                        })),
+                                )
+                            })
+                            .child(
+                                Button::new("sync-now")
+                                    .small()
+                                    .primary()
+                                    .label(t!("Sync now"))
+                                    .disabled(
+                                        self.running
+                                            || self.conflicts.iter().any(|conflict| {
+                                                !self.choices.contains_key(&conflict.path)
+                                            }),
+                                    )
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.submit(false, window, cx)
+                                    })),
+                            )
+                            .child(
+                                Button::new("sync-history")
+                                    .small()
+                                    .outline()
+                                    .label(t!("History"))
+                                    .disabled(self.running)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.show_history(window, cx)
+                                    })),
+                            ),
+                    )
+                    .child(
+                        gpui_kit::component::h_flex()
+                            .gap_2()
+                            .child(
+                                Button::new("sync-automatic")
+                                    .small()
+                                    .outline()
+                                    .label(if self.automatic {
+                                        t!("Automatic sync on")
+                                    } else {
+                                        t!("Automatic sync off")
+                                    })
+                                    .disabled(self.running)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.automatic = !this.automatic;
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(t!("Applies after the next successful sync.")),
+                            ),
+                    )
+                    .when(self.running, |body| {
+                        body.child(div().text_sm().child(t!("Synchronizing…")))
+                    })
+                    .when_some(self.status.clone(), |body, (message, error)| {
+                        body.child(
+                            div()
+                                .text_sm()
+                                .text_color(if error {
+                                    cx.theme().danger
+                                } else {
+                                    cx.theme().muted_foreground
+                                })
+                                .child(message),
+                        )
+                    })
+                    .children(self.conflicts.iter().enumerate().map(|(index, conflict)| {
+                        gpui_kit::component::v_flex()
+                            .gap_1()
+                            .text_sm()
+                            .child(conflict_title(conflict))
+                            .children(
+                                [
+                                    (Side::Local, t!("Local"), &conflict.local),
+                                    (Side::Remote, t!("Remote"), &conflict.remote),
+                                ]
+                                .into_iter()
+                                .enumerate()
+                                .map(
+                                    |(side_id, (side, label, value))| {
+                                        let path = conflict.path.clone();
+                                        let selected = self.choices.get(&path) == Some(&side);
+                                        gpui_kit::component::h_flex()
+                                            .gap_2()
+                                            .items_start()
+                                            .child(
+                                                Button::new(("sync-choice", index * 2 + side_id))
+                                                    .small()
+                                                    .map(|button| {
+                                                        if selected {
+                                                            button.primary()
+                                                        } else {
+                                                            button.outline()
+                                                        }
+                                                    })
+                                                    .label(label)
+                                                    .disabled(self.running)
+                                                    .on_click(cx.listener(
+                                                        move |this, _, _, cx| {
+                                                            this.choices.insert(path.clone(), side);
+                                                            cx.notify();
+                                                        },
+                                                    )),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .child(conflict_value(value.as_ref())),
+                                            )
+                                    },
+                                ),
+                            )
+                    }))
+                    .children(self.entries.iter().enumerate().map(|(index, entry)| {
+                        let id = entry.id;
+                        let device: String = entry.revision.device.chars().take(8).collect();
+                        let date = chrono::DateTime::from_timestamp(entry.time, 0)
+                            .map(|time| {
+                                time.with_timezone(&chrono::Local)
+                                    .format("%Y-%m-%d %H:%M")
+                                    .to_string()
+                            })
+                            .unwrap_or_default();
+                        let action = match entry.revision.action.as_str() {
+                            "restore" => t!("Restored configuration"),
+                            "merge" => t!("Merged configurations"),
+                            _ => t!("Saved configuration"),
+                        };
+                        gpui_kit::component::h_flex()
+                            .gap_2()
+                            .justify_between()
+                            .text_sm()
+                            .child(
+                                gpui_kit::component::v_flex()
+                                    .min_w_0()
+                                    .child(div().text_ellipsis().child(format!(
+                                        "{date} · {device} #{} · {action}",
+                                        entry.revision.number
+                                    )))
+                                    .when(!entry.changed_objects.is_empty(), |row| {
+                                        let mut names = entry
+                                            .changed_objects
+                                            .iter()
+                                            .take(3)
+                                            .cloned()
+                                            .collect::<Vec<_>>()
+                                            .join(", ");
+                                        if entry.changed_objects.len() > 3 {
+                                            names.push_str(&format!(
+                                                " +{}",
+                                                entry.changed_objects.len() - 3
+                                            ));
+                                        }
+                                        row.child(
+                                            div()
+                                                .text_xs()
+                                                .text_ellipsis()
+                                                .text_color(cx.theme().muted_foreground)
+                                                .child(names),
+                                        )
+                                    }),
+                            )
+                            .child(
+                                Button::new(("sync-restore", index))
+                                    .small()
+                                    .outline()
+                                    .label(t!("Restore"))
+                                    .disabled(self.running)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.restore = Some(id);
+                                        cx.notify();
+                                    })),
+                            )
+                    }))
+                    .when_some(self.restore, |body, id| {
+                        body.child(
+                            div()
+                                .text_sm()
+                                .child(t!("Restore this version of the connection list?")),
+                        )
+                        .child(
+                            gpui_kit::component::h_flex()
+                                .gap_2()
+                                .child(
+                                    Button::new("cancel-sync-restore")
+                                        .small()
+                                        .outline()
+                                        .label(t!("Cancel"))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.restore = None;
+                                            cx.notify();
+                                        })),
+                                )
+                                .child(
+                                    Button::new("confirm-sync-restore")
+                                        .small()
+                                        .primary()
+                                        .label(t!("Restore"))
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.restore_revision(id, window, cx)
+                                        })),
+                                ),
+                        )
+                    }),
+            )
+    }
+}
+
+fn conflict_title(conflict: &Conflict) -> String {
+    let title = match conflict.path.get(3).map(String::as_str) {
+        Some("connection") => t!("Connection parameters"),
+        Some("name") => t!("Name"),
+        Some("group_id" | "parent_id") => t!("Group"),
+        Some("sort_order") => t!("Order"),
+        Some("bookmarks") => t!("Directory bookmarks"),
+        _ => match conflict.path.get(1).map(String::as_str) {
+            Some("groups") => t!("Group"),
+            Some("forwards") => t!("Port forwarding"),
+            _ => t!("Host"),
+        },
+    };
+    conflict
+        .object_name
+        .as_ref()
+        .map_or_else(|| title.to_string(), |name| format!("{name} · {title}"))
+}
+
+fn conflict_value(value: Option<&serde_json::Value>) -> String {
+    use serde_json::Value;
+    match value {
+        None => t!("Deleted").into_owned(),
+        Some(Value::Null) => "—".to_owned(),
+        Some(Value::String(value)) => value.clone(),
+        Some(Value::Array(values)) => values
+            .iter()
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>()
+            .join("\n"),
+        Some(value @ Value::Object(_)) => {
+            if let Some(address) = value.get("address").and_then(Value::as_str) {
+                let username = value
+                    .get("username")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                let address = if address.contains(':') {
+                    format!("[{address}]")
+                } else {
+                    address.to_owned()
+                };
+                let port = value.get("port").and_then(Value::as_u64).unwrap_or(22);
+                let mut label = if username.is_empty() {
+                    format!("{address}:{port}")
+                } else {
+                    format!("{username}@{address}:{port}")
+                };
+                if let Some(jump) = value.get("jump_host_id").and_then(Value::as_str) {
+                    label.push_str(&format!(" · {} {jump}", t!("Jump host")));
+                }
+                label
+            } else if let Some(host) = value.get("host").and_then(Value::as_str) {
+                let group = value
+                    .get("group")
+                    .and_then(Value::as_str)
+                    .map_or_else(|| t!("No group").into_owned(), str::to_owned);
+                format!("{host} → {group}")
+            } else if let Some(name) = value.get("name").and_then(Value::as_str) {
+                name.to_owned()
+            } else if let Some(port) = value.get("listen_port").and_then(Value::as_u64) {
+                let address = value
+                    .get("target_host")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                let target = value
+                    .get("target_port")
+                    .and_then(Value::as_u64)
+                    .unwrap_or_default();
+                if address.is_empty() {
+                    format!(":{port}")
+                } else {
+                    format!(":{port} → {address}:{target}")
+                }
+            } else {
+                value.to_string()
+            }
+        }
+        Some(value) => value.to_string(),
+    }
+}

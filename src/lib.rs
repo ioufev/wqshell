@@ -33,6 +33,7 @@ pub mod settings_dialog;
 pub mod settings_pages;
 pub mod sftp;
 pub mod shortcuts;
+mod sync;
 pub mod terminal;
 mod visual;
 pub mod workspace;

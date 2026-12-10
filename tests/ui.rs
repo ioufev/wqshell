@@ -117,6 +117,7 @@ impl SettingsHarness {
             cx,
             next_settings,
             settings_dialog::SettingsCallbacks {
+                sync: None,
                 language: Rc::new(move |value, _, cx| {
                     callback_language.set(value);
                     value.apply();

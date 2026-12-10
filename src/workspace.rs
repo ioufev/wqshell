@@ -88,6 +88,7 @@ pub struct Workspace {
     terminal_highlights: Rc<HighlightSet>,
     shortcut_overrides: BTreeMap<String, Option<String>>,
     disabled_shortcut_keys: BTreeMap<String, String>,
+    _sync_task: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -754,6 +755,13 @@ impl Workspace {
             this.monitor.update(cx, |_, cx| cx.notify());
             this.host_panel.update(cx, |_, cx| cx.notify());
         }));
+        subscriptions.push(cx.observe_global::<crate::sync::ConnectionsChanged>(|this, cx| {
+            this.host_panel.update(cx, |panel, cx| panel.reload(cx));
+            if let Some(host) = &this.selected_host {
+                this.selected_host = this.store.host(&host.id).ok().flatten();
+            }
+            cx.notify();
+        }));
         let workspace_split = cx.new(|_| ResizableState::default());
         subscriptions.push(cx.observe(&workspace_split, |this, split, cx| {
             if let Some(&width) = split.read(cx).sizes().first()
@@ -764,6 +772,24 @@ impl Workspace {
             }
         }));
         let download_directory = settings.effective_download_directory();
+        let sync_store = store.clone();
+        let sync_secrets = secrets.clone();
+        let sync_task = cx.spawn(async move |workspace, cx| {
+            let executor = cx.background_executor().clone();
+            loop {
+                executor.timer(Duration::from_secs(45)).await;
+                let store = sync_store.clone();
+                let secrets = sync_secrets.clone();
+                let changed = executor.spawn(async move {
+                    crate::sync::background(&store, &*secrets).unwrap_or(false)
+                }).await;
+                if changed && workspace.update(cx, |_, cx| {
+                    cx.set_global(crate::sync::ConnectionsChanged);
+                }).is_err() {
+                    break;
+                }
+            }
+        });
         Self {
             store,
             secrets,
@@ -811,6 +837,7 @@ impl Workspace {
             highlights: settings.highlights,
             shortcut_overrides: settings.shortcut_overrides,
             disabled_shortcut_keys: settings.disabled_shortcut_keys,
+            _sync_task: sync_task,
             _subscriptions: subscriptions,
         }
     }
@@ -1068,11 +1095,22 @@ impl Workspace {
         let scheme_workspace = cx.entity().clone();
         let font_workspace = cx.entity().clone();
         let extended_workspace = cx.entity().clone();
+        let sync_store = self.store.clone();
+        let sync_secrets = self.secrets.clone();
         let settings = self.current_settings(cx);
         match settings_dialog::open_window(
             cx,
             settings,
             settings_dialog::SettingsCallbacks {
+                sync: Some(Rc::new(move |window, cx| {
+                    crate::sync::dialog::open(
+                        sync_store.clone(),
+                        sync_secrets.clone(),
+                        Rc::new(|cx| cx.set_global(crate::sync::ConnectionsChanged)),
+                        window,
+                        cx,
+                    );
+                })),
                 language: Rc::new(move |language, window, cx| {
                     language_workspace.update(cx, |workspace, cx| {
                         workspace.set_language(language, window, cx);

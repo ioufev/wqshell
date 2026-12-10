@@ -36,6 +36,12 @@ impl Store {
         Self::from_conn(conn)
     }
 
+    pub fn uses_database(&self, path: &Path) -> bool {
+        self.conn()
+            .path()
+            .is_some_and(|current| Path::new(current) == path)
+    }
+
     pub fn open_in_memory() -> Result<Self> {
         Self::from_conn(Connection::open_in_memory()?)
     }
@@ -128,6 +134,14 @@ impl Store {
             migration.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             migration.commit()?;
         }
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS sync_recording (enabled INTEGER NOT NULL);
+             CREATE TABLE IF NOT EXISTS sync_pending (
+                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                 recorded_at INTEGER NOT NULL,
+                 snapshot TEXT NOT NULL
+             );",
+        )?;
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
         })
@@ -137,10 +151,87 @@ impl Store {
         self.conn.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    pub fn enable_sync_recording(&self) -> Result<()> {
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let enabled: bool =
+            tx.query_row("SELECT EXISTS(SELECT 1 FROM sync_recording)", [], |row| {
+                row.get(0)
+            })?;
+        if !enabled {
+            tx.execute("INSERT INTO sync_recording VALUES (1)", [])?;
+            Self::record_sync_change(&tx)?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn read_sync_changes(
+        &self,
+    ) -> Result<(
+        crate::sync::Snapshot,
+        Vec<(i64, i64, crate::sync::Snapshot)>,
+    )> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        let mut stmt =
+            tx.prepare("SELECT id, recorded_at, snapshot FROM sync_pending ORDER BY id LIMIT 128")?;
+        let rows = stmt.query_map([], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })?;
+        let changes = rows
+            .map(|row| {
+                let (id, time, snapshot) = row?;
+                Ok((id, time, serde_json::from_str(&snapshot)?))
+            })
+            .collect::<Result<_>>()?;
+        let snapshot = Self::read_sync_snapshot(&tx)?;
+        drop(stmt);
+        tx.commit()?;
+        Ok((snapshot, changes))
+    }
+
+    pub fn acknowledge_sync_change(&self, id: i64) -> Result<()> {
+        self.conn()
+            .execute("DELETE FROM sync_pending WHERE id=?1", [id])?;
+        Ok(())
+    }
+
+    fn record_sync_change(conn: &Connection) -> Result<()> {
+        let enabled: bool =
+            conn.query_row("SELECT EXISTS(SELECT 1 FROM sync_recording)", [], |row| {
+                row.get(0)
+            })?;
+        if enabled {
+            let snapshot = serde_json::to_string(&Self::read_sync_snapshot(conn)?)?;
+            conn.execute(
+                "INSERT INTO sync_pending(recorded_at,snapshot) VALUES (unixepoch(),?1)",
+                [snapshot],
+            )?;
+        }
+        Ok(())
+    }
+
+    fn syncable_change<T>(&self, edit: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let result = edit(&tx)?;
+        Self::record_sync_change(&tx)?;
+        tx.commit()?;
+        Ok(result)
+    }
+
     // Groups
 
     pub fn groups(&self) -> Result<Vec<Group>> {
-        let conn = self.conn();
+        Self::read_groups(&self.conn())
+    }
+
+    fn read_groups(conn: &Connection) -> Result<Vec<Group>> {
         let mut stmt = conn.prepare(
             "SELECT id, name, parent_id, sort_order FROM groups ORDER BY sort_order, name",
         )?;
@@ -156,59 +247,62 @@ impl Store {
     }
 
     pub fn create_group(&self, name: &str, parent_id: Option<&str>) -> Result<Group> {
-        let conn = self.conn();
-        let sort_order = next_sort_order(&conn, "groups", parent_id, "parent_id")?;
-        let group = Group {
-            id: crate::new_id(),
-            name: name.to_string(),
-            parent_id: parent_id.map(str::to_string),
-            sort_order,
-        };
-        conn.execute(
-            "INSERT INTO groups (id, name, parent_id, sort_order) VALUES (?1, ?2, ?3, ?4)",
-            rusqlite::params![group.id, group.name, group.parent_id, group.sort_order],
-        )?;
-        Ok(group)
+        self.syncable_change(|conn| {
+            let sort_order = next_sort_order(conn, "groups", parent_id, "parent_id")?;
+            let group = Group {
+                id: crate::new_id(),
+                name: name.to_string(),
+                parent_id: parent_id.map(str::to_string),
+                sort_order,
+            };
+            conn.execute(
+                "INSERT INTO groups (id, name, parent_id, sort_order) VALUES (?1, ?2, ?3, ?4)",
+                rusqlite::params![group.id, group.name, group.parent_id, group.sort_order],
+            )?;
+            Ok(group)
+        })
     }
 
     pub fn update_group(&self, group: &Group) -> Result<()> {
-        let conn = self.conn();
-        if group.parent_id.as_deref() == Some(group.id.as_str()) {
-            anyhow::bail!("a group cannot be its own parent");
-        }
-        if let Some(parent) = &group.parent_id
-            && self.is_descendant(&conn, parent, &group.id)?
-        {
-            anyhow::bail!("cannot move a group into its own descendant");
-        }
-        let changed = conn.execute(
-            "UPDATE groups SET name = ?1, parent_id = ?2, sort_order = ?3 WHERE id = ?4",
-            rusqlite::params![group.name, group.parent_id, group.sort_order, group.id],
-        )?;
-        anyhow::ensure!(changed == 1, "group {} not found", group.id);
-        Ok(())
+        self.syncable_change(|conn| {
+            if group.parent_id.as_deref() == Some(group.id.as_str()) {
+                anyhow::bail!("a group cannot be its own parent");
+            }
+            if let Some(parent) = &group.parent_id
+                && self.is_descendant(conn, parent, &group.id)?
+            {
+                anyhow::bail!("cannot move a group into its own descendant");
+            }
+            let changed = conn.execute(
+                "UPDATE groups SET name = ?1, parent_id = ?2, sort_order = ?3 WHERE id = ?4",
+                rusqlite::params![group.name, group.parent_id, group.sort_order, group.id],
+            )?;
+            anyhow::ensure!(changed == 1, "group {} not found", group.id);
+            Ok(())
+        })
     }
 
     pub fn move_group(&self, id: &str, parent_id: Option<&str>) -> Result<()> {
-        let conn = self.conn();
-        let current: Option<String> =
-            conn.query_row("SELECT parent_id FROM groups WHERE id = ?1", [id], |row| {
-                row.get(0)
-            })?;
-        if current.as_deref() != parent_id {
-            if let Some(parent) = parent_id {
-                anyhow::ensure!(
-                    !self.is_descendant(&conn, parent, id)?,
-                    "cannot move a group into itself or its descendant"
-                );
+        self.syncable_change(|conn| {
+            let current: Option<String> =
+                conn.query_row("SELECT parent_id FROM groups WHERE id = ?1", [id], |row| {
+                    row.get(0)
+                })?;
+            if current.as_deref() != parent_id {
+                if let Some(parent) = parent_id {
+                    anyhow::ensure!(
+                        !self.is_descendant(conn, parent, id)?,
+                        "cannot move a group into itself or its descendant"
+                    );
+                }
+                let order = next_sort_order(conn, "groups", parent_id, "parent_id")?;
+                conn.execute(
+                    "UPDATE groups SET parent_id = ?1, sort_order = ?2 WHERE id = ?3",
+                    rusqlite::params![parent_id, order, id],
+                )?;
             }
-            let order = next_sort_order(&conn, "groups", parent_id, "parent_id")?;
-            conn.execute(
-                "UPDATE groups SET parent_id = ?1, sort_order = ?2 WHERE id = ?3",
-                rusqlite::params![parent_id, order, id],
-            )?;
-        }
-        Ok(())
+            Ok(())
+        })
     }
 
     /// Whether `candidate` sits below `ancestor` in the group tree.
@@ -229,15 +323,19 @@ impl Store {
     }
 
     pub fn delete_group(&self, id: &str) -> Result<()> {
-        let conn = self.conn();
-        conn.execute("DELETE FROM groups WHERE id = ?1", [id])?;
-        Ok(())
+        self.syncable_change(|conn| {
+            conn.execute("DELETE FROM groups WHERE id = ?1", [id])?;
+            Ok(())
+        })
     }
 
     // Hosts
 
     pub fn hosts(&self) -> Result<Vec<Host>> {
-        let conn = self.conn();
+        Self::read_hosts(&self.conn())
+    }
+
+    fn read_hosts(conn: &Connection) -> Result<Vec<Host>> {
         let mut stmt = conn.prepare(
             "SELECT id, name, group_id, address, port, username, auth_kind, auth_ref, sort_order, jump_host_id
              FROM hosts ORDER BY sort_order, name",
@@ -277,7 +375,14 @@ impl Store {
              SELECT id, ?5, ?6 FROM hosts
              WHERE id = ?1 AND address = ?2 AND port = ?3 AND jump_host_id IS ?4
              ON CONFLICT(host_id) DO UPDATE SET family = excluded.family, label = excluded.label",
-            rusqlite::params![host.id, host.address, host.port, host.jump_host_id, family, label],
+            rusqlite::params![
+                host.id,
+                host.address,
+                host.port,
+                host.jump_host_id,
+                family,
+                label
+            ],
         )?;
         Ok(changed != 0)
     }
@@ -286,6 +391,7 @@ impl Store {
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         Self::write_host(&tx, host)?;
+        Self::record_sync_change(&tx)?;
         tx.commit()?;
         Ok(())
     }
@@ -361,12 +467,16 @@ impl Store {
             rule.host_id = host.id.clone();
             Self::write_forward_rule(&tx, &rule)?;
         }
+        Self::record_sync_change(&tx)?;
         tx.commit()?;
         Ok(host)
     }
 
     pub fn directory_bookmarks(&self, host_id: &str) -> Result<Vec<String>> {
-        let conn = self.conn();
+        Self::read_directory_bookmarks(&self.conn(), host_id)
+    }
+
+    fn read_directory_bookmarks(conn: &Connection, host_id: &str) -> Result<Vec<String>> {
         let mut stmt =
             conn.prepare("SELECT path FROM directory_bookmarks WHERE host_id = ?1 ORDER BY rowid")?;
         let rows = stmt.query_map([host_id], |row| row.get(0))?;
@@ -374,7 +484,7 @@ impl Store {
     }
 
     pub fn add_directory_bookmark(&self, host_id: &str, path: &str) -> Result<()> {
-        Self::write_directory_bookmark(&self.conn(), host_id, path)
+        self.syncable_change(|conn| Self::write_directory_bookmark(conn, host_id, path))
     }
 
     fn write_directory_bookmark(conn: &Connection, host_id: &str, path: &str) -> Result<()> {
@@ -400,11 +510,13 @@ impl Store {
     }
 
     pub fn remove_directory_bookmark(&self, host_id: &str, path: &str) -> Result<()> {
-        self.conn().execute(
-            "DELETE FROM directory_bookmarks WHERE host_id = ?1 AND path = ?2",
-            rusqlite::params![host_id, path],
-        )?;
-        Ok(())
+        self.syncable_change(|conn| {
+            conn.execute(
+                "DELETE FROM directory_bookmarks WHERE host_id = ?1 AND path = ?2",
+                rusqlite::params![host_id, path],
+            )?;
+            Ok(())
+        })
     }
 
     fn backup_directory_bookmarks(&self, host_id: &str) -> Result<Vec<DirectoryBookmark>> {
@@ -416,6 +528,174 @@ impl Store {
                 path,
             })
             .collect())
+    }
+
+    pub fn sync_snapshot(&self) -> Result<crate::sync::Snapshot> {
+        Self::read_sync_snapshot(&self.conn())
+    }
+
+    fn read_sync_snapshot(conn: &Connection) -> Result<crate::sync::Snapshot> {
+        use crate::sync;
+        let mut snapshot = sync::Snapshot::default();
+        for group in Self::read_groups(conn)? {
+            snapshot.groups.insert(group.id.clone(), group);
+        }
+        for host in Self::read_hosts(conn)? {
+            let bookmarks = Self::read_directory_bookmarks(conn, &host.id)?;
+            for rule in Self::read_forward_rules(conn, &host.id)? {
+                snapshot.forwards.insert(
+                    rule.id,
+                    sync::Forward {
+                        host_id: rule.host_id,
+                        direction: rule.direction,
+                        listen_host: rule.listen_host,
+                        listen_port: rule.listen_port,
+                        target_host: rule.target_host,
+                        target_port: rule.target_port,
+                    },
+                );
+            }
+            snapshot.hosts.insert(
+                host.id,
+                sync::Host {
+                    name: host.name,
+                    group_id: host.group_id,
+                    sort_order: host.sort_order,
+                    connection: sync::Connection {
+                        address: host.address,
+                        port: host.port,
+                        username: host.username,
+                        jump_host_id: host.jump_host_id,
+                    },
+                    bookmarks,
+                },
+            );
+        }
+        Ok(snapshot)
+    }
+
+    /// Compare and apply under one database transaction so a local save made
+    /// during a network request can never be overwritten by the earlier read.
+    pub fn apply_sync_snapshot(
+        &self,
+        expected: &crate::sync::Snapshot,
+        next: &crate::sync::Snapshot,
+    ) -> Result<bool> {
+        next.validate()?;
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let pending: bool =
+            tx.query_row("SELECT EXISTS(SELECT 1 FROM sync_pending)", [], |row| {
+                row.get(0)
+            })?;
+        if pending || Self::read_sync_snapshot(&tx)? != *expected {
+            return Ok(false);
+        }
+        let old_hosts = Self::read_hosts(&tx)?;
+        let bindings: HashMap<_, _> = old_hosts
+            .iter()
+            .map(|host| (&host.id, &host.auth))
+            .collect();
+        let mut old_forwards = HashMap::new();
+        for host in &old_hosts {
+            for rule in Self::read_forward_rules(&tx, &host.id)? {
+                old_forwards.insert(rule.id, rule.enabled);
+            }
+        }
+        for group in next.groups.values() {
+            tx.execute(
+                "INSERT INTO groups (id,name,parent_id,sort_order) VALUES (?1,?2,NULL,?3)
+                 ON CONFLICT(id) DO UPDATE SET name=excluded.name,sort_order=excluded.sort_order",
+                rusqlite::params![group.id, group.name, group.sort_order],
+            )?;
+        }
+        for group in next.groups.values() {
+            tx.execute(
+                "UPDATE groups SET parent_id=?1 WHERE id=?2",
+                rusqlite::params![group.parent_id, group.id],
+            )?;
+        }
+        let mut written = Vec::new();
+        for (id, host) in &next.hosts {
+            let old = expected.hosts.get(id);
+            let auth = if old.is_some_and(|old| old.connection == host.connection) {
+                bindings[id].clone()
+            } else {
+                // Stable IDs can retain locally stored passwords even after deletion.
+                // Require a fresh binding for any new or retargeted connection.
+                AuthMethod::Key {
+                    path: String::new(),
+                }
+            };
+            let mut entry = Host {
+                id: id.clone(),
+                name: host.name.clone(),
+                group_id: host.group_id.clone(),
+                address: host.connection.address.clone(),
+                port: host.connection.port,
+                username: host.connection.username.clone(),
+                auth,
+                sort_order: host.sort_order,
+                jump_host_id: host.connection.jump_host_id.clone(),
+            };
+            if old.is_some_and(|old| old.connection == host.connection) {
+                Self::write_host(&tx, &entry)?;
+            } else {
+                let jump = entry.jump_host_id.take();
+                Self::write_host(&tx, &entry)?;
+                entry.jump_host_id = jump;
+                written.push(entry);
+            }
+            if old.is_none_or(|old| old.bookmarks != host.bookmarks) {
+                tx.execute("DELETE FROM directory_bookmarks WHERE host_id=?1", [id])?;
+                for path in &host.bookmarks {
+                    Self::write_directory_bookmark(&tx, id, path)?;
+                }
+            }
+        }
+        for host in written {
+            Self::write_host(&tx, &host)?;
+        }
+        for (id, forward) in &next.forwards {
+            if expected.forwards.get(id) != Some(forward) {
+                tx.execute("DELETE FROM forward_rules WHERE id=?1", [id])?;
+                Self::write_forward_rule(
+                    &tx,
+                    &ForwardRule {
+                        id: id.clone(),
+                        host_id: forward.host_id.clone(),
+                        direction: forward.direction,
+                        listen_host: forward.listen_host.clone(),
+                        listen_port: forward.listen_port,
+                        target_host: forward.target_host.clone(),
+                        target_port: forward.target_port,
+                        enabled: false,
+                    },
+                )?;
+            }
+        }
+        for id in old_forwards
+            .keys()
+            .filter(|id| !next.forwards.contains_key(*id))
+        {
+            tx.execute("DELETE FROM forward_rules WHERE id=?1", [id])?;
+        }
+        for id in expected
+            .hosts
+            .keys()
+            .filter(|id| !next.hosts.contains_key(*id))
+        {
+            tx.execute("DELETE FROM hosts WHERE id=?1", [id])?;
+        }
+        for id in expected
+            .groups
+            .keys()
+            .filter(|id| !next.groups.contains_key(*id))
+        {
+            tx.execute("DELETE FROM groups WHERE id=?1", [id])?;
+        }
+        tx.commit()?;
+        Ok(true)
     }
 
     pub fn connection_backup(&self) -> Result<ConnectionBackup> {
@@ -577,30 +857,33 @@ impl Store {
                 .context("bookmark references a missing host")?;
             Self::write_directory_bookmark(&tx, host_id, &bookmark.path)?;
         }
+        Self::record_sync_change(&tx)?;
         tx.commit()?;
         Ok(backup.hosts.len())
     }
 
     pub fn move_host(&self, id: &str, group_id: Option<&str>) -> Result<()> {
-        let conn = self.conn();
-        let current: Option<String> =
-            conn.query_row("SELECT group_id FROM hosts WHERE id = ?1", [id], |row| {
-                row.get(0)
-            })?;
-        if current.as_deref() != group_id {
-            let order = next_sort_order(&conn, "hosts", group_id, "group_id")?;
-            conn.execute(
-                "UPDATE hosts SET group_id = ?1, sort_order = ?2 WHERE id = ?3",
-                rusqlite::params![group_id, order, id],
-            )?;
-        }
-        Ok(())
+        self.syncable_change(|conn| {
+            let current: Option<String> =
+                conn.query_row("SELECT group_id FROM hosts WHERE id = ?1", [id], |row| {
+                    row.get(0)
+                })?;
+            if current.as_deref() != group_id {
+                let order = next_sort_order(conn, "hosts", group_id, "group_id")?;
+                conn.execute(
+                    "UPDATE hosts SET group_id = ?1, sort_order = ?2 WHERE id = ?3",
+                    rusqlite::params![group_id, order, id],
+                )?;
+            }
+            Ok(())
+        })
     }
 
     pub fn delete_host(&self, id: &str) -> Result<()> {
-        let conn = self.conn();
-        conn.execute("DELETE FROM hosts WHERE id = ?1", [id])?;
-        Ok(())
+        self.syncable_change(|conn| {
+            conn.execute("DELETE FROM hosts WHERE id = ?1", [id])?;
+            Ok(())
+        })
     }
 
     pub fn next_host_sort_order(&self, group_id: Option<&str>) -> Result<i64> {
@@ -611,7 +894,10 @@ impl Store {
     // Forward rules
 
     pub fn forward_rules(&self, host_id: &str) -> Result<Vec<ForwardRule>> {
-        let conn = self.conn();
+        Self::read_forward_rules(&self.conn(), host_id)
+    }
+
+    fn read_forward_rules(conn: &Connection, host_id: &str) -> Result<Vec<ForwardRule>> {
         let mut stmt = conn.prepare(
             "SELECT id, host_id, direction, listen_host, listen_port, target_host, target_port, enabled
              FROM forward_rules WHERE host_id = ?1 ORDER BY rowid",
@@ -638,7 +924,7 @@ impl Store {
     }
 
     pub fn save_forward_rule(&self, rule: &ForwardRule) -> Result<()> {
-        Self::write_forward_rule(&self.conn(), rule)
+        self.syncable_change(|conn| Self::write_forward_rule(conn, rule))
     }
 
     fn write_forward_rule(conn: &Connection, rule: &ForwardRule) -> Result<()> {
@@ -681,9 +967,10 @@ impl Store {
     }
 
     pub fn delete_forward_rule(&self, id: &str) -> Result<()> {
-        let conn = self.conn();
-        conn.execute("DELETE FROM forward_rules WHERE id = ?1", [id])?;
-        Ok(())
+        self.syncable_change(|conn| {
+            conn.execute("DELETE FROM forward_rules WHERE id = ?1", [id])?;
+            Ok(())
+        })
     }
 
     // Credentials

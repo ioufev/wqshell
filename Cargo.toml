@@ -50,6 +50,15 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png",
 tempfile = "3"
 tokio = { version = "1", features = ["fs", "net", "process", "rt-multi-thread", "sync", "time"] }
 uuid = { version = "1", features = ["v4"] }
+git2 = { version = "0.20", default-features = false, features = ["https", "vendored-openssl"] }
+ureq = { version = "3.5", features = ["json"] }
+aes-gcm = "0.11"
+argon2 = "0.6"
+getrandom = "0.2"
+zeroize = "1"
+quick-xml = { version = "0.41", features = ["serialize"] }
+hmac = "0.13"
+url = "2.5"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"

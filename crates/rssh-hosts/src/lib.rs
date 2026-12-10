@@ -2,6 +2,7 @@ mod model;
 mod secrets;
 pub mod ssh_config;
 mod store;
+pub mod sync;
 
 pub use model::{
     AuthMethod, ConnectionBackup, Credential, CredentialKind, ForwardDirection, ForwardRule, Group,

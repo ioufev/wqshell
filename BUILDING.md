@@ -138,3 +138,16 @@ rssh inspect "测试机" logs nginx.service
 ```
 
 MCP 工具 `inspect_host` 与 CLI 共用诊断实现，接收 `host`、`operation` 以及查询服务或日志时的 `unit`，返回标准输出、标准错误、退出码及截断标记。MCP 通过标准输入输出通信，支持 2025-11-25 及兼容的旧版握手。
+
+## 连接同步
+
+在「设置 → 同步 → 管理同步」选择一个同步位置。先在一台电脑同步，再在其他电脑填写相同的位置和同步密码。同步覆盖主机、分组、远程目录书签和端口转发规则。SSH 认证绑定和转发启用状态由每台设备管理。新同步来的连接，以及远端修改了连接参数的连接，需要在本机重新选择登录方式。同步密码至少 12 个字符，和后端访问凭据一起保存在本机加密密码库。
+
+- **GitHub Gist**：输入拥有 Gist 权限的 GitHub 令牌，点击「创建 Gist」，或填写已有的 rssh Gist 地址。把 Gist 地址和同步密码分别带到另一台设备。Gist 使用 Git 的非强制推送处理并发写入。
+- **Google Drive**：使用同一 OAuth 应用签发且具有 `drive.appdata` 权限的访问令牌。账户的应用专用目录保存各设备同步文件。令牌过期时需重新填写。
+- **OneDrive**：使用同一 OAuth 应用签发且具有 `Files.ReadWrite.AppFolder` 委托权限的 Microsoft Graph 访问令牌。令牌过期时需重新填写。
+- **WebDAV**：输入已存在的 HTTPS 文件夹、用户名和应用密码。
+- **S3**：输入路径式 HTTPS 地址，例如 `https://s3.example.com/my-bucket/rssh/`，然后填写区域和密钥。同步凭据需要该前缀的列出、获取和写入权限。
+- **本地文件夹**：选同一个共享或网盘同步文件夹。rssh 会在里面创建 `rssh-sync-v1` 子目录。
+
+rssh 在本地 Git 裸仓库中保存配置历史，上传前使用 Argon2id 派生密钥并用 AES-256-GCM 加密 Git 数据。同步历史的恢复动作会生成新版本。首次引入同步后，Windows 原生编译还需要 Perl 和 NASM，以便构建静态链接的 OpenSSL。

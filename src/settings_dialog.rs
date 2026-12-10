@@ -40,6 +40,7 @@ pub struct SettingsCallbacks {
     pub scheme: Rc<SchemeCallback>,
     pub font: Rc<FontCallback>,
     pub extended: Rc<ExtendedCallback>,
+    pub sync: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -47,6 +48,7 @@ enum SettingsSection {
     General,
     Appearance,
     About,
+    Sync,
     TerminalFont,
     TerminalColors,
     TerminalBackground,
@@ -120,6 +122,7 @@ fn build_settings(
         scheme: change_scheme_inner,
         font: change_font_inner,
         extended: change_extended,
+        sync,
     } = callbacks;
     let section = Rc::new(Cell::new(SettingsSection::General));
     let terminal_expanded = Rc::new(Cell::new(true));
@@ -477,6 +480,21 @@ fn build_settings(
                                         .child(preference_row(t!("Interface font size"), controls))
                                         .into_any_element()
                                 }
+                                SettingsSection::Sync => {
+                                    let callback = sync.clone();
+                                    v_flex().gap_3()
+                                        .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(t!("Connection sync")))
+                                        .child(h_flex().child(
+                                            Button::new("open-connection-sync").outline().small()
+                                                .label(t!("Manage synchronization"))
+                                                .disabled(callback.is_none())
+                                                .on_click(move |_, window, cx| {
+                                                    if let Some(callback) = &callback {
+                                                        callback(window, cx);
+                                                    }
+                                                }),
+                                        )).into_any_element()
+                                }
                                 SettingsSection::About => v_flex()
                                     .gap_3()
                                     .child(
@@ -671,6 +689,7 @@ fn settings_navigation(
                 true,
             ))
         })
+        .child(item("settings-sync", t!("Sync"), SettingsSection::Sync, false))
         .child(item(
             "settings-about",
             t!("About"),
@@ -879,6 +898,8 @@ fn open_about_projects(window: &mut Window, cx: &mut App) {
     const PROJECTS: &[(&str, &str)] = &[
         ("GPUI Kit", "https://github.com/longbridge/gpui-kit"),
         ("Alacritty", "https://github.com/alacritty/alacritty"),
+        ("libgit2", "https://github.com/libgit2/libgit2"),
+        ("OpenSSL", "https://github.com/openssl/openssl"),
         ("Ghostty", "https://github.com/ghostty-org/ghostty"),
         (
             "DejaVu Fonts",
@@ -897,6 +918,7 @@ fn open_about_projects(window: &mut Window, cx: &mut App) {
     ];
     const REFERENCES: &[(&str, &str)] = &[
         ("ShellRS", "https://github.com/since2006/shell-rs"),
+        ("Netcatty", "https://github.com/binaricat/Netcatty"),
         ("FinalShell", "https://www.hostbuf.com/"),
         ("Finallyshell", "https://github.com/TooonyChen/finallyshell"),
         ("Tabby", "https://github.com/Eugeny/tabby"),

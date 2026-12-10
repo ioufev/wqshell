@@ -1,0 +1,315 @@
+mod backend;
+mod cloud;
+mod config;
+mod crypto;
+pub mod dialog;
+mod history;
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::Path,
+};
+
+use anyhow::{Context, Result, ensure};
+use backend::Backend;
+use crypto::Encryption;
+use history::{History, Reconcile};
+use rssh_hosts::{
+    Store,
+    sync::{Merge, Side},
+};
+use zeroize::Zeroizing;
+
+pub use backend::Location;
+pub use history::Entry;
+
+pub struct ConnectionsChanged;
+impl gpui_kit::Global for ConnectionsChanged {}
+
+pub enum Outcome {
+    Updated { entries: Vec<Entry>, changed: bool },
+    Conflict(Merge),
+    LocalChanged,
+}
+
+pub struct Resolution {
+    pub versions: BTreeSet<git2::Oid>,
+    pub choices: BTreeMap<Vec<String>, Side>,
+}
+
+pub struct Report {
+    pub outcome: Outcome,
+    pub versions: BTreeSet<git2::Oid>,
+}
+
+pub fn create_gist(token: &str) -> Result<String> {
+    backend::Gist::create(token)
+}
+
+fn open_history(path: &Path) -> Result<(fs::File, History, String)> {
+    fs::create_dir_all(path)?;
+    let lock = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(path.join("sync.lock"))?;
+    lock.try_lock()
+        .map_err(|_| anyhow::anyhow!("another synchronization is running"))?;
+    let device_path = path.join("device");
+    let device = match fs::read_to_string(&device_path) {
+        Ok(device) => device,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            let device = rssh_hosts::new_id();
+            let temp = tempfile::NamedTempFile::new_in(path)?;
+            fs::write(temp.path(), &device)?;
+            temp.persist(device_path)?;
+            device
+        }
+        Err(error) => return Err(error.into()),
+    };
+    let history = History::open(&path.join("history.git"))?;
+    Ok((lock, history, device))
+}
+
+pub fn run(
+    store: &Store,
+    path: &Path,
+    location: &Location,
+    password: Zeroizing<String>,
+    token: Zeroizing<String>,
+    resolution: Option<Resolution>,
+) -> Result<Report> {
+    let (_lock, history, device) = open_history(path)?;
+    let (current, local) = capture_pending(store, &history, &device)?;
+    let mut backend: Box<dyn Backend> = match location {
+        Location::Folder(path) => {
+            Box::new(backend::Folder(path.join("rssh-sync-v1"), device.clone()))
+        }
+        Location::Gist(id) => Box::new(backend::Gist::open(id, &token)?),
+        Location::WebDav { address, username } => Box::new(cloud::Cloud::new(
+            cloud::Service::WebDav {
+                root: cloud::root(address)?,
+                username,
+                password: &token,
+            },
+            &device,
+        )),
+        Location::S3 {
+            address,
+            region,
+            access_key,
+        } => Box::new(cloud::Cloud::new(
+            cloud::Service::S3 {
+                root: cloud::root(address)?,
+                region,
+                key: access_key,
+                secret: &token,
+            },
+            &device,
+        )),
+        Location::GoogleDrive => Box::new(cloud::Cloud::new(
+            cloud::Service::GoogleDrive(&token),
+            &device,
+        )),
+        Location::OneDrive => {
+            Box::new(cloud::Cloud::new(cloud::Service::OneDrive(&token), &device))
+        }
+    };
+    synchronize(
+        store,
+        &history,
+        &device,
+        &mut *backend,
+        &password,
+        resolution,
+        current,
+        local,
+    )
+}
+
+fn synchronize(
+    store: &Store,
+    history: &History,
+    device: &str,
+    backend: &mut dyn Backend,
+    password: &str,
+    resolution: Option<Resolution>,
+    current: rssh_hosts::sync::Snapshot,
+    local: git2::Oid,
+) -> Result<Report> {
+    for attempt in 0..3 {
+        let envelopes = backend.fetch()?;
+        let mut heads = BTreeSet::new();
+        let mut ciphers = BTreeMap::new();
+        for envelope in &envelopes {
+            let salt = envelope
+                .get(8..24)
+                .context("truncated synchronization file")?;
+            if !ciphers.contains_key(salt) {
+                ensure!(
+                    ciphers.len() < 16,
+                    "too many synchronization encryption keys"
+                );
+                ciphers.insert(salt.to_vec(), Encryption::new(password, Some(envelope))?);
+            }
+            heads.insert(history.unpack(&ciphers[salt].open(envelope)?)?);
+        }
+        let mut versions = heads.clone();
+        versions.insert(local);
+        let empty = BTreeMap::new();
+        let choices = resolution
+            .as_ref()
+            .filter(|resolution| resolution.versions == versions)
+            .map_or(&empty, |resolution| &resolution.choices);
+        let mut head = local;
+        let mut snapshot = current.clone();
+        for remote in &heads {
+            let mut obsolete = false;
+            for candidate in &versions {
+                if history.descends_from(*candidate, *remote)? {
+                    obsolete = true;
+                    break;
+                }
+            }
+            if obsolete {
+                continue;
+            }
+            let remote_id = remote.to_string();
+            let branch_choices = choices
+                .iter()
+                .filter(|(path, _)| path.first() == Some(&remote_id))
+                .map(|(path, side)| (path[1..].to_vec(), *side))
+                .collect();
+            match history.reconcile(head, *remote, device, &branch_choices)? {
+                Reconcile::Ready {
+                    head: merged,
+                    snapshot: next,
+                } => {
+                    head = merged;
+                    snapshot = next;
+                }
+                Reconcile::Conflict(mut conflict) => {
+                    if let Merge::Conflicts(conflicts) = &mut conflict {
+                        let remote_snapshot = history.snapshot(*remote)?;
+                        for conflict in conflicts {
+                            if conflict.object_name.is_none() {
+                                conflict.object_name = object_name(&snapshot, &conflict.path)
+                                    .or_else(|| object_name(&remote_snapshot, &conflict.path));
+                            }
+                            conflict.path.insert(0, remote_id.clone());
+                        }
+                    }
+                    return Ok(Report {
+                        outcome: Outcome::Conflict(conflict),
+                        versions,
+                    });
+                }
+            }
+        }
+        if !heads.contains(&head) {
+            let new_cipher;
+            let cipher = if let Some(cipher) = ciphers.values().next() {
+                cipher
+            } else {
+                new_cipher = Encryption::new(password, None)?;
+                &new_cipher
+            };
+            let pack = Zeroizing::new(history.pack(head)?);
+            match backend.publish(head, &cipher.seal(&pack)?) {
+                Ok(()) => {}
+                Err(error) if error.is::<backend::ConcurrentPublish>() && attempt < 2 => continue,
+                Err(error) => return Err(error),
+            }
+        }
+        if !store.apply_sync_snapshot(&current, &snapshot)? {
+            return Ok(Report {
+                outcome: Outcome::LocalChanged,
+                versions,
+            });
+        }
+        history.set_head(head)?;
+        return Ok(Report {
+            outcome: Outcome::Updated {
+                entries: history.entries()?,
+                changed: current != snapshot,
+            },
+            versions,
+        });
+    }
+    unreachable!("the last synchronization attempt returns its result")
+}
+
+fn object_name(snapshot: &rssh_hosts::sync::Snapshot, path: &[String]) -> Option<String> {
+    let id = path.get(1)?;
+    match path.first()?.as_str() {
+        "hosts" => snapshot.hosts.get(id).map(|host| host.name.clone()),
+        "groups" => snapshot.groups.get(id).map(|group| group.name.clone()),
+        "forwards" => {
+            let rule = snapshot.forwards.get(id)?;
+            let host = snapshot.hosts.get(&rule.host_id)?;
+            Some(format!("{} :{}", host.name, rule.listen_port))
+        }
+        _ => None,
+    }
+}
+
+pub fn entries(path: &Path) -> Result<Vec<Entry>> {
+    let (_lock, history, _) = open_history(path)?;
+    history.entries()
+}
+
+pub fn restore(store: &Store, path: &Path, id: git2::Oid) -> Result<Vec<Entry>> {
+    let (_lock, history, device) = open_history(path)?;
+    let (current, _) = capture_pending(store, &history, &device)?;
+    let restored = history.snapshot(id)?;
+    ensure!(
+        store.apply_sync_snapshot(&current, &restored)?,
+        "configuration changed during restore"
+    );
+    history.capture(&restored, &device, "restore", None)?;
+    history.entries()
+}
+
+fn capture_pending(
+    store: &Store,
+    history: &History,
+    device: &str,
+) -> Result<(rssh_hosts::sync::Snapshot, git2::Oid)> {
+    store.enable_sync_recording()?;
+    loop {
+        let (snapshot, changes) = store.read_sync_changes()?;
+        if changes.is_empty() {
+            let head = history.capture(&snapshot, device, "save", None)?;
+            return Ok((snapshot, head));
+        }
+        for (id, time, snapshot) in changes {
+            history.capture(&snapshot, device, "save", Some(time))?;
+            store.acknowledge_sync_change(id)?;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;
+
+pub fn background(store: &Store, secrets: &dyn rssh_hosts::SecretStore) -> Result<bool> {
+    let Some(root) = config::root() else {
+        return Ok(false);
+    };
+    if !root
+        .parent()
+        .is_some_and(|data| store.uses_database(&data.join("hosts.db")))
+    {
+        return Ok(false);
+    }
+    let Some(settings) = config::load(&root)?.filter(|settings| settings.automatic) else {
+        return Ok(false);
+    };
+    let (password, token) = config::secrets(secrets, &settings.location)?;
+    let report = run(store, &root, &settings.location, password, token, None)?;
+    Ok(matches!(
+        report.outcome,
+        Outcome::Updated { changed: true, .. }
+    ))
+}
