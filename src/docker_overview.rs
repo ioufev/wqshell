@@ -1630,26 +1630,41 @@ impl DockerOverview {
                     ),
             )
             .child(
-                v_flex()
+                h_flex()
+                    .id(SharedString::from(format!(
+                        "docker-status-{}",
+                        container.id
+                    )))
                     .w(px(status_width))
                     .flex_none()
-                    .px_2()
-                    .text_xs()
                     .min_w_0()
-                    .child(
-                        h_flex()
-                            .gap_1()
-                            .child(div().size(px(6.)).rounded_full().bg(
-                                if container.state == "running" {
-                                    cx.theme().success
-                                } else {
-                                    cx.theme().muted_foreground
-                                },
-                            ))
-                            .child(state_label(&container.state)),
-                    )
+                    .overflow_hidden()
+                    .px_2()
+                    .gap_1()
+                    .text_xs()
+                    .whitespace_nowrap()
+                    .tooltip({
+                        let status = container.status.clone();
+                        move |_, cx| {
+                            cx.new(|_| gpui_kit::component::tooltip::Tooltip::new(status.clone()))
+                                .into()
+                        }
+                    })
                     .child(
                         div()
+                            .flex_none()
+                            .size(px(6.))
+                            .rounded_full()
+                            .bg(if running {
+                                cx.theme().success
+                            } else {
+                                cx.theme().muted_foreground
+                            }),
+                    )
+                    .child(div().flex_none().child(state_label(&container.state)))
+                    .child(
+                        div()
+                            .min_w_0()
                             .truncate()
                             .text_color(cx.theme().muted_foreground)
                             .child(container.status.clone()),
