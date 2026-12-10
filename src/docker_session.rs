@@ -1,5 +1,8 @@
 use std::collections::VecDeque;
 use std::io::Write as _;
+use std::ops::Range;
+
+use alacritty_terminal::vte::ansi::{Attr, Color, Handler, NamedColor, Processor};
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
@@ -17,7 +20,12 @@ use rssh_hosts::Host;
 use crate::{
     docker::{Container, Engine},
     i18n::t,
-    terminal::{Terminal, TerminalView},
+    settings::Settings,
+    terminal::{
+        Terminal, TerminalView,
+        highlight::HighlightSet,
+        theme::{Palette, to_hsla},
+    },
     workspace::shell_quote,
 };
 
@@ -179,6 +187,145 @@ const MAX_LINES: usize = 4_000;
 const MAX_LINE_BYTES: usize = 32 * 1024;
 const MAX_BYTES: usize = 2 * 1024 * 1024;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct LogStyle {
+    foreground: Option<Color>,
+    background: Option<Color>,
+    bold: bool,
+}
+
+#[derive(Default)]
+struct LogLine {
+    text: String,
+    ansi: Vec<(Range<usize>, LogStyle)>,
+}
+
+impl LogLine {
+    fn buffered_bytes(&self) -> usize {
+        self.text.capacity()
+            + self.ansi.capacity() * std::mem::size_of::<(Range<usize>, LogStyle)>()
+    }
+}
+
+#[derive(Default)]
+struct LogAnsi {
+    style: LogStyle,
+    line: LogLine,
+}
+
+impl Handler for LogAnsi {
+    fn input(&mut self, character: char) {
+        let start = self.line.text.len();
+        self.line.text.push(character);
+        if self.style == LogStyle::default() {
+            return;
+        }
+        let end = self.line.text.len();
+        if let Some((range, style)) = self.line.ansi.last_mut()
+            && range.end == start
+            && *style == self.style
+        {
+            range.end = end;
+        } else {
+            self.line.ansi.push((start..end, self.style));
+        }
+    }
+
+    fn put_tab(&mut self, count: u16) {
+        for _ in 0..count {
+            self.input('\t');
+        }
+    }
+
+    fn terminal_attribute(&mut self, attr: Attr) {
+        match attr {
+            Attr::Reset => self.style = LogStyle::default(),
+            Attr::Foreground(color) => {
+                self.style.foreground =
+                    (color != Color::Named(NamedColor::Foreground)).then_some(color);
+            }
+            Attr::Background(color) => {
+                self.style.background =
+                    (color != Color::Named(NamedColor::Background)).then_some(color);
+            }
+            Attr::Bold => self.style.bold = true,
+            Attr::CancelBold | Attr::CancelBoldDim => self.style.bold = false,
+            _ => {}
+        }
+    }
+}
+
+fn log_styles(
+    line: &LogLine,
+    palette: &Palette,
+    keywords: &HighlightSet,
+    matcher: Option<&regex::Regex>,
+    search_color: Hsla,
+) -> Vec<(Range<usize>, HighlightStyle)> {
+    if line.ansi.is_empty() && keywords.is_empty() && matcher.is_none() {
+        return Vec::new();
+    }
+    let dark = to_hsla(palette.background).l < 0.5;
+    let keyword_colors = (!keywords.is_empty()).then(|| {
+        keywords
+            .rows_for_background(std::slice::from_ref(&line.text), dark)
+            .remove(0)
+    });
+    let mut ansi = line.ansi.iter().peekable();
+    let mut hits = matcher
+        .into_iter()
+        .flat_map(|matcher| matcher.find_iter(&line.text))
+        .peekable();
+    let mut runs: Vec<(Range<usize>, HighlightStyle)> = Vec::new();
+    for (index, (start, character)) in line.text.char_indices().enumerate() {
+        while ansi.peek().is_some_and(|(range, _)| range.end <= start) {
+            ansi.next();
+        }
+        while hits.peek().is_some_and(|hit| hit.end() <= start) {
+            hits.next();
+        }
+        let style = ansi
+            .peek()
+            .filter(|(range, _)| range.contains(&start))
+            .map_or_else(LogStyle::default, |(_, style)| *style);
+        let resolve = |color| {
+            to_hsla(match color {
+                Color::Spec(color) => color,
+                Color::Indexed(index) => palette.indexed_color(index as usize),
+                Color::Named(color) => palette.indexed_color(color as usize),
+            })
+        };
+        let highlight = HighlightStyle {
+            color: style.foreground.map(resolve).or_else(|| {
+                keyword_colors
+                    .as_ref()
+                    .and_then(|colors| colors[index])
+                    .map(to_hsla)
+            }),
+            background_color: if hits.peek().is_some_and(|hit| hit.start() <= start) {
+                Some(search_color)
+            } else {
+                style.background.map(resolve)
+            },
+            font_weight: style.bold.then_some(FontWeight::BOLD),
+            ..Default::default()
+        };
+        let end = start + character.len_utf8();
+        if highlight == HighlightStyle::default() {
+            continue;
+        }
+        if let Some((range, previous)) = runs.last_mut()
+            && range.end == start
+            && *previous == highlight
+        {
+            range.end = end;
+        } else {
+            runs.push((start..end, highlight));
+        }
+    }
+    runs
+}
+
 struct LogView {
     target: Target,
     compose: Option<(crate::docker_compose::Project, String)>,
@@ -186,7 +333,13 @@ struct LogView {
     follow: bool,
     filter: Entity<InputState>,
     _filter_subscription: Subscription,
-    lines: VecDeque<String>,
+    lines: VecDeque<LogLine>,
+    parser: Processor,
+    ansi: LogAnsi,
+    palette: Palette,
+    highlights: HighlightSet,
+    font_family: SharedString,
+    font_size: u32,
     partial: Vec<u8>,
     bytes: usize,
     truncated: bool,
@@ -230,6 +383,11 @@ fn open_logs(
                         cx.notify();
                     }
                 });
+                let mut settings = Settings::load();
+                settings.normalize_terminal_font(cx);
+                let palette = target.terminal.read(cx).palette();
+                let highlights =
+                    HighlightSet::from_settings(&settings.highlights, settings.language);
                 let mut view = LogView {
                     target,
                     compose,
@@ -238,6 +396,12 @@ fn open_logs(
                     filter,
                     _filter_subscription: subscription,
                     lines: VecDeque::new(),
+                    parser: Processor::new(),
+                    ansi: LogAnsi::default(),
+                    palette,
+                    highlights,
+                    font_family: settings.terminal_font.into(),
+                    font_size: settings.terminal_font_size,
                     partial: Vec::new(),
                     bytes: 0,
                     truncated: false,
@@ -279,14 +443,13 @@ impl LogView {
     }
 
     fn finish_line(&mut self) {
-        let line = String::from_utf8_lossy(&self.partial)
-            .trim_end_matches(['\r', '\n'])
-            .to_owned();
+        self.parser.advance(&mut self.ansi, &self.partial);
         self.partial.clear();
-        self.bytes += line.len();
+        let line = std::mem::take(&mut self.ansi.line);
+        self.bytes += line.buffered_bytes();
         self.lines.push_back(line);
         while self.bytes > MAX_BYTES || self.lines.len() > MAX_LINES {
-            self.bytes -= self.lines.pop_front().unwrap().len();
+            self.bytes -= self.lines.pop_front().unwrap().buffered_bytes();
             self.truncated = true;
         }
     }
@@ -318,6 +481,8 @@ impl LogView {
             return;
         };
         self.lines.clear();
+        self.parser = Processor::new();
+        self.ansi = LogAnsi::default();
         self.partial.clear();
         self.bytes = 0;
         self.truncated = false;
@@ -377,20 +542,23 @@ impl LogView {
         cx.notify();
     }
 
-    fn save(&self, filtered: bool, cx: &mut Context<Self>) {
+    fn snapshot(&self, filtered: bool, cx: &App) -> String {
         let matcher = log_matcher(&self.filter.read(cx).value());
-        let snapshot = self
-            .lines
+        self.lines
             .iter()
+            .map(|line| line.text.as_str())
             .filter(|line| {
                 !filtered
                     || matcher
                         .as_ref()
                         .is_none_or(|matcher| matcher.is_match(line))
             })
-            .cloned()
             .collect::<Vec<_>>()
-            .join("\n");
+            .join("\n")
+    }
+
+    fn save(&self, filtered: bool, cx: &mut Context<Self>) {
+        let snapshot = self.snapshot(filtered, cx);
         let name = format!(
             "{}-{}.log",
             self.compose
@@ -447,24 +615,19 @@ impl Render for LogView {
             .filter(|line| {
                 matcher
                     .as_ref()
-                    .is_none_or(|matcher| matcher.is_match(line))
+                    .is_none_or(|matcher| matcher.is_match(&line.text))
             })
             .map(|line| {
-                let highlights = matcher
-                    .iter()
-                    .flat_map(|matcher| matcher.find_iter(line))
-                    .map(|matched| {
-                        (
-                            matched.range(),
-                            HighlightStyle {
-                                background_color: Some(cx.theme().warning.opacity(0.24)),
-                                ..Default::default()
-                            },
-                        )
-                    });
+                let styles = log_styles(
+                    line,
+                    &self.palette,
+                    &self.highlights,
+                    matcher.as_ref(),
+                    cx.theme().warning.opacity(0.38),
+                );
                 div()
-                    .text_xs()
-                    .child(StyledText::new(line.clone()).with_highlights(highlights))
+                    .min_h(px(self.font_size as f32))
+                    .child(StyledText::new(line.text.clone()).with_highlights(styles))
             })
             .collect();
         let follow_label = if self.follow {
@@ -542,6 +705,19 @@ impl Render for LogView {
                             })),
                     )
                     .child(
+                        Button::new("docker-log-copy")
+                            .small()
+                            .ghost()
+                            .icon(IconName::Copy)
+                            .tooltip(t!("Copy visible logs"))
+                            .disabled(self.lines.is_empty())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(
+                                    this.snapshot(true, cx),
+                                ));
+                            })),
+                    )
+                    .child(
                         Button::new("docker-log-save")
                             .small()
                             .outline()
@@ -579,13 +755,62 @@ impl Render for LogView {
             .when_some(self.status.clone(), |view, status| {
                 view.child(div().text_sm().child(status))
             })
-            .child(crate::sftp::file_scroll_pane(
-                "docker-log-output",
-                &self.scroll,
+            .child(
                 v_flex()
-                    .w_full()
-                    .font_family(cx.theme().mono_font_family.clone())
-                    .children(matches),
-            ))
+                    .flex_1()
+                    .min_h_0()
+                    .rounded_md()
+                    .overflow_hidden()
+                    .bg(to_hsla(self.palette.background))
+                    .text_color(to_hsla(self.palette.foreground))
+                    .child(crate::sftp::file_scroll_pane(
+                        "docker-log-output",
+                        &self.scroll,
+                        v_flex()
+                            .w_full()
+                            .p_3()
+                            .font_family(self.font_family.clone())
+                            .text_size(px(self.font_size as f32))
+                            .children(matches),
+                    )),
+            )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{LogAnsi, log_matcher, log_styles};
+    use alacritty_terminal::vte::ansi::Processor;
+    use gpui_kit::{Hsla, rgb};
+
+    use crate::{
+        settings::HighlightRule,
+        terminal::{highlight::HighlightSet, theme::to_hsla},
+    };
+
+    #[test]
+    fn log_styles_keep_ansi_priority_and_layer_search_over_unicode_keywords() {
+        let mut parser: Processor = Processor::new();
+        let mut ansi = LogAnsi::default();
+        parser.advance(&mut ansi, b"\x1b[31mERR");
+        parser.advance(&mut ansi, "OR\x1b[0m 中文 ERROR".as_bytes());
+        let line = std::mem::take(&mut ansi.line);
+        assert_eq!(line.text, "ERROR 中文 ERROR");
+
+        let palette = crate::terminal::theme::TerminalScheme::default().palette();
+        let mut rule = HighlightRule::new("ERROR|中文");
+        rule.color = "#00ff00".into();
+        let keywords = HighlightSet::new(&[rule]);
+        let search = log_matcher("中文").unwrap();
+        let search_color: Hsla = rgb(0x884400).into();
+        let runs = log_styles(&line, &palette, &keywords, Some(&search), search_color);
+        assert_eq!(runs.len(), 3);
+        assert_eq!(runs[0].0, 0..5);
+        assert_eq!(runs[0].1.color, Some(to_hsla(palette.ansi[1])));
+        assert_eq!(&line.text[runs[1].0.clone()], "中文");
+        assert_eq!(runs[1].1.background_color, Some(search_color));
+        let keyword_color: Hsla = rgb(0x00ff00).into();
+        assert_eq!(runs[1].1.color, Some(keyword_color));
+        assert_eq!(runs[2].1.color, Some(keyword_color));
     }
 }
