@@ -885,7 +885,7 @@ fn connected_workspace_has_monitoring_connections_and_split_tools(cx: &mut TestA
         let interface = window.find("monitor-interface-select").bounds();
         let rates = window.find("monitor-interface-rates").bounds();
         assert!(interface.bottom() <= rates.top());
-        assert_eq!(interface.left(), rates.left());
+        assert_eq!(interface.right(), rates.right());
         assert!(interface.right() <= network_card.right());
         assert!(rates.right() <= network_card.right());
         assert!(window.try_find("network-history").is_some());

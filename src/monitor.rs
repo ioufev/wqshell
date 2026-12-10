@@ -17,7 +17,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext, ClipboardItem, Context, CursorStyle, DragMoveEvent, ElementId,
-    Empty, Entity, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Render,
+    Empty, Entity, FocusHandle, Focusable as _, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Render,
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, font, px,
     relative, rgb,
 };
@@ -369,6 +369,7 @@ pub struct MonitorPanel {
     network_history: HashMap<String, VecDeque<NetworkSample>>,
     interface_select: Option<Entity<SelectState<Vec<String>>>>,
     interface_subscription: Option<Subscription>,
+    interface_trigger_focus: Option<FocusHandle>,
     interface_names: Vec<String>,
 }
 
@@ -389,6 +390,7 @@ impl MonitorPanel {
             mount_path_fraction: 0.23,
             interface_select: None,
             interface_subscription: None,
+            interface_trigger_focus: None,
             interface_names: Vec::new(),
         }
     }
@@ -441,6 +443,7 @@ impl MonitorPanel {
         self.network_history.clear();
         self.interface_select = None;
         self.interface_subscription = None;
+        self.interface_trigger_focus = None;
         self.interface_names.clear();
         if let Some(terminal) = terminal {
             self.refresh(&terminal, cx);
@@ -753,6 +756,7 @@ impl MonitorPanel {
         if names.is_empty() {
             self.interface_select = None;
             self.interface_subscription = None;
+            self.interface_trigger_focus = None;
             self.interface_names.clear();
             return;
         }
@@ -788,11 +792,16 @@ impl MonitorPanel {
                     cx,
                 )
             });
-            self.interface_subscription = Some(cx.subscribe(&select, move |_, _, event, cx| {
+            self.interface_subscription = Some(cx.subscribe_in(&select, window, |_, select, event, window, cx| {
                 if matches!(event, SelectEvent::Confirm(_)) {
+                    let focus = select.read(cx).focus_handle(cx);
+                    if focus.is_focused(window) {
+                        window.blur(cx);
+                    }
                     cx.notify();
                 }
             }));
+            self.interface_trigger_focus = Some(select.read(cx).focus_handle(cx));
             self.interface_select = Some(select);
         } else if let Some(select) = &self.interface_select
             && (items_changed || selection_changed)
@@ -1099,17 +1108,28 @@ impl MonitorPanel {
                 .text_color(cx.theme().muted_foreground);
             if let Some(select) = &self.interface_select {
                 let name = interface.name.clone();
+                let trigger_focus = self.interface_trigger_focus.clone();
                 card = card.child(
                     div()
+                        .on_mouse_down_out(move |_, window, cx| {
+                            let Some(focus) = trigger_focus.clone() else { return };
+                            // Outside-click dismissal can first return focus to the trigger.
+                            window.defer(cx, move |window, cx| {
+                                if focus.is_focused(window) {
+                                    window.blur(cx);
+                                }
+                            });
+                        })
                         .id("monitor-interface-select")
                         .test_support()
                         .w(px(88.))
                         .max_w_full()
+                        .self_end()
                         .tooltip(move |_, cx| cx.new(|_| Tooltip::new(name.clone())).into())
                         .child(Select::new(select).xsmall().placeholder("—")),
                 );
             } else {
-                card = card.child(div().truncate().child(interface.name.clone()));
+                card = card.child(div().text_right().truncate().child(interface.name.clone()));
             }
             children.push(card.child(rates).into_any_element());
             if let Some(history) = self.network_history.get(&interface.name) {
