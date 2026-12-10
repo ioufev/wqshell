@@ -1458,7 +1458,7 @@ impl MonitorPanel {
                                     .relative()
                                     .flex_1()
                                     .min_w_0()
-                                    .h(px(18.))
+                                    .h((cx.theme().font_size * 1.125).max(px(18.)))
                                     .rounded(px(1.))
                                     .overflow_hidden()
                                     .bg(rgb(track))
@@ -1681,6 +1681,7 @@ fn render_usage(
     cx: &App,
 ) -> AnyElement {
     let value = value.clamp(0., 100.);
+    let track_height = (cx.theme().font_size * 1.125).max(px(18.));
     let (id, label) = match resource {
         UsageResource::Cpu => ("cpu", t!("CPU")),
         UsageResource::Memory => ("memory", t!("Memory")),
@@ -1706,7 +1707,7 @@ fn render_usage(
                 .relative()
                 .flex_1()
                 .min_w_0()
-                .h(px(18.))
+                .h(track_height)
                 .rounded(px(1.))
                 .overflow_hidden()
                 .bg(rgb(track))
@@ -1730,8 +1731,8 @@ fn render_usage(
                         .gap_2()
                         .whitespace_nowrap()
                         .font(font(cx.theme().mono_font_family.clone()))
-                        .text_size(px(12.))
-                        .line_height(px(16.))
+                        .text_xs()
+                        .line_height(relative(1.25))
                         .text_color(rgb(text))
                         .child(
                             div()

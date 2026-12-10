@@ -198,7 +198,7 @@ impl HostPanel {
             .justify_center()
             .size(px(16.))
             .flex_none()
-            .text_size(px(14.))
+            .text_sm()
             .font_family("DejaVuSansM Nerd Font Mono")
             .text_color(visual::icon(cx))
             .tooltip(move |_, cx| cx.new(|_| Tooltip::new(label.clone())).into())

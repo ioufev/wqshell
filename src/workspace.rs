@@ -710,6 +710,10 @@ impl Workspace {
                 cx.notify();
             }
         }));
+        subscriptions.push(cx.observe_global::<gpui_kit::component::theme::Theme>(|this, cx| {
+            this.monitor.update(cx, |_, cx| cx.notify());
+            this.host_panel.update(cx, |_, cx| cx.notify());
+        }));
         let workspace_split = cx.new(|_| ResizableState::default());
         subscriptions.push(cx.observe(&workspace_split, |this, split, cx| {
             if let Some(&width) = split.read(cx).sizes().first()
