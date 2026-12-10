@@ -391,7 +391,6 @@ pub struct MonitorPanel {
     error: Option<String>,
     request: u64,
     last_network: HashMap<String, (Instant, u64, u64)>,
-    network_rate: HashMap<String, (u64, u64)>,
     network_history: HashMap<String, VecDeque<NetworkSample>>,
     interface_select: Option<Entity<SelectState<Vec<String>>>>,
     interface_subscription: Option<Subscription>,
@@ -413,7 +412,6 @@ impl MonitorPanel {
             error: None,
             request: 0,
             last_network: HashMap::new(),
-            network_rate: HashMap::new(),
             network_history: HashMap::new(),
             mount_path_fraction: 0.23,
             interface_select: None,
@@ -492,7 +490,6 @@ impl MonitorPanel {
         self.process_generation = None;
         self.error = None;
         self.last_network.clear();
-        self.network_rate.clear();
         self.network_history.clear();
         self.interface_select = None;
         self.interface_subscription = None;
@@ -555,7 +552,6 @@ impl MonitorPanel {
                         metrics.latency = latency.or(metrics.latency);
                         let now = Instant::now();
                         let mut next_last_network = HashMap::new();
-                        let mut next_network_rate = HashMap::new();
                         for interface in &metrics.interfaces {
                             let rate = if let Some((previous, old_received, old_sent)) =
                                 this.last_network.get(&interface.name)
@@ -575,9 +571,6 @@ impl MonitorPanel {
                             } else {
                                 None
                             };
-                            if let Some(rate) = rate {
-                                next_network_rate.insert(interface.name.clone(), rate);
-                            }
                             this.record_network_sample(
                                 interface.name.clone(),
                                 NetworkSample {
@@ -595,7 +588,6 @@ impl MonitorPanel {
                             metrics.interfaces.iter().any(|item| &item.name == name)
                         });
                         this.last_network = next_last_network;
-                        this.network_rate = next_network_rate;
                         let previous = (this.process_generation == Some(generation))
                             .then_some(this.metrics.as_ref())
                             .flatten();
@@ -1114,63 +1106,7 @@ impl MonitorPanel {
             })
             .or_else(|| metrics.interfaces.first());
         if let Some(interface) = interface {
-            let (down, up) = self
-                .network_rate
-                .get(&interface.name)
-                .copied()
-                .unwrap_or((0, 0));
-            let rates = h_flex()
-                .id("monitor-interface-rates")
-                .test_support()
-                .min_w_0()
-                .flex_wrap()
-                .gap_2()
-                .child(
-                    h_flex()
-                        .flex_none()
-                        .whitespace_nowrap()
-                        .items_center()
-                        .gap_1()
-                        .child(
-                            Icon::new(IconName::ArrowDown)
-                                .xsmall()
-                                .text_color(visual::cyan_icon(cx)),
-                        )
-                        .child(format!("{}/s", format_bytes_compact(down))),
-                )
-                .child(
-                    h_flex()
-                        .flex_none()
-                        .whitespace_nowrap()
-                        .items_center()
-                        .gap_1()
-                        .child(
-                            Icon::new(IconName::ArrowUp)
-                                .xsmall()
-                                .text_color(visual::success_icon(cx)),
-                        )
-                        .child(format!("{}/s", format_bytes_compact(up))),
-                );
-            let mut header = h_flex()
-                .justify_between()
-                .gap_2()
-                .child(
-                    h_flex()
-                        .id("monitor-interface-latency")
-                        .test_support()
-                        .flex_none()
-                        .whitespace_nowrap()
-                        .gap_1()
-                        .child(
-                            Icon::new(IconName::Activity)
-                                .xsmall()
-                                .text_color(visual::purple_icon(cx)),
-                        )
-                        .child(match metrics.latency {
-                            Some(latency) => format!("{latency:.0} ms"),
-                            None => "—".to_string(),
-                        }),
-                );
+            let mut header = h_flex().justify_end();
             let card = v_flex()
                 .id("monitor-interface-card")
                 .test_support()
@@ -1214,10 +1150,15 @@ impl MonitorPanel {
                         .child(interface.name.clone()),
                 );
             }
-            children.push(card.child(header).child(rates).into_any_element());
-            if let Some(history) = self.network_history.get(&interface.name) {
-                children.push(render_network_history(history, cx));
-            }
+            children.push(
+                card.child(header)
+                    .child(render_network_history(
+                        self.network_history.get(&interface.name),
+                        metrics.latency,
+                        cx,
+                    ))
+                    .into_any_element(),
+            );
         }
         if !metrics.mounts.is_empty() {
             children.push(
@@ -1412,158 +1353,97 @@ impl Render for MonitorPanel {
 }
 
 fn render_network_history(
-    samples: &VecDeque<NetworkSample>,
-    cx: &mut Context<MonitorPanel>,
-) -> AnyElement {
-    let max_rate = samples
-        .iter()
+    samples: Option<&VecDeque<NetworkSample>>,
+    current_latency: Option<f32>,
+    cx: &App,
+) -> impl IntoElement {
+    let samples_iter = || samples.into_iter().flatten();
+    let max_rate = samples_iter()
         .map(|sample| sample.down.max(sample.up))
         .max()
         .unwrap_or(0)
         .max(1) as f32;
-    let max_latency = samples
-        .iter()
-        .filter_map(|sample| sample.latency)
-        .filter(|latency| latency.is_finite())
+    let max_latency = samples_iter()
+        .filter_map(|sample| sample.latency.filter(|latency| latency.is_finite()))
         .fold(1., f32::max);
-    let latest = samples.back().copied();
-    let current_down = latest.map(|sample| sample.down).unwrap_or(0);
-    let current_up = latest.map(|sample| sample.up).unwrap_or(0);
-    let current_latency = latest.and_then(|sample| sample.latency);
+    let latest = samples.and_then(VecDeque::back);
+    let rows = [
+        (
+            "network-latency-history",
+            IconName::Activity,
+            visual::purple_icon(cx),
+            current_latency.map_or_else(|| "—".into(), |latency| format!("{latency:.0} ms")),
+            samples_iter()
+                .map(|sample| {
+                    sample
+                        .latency
+                        .filter(|latency| latency.is_finite())
+                        .map_or(0., |latency| (latency / max_latency * 16.).clamp(1., 16.))
+                })
+                .collect::<Vec<_>>(),
+        ),
+        (
+            "network-traffic-history",
+            IconName::ArrowDown,
+            visual::cyan_icon(cx),
+            format!(
+                "{}/s",
+                format_bytes_compact(latest.map_or(0, |sample| sample.down))
+            ),
+            samples_iter()
+                .map(|sample| (sample.down as f32 / max_rate * 16.).clamp(1., 16.))
+                .collect(),
+        ),
+        (
+            "network-upload-history",
+            IconName::ArrowUp,
+            visual::success_icon(cx),
+            format!(
+                "{}/s",
+                format_bytes_compact(latest.map_or(0, |sample| sample.up))
+            ),
+            samples_iter()
+                .map(|sample| (sample.up as f32 / max_rate * 16.).clamp(1., 16.))
+                .collect(),
+        ),
+    ];
     v_flex()
         .id("network-history")
         .test_support()
-        .gap_1p5()
-        .p_2()
-        .rounded_md()
-        .border_1()
-        .border_color(visual::divider(cx))
-        .bg(visual::surface(cx))
-        .child(
+        .gap_1()
+        .children(rows.into_iter().map(|(id, icon, color, value, heights)| {
             h_flex()
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .child(t!("Recent activity")),
-        )
-        .child(
-            h_flex()
-                .id("network-traffic-history")
+                .id(id)
                 .test_support()
                 .h(px(18.))
                 .gap_1()
-                .items_center()
-                .child(
-                    Icon::new(IconName::ArrowDown)
-                        .xsmall()
-                        .text_color(visual::cyan_icon(cx)),
-                )
+                .text_color(color)
+                .child(Icon::new(icon).xsmall().flex_none().text_color(color))
                 .child(
                     div()
-                        .w(px(58.))
-                        .text_xs()
-                        .text_color(visual::cyan_icon(cx))
-                        .child(format!("{}/s", format_bytes_compact(current_down))),
+                        .w(px(68.))
+                        .flex_none()
+                        .whitespace_nowrap()
+                        .child(value),
                 )
                 .child(
                     h_flex()
                         .flex_1()
-                        .min_w(px(0.))
+                        .min_w_0()
+                        .overflow_hidden()
                         .h_full()
                         .justify_between()
                         .items_end()
-                        .children(samples.iter().map(|sample| {
-                            let height = (sample.down as f32 / max_rate * 16.).clamp(1., 16.);
+                        .children(heights.into_iter().map(|height| {
                             div()
-                                .flex_none()
+                                .flex_shrink_0()
                                 .w(px(1.))
                                 .h(px(height))
                                 .rounded_sm()
-                                .bg(visual::cyan_icon(cx))
+                                .bg(color)
                         })),
-                ),
-        )
-        .child(
-            h_flex()
-                .id("network-upload-history")
-                .test_support()
-                .h(px(18.))
-                .gap_1()
-                .items_center()
-                .child(
-                    Icon::new(IconName::ArrowUp)
-                        .xsmall()
-                        .text_color(visual::success_icon(cx)),
                 )
-                .child(
-                    div()
-                        .w(px(58.))
-                        .text_xs()
-                        .text_color(visual::success_icon(cx))
-                        .child(format!("{}/s", format_bytes_compact(current_up))),
-                )
-                .child(
-                    h_flex()
-                        .flex_1()
-                        .min_w(px(0.))
-                        .h_full()
-                        .justify_between()
-                        .items_end()
-                        .children(samples.iter().map(|sample| {
-                            let height = (sample.up as f32 / max_rate * 16.).clamp(1., 16.);
-                            div()
-                                .flex_none()
-                                .w(px(1.))
-                                .h(px(height))
-                                .rounded_sm()
-                                .bg(visual::success_icon(cx))
-                        })),
-                ),
-        )
-        .child(
-            h_flex()
-                .id("network-latency-history")
-                .test_support()
-                .h(px(18.))
-                .gap_1()
-                .items_center()
-                .child(
-                    Icon::new(IconName::Activity)
-                        .xsmall()
-                        .text_color(visual::purple_icon(cx)),
-                )
-                .child(
-                    div()
-                        .w(px(58.))
-                        .text_xs()
-                        .text_color(visual::purple_icon(cx))
-                        .child(match current_latency {
-                            Some(latency) => format!("{latency:.0} ms"),
-                            None => "—".to_string(),
-                        }),
-                )
-                .child(
-                    h_flex()
-                        .flex_1()
-                        .min_w(px(0.))
-                        .h_full()
-                        .justify_between()
-                        .items_end()
-                        .children(samples.iter().map(|sample| {
-                            let height = sample
-                                .latency
-                                .filter(|latency| latency.is_finite())
-                                .map(|latency| (latency / max_latency * 16.).clamp(1., 16.))
-                                .unwrap_or(0.);
-                            div()
-                                .flex_none()
-                                .w(px(1.))
-                                .h(px(height))
-                                .rounded_sm()
-                                .bg(visual::purple_icon(cx))
-                        })),
-                ),
-        )
-        .into_any_element()
+        }))
 }
 
 #[derive(Clone, Copy)]
