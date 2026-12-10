@@ -390,21 +390,56 @@ struct ProcessInfo {
     memory_percent: f32,
     cpu: f32,
     started: String,
+    system_name: Option<String>,
     command: String,
 }
 
 impl ProcessInfo {
+    fn bracketed_name(&self) -> Option<&str> {
+        self.command.trim().strip_prefix('[')?.strip_suffix(']')
+    }
+
     fn name(&self) -> &str {
+        if let Some(name) = self.bracketed_name() {
+            return name;
+        }
         let executable = self
             .command
             .split_whitespace()
             .next()
             .unwrap_or(&self.command);
-        executable
+        let basename = executable
             .rsplit('/')
             .next()
             .filter(|name| !name.is_empty())
             .unwrap_or(executable)
+            .trim_end_matches(':');
+        match self.system_name.as_deref() {
+            Some(name) if name.len() == 15 && basename.starts_with(name) => basename,
+            Some(name) => name,
+            None => basename,
+        }
+    }
+
+    fn command_summary(&self) -> Option<String> {
+        if self.bracketed_name().is_some() {
+            return None;
+        }
+        let (_, arguments) = self.command.trim().split_once(char::is_whitespace)?;
+        let arguments = arguments.trim_start();
+        if arguments.is_empty() {
+            return None;
+        }
+        let first = arguments.split_whitespace().next().unwrap_or(arguments);
+        if first.starts_with('/')
+            && [".py", ".sh", ".js", ".rb", ".pl"]
+                .iter()
+                .any(|ext| first.ends_with(ext))
+        {
+            let filename = first.rsplit('/').next().unwrap_or(first);
+            return Some(format!("{filename}{}", &arguments[first.len()..]));
+        }
+        Some(arguments.to_owned())
     }
 }
 
@@ -4836,13 +4871,9 @@ impl Workspace {
                                                         .truncate()
                                                         .child(process.name().to_owned()),
                                                 )
-                                                .when(
-                                                    process.name()
-                                                        != process
-                                                            .command
-                                                            .trim()
-                                                            .trim_end_matches(':'),
-                                                    |cell| {
+                                                .when_some(
+                                                    process.command_summary(),
+                                                    |cell, summary| {
                                                         cell.child(
                                                             div()
                                                                 .text_xs()
@@ -4851,7 +4882,7 @@ impl Workspace {
                                                                 .text_color(
                                                                     cx.theme().muted_foreground,
                                                                 )
-                                                                .child(process.command.clone()),
+                                                                .child(summary),
                                                         )
                                                     },
                                                 ),
@@ -5452,13 +5483,19 @@ fn parse_processes(output: &str) -> Vec<ProcessInfo> {
                 return None;
             }
             if line.contains('\t') {
-                let mut fields = line.splitn(6, '\t');
+                let mut fields = line.splitn(7, '\t');
                 let pid = fields.next()?;
                 let user = fields.next()?;
                 let cpu = fields.next()?;
                 let rss = fields.next()?;
                 let started = fields.next()?;
-                let command = fields.next()?;
+                let name_or_command = fields.next()?;
+                let command = fields.next();
+                let system_name = command
+                    .map(|_| name_or_command.trim())
+                    .filter(|name| !name.is_empty())
+                    .map(str::to_owned);
+                let command = command.unwrap_or(name_or_command);
                 let memory = rss.parse::<u64>().ok()?.saturating_mul(1024);
                 return Some(ProcessInfo {
                     pid: pid.parse().ok()?,
@@ -5471,6 +5508,7 @@ fn parse_processes(output: &str) -> Vec<ProcessInfo> {
                     } as f32,
                     cpu: cpu.parse().ok()?,
                     started: started.to_string(),
+                    system_name,
                     command: command.to_string(),
                 });
             }
@@ -5492,6 +5530,7 @@ fn parse_processes(output: &str) -> Vec<ProcessInfo> {
                 } as f32,
                 cpu,
                 started: String::new(),
+                system_name: None,
                 command,
             })
         })
@@ -5573,8 +5612,11 @@ fi | {
     count=$((count + 1))
     [ "$count" -le 500 ] || break
     case $pid in ''|*[!0-9]*) continue ;; esac
+    name=
     if [ -r /proc/$pid/stat ]; then
       stat=$(cat /proc/$pid/stat 2>/dev/null) || continue
+      name=${stat#*(}
+      name=${name%)*}
       stat=${stat##*) }
       set -- $stat
       started=$20
@@ -5587,7 +5629,8 @@ fi | {
       cmd=$args
     fi
     args=$(printf '%s' "$cmd" | tr '\n\t' '  ')
-    printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$pid" "$user" "$cpu" "$rss" "$started" "$args"
+    name=$(printf '%s' "$name" | tr '\n\t' '  ')
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$pid" "$user" "$cpu" "$rss" "$started" "$name" "$args"
   done
 }
 "#
@@ -6260,6 +6303,24 @@ mod tests {
     }
 
     #[test]
+    fn process_names_preserve_kernel_threads_and_summarize_arguments() {
+        let rows = parse_processes(concat!(
+            "10 root 0 0 [kworker/3:2]\n",
+            "11\troot\t0\t2048\t123\tdockerd\t/usr/bin/dockerd -H fd://\n",
+            "12 user 0 2048 /usr/bin/python3 /srv/worker.py --queue jobs\n",
+        ));
+        assert_eq!(rows[0].name(), "kworker/3:2");
+        assert_eq!(rows[0].command_summary(), None);
+        assert_eq!(rows[1].name(), "dockerd");
+        assert_eq!(rows[1].command_summary().as_deref(), Some("-H fd://"));
+        assert_eq!(rows[2].name(), "python3");
+        assert_eq!(
+            rows[2].command_summary().as_deref(),
+            Some("worker.py --queue jobs")
+        );
+    }
+
+    #[test]
     fn process_identity_and_memory_percentage_are_parsed() {
         let rows = parse_processes(
             "---RSSH-MEM---104857600\n42\tdeploy\t7.5\t1024\t123456\tpython worker.py --label=hello world\n",
@@ -6280,6 +6341,7 @@ mod tests {
             memory_percent: 1.,
             cpu: 0.,
             started: "12345".into(),
+            system_name: None,
             command: "worker".into(),
         };
         let terminate = process_signal_command(&process, "TERM");
