@@ -3239,3 +3239,7 @@ _version: 2
 "Interface font size":
   en: "Interface font size"
   zh-CN: "字体大小"
+
+"Process details":
+  en: "Process details"
+  zh-CN: "进程详情"

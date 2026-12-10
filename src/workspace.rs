@@ -4629,6 +4629,83 @@ impl Workspace {
         });
     }
 
+    fn open_process_detail(process: ProcessInfo, window: &mut Window, cx: &mut App) {
+        window.open_dialog(cx, move |dialog, window, _| {
+            let process = process.clone();
+            let width = (window.viewport_size().width - px(56.)).clamp(px(0.), px(700.));
+            let height = (window.viewport_size().height - px(150.)).clamp(px(100.), px(500.));
+            dialog
+                .title(t!("Process details"))
+                .width(width)
+                .content(move |body, _, cx| {
+                    let fields = [
+                        (t!("Name"), process.name().to_owned()),
+                        (t!("PID"), process.pid.to_string()),
+                        (t!("User"), process.user.clone()),
+                        (t!("CPU"), format!("{:.1}%", process.cpu)),
+                        (t!("Memory"), format_bytes(process.memory)),
+                    ];
+                    body.child(
+                        div()
+                            .id("process-details")
+                            .test_support()
+                            .max_h(height)
+                            .overflow_y_scroll()
+                            .child(
+                                v_flex()
+                                    .gap_2()
+                                    .children(fields.into_iter().map(|(label, value)| {
+                                        h_flex()
+                                            .gap_3()
+                                            .text_sm()
+                                            .child(
+                                                div()
+                                                    .w(px(112.))
+                                                    .flex_none()
+                                                    .text_color(cx.theme().muted_foreground)
+                                                    .child(label),
+                                            )
+                                            .child(div().min_w_0().child(value))
+                                    }))
+                                    .child(
+                                        div()
+                                            .border_t_1()
+                                            .border_color(visual::divider(cx))
+                                            .pt_2()
+                                            .text_xs()
+                                            .text_color(cx.theme().muted_foreground)
+                                            .child(t!("Command")),
+                                    )
+                                    .child(crate::dialog_input::selectable_detail(
+                                        "process-detail-command",
+                                        &process.command,
+                                        cx,
+                                    ))
+                                    .child(
+                                        h_flex().justify_end().child(
+                                            Button::new("copy-process-detail-command")
+                                                .small()
+                                                .ghost()
+                                                .icon(IconName::Copy)
+                                                .label(t!("Copy command"))
+                                                .on_click({
+                                                    let command = process.command.clone();
+                                                    move |_, _, cx| {
+                                                        cx.write_to_clipboard(
+                                                            ClipboardItem::new_string(
+                                                                command.clone(),
+                                                            ),
+                                                        )
+                                                    }
+                                                }),
+                                        ),
+                                    ),
+                            ),
+                    )
+                })
+        });
+    }
+
     fn render_process_table(
         &self,
         tab_id: usize,
@@ -4816,6 +4893,7 @@ impl Workspace {
                         .children(rows.into_iter().map(|process| {
                             let pid = process.pid;
                             let command_copy = process.command.clone();
+                            let detail_process = process.clone();
                             let term_process = process.clone();
                             let kill_process = process.clone();
                             let identity = (pid, process.started.clone());
@@ -4841,12 +4919,21 @@ impl Workspace {
                                 .border_color(visual::subtle_divider(cx).opacity(0.55))
                                 .when(selected, |row| row.bg(visual::selected(cx)))
                                 .hover(|row| row.bg(visual::hover(cx)))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if let Some(state) = this.tool_states.get_mut(&tab_id) {
-                                        state.selected_process = Some(identity.clone());
-                                        cx.notify();
-                                    }
-                                }))
+                                .on_click(cx.listener(
+                                    move |this, event: &ClickEvent, window, cx| {
+                                        if event.click_count() >= 2 {
+                                            Self::open_process_detail(
+                                                detail_process.clone(),
+                                                window,
+                                                cx,
+                                            );
+                                        }
+                                        if let Some(state) = this.tool_states.get_mut(&tab_id) {
+                                            state.selected_process = Some(identity.clone());
+                                            cx.notify();
+                                        }
+                                    },
+                                ))
                                 .child(
                                     ProcessSort::Command.cell(
                                         div().child(
@@ -4940,11 +5027,24 @@ impl Workspace {
                                 )
                                 .context_menu({
                                     let entity = entity.clone();
+                                    let detail = process.clone();
                                     move |menu, _, _| {
                                         let term_process = term_process.clone();
                                         let kill_process = kill_process.clone();
                                         let command_copy = command_copy.clone();
                                         menu.item(
+                                            PopupMenuItem::new(t!("Process details")).on_click({
+                                                let detail = detail.clone();
+                                                move |_, window, cx| {
+                                                    Self::open_process_detail(
+                                                        detail.clone(),
+                                                        window,
+                                                        cx,
+                                                    )
+                                                }
+                                            }),
+                                        )
+                                        .item(
                                             PopupMenuItem::new(t!("Copy PID"))
                                                 .icon(Icon::new(IconName::Copy))
                                                 .on_click(move |_, _, cx| {

@@ -2107,6 +2107,14 @@ fn shell_tabs_switch_host_scoped_tool_tabs(cx: &mut TestAppContext) {
                 < window.find("process-row-10").bounds().origin.y
         );
 
+        window.double_click("process-row-20", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("process-details").is_some());
+        assert!(window.try_find("copy-process-detail-command").is_some());
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("process-details").is_none());
+
         window.click("tool-command", cx);
         window.render_frame(cx);
         assert!(window.try_find("command-panel").is_some());

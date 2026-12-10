@@ -19,6 +19,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::{
+    dialog_input::selectable_detail,
     docker::{Container, ENGINE_INFO_FIELDS, Engine, is_rootless, json_template},
     docker_compose::{Project, ProjectFiles},
     docker_session::{self, Target},
@@ -694,22 +695,6 @@ fn field(label: impl Into<SharedString>, value: impl Into<SharedString>, cx: &Ap
                 .child(label.into()),
         )
         .child(div().text_sm().child(value))
-}
-
-fn selectable_detail(id: impl Into<ElementId>, value: &str, cx: &App) -> Div {
-    use gpui_kit::component::text::TextView;
-
-    // Render remote values as literal text, including markup characters.
-    let escaped = value
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;");
-    let html = format!("<p>{}</p>", escaped.replace('\n', "<br>"));
-    div()
-        .min_w_0()
-        .text_sm()
-        .font(font(cx.theme().mono_font_family.clone()))
-        .child(TextView::html(id, html).selectable(true).w_full().min_w_0())
 }
 
 fn mount_row(source: Div, destination: Div, permissions: Div) -> Div {
