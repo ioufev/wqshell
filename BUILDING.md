@@ -143,7 +143,7 @@ MCP 工具 `inspect_host` 与 CLI 共用诊断实现，接收 `host`、`operatio
 
 在「设置 → 同步 → 管理同步」选择一个同步位置。先在一台电脑同步，再在其他电脑填写相同的位置和同步密码。同步覆盖主机、分组、远程目录书签和端口转发规则。SSH 认证绑定和转发启用状态由每台设备管理。新同步来的连接，以及远端修改了连接参数的连接，需要在本机重新选择登录方式。同步密码至少 12 个字符，和后端访问凭据一起保存在本机加密密码库。
 
-- **GitHub Gist**：输入拥有 Gist 权限的 GitHub 令牌，点击「创建 Gist」，或填写已有的 rssh Gist 地址。把 Gist 地址和同步密码分别带到另一台设备。Gist 使用 Git 的非强制推送处理并发写入。
+- **GitHub Gist**：先设置同步密码，再点击「使用 GitHub 授权」，将应用显示的验证码输入 GitHub。授权后会查找账号里的 rssh Gist，找不到时才新建。若有多个同步 Gist，可在「高级」指定链接。「高级」也可填写具有 Gist 权限的 GitHub 令牌。发行构建需配置自己注册的 GitHub OAuth App，开启 Device Flow，并在构建前设置公开的客户端 ID（`RSSH_GITHUB_CLIENT_ID`）。开发版也可在启动程序前设置同名环境变量。无需把客户端密钥放进应用。
 - **Google Drive**：使用同一 OAuth 应用签发且具有 `drive.appdata` 权限的访问令牌。账户的应用专用目录保存各设备同步文件。令牌过期时需重新填写。
 - **OneDrive**：使用同一 OAuth 应用签发且具有 `Files.ReadWrite.AppFolder` 委托权限的 Microsoft Graph 访问令牌。令牌过期时需重新填写。
 - **WebDAV**：输入已存在的 HTTPS 文件夹、用户名和应用密码。

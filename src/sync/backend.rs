@@ -131,6 +131,50 @@ impl<'a> Gist<'a> {
         gist
     }
 
+    pub fn find_or_create(token: &str) -> Result<String> {
+        #[derive(Deserialize)]
+        struct Listed {
+            id: String,
+            public: bool,
+            files: std::collections::BTreeMap<String, serde::de::IgnoredAny>,
+        }
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .max_redirects(0)
+            .timeout_global(Some(Duration::from_secs(20)))
+            .build()
+            .into();
+        let mut found = None;
+        for page in 1..=10 {
+            let items: Vec<Listed> = agent
+                .get(format!(
+                    "https://api.github.com/gists?per_page=100&page={page}"
+                ))
+                .header("User-Agent", "rssh")
+                .header("Accept", "application/vnd.github+json")
+                .header("Authorization", format!("Bearer {token}"))
+                .call()?
+                .body_mut()
+                .read_json()?;
+            let last = items.len() < 100;
+            for item in items {
+                if !item.public
+                    && item.files.contains_key("rssh-sync.txt")
+                    && (item.files.len() == 1 || item.files.contains_key(PAYLOAD))
+                {
+                    ensure!(
+                        found.is_none(),
+                        "Multiple rssh Gists found. Choose one under Advanced."
+                    );
+                    found = Some(item.id);
+                }
+            }
+            if last {
+                return found.map_or_else(|| Self::create(token), Ok);
+            }
+        }
+        found.context("Gist list is too large. Enter the existing Gist under Advanced.")
+    }
+
     pub fn create(token: &str) -> Result<String> {
         ensure!(
             !token.trim().is_empty(),

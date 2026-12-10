@@ -3487,3 +3487,35 @@ _version: 2
 "No group":
   en: "No group"
   zh-CN: "无分组"
+
+"Use at least 12 characters for the sync password.":
+  en: "Use at least 12 characters for the sync password."
+  zh-CN: "同步密码至少需要 12 个字符。"
+
+"This build has no GitHub OAuth client ID.":
+  en: "This build has no GitHub OAuth client ID."
+  zh-CN: "此版本尚未配置 GitHub OAuth 客户端 ID。"
+
+"GitHub authorization expired.":
+  en: "GitHub authorization expired."
+  zh-CN: "GitHub 授权已超时。"
+
+"Authorize with GitHub":
+  en: "Authorize with GitHub"
+  zh-CN: "使用 GitHub 授权"
+
+"Enter this code in GitHub to authorize rssh.":
+  en: "Enter this code in GitHub to authorize rssh."
+  zh-CN: "在 GitHub 页面输入此验证码，授权 rssh。"
+
+"Advanced":
+  en: "Advanced"
+  zh-CN: "高级"
+
+"Generate password":
+  en: "Generate password"
+  zh-CN: "生成随机密码"
+
+"Copy sync password":
+  en: "Copy sync password"
+  zh-CN: "复制同步密码"

@@ -3,6 +3,7 @@ mod cloud;
 mod config;
 mod crypto;
 pub mod dialog;
+mod github_auth;
 mod history;
 
 use std::{
@@ -44,7 +45,7 @@ pub struct Report {
 }
 
 pub fn create_gist(token: &str) -> Result<String> {
-    backend::Gist::create(token)
+    backend::Gist::find_or_create(token)
 }
 
 fn open_history(path: &Path) -> Result<(fs::File, History, String)> {
