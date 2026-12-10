@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::{Read as _, Write as _};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -90,6 +90,7 @@ pub struct HostPanel {
     pub(crate) probe_runtime: Option<tokio::runtime::Handle>,
     groups: Vec<Group>,
     hosts: Vec<Host>,
+    host_systems: HashMap<String, (String, String)>,
     credentials: Vec<Credential>,
     page: PanelPage,
     expanded: HashSet<String>,
@@ -116,6 +117,7 @@ impl HostPanel {
 
         let groups = store.groups().unwrap_or_default();
         let hosts = store.hosts().unwrap_or_default();
+        let host_systems = store.host_systems().unwrap_or_default();
         let credentials = store.credentials().unwrap_or_default();
         let expanded = groups.iter().map(|g| g.id.clone()).collect();
         Self {
@@ -124,6 +126,7 @@ impl HostPanel {
             probe_runtime: None,
             groups,
             hosts,
+            host_systems,
             credentials,
             page: PanelPage::Hosts,
             expanded,
@@ -139,6 +142,68 @@ impl HostPanel {
             self.session_host_id = host_id.map(str::to_owned);
             cx.notify();
         }
+    }
+
+    pub(crate) fn remember_system(
+        &mut self,
+        host: &Host,
+        family: &str,
+        label: &str,
+        cx: &mut Context<Self>,
+    ) {
+        if self
+            .host_systems
+            .get(&host.id)
+            .is_some_and(|(saved_family, saved_label)| {
+                saved_family == family && saved_label == label
+            })
+        {
+            return;
+        }
+        match self.store.remember_host_system(host, family, label) {
+            Ok(true) => {
+                self.host_systems
+                    .insert(host.id.clone(), (family.into(), label.into()));
+                cx.notify();
+            }
+            Ok(false) => {}
+            Err(error) => eprintln!("rssh: cannot save host system: {error:#}"),
+        }
+    }
+
+    fn host_icon(&self, host: &Host, cx: &App) -> AnyElement {
+        let fallback = || {
+            Icon::new(IconName::Server)
+                .small()
+                .text_color(visual::icon(cx))
+                .into_any_element()
+        };
+        let Some((family, label)) = self.host_systems.get(&host.id) else {
+            return fallback();
+        };
+        let glyph = match family.as_str() {
+            "ubuntu" => "\u{f31b}",
+            "debian" => "\u{f306}",
+            "linux" => "\u{f31a}",
+            "macos" => "\u{f179}",
+            "windows" => "\u{f17a}",
+            "bsd" => "\u{f30c}",
+            _ => return fallback(),
+        };
+        let label = label.clone();
+        h_flex()
+            .id(SharedString::from(format!("host-os-{}", host.id)))
+            .test_support()
+            .aria_label(label.clone())
+            .justify_center()
+            .size(px(16.))
+            .flex_none()
+            .text_size(px(14.))
+            .font_family("DejaVuSansM Nerd Font Mono")
+            .text_color(visual::icon(cx))
+            .tooltip(move |_, cx| cx.new(|_| Tooltip::new(label.clone())).into())
+            .child(glyph)
+            .into_any_element()
     }
 
     fn session_marker(id: String, cx: &App) -> impl IntoElement {
@@ -159,6 +224,7 @@ impl HostPanel {
     pub fn reload(&mut self, cx: &mut Context<Self>) {
         self.groups = self.store.groups().unwrap_or_default();
         self.hosts = self.store.hosts().unwrap_or_default();
+        self.host_systems = self.store.host_systems().unwrap_or_default();
         self.credentials = self.store.credentials().unwrap_or_default();
         for group in &self.groups {
             self.expanded.insert(group.id.clone());
@@ -502,11 +568,7 @@ impl HostPanel {
             .cursor_pointer()
             .when(selected, |this| this.bg(visual::selected(cx)))
             .hover(|this| this.bg(visual::hover(cx)))
-            .child(
-                Icon::new(IconName::Server)
-                    .small()
-                    .text_color(visual::icon(cx)),
-            )
+            .child(self.host_icon(host, cx))
             .child(
                 h_flex()
                     .flex_1()

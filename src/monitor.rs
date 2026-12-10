@@ -37,7 +37,7 @@ printf 'os=%s %s\n' "$(uname -s)" "$(uname -r)"
 printf 'arch=%s\n' "$(uname -m)"
 if [ -r /etc/os-release ]; then
   . /etc/os-release
-  printf 'os_name=%s\n' "${PRETTY_NAME:-Linux}"
+  printf 'os_name=%s\nos_id=%s\n' "${PRETTY_NAME:-Linux}" "${ID:-}"
 elif command -v sw_vers >/dev/null 2>&1; then
   printf 'os_name=%s %s\n' "$(sw_vers -productName)" "$(sw_vers -productVersion)"
 fi
@@ -334,6 +334,7 @@ struct SystemMetrics {
     hostname: String,
     os: String,
     os_name: Option<String>,
+    os_id: Option<String>,
     model: Option<String>,
     cpu_model: Option<String>,
     cores: Option<u64>,
@@ -350,6 +351,29 @@ struct SystemMetrics {
     process_clock: Option<ProcessClock>,
 }
 
+fn system_family(kernel: &str, distribution: Option<&str>) -> Option<&'static str> {
+    let kernel = kernel.split_whitespace().next()?.to_ascii_lowercase();
+    match kernel.as_str() {
+        "linux" => Some(match distribution {
+            Some("ubuntu") => "ubuntu",
+            Some("debian") => "debian",
+            _ => "linux",
+        }),
+        "darwin" => Some("macos"),
+        "freebsd" | "openbsd" | "netbsd" | "dragonfly" => Some("bsd"),
+        "windows" => Some("windows"),
+        _ if ["mingw", "msys", "cygwin"]
+            .iter()
+            .any(|prefix| kernel.starts_with(prefix)) =>
+        {
+            Some("windows")
+        }
+        _ => None,
+    }
+}
+
+type SystemDetected = Box<dyn Fn(&Host, &str, &str, &mut App)>;
+
 type OpenProcesses = Box<dyn Fn(&mut Window, &mut App)>;
 
 struct MountColumnDrag;
@@ -357,6 +381,8 @@ struct MountColumnDrag;
 pub struct MonitorPanel {
     mount_path_fraction: f32,
     open_processes: Option<OpenProcesses>,
+    system_detected: Option<SystemDetected>,
+    try_windows_version: bool,
     host: Option<Host>,
     terminal: Option<Entity<Terminal>>,
     metrics: Option<SystemMetrics>,
@@ -377,6 +403,8 @@ impl MonitorPanel {
     pub fn new(_: &mut Context<Self>) -> Self {
         Self {
             open_processes: None,
+            system_detected: None,
+            try_windows_version: true,
             host: None,
             terminal: None,
             metrics: None,
@@ -409,6 +437,7 @@ impl MonitorPanel {
                     },
                 );
             }
+            self.report_metrics_system(&metrics, cx);
             self.metrics = Some(metrics);
         }
         self.error = None;
@@ -417,6 +446,29 @@ impl MonitorPanel {
 
     pub(crate) fn set_open_processes(&mut self, open: impl Fn(&mut Window, &mut App) + 'static) {
         self.open_processes = Some(Box::new(open));
+    }
+
+    pub(crate) fn set_system_detected(
+        &mut self,
+        handler: impl Fn(&Host, &str, &str, &mut App) + 'static,
+    ) {
+        self.system_detected = Some(Box::new(handler));
+    }
+
+    fn report_system(&self, family: &str, label: &str, cx: &mut App) {
+        if let (Some(host), Some(detected)) = (&self.host, &self.system_detected) {
+            detected(host, family, label, cx);
+        }
+    }
+
+    fn report_metrics_system(&self, metrics: &SystemMetrics, cx: &mut App) {
+        if let Some(family) = system_family(&metrics.os, metrics.os_id.as_deref()) {
+            self.report_system(
+                family,
+                metrics.os_name.as_deref().unwrap_or(&metrics.os),
+                cx,
+            );
+        }
     }
 
     pub fn set_host(
@@ -435,6 +487,7 @@ impl MonitorPanel {
         self.request += 1;
         self.host = host;
         self.terminal = terminal.clone();
+        self.try_windows_version = true;
         self.metrics = None;
         self.process_generation = None;
         self.error = None;
@@ -498,6 +551,7 @@ impl MonitorPanel {
                 }
                 match result {
                     Ok(mut metrics) => {
+                        this.try_windows_version = false;
                         metrics.latency = latency.or(metrics.latency);
                         let now = Instant::now();
                         let mut next_last_network = HashMap::new();
@@ -547,10 +601,37 @@ impl MonitorPanel {
                             .flatten();
                         update_process_activity(&mut metrics, previous);
                         this.process_generation = Some(generation);
+                        this.report_metrics_system(&metrics, cx);
                         this.metrics = Some(metrics);
                         this.error = None;
                     }
                     Err(err) => {
+                        if std::mem::take(&mut this.try_windows_version)
+                            && let Some(terminal) = &this.terminal
+                            && let Some(version) =
+                                terminal.read(cx).exec("cmd.exe /d /c ver".into())
+                        {
+                            let timeout = cx.background_executor().timer(Duration::from_secs(3));
+                            cx.spawn(async move |this, cx| {
+                                let version = tokio::select! {
+                                    result = version => result.ok().and_then(Result::ok),
+                                    _ = timeout => None,
+                                };
+                                let Some(version) = version else { return };
+                                if let Some(label) = version
+                                    .lines()
+                                    .map(str::trim)
+                                    .find(|line| line.starts_with("Microsoft Windows ["))
+                                {
+                                    let _ = this.update(cx, |this, cx| {
+                                        if this.request == request {
+                                            this.report_system("windows", label, cx);
+                                        }
+                                    });
+                                }
+                            })
+                            .detach();
+                        }
                         this.process_generation = None;
                         this.error = Some(format!("{err:#}"));
                     }
@@ -1617,6 +1698,7 @@ fn parse_metrics(output: &str) -> anyhow::Result<SystemMetrics> {
     let mut hostname = None;
     let mut os = None;
     let mut os_name = None;
+    let mut os_id = None;
     let mut model = None;
     let mut cpu_model = None;
     let mut cores = None;
@@ -1641,6 +1723,7 @@ fn parse_metrics(output: &str) -> anyhow::Result<SystemMetrics> {
             "hostname" => hostname = Some(value.to_string()),
             "os" => os = Some(value.to_string()),
             "os_name" => os_name = optional_string(value),
+            "os_id" => os_id = optional_string(value),
             "model" => model = optional_string(value),
             "cpu_model" => cpu_model = optional_string(value),
             "cores" if !value.is_empty() => {
@@ -1756,6 +1839,7 @@ fn parse_metrics(output: &str) -> anyhow::Result<SystemMetrics> {
         hostname: hostname.context("missing hostname")?,
         os: os.context("missing operating system")?,
         os_name,
+        os_id,
         model,
         cpu_model,
         cores,
@@ -1927,6 +2011,17 @@ mod tests {
             let expected_text = if dark { 0xf5f5f5 } else { 0x2f333b };
             assert_eq!([cpu_text, memory_text, swap_text], [expected_text; 3]);
         }
+    }
+
+    #[test]
+    fn identifies_common_host_system_families() {
+        assert_eq!(system_family("Linux 6.8", Some("ubuntu")), Some("ubuntu"));
+        assert_eq!(system_family("Linux 6.8", Some("debian")), Some("debian"));
+        assert_eq!(system_family("Linux 6.8", Some("rocky")), Some("linux"));
+        assert_eq!(system_family("Darwin 24.0", None), Some("macos"));
+        assert_eq!(system_family("FreeBSD 14.2", None), Some("bsd"));
+        assert_eq!(system_family("CYGWIN_NT-10.0", None), Some("windows"));
+        assert_eq!(system_family("SunOS 5.11", None), None);
     }
 
     #[test]

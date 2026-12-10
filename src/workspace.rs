@@ -617,7 +617,13 @@ impl Workspace {
             ),
         );
         let workspace = cx.entity().downgrade();
+        let system_host_panel = host_panel.downgrade();
         monitor.update(cx, |monitor, _| {
+            monitor.set_system_detected(move |host, family, label, cx| {
+                let _ = system_host_panel.update(cx, |panel, cx| {
+                    panel.remember_system(host, family, label, cx);
+                });
+            });
             monitor.set_open_processes(move |window, cx| {
                 let _ = workspace.update(cx, |this, cx| {
                     if let Some(tab_id) = this.active_terminal_id() {

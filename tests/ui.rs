@@ -785,6 +785,8 @@ fn terminal_view_fills_the_remaining_tab_space(cx: &mut TestAppContext) {
 fn connected_workspace_has_monitoring_connections_and_split_tools(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let host = Host::new("web-1", "203.0.113.10", "deploy");
+    let store = Store::open_in_memory().unwrap();
+    store.save_host(&host).unwrap();
     let terminal = cx.new(|_| Terminal::new(80, 24));
     terminal.update(cx, |terminal, _| {
         terminal.feed(b"\x1b]0;remote-hostname\x07rssh split terminal ready\r\n");
@@ -795,7 +797,7 @@ fn connected_workspace_has_monitoring_connections_and_split_tools(cx: &mut TestA
     let (_root, cx) = cx.add_window_view(|window, cx| {
         let workspace = cx.new(|cx| {
             let mut workspace = Workspace::new(
-                Store::open_in_memory().unwrap(),
+                store.clone(),
                 Arc::new(MemorySecretStore::default()),
                 window,
                 cx,
@@ -812,13 +814,21 @@ fn connected_workspace_has_monitoring_connections_and_split_tools(cx: &mut TestA
     cx.update(|window, cx| {
         workspace.update(cx, |workspace, cx| {
             workspace.insert_monitor_output_for_layout_test(
-                "hostname=web-1\nos=Linux 6.8.0\nos_name=Ubuntu 24.04\nip=10.0.0.8\nmodel=PowerEdge R650\ncpu_model=Intel Xeon\ncores=16\narch=x86_64\nuptime=90061\nload=0.10 0.20 0.30\ncpu=4.0\nmemory=1073741824 4294967296\nswap=0 2147483648\nlatency=12.5\ninterface=eth0 1048576 2097152\ninterface=eth1 4096 8192\nmount=1073741824\t53687091200\t/\nmount=1073741824\t2147483648\t/mnt/Team Share\nprocess=2048\t55.0\tjava -jar app.jar\nprocess=1024\t82.5\tpython worker.py\n",
+                "hostname=web-1\nos=Linux 6.8.0\nos_name=Ubuntu 24.04\nos_id=ubuntu\nip=10.0.0.8\nmodel=PowerEdge R650\ncpu_model=Intel Xeon\ncores=16\narch=x86_64\nuptime=90061\nload=0.10 0.20 0.30\ncpu=4.0\nmemory=1073741824 4294967296\nswap=0 2147483648\nlatency=12.5\ninterface=eth0 1048576 2097152\ninterface=eth1 4096 8192\nmount=1073741824\t53687091200\t/\nmount=1073741824\t2147483648\t/mnt/Team Share\nprocess=2048\t55.0\tjava -jar app.jar\nprocess=1024\t82.5\tpython worker.py\n",
                 cx,
             );
         });
         for _ in 0..4 {
             window.render_frame(cx);
         }
+        assert_eq!(
+            store.host_systems().unwrap().get(&host.id),
+            Some(&("ubuntu".into(), "Ubuntu 24.04".into())),
+        );
+        assert_eq!(
+            window.find(ElementId::Name(format!("host-os-{}", host.id).into())).label(),
+            Some("Ubuntu 24.04"),
+        );
         let sidebar = window.find("connection-sidebar");
         let monitor = window.find("system-monitor");
         let connections = window.find("connections-panel");

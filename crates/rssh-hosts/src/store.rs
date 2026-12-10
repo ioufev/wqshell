@@ -10,7 +10,7 @@ use crate::model::{
     ForwardRule, Group, Host,
 };
 
-const SCHEMA_VERSION: i64 = 4;
+const SCHEMA_VERSION: i64 = 5;
 pub const DIRECTORY_BOOKMARK_LIMIT: usize = 5;
 
 pub struct Store {
@@ -101,16 +101,28 @@ impl Store {
                 "ALTER TABLE forward_rules ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1;",
             )?;
             conn.pragma_update(None, "user_version", 3)?;
-        } else if version != 3 && version != SCHEMA_VERSION {
+        } else if version != 3 && version != 4 && version != SCHEMA_VERSION {
             anyhow::bail!("unsupported database schema version {version}");
         }
-        if version < SCHEMA_VERSION {
+        if version < 4 {
             let migration = conn.unchecked_transaction()?;
             migration.execute_batch(
                 "CREATE TABLE directory_bookmarks (
                     host_id TEXT NOT NULL REFERENCES hosts(id) ON DELETE CASCADE,
                     path TEXT NOT NULL,
                     PRIMARY KEY (host_id, path)
+                );",
+            )?;
+            migration.pragma_update(None, "user_version", 4)?;
+            migration.commit()?;
+        }
+        if version < 5 {
+            let migration = conn.unchecked_transaction()?;
+            migration.execute_batch(
+                "CREATE TABLE host_systems (
+                    host_id TEXT PRIMARY KEY REFERENCES hosts(id) ON DELETE CASCADE,
+                    family TEXT NOT NULL,
+                    label TEXT NOT NULL
                 );",
             )?;
             migration.pragma_update(None, "user_version", SCHEMA_VERSION)?;
@@ -252,6 +264,24 @@ impl Store {
         Ok(self.hosts()?.into_iter().find(|h| h.id == id))
     }
 
+    pub fn host_systems(&self) -> Result<HashMap<String, (String, String)>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare("SELECT host_id, family, label FROM host_systems")?;
+        let rows = stmt.query_map([], |row| Ok((row.get(0)?, (row.get(1)?, row.get(2)?))))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn remember_host_system(&self, host: &Host, family: &str, label: &str) -> Result<bool> {
+        let changed = self.conn().execute(
+            "INSERT INTO host_systems (host_id, family, label)
+             SELECT id, ?5, ?6 FROM hosts
+             WHERE id = ?1 AND address = ?2 AND port = ?3 AND jump_host_id IS ?4
+             ON CONFLICT(host_id) DO UPDATE SET family = excluded.family, label = excluded.label",
+            rusqlite::params![host.id, host.address, host.port, host.jump_host_id, family, label],
+        )?;
+        Ok(changed != 0)
+    }
+
     pub fn save_host(&self, host: &Host) -> Result<()> {
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -293,6 +323,13 @@ impl Store {
             )?;
             anyhow::ensure!(exists, "jump host {jump_id} not found");
         }
+        conn.execute(
+            "DELETE FROM host_systems WHERE host_id IN (
+                SELECT id FROM hosts WHERE id = ?1
+                AND (address != ?2 OR port != ?3 OR jump_host_id IS NOT ?4)
+            )",
+            rusqlite::params![host.id, host.address, host.port, host.jump_host_id],
+        )?;
         conn.execute(
             "INSERT INTO hosts (id, name, group_id, address, port, username, auth_kind, auth_ref, sort_order, jump_host_id)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
@@ -804,6 +841,47 @@ mod tests {
 
     fn store() -> Store {
         Store::open_in_memory().unwrap()
+    }
+
+    #[test]
+    fn host_systems_follow_host_endpoint_and_lifetime() {
+        let directory = tempfile::tempdir().unwrap();
+        let database = directory.path().join("hosts.db");
+        let store = Store::open(&database).unwrap();
+        let mut host = Host::new("app", "example.test", "user");
+        store.save_host(&host).unwrap();
+        assert!(
+            store
+                .remember_host_system(&host, "ubuntu", "Ubuntu 24.04")
+                .unwrap()
+        );
+        let original = host.clone();
+        drop(store);
+        let store = Store::open(&database).unwrap();
+
+        host.name = "renamed".into();
+        store.save_host(&host).unwrap();
+        assert_eq!(
+            store.host_systems().unwrap().get(&host.id),
+            Some(&("ubuntu".into(), "Ubuntu 24.04".into()))
+        );
+
+        host.port = 2222;
+        store.save_host(&host).unwrap();
+        assert!(
+            !store
+                .remember_host_system(&original, "ubuntu", "Ubuntu 24.04")
+                .unwrap()
+        );
+        assert!(store.host_systems().unwrap().is_empty());
+
+        assert!(
+            store
+                .remember_host_system(&host, "debian", "Debian 13")
+                .unwrap()
+        );
+        store.delete_host(&host.id).unwrap();
+        assert!(store.host_systems().unwrap().is_empty());
     }
 
     #[test]
