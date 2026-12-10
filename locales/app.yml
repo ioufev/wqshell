@@ -3243,3 +3243,11 @@ _version: 2
 "Process details":
   en: "Process details"
   zh-CN: "进程详情"
+
+"Switch network view to root":
+  en: "Switch network view to root"
+  zh-CN: "以 root 查看网络"
+
+"Switch network view back to login user":
+  en: "Switch network view back to login user"
+  zh-CN: "切回登录用户查看网络"

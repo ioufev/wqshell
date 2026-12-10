@@ -101,6 +101,11 @@ enum Command {
         command: String,
         reply: oneshot::Sender<anyhow::Result<String>>,
     },
+    ExecSudo {
+        command: String,
+        password: Option<zeroize::Zeroizing<String>>,
+        reply: oneshot::Sender<anyhow::Result<String>>,
+    },
     Stream { command: String, stdout_only: bool, events: mpsc::Sender<anyhow::Result<Vec<u8>>> },
     ExecPty { command: String, reply: oneshot::Sender<anyhow::Result<Session>> },
     ExecWithFile {
@@ -213,6 +218,21 @@ impl SessionWriter {
             })
             .map_err(|_| anyhow!("the session is closed"))?;
         Ok(reply_rx)
+    }
+
+    /// Run a caller-supplied sudo command, supplying a password only after its prompt.
+    pub fn exec_sudo(
+        &self,
+        command: String,
+        password: Option<String>,
+    ) -> anyhow::Result<oneshot::Receiver<anyhow::Result<String>>> {
+        let (reply, receiver) = oneshot::channel();
+        self.cmd_tx.send(Command::ExecSudo {
+            command,
+            password: password.map(zeroize::Zeroizing::new),
+            reply,
+        }).map_err(|_| anyhow!("the session is closed"))?;
+        Ok(receiver)
     }
 
     pub fn stream(&self, command: String) -> anyhow::Result<mpsc::Receiver<anyhow::Result<Vec<u8>>>> {
@@ -1033,6 +1053,63 @@ async fn exec_command<H: client::Handler<Error = anyhow::Error> + 'static>(
     .map_err(|_| anyhow!("the monitoring command timed out"))?
 }
 
+#[derive(Debug)]
+pub struct SudoPasswordRequired;
+
+impl std::fmt::Display for SudoPasswordRequired {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the remote sudo command requires a password")
+    }
+}
+
+impl std::error::Error for SudoPasswordRequired {}
+
+pub const SUDO_PROMPT: &str = "rssh-sudo-network-password:";
+
+async fn exec_sudo<H: client::Handler<Error = anyhow::Error> + 'static>(
+    handle: &Handle<H>,
+    command: String,
+    mut password: Option<zeroize::Zeroizing<String>>,
+) -> anyhow::Result<String> {
+    let mut channel = tokio::time::timeout(Duration::from_secs(5), handle.channel_open_session())
+        .await.context("opening the sudo channel timed out")??;
+    let result = tokio::time::timeout(Duration::from_secs(6), async {
+        channel.exec(true, command.as_str()).await?;
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        let mut sent = false;
+        let mut status = None;
+        while let Some(message) = channel.wait().await {
+            match message {
+                ChannelMsg::Data { data } => {
+                    anyhow::ensure!(stdout.len() + data.len() <= 8 * 1024 * 1024, "network output is too large");
+                    stdout.extend_from_slice(&data);
+                }
+                ChannelMsg::ExtendedData { data, ext: 1 } => {
+                    anyhow::ensure!(stderr.len() + data.len() <= 8192, "sudo diagnostic output is too large");
+                    stderr.extend_from_slice(&data);
+                    if stderr.windows(SUDO_PROMPT.len()).any(|chunk| chunk == SUDO_PROMPT.as_bytes()) {
+                        anyhow::ensure!(!sent, "sudo rejected the password");
+                        let mut password = password.take().ok_or(SudoPasswordRequired)?;
+                        anyhow::ensure!(!password.contains(['\r', '\n', '\0']), "invalid sudo password");
+                        password.push('\n');
+                        channel.data(&mut password.as_bytes()).await?;
+                        sent = true;
+                        stderr.clear();
+                    }
+                }
+                ChannelMsg::ExitStatus { exit_status } => status = Some(exit_status),
+                ChannelMsg::Close => break,
+                _ => {}
+            }
+        }
+        anyhow::ensure!(status == Some(0), "sudo network query failed: {}", String::from_utf8_lossy(&stderr).trim());
+        Ok(String::from_utf8_lossy(&stdout).into_owned())
+    }).await.context("the sudo network query timed out").and_then(|result| result);
+    let _ = channel.close().await;
+    result
+}
+
 async fn exec_with_file<H: client::Handler<Error = anyhow::Error> + 'static>(
     handle: &Handle<H>,
     command: String,
@@ -1215,6 +1292,12 @@ async fn pump<H: client::Handler<Error = anyhow::Error> + 'static>(
                     let handle = Arc::clone(&handle);
                     tokio::spawn(async move {
                         let _ = reply.send(exec_command(&handle, command).await);
+                    });
+                }
+                Some(Command::ExecSudo { command, password, reply }) => {
+                    let handle = Arc::clone(&handle);
+                    tokio::spawn(async move {
+                        let _ = reply.send(exec_sudo(&handle, command, password).await);
                     });
                 }
                 Some(Command::Stream { command, stdout_only, events }) => {

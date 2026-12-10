@@ -527,6 +527,7 @@ struct ToolState {
     network_filter: Option<Entity<InputState>>,
     network_filter_subscription: Option<Subscription>,
     network_rows: Vec<SocketInfo>,
+    network_root_generation: Option<u64>,
     route_trace: Option<Entity<RouteTraceView>>,
     container_files: Option<Entity<crate::container_files::ContainerFiles>>,
     docker: Option<Entity<crate::docker_overview::DockerOverview>>,
@@ -1374,6 +1375,8 @@ impl Workspace {
             state.terminal = terminal;
             state.processes = RemoteToolOutput::default();
             state.network = RemoteToolOutput::default();
+            state.network_root_generation = None;
+            state.network_rows.clear();
             state.command = RemoteToolOutput::default();
             state.process_rows.clear();
         }
@@ -1478,6 +1481,8 @@ impl Workspace {
                 state.terminal = terminal;
                 state.processes = RemoteToolOutput::default();
                 state.network = RemoteToolOutput::default();
+                state.network_root_generation = None;
+                state.network_rows.clear();
                 state.command = RemoteToolOutput::default();
                 state.process_rows.clear();
             }
@@ -1556,7 +1561,149 @@ impl Workspace {
     }
 
     fn refresh_remote_tool(&mut self, tab_id: usize, kind: ToolKind, cx: &mut Context<Self>) {
+        if kind == ToolKind::Network {
+            if self.network_is_root(tab_id, cx) {
+                self.refresh_network_as_root(tab_id, None, cx);
+                return;
+            }
+            if let Some(state) = self.tool_states.get_mut(&tab_id) {
+                if state.network_root_generation.take().is_some() {
+                    state.network_rows.clear();
+                }
+            }
+        }
         self.start_remote_command(tab_id, kind, remote_tool_command(kind), cx);
+    }
+
+    fn network_is_root(&self, tab_id: usize, cx: &App) -> bool {
+        self.tool_states.get(&tab_id).is_some_and(|state| {
+            state.terminal.as_ref().is_some_and(|terminal| {
+                let terminal = terminal.read(cx);
+                terminal.is_connected()
+                    && state.network_root_generation == Some(terminal.session_generation())
+            })
+        })
+    }
+
+    fn refresh_network_as_root(
+        &mut self,
+        tab_id: usize,
+        password: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(state) = self.tool_states.get_mut(&tab_id) else { return };
+        let Some(terminal) = state.terminal.clone() else { return };
+        let generation = terminal.read(cx).session_generation();
+        let Some(writer) = terminal.read(cx).session_writer() else { return };
+        let command = format!(
+            "exec sudo -S -p {} -u root -- /bin/sh -c {}",
+            shell_quote(rssh_ssh::SUDO_PROMPT),
+            shell_quote(&remote_tool_command(ToolKind::Network)),
+        );
+        let receiver = match writer.exec_sudo(command, password) {
+            Ok(receiver) => receiver,
+            Err(error) => {
+                state.network.error = Some(error.to_string());
+                cx.notify();
+                return;
+            }
+        };
+        state.network.loading = true;
+        state.network.error = None;
+        state.network.request += 1;
+        let request = state.network.request;
+        cx.notify();
+        let window_handle = self.window_handle;
+        let timer = cx.background_executor().timer(Duration::from_secs(13));
+        cx.spawn(async move |workspace, cx| {
+            let result = await_remote_output(receiver, timer).await;
+            let prompt = workspace.update(cx, |this, cx| {
+                let Some(state) = this.tool_states.get_mut(&tab_id) else { return false };
+                if state.network.request != request || state.terminal.as_ref() != Some(&terminal) {
+                    return false;
+                }
+                state.network.loading = false;
+                if !terminal.read(cx).is_connected()
+                    || terminal.read(cx).session_generation() != generation
+                {
+                    state.network_root_generation = None;
+                    state.network_rows.clear();
+                    cx.notify();
+                    return false;
+                }
+                let prompt = match result {
+                    Ok(text) => {
+                        state.network_rows = parse_network_snapshot(&text).sockets;
+                        state.network_root_generation = Some(generation);
+                        state.network.started = true;
+                        false
+                    }
+                    Err(error) if error.is::<rssh_ssh::SudoPasswordRequired>() => true,
+                    Err(error) => {
+                        state.network.error = Some(error.to_string());
+                        false
+                    }
+                };
+                cx.notify();
+                prompt && this.active_terminal_id() == Some(tab_id)
+            }).unwrap_or(false);
+            if prompt {
+                let _ = cx.update(|cx| {
+                    let _ = window_handle.update(cx, |_, window, cx| {
+                        Self::prompt_network_sudo(tab_id, generation, request, workspace.clone(), window, cx);
+                    });
+                });
+            }
+        }).detach();
+    }
+
+    fn prompt_network_sudo(
+        tab_id: usize,
+        generation: u64,
+        request: u64,
+        workspace: WeakEntity<Self>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(t!("Remote sudo password")));
+        let focus = input.clone();
+        window.open_dialog(cx, move |dialog, _, _| {
+            let field = input.clone();
+            let input = input.clone();
+            let workspace = workspace.clone();
+            dialog.title(t!("Switch network view to root")).width(px(400.))
+                .content(move |content, window, cx| {
+                    content.child(crate::dialog_input::form_input(&field, window, cx, |input| {
+                        input.id("network-sudo-password")
+                            .content_type(gpui_kit::component::input::InputContentType::Password)
+                    }))
+                })
+                .footer(
+                    gpui_kit::component::dialog::DialogFooter::new()
+                        .child(gpui_kit::component::dialog::DialogClose::new()
+                            .child(Button::new("cancel").outline().label(t!("Cancel"))))
+                        .child(gpui_kit::component::dialog::DialogAction::new()
+                            .child(Button::new("network-sudo-submit").primary().label(t!("Switch to root")))),
+                )
+                .button_props(DialogButtonProps::default().on_ok(move |_, window, cx| {
+                    let password = input.read(cx).value().to_string();
+                    if password.is_empty() { return false }
+                    input.update(cx, |input, cx| input.set_value("", window, cx));
+                    let _ = workspace.update(cx, |this, cx| {
+                        if this.active_terminal_id() == Some(tab_id) && this.tool_states.get(&tab_id).is_some_and(|state| {
+                            state.network.request == request
+                                && state.terminal.as_ref().is_some_and(|terminal| {
+                                    terminal.read(cx).is_connected()
+                                        && terminal.read(cx).session_generation() == generation
+                                })
+                        }) {
+                            this.refresh_network_as_root(tab_id, Some(password), cx);
+                        }
+                    });
+                    true
+                }))
+        });
+        crate::dialog_input::focus_name_on_open(&focus, None, window, cx);
     }
 
     fn show_command_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -4559,6 +4706,27 @@ impl Workspace {
                                         this.refresh_remote_tool(tab_id, ToolKind::Processes, cx);
                                     }
                                     cx.notify();
+                                })),
+                        )
+                    })
+                    .when(kind == ToolKind::Network, |toolbar| {
+                        let root = self.network_is_root(tab_id, cx);
+                        toolbar.child(
+                            Button::new("network-identity")
+                                .small().ghost().label(if root { "root" } else { "sudo" })
+                                .when(root, |button| button.text_color(cx.theme().warning))
+                                .tooltip(if root { t!("Switch network view back to login user") } else { t!("Switch network view to root") })
+                                .disabled(!connected || loading)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if this.network_is_root(tab_id, cx) {
+                                        if let Some(state) = this.tool_states.get_mut(&tab_id) {
+                                            state.network_root_generation = None;
+                                            state.network_rows.clear();
+                                        }
+                                        this.refresh_remote_tool(tab_id, ToolKind::Network, cx);
+                                    } else {
+                                        this.refresh_network_as_root(tab_id, None, cx);
+                                    }
                                 })),
                         )
                     })
