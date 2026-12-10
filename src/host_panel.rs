@@ -545,6 +545,7 @@ impl HostPanel {
         let selected = self.selected_id.as_deref() == Some(&host.id);
         let has_session = self.session_host_id.as_deref() == Some(host.id.as_str());
         let host_row = host.clone();
+        let full_name = host.name.clone();
         let host_menu = host.clone();
         let host_edit = host.clone();
         let host_delete = host.clone();
@@ -572,9 +573,18 @@ impl HostPanel {
             .child(
                 h_flex()
                     .flex_1()
+                    .min_w_0()
                     .gap_2()
                     .overflow_hidden()
-                    .child(div().text_sm().child(host.name.clone()))
+                    .child(
+                        div()
+                            .id("host-row-name")
+                            .min_w_0()
+                            .text_sm()
+                            .truncate()
+                            .tooltip(move |_, cx| cx.new(|_| Tooltip::new(full_name.clone())).into())
+                            .child(host.name.clone()),
+                    )
                     .child(
                         div()
                             .text_xs()
@@ -737,7 +747,7 @@ impl HostPanel {
                         .small()
                         .text_color(visual::folder_icon(cx)),
                     )
-                    .child(div().flex_1().text_sm().child(group.name.clone()))
+                    .child(div().flex_1().min_w_0().text_sm().truncate().child(group.name.clone()))
                     .when(contains_session, |row| {
                         row.child(Self::session_marker(
                             format!("session-group-{}", group.id),

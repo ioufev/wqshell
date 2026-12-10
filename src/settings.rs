@@ -351,7 +351,7 @@ impl Default for Settings {
         Self {
             language: Language::default(),
             appearance: Appearance::default(),
-            interface_font_size: 16,
+            interface_font_size: 14,
             terminal_scheme: TerminalScheme::default(),
             terminal_font: default_terminal_font().to_string(),
             terminal_cjk_font: cfg!(target_os = "windows").then(|| "Microsoft YaHei UI".into()),
@@ -471,7 +471,12 @@ impl Settings {
                 "appearance" => settings.appearance = Appearance::parse(value),
                 "interface_font_size" => {
                     if let Ok(size) = value.parse::<u32>() {
-                        settings.interface_font_size = size.clamp(14, 20);
+                        settings.interface_font_size = ((size as f32 * 0.875).round() as u32).clamp(13, 16);
+                    }
+                }
+                "interface_body_font_size" => {
+                    if let Ok(size) = value.parse::<u32>() {
+                        settings.interface_font_size = size.clamp(13, 16);
                     }
                 }
                 "terminal_scheme" => {
@@ -499,7 +504,7 @@ impl Settings {
 
     pub fn serialize(self) -> String {
         let mut contents = format!(
-            "language = \"{}\"\nappearance = \"{}\"\ninterface_font_size = {}\nterminal_scheme = \"{}\"\nterminal_font = {}\nterminal_font_size = {}\nterminal_line_height = {:.2}\n",
+            "language = \"{}\"\nappearance = \"{}\"\ninterface_body_font_size = {}\nterminal_scheme = \"{}\"\nterminal_font = {}\nterminal_font_size = {}\nterminal_line_height = {:.2}\n",
             self.language.as_str(),
             self.appearance.as_str(),
             self.interface_font_size,
@@ -662,11 +667,13 @@ mod tests {
 
     #[test]
     fn interface_font_size_round_trips_independently_of_terminal_size() {
-        let settings = Settings::parse("interface_font_size = 18\nterminal_font_size = 14");
+        let settings = Settings::parse("interface_body_font_size = 15\nterminal_font_size = 14");
         let saved = Settings::parse(&settings.serialize());
-        assert_eq!(saved.interface_font_size, 18);
+        assert_eq!(saved.interface_font_size, 15);
         assert_eq!(saved.terminal_font_size, 14);
-        assert_eq!(Settings::parse("").interface_font_size, 16);
+        assert_eq!(Settings::parse("").interface_font_size, 14);
+        assert_eq!(Settings::parse("interface_font_size = 16").interface_font_size, 14);
+        assert_eq!(Settings::parse("interface_font_size = 18").interface_font_size, 16);
     }
 
     #[test]

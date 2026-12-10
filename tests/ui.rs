@@ -1163,7 +1163,9 @@ fn settings_offer_system_light_and_dark_appearance(cx: &mut TestAppContext) {
 
         window.click("settings-appearance", cx);
         window.render_frame(cx);
-        assert!(window.try_find("interface-font-size-18").is_some());
+        assert!(window.try_find("interface-font-size-13").is_some());
+        assert!(window.try_find("interface-font-size-16").is_some());
+        assert!(window.try_find("interface-font-size-18").is_none());
 
         window.click("settings-about", cx);
         window.render_frame(cx);

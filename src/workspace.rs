@@ -623,7 +623,7 @@ impl Workspace {
         let mut settings = settings;
         crate::shortcuts::apply(&settings.shortcut_overrides, cx);
         settings.appearance.apply(window, cx);
-        gpui_kit::component::theme::Theme::global_mut(cx).font_size = px(settings.interface_font_size as f32);
+        gpui_kit::component::theme::Theme::global_mut(cx).font_size = px(settings.interface_font_size as f32 / 0.875);
         settings.normalize_terminal_font(cx);
         let monitor = cx.new(MonitorPanel::new);
         let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -783,7 +783,7 @@ impl Workspace {
         Settings {
             language: self.language,
             appearance: self.appearance,
-            interface_font_size: cx.theme().font_size.as_f32().round() as u32,
+            interface_font_size: (cx.theme().font_size.as_f32() * 0.875).round() as u32,
             terminal_scheme: self.terminal_scheme,
             terminal_font: self.terminal_font.clone(),
             terminal_cjk_font: self.terminal_cjk_font.clone(),
@@ -944,7 +944,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<String> {
-        gpui_kit::component::theme::Theme::global_mut(cx).font_size = px(next.interface_font_size as f32);
+        gpui_kit::component::theme::Theme::global_mut(cx).font_size = px(next.interface_font_size as f32 / 0.875);
         if self.terminal_cjk_font != next.terminal_cjk_font {
             self.terminal_cjk_font = next.terminal_cjk_font;
             self.refresh_terminal_fonts(cx);

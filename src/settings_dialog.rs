@@ -456,7 +456,7 @@ fn build_settings(
                                     let controls = ButtonGroup::new("settings-interface-font-size")
                                         .small()
                                         .outline()
-                                        .children([14, 16, 18, 20].into_iter().map(|value| {
+                                        .children([13, 14, 15, 16].into_iter().map(|value| {
                                             let settings = extended_settings.clone();
                                             let change = on_extended_change.clone();
                                             preference_segment(
