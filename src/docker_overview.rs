@@ -790,20 +790,24 @@ fn port_bindings(ports: &Value) -> Vec<String> {
     bindings
 }
 
-fn restart_policy(policy: &Value) -> String {
+fn restart_policy(policy: &Value) -> (String, Option<std::borrow::Cow<'static, str>>) {
     let name = policy["Name"].as_str().unwrap_or("");
     let detail = match name {
         "always" => t!("Restarts after exit or when Docker starts."),
         "unless-stopped" => t!("Restarts except when explicitly stopped."),
         "on-failure" => t!("Retries after a non-zero exit."),
         "no" | "" => t!("Automatic restart is disabled."),
-        _ => return name.into(),
+        _ => return (name.into(), None),
     };
     let retries = policy["MaximumRetryCount"].as_u64().unwrap_or(0);
-    if name == "on-failure" && retries > 0 {
-        return format!("on-failure:{retries} · {detail}");
-    }
-    format!("{} · {detail}", if name.is_empty() { "no" } else { name })
+    let label = if name == "on-failure" && retries > 0 {
+        format!("on-failure:{retries}")
+    } else if name.is_empty() {
+        "no".into()
+    } else {
+        name.into()
+    };
+    (label, Some(detail))
 }
 
 impl DockerOverview {
@@ -1021,45 +1025,59 @@ impl DockerOverview {
                     ),
                 ),
         );
+        let (policy, explanation) = restart_policy(&container["restart"]);
+        let runtime_row = |label, value: String| engine_detail_row(label, div().child(value), cx);
         content = content.child(
             group(t!("Runtime"), cx)
-                .child(field(t!("Created"), timestamp(&container["created"]), cx))
-                .child(field(
+                .child(runtime_row(t!("Created"), timestamp(&container["created"])))
+                .child(runtime_row(
                     t!("Last started"),
                     timestamp(&container["started"]),
-                    cx,
                 ))
-                .child(field(
+                .child(runtime_row(
                     t!("Last stopped"),
                     timestamp(&container["finished"]),
-                    cx,
                 ))
-                .child(field(
+                .child(runtime_row(
                     t!("Restart count"),
                     text_value(&container["restart_count"]),
-                    cx,
                 ))
-                .child(field(
+                .child(engine_detail_row(
                     t!("Restart policy"),
-                    restart_policy(&container["restart"]),
+                    h_flex()
+                        .flex_wrap()
+                        .gap_1()
+                        .child(div().child(policy))
+                        .when_some(explanation, |row, detail| {
+                            row.child(
+                                div()
+                                    .min_w_0()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(detail),
+                            )
+                        }),
                     cx,
                 ))
                 .child(
-                    h_flex().child(
-                        Button::new("docker-launch-details")
-                            .small()
-                            .ghost()
-                            .label(t!("Launch configuration"))
-                            .icon(if self.expanded_launch {
-                                IconName::ChevronDown
-                            } else {
-                                IconName::ChevronRight
-                            })
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.expanded_launch = !this.expanded_launch;
-                                cx.notify();
-                            })),
-                    ),
+                    h_flex()
+                        .border_t_1()
+                        .border_color(visual::subtle_divider(cx))
+                        .pt_1()
+                        .child(
+                            Button::new("docker-launch-details")
+                                .small()
+                                .ghost()
+                                .label(t!("Launch configuration"))
+                                .icon(if self.expanded_launch {
+                                    IconName::ChevronDown
+                                } else {
+                                    IconName::ChevronRight
+                                })
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.expanded_launch = !this.expanded_launch;
+                                    cx.notify();
+                                })),
+                        ),
                 )
                 .when(self.expanded_launch, |section| {
                     let memory = container["memory"].as_u64().filter(|size| *size > 0);
@@ -1076,32 +1094,51 @@ impl DockerOverview {
                                 .unwrap_or(100_000);
                             Some(quota as f64 / period as f64)
                         });
-                    section
-                        .child(field(
-                            t!("Entrypoint"),
-                            array_text(&container["entrypoint"]),
-                            cx,
-                        ))
-                        .child(field(t!("Command"), array_text(&container["command"]), cx))
-                        .child(field(t!("User"), text_value(&container["user"]), cx))
-                        .child(field(
-                            t!("Working directory"),
-                            text_value(&container["workdir"]),
-                            cx,
-                        ))
-                        .child(field(
-                            t!("Memory limit"),
-                            memory
-                                .map(crate::sftp::format_size)
-                                .unwrap_or_else(|| t!("No limit").into_owned()),
-                            cx,
-                        ))
-                        .child(field(
-                            t!("CPU limit"),
-                            cpus.map(|value| format!("{value:.2}"))
-                                .unwrap_or_else(|| t!("No limit").into_owned()),
-                            cx,
-                        ))
+                    section.child(
+                        v_flex()
+                            .id("docker-launch-fields")
+                            .test_support()
+                            .gap_2()
+                            .child(engine_detail_row(
+                                t!("Entrypoint"),
+                                selectable_detail(
+                                    "docker-detail-entrypoint",
+                                    &array_text(&container["entrypoint"]),
+                                    cx,
+                                ),
+                                cx,
+                            ))
+                            .child(engine_detail_row(
+                                t!("Command"),
+                                selectable_detail(
+                                    "docker-detail-command",
+                                    &array_text(&container["command"]),
+                                    cx,
+                                ),
+                                cx,
+                            ))
+                            .child(runtime_row(t!("User"), text_value(&container["user"])))
+                            .child(engine_detail_row(
+                                t!("Working directory"),
+                                selectable_detail(
+                                    "docker-detail-workdir",
+                                    &text_value(&container["workdir"]),
+                                    cx,
+                                ),
+                                cx,
+                            ))
+                            .child(runtime_row(
+                                t!("Memory limit"),
+                                memory
+                                    .map(crate::sftp::format_size)
+                                    .unwrap_or_else(|| t!("No limit").into_owned()),
+                            ))
+                            .child(runtime_row(
+                                t!("CPU limit"),
+                                cpus.map(|value| format!("{value:.2}"))
+                                    .unwrap_or_else(|| t!("No limit").into_owned()),
+                            )),
+                    )
                 }),
         );
         let ports = port_bindings(&container["ports"]);
@@ -2758,7 +2795,7 @@ esac
         assert!(ports.iter().any(|port| port.starts_with("53/udp")));
         assert!(
             restart_policy(&json!({"Name":"on-failure","MaximumRetryCount":3}))
-                .starts_with("on-failure:3")
+                .0 == "on-failure:3"
         );
     }
 
@@ -2936,6 +2973,13 @@ esac
             window.render_frame(cx);
             assert!(window.try_find("docker-inspection").is_some());
             assert!(window.try_find("docker-runtime-status").is_some());
+            assert!(window.try_find("docker-launch-fields").is_none());
+            window.click("docker-launch-details", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("docker-launch-fields").is_some());
+            window.click("docker-launch-details", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("docker-launch-fields").is_none());
             assert!(window.try_find("copy-docker-image-reference").is_some());
             assert!(window.try_find("copy-docker-ports").is_none());
             assert!(window.try_find(("copy-docker-mount-source", 0usize)).is_none());
