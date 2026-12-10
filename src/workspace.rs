@@ -4203,13 +4203,7 @@ impl Workspace {
                     .bg(visual::chrome(cx))
                     .border_b_1()
                     .border_color(visual::divider(cx))
-                    .child(
-                        Icon::new(IconName::ArrowLeftRight)
-                            .small()
-                            .text_color(cx.theme().primary),
-                    )
-                    .child(div().text_sm().child(t!("Port forwarding")))
-                    .child(div().flex_1())
+                    .justify_end()
                     .child(
                         Button::new("new-forward-rule")
                             .outline()
