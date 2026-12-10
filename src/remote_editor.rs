@@ -783,7 +783,6 @@ impl Render for RemoteEditorTabs {
                                 div()
                                     .min_w_0()
                                     .truncate()
-                                    .text_sm()
                                     .child(document.name.clone()),
                             )
                             .when(document.dirty(cx), |tab| {

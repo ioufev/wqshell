@@ -1254,7 +1254,7 @@ impl HostPanel {
             } else {
                 cx.theme().muted_foreground
             }))
-            .child(div().text_xs().child(label))
+            .child(div().whitespace_nowrap().child(label))
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.select_page(page, window, cx);
             }))
@@ -1288,38 +1288,47 @@ impl Render for HostPanel {
                     .border_color(visual::divider(cx))
                     .child(
                         h_flex()
-                            .id("host-management-menu")
-                            .test_support()
-                            .flex_none()
+                            .items_end()
+                            .gap_1()
+                            .flex_1()
+                            .min_w_0()
+                            .id("host-page-tabs")
+
+                            .overflow_x_scroll()
+                            .child(
+                                h_flex()
+                                    .id("host-management-menu")
+                                    .test_support()
+                                    .flex_none()
+                                    .child(self.render_page_tab(
+                                        PanelPage::Hosts,
+                                        t!("Hosts"),
+                                        IconName::Server,
+                                        "hosts-panel-tab",
+                                        cx,
+                                    ))
+                                    .context_menu({
+                                        let store = management_store.clone();
+                                        let secrets = management_secrets.clone();
+                                        let panel = panel_hosts.clone();
+                                        move |menu, _, _| {
+                                            host_management_menu(
+                                                menu,
+                                                store.clone(),
+                                                secrets.clone(),
+                                                panel.clone(),
+                                            )
+                                        }
+                                    }),
+                            )
                             .child(self.render_page_tab(
-                                PanelPage::Hosts,
-                                t!("Hosts"),
-                                IconName::Server,
-                                "hosts-panel-tab",
+                                PanelPage::Credentials,
+                                t!("Credentials"),
+                                IconName::KeyRound,
+                                "credentials-panel-tab",
                                 cx,
                             ))
-                            .context_menu({
-                                let store = management_store.clone();
-                                let secrets = management_secrets.clone();
-                                let panel = panel_hosts.clone();
-                                move |menu, _, _| {
-                                    host_management_menu(
-                                        menu,
-                                        store.clone(),
-                                        secrets.clone(),
-                                        panel.clone(),
-                                    )
-                                }
-                            }),
                     )
-                    .child(self.render_page_tab(
-                        PanelPage::Credentials,
-                        t!("Credentials"),
-                        IconName::KeyRound,
-                        "credentials-panel-tab",
-                        cx,
-                    ))
-                    .child(div().flex_1().min_w_0())
                     .child(
                         h_flex()
                             .flex_none()

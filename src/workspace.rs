@@ -3229,7 +3229,6 @@ impl Workspace {
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .text_ellipsis()
-                    .text_sm()
                     .child(label),
             )
             .child(
@@ -3678,7 +3677,7 @@ impl Workspace {
                     } else {
                         cx.theme().muted_foreground
                     }))
-                    .child(div().text_xs().child(kind.label()))
+                    .child(div().whitespace_nowrap().child(kind.label()))
                     .into_any_element()
             }))
             .into_any_element()

@@ -112,6 +112,7 @@ pub fn work_tab(active: bool, cx: &App) -> Div {
     h_flex()
         .flex_none()
         .h(px(32.))
+        .text_sm()
         .items_center()
         .gap_1p5()
         .px_2()
