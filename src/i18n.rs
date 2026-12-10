@@ -194,6 +194,39 @@ mod tests {
     }
 
     #[test]
+    fn container_mount_labels_include_the_path_or_volume_name() {
+        for (locale, bind, volume) in [
+            (
+                "en",
+                "Bind mount: /srv/mysql/test",
+                "Docker volume: mysql-data",
+            ),
+            (
+                "zh-CN",
+                "绑定挂载：/srv/mysql/test",
+                "Docker 卷：mysql-data",
+            ),
+        ] {
+            assert_eq!(
+                t!(
+                    "Bind mount: {path}",
+                    locale = locale,
+                    path = "/srv/mysql/test"
+                ),
+                bind
+            );
+            assert_eq!(
+                t!(
+                    "Docker volume: {name}",
+                    locale = locale,
+                    name = "mysql-data"
+                ),
+                volume
+            );
+        }
+    }
+
+    #[test]
     fn translates_process_menu_and_confirmation() {
         assert_eq!(t!("Copy PID", locale = "zh-CN"), "复制 PID");
         assert_eq!(t!("Copy command", locale = "zh-CN"), "复制命令");

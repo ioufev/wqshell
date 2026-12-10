@@ -2672,12 +2672,12 @@ _version: 2
   zh-CN: "删除链接"
 
 "Bind mount: {path}":
-  en: "Bind mount: {path}"
-  zh-CN: "绑定挂载：{path}"
+  en: "Bind mount: %{path}"
+  zh-CN: "绑定挂载：%{path}"
 
 "Docker volume: {name}":
-  en: "Docker volume: {name}"
-  zh-CN: "Docker 卷：{name}"
+  en: "Docker volume: %{name}"
+  zh-CN: "Docker 卷：%{name}"
 
 "Mounted path":
   en: "Mounted path"
