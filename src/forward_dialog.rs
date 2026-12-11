@@ -26,6 +26,16 @@ fn directions() -> Vec<String> {
     ]
 }
 
+fn domain_label(name: &str) -> String {
+    let slug: String = name
+        .to_ascii_lowercase()
+        .chars()
+        .take(63)
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    slug.trim_matches('-').to_owned()
+}
+
 struct RulesModel {
     rules: Vec<ForwardRule>,
 }
@@ -70,6 +80,10 @@ fn open_form(
     let model = cx.new(|_| RulesModel { rules });
     let host_id = host.id.clone();
     let host_name = host.name.clone();
+    let host_label = match domain_label(&host_name) {
+        slug if slug.is_empty() => format!("host-{}", &host_id[..host_id.len().min(8)]),
+        slug => slug,
+    };
     let title = if existing.is_some() {
         t!("Edit forwarding rule")
     } else if on_added.is_some() {
@@ -141,7 +155,7 @@ fn open_form(
     });
     let domain = cx.new(|cx| {
         InputState::new(window, cx)
-            .placeholder("service.localhost")
+            .placeholder(format!("service.{host_label}.localhost"))
             .default_value(
                 existing
                     .as_ref()
@@ -159,6 +173,7 @@ fn open_form(
         let store = store.clone();
         let host_id = host_id.clone();
         let host_name = host_name.clone();
+        let host_label = host_label.clone();
         let direction = direction.clone();
         let listen_host = listen_host.clone();
         let listen_port = listen_port.clone();
@@ -311,6 +326,7 @@ fn open_form(
                 let add_model = add_model.clone();
                 let add_store = add_store.clone();
                 let host_id = host_id.clone();
+                let host_label = host_label.clone();
                 let add_direction = add_direction.clone();
                 let add_listen_host = add_listen_host.clone();
                 let add_listen_port = add_listen_port.clone();
@@ -365,27 +381,14 @@ fn open_form(
                                             let domain_input = domain.read(cx).value();
                                             let domain_name =
                                                 if row == 3 && domain_input.trim().is_empty() {
-                                                    let slug: String = title
-                                                        .to_ascii_lowercase()
-                                                        .chars()
-                                                        .take(63)
-                                                        .map(|c| {
-                                                            if c.is_ascii_alphanumeric() {
-                                                                c
-                                                            } else {
-                                                                '-'
-                                                            }
-                                                        })
-                                                        .collect();
-                                                    let slug = slug.trim_matches('-');
-                                                    if slug.is_empty() {
-                                                        format!(
-                                                            "service-{}.localhost",
+                                                    let service = match domain_label(&title) {
+                                                        slug if slug.is_empty() => format!(
+                                                            "service-{}",
                                                             &rssh_hosts::new_id()[..8]
-                                                        )
-                                                    } else {
-                                                        format!("{slug}.localhost")
-                                                    }
+                                                        ),
+                                                        slug => slug,
+                                                    };
+                                                    format!("{service}.{host_label}.localhost")
                                                 } else {
                                                     domain_input.trim().to_ascii_lowercase()
                                                 };

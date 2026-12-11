@@ -1244,7 +1244,7 @@ async fn exec_pty<H: client::Handler<Error = anyhow::Error>>(
 }
 
 enum RunningForward {
-    Http { proxy: Arc<http_forward::Proxy>, domain: String },
+    Http(http_forward::Registration),
     Local(JoinHandle<()>),
     Remote { host: String, port: u32 },
 }
@@ -1352,7 +1352,7 @@ async fn pump<H: client::Handler<Error = anyhow::Error> + 'static>(
     for (_, forward) in forward_tasks.drain() {
         match forward {
             RunningForward::Local(task) => task.abort(),
-            RunningForward::Http { proxy, domain } => proxy.remove(&domain),
+            RunningForward::Http(registration) => drop(registration),
             RunningForward::Remote { .. } => {}
         }
     }
@@ -1393,16 +1393,10 @@ async fn start_forward<H: client::Handler<Error = anyhow::Error> + 'static>(
     }
     match forward {
         Forward::Http { domain, target_host, target_port } => {
-            let proxy = tasks.values().find_map(|forward| match forward {
-                RunningForward::Http { proxy, .. } => Some(proxy.clone()),
-                _ => None,
-            });
-            let proxy = match proxy {
-                Some(proxy) => proxy,
-                None => Arc::new(http_forward::Proxy::start(handle.clone()).await?),
-            };
-            let port = proxy.add(domain.clone(), target_host, target_port)?;
-            tasks.insert(id, RunningForward::Http { proxy, domain });
+            let registration =
+                http_forward::register(handle.clone(), domain, target_host, target_port).await?;
+            let port = registration.port;
+            tasks.insert(id, RunningForward::Http(registration));
             Ok(port)
         }
         Forward::Dynamic { listen_port } => {
@@ -1491,8 +1485,8 @@ async fn stop_forward<H: client::Handler<Error = anyhow::Error> + 'static>(
         bail!("the forward is not running");
     };
     match forward {
-        RunningForward::Http { proxy, domain } => {
-            proxy.remove(&domain);
+        RunningForward::Http(registration) => {
+            drop(registration);
             Ok(())
         }
         RunningForward::Local(task) => {

@@ -4317,6 +4317,9 @@ impl Workspace {
                 let status = match state {
                     TunnelState::Stopped => t!("Stopped").into_owned(),
                     TunnelState::Starting => t!("Starting…").into_owned(),
+                    TunnelState::Listening { .. } if rule.direction == ForwardDirection::Http => {
+                        t!("Running").into_owned()
+                    }
                     TunnelState::Listening { port, .. } => {
                         t!("Listening on port {port}", port = port).into_owned()
                     }
@@ -4408,15 +4411,8 @@ impl Workspace {
                                         "{} · {}",
                                         direction,
                                         match &access {
-                                            Some(address)
-                                                if rule.direction == ForwardDirection::Http =>
-                                                format!(
-                                                    "{address} → {}",
-                                                    format_forward_endpoint(
-                                                        &rule.target_host,
-                                                        rule.target_port
-                                                    )
-                                                ),
+                                            Some(_) if rule.direction == ForwardDirection::Http =>
+                                                forward_rule_label(rule),
                                             Some(address) =>
                                                 format!("{address} · {}", forward_rule_label(rule)),
                                             None => forward_rule_label(rule),

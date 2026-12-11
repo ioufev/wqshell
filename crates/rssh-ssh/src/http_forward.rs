@@ -1,6 +1,8 @@
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex},
+    future::Future,
+    pin::Pin,
+    sync::{Arc, Mutex, OnceLock},
     time::Duration,
 };
 
@@ -18,20 +20,64 @@ use tokio::{
     task::{JoinHandle, JoinSet},
 };
 
-type Routes = Arc<Mutex<HashMap<String, (String, u16)>>>;
+const HTTP_FORWARD_PORT: u16 = 18080;
+
+trait Upstream: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send {}
+impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send> Upstream for T {}
+
+type Connect = dyn Fn(u16) -> Pin<Box<dyn Future<Output = anyhow::Result<Box<dyn Upstream>>> + Send>>
+    + Send
+    + Sync;
+type Routes = Arc<Mutex<HashMap<String, Arc<Route>>>>;
 type Body = UnsyncBoxBody<Bytes, hyper::Error>;
 
-pub(crate) struct Proxy {
+struct Route {
+    host: String,
+    port: u16,
+    connect: Box<Connect>,
+}
+
+pub(crate) struct Registration {
+    routes: Routes,
+    domain: String,
+    pub port: u16,
+}
+
+impl Drop for Registration {
+    fn drop(&mut self) {
+        self.routes.lock().unwrap().remove(&self.domain);
+    }
+}
+
+struct Proxy {
     port: u16,
     routes: Routes,
     task: JoinHandle<()>,
 }
 
-impl Proxy {
-    pub async fn start<H: Handler<Error = anyhow::Error> + 'static>(
-        ssh: Arc<Handle<H>>,
-    ) -> anyhow::Result<Self> {
-        Self::listen(move |host, port, peer| {
+pub(crate) async fn register<H: Handler<Error = anyhow::Error> + 'static>(
+    ssh: Arc<Handle<H>>,
+    domain: String,
+    host: String,
+    port: u16,
+) -> anyhow::Result<Registration> {
+    static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
+    static PROXY: tokio::sync::Mutex<Option<Proxy>> = tokio::sync::Mutex::const_new(None);
+    let mut proxy = PROXY.lock().await;
+    if proxy.is_none() {
+        let runtime = RUNTIME.get_or_init(|| {
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(1)
+                .enable_all()
+                .build()
+                .expect("cannot start the HTTP mapping runtime")
+        });
+        *proxy = Some(runtime.spawn(Proxy::listen(HTTP_FORWARD_PORT)).await??);
+    }
+    proxy
+        .as_ref()
+        .unwrap()
+        .add(domain, host, port, move |host, port, peer| {
             let ssh = ssh.clone();
             async move {
                 let channel = ssh
@@ -40,16 +86,14 @@ impl Proxy {
                 Ok(channel.into_stream())
             }
         })
-        .await
-    }
+}
 
-    async fn listen<F, Fut, Stream>(connect: F) -> anyhow::Result<Self>
-    where
-        F: Fn(String, u16, u16) -> Fut + Clone + Send + Sync + 'static,
-        Fut: Future<Output = anyhow::Result<Stream>> + Send,
-        Stream: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
-    {
-        let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
+impl Proxy {
+    async fn listen(port: u16) -> anyhow::Result<Self> {
+        use anyhow::Context as _;
+        let listener = TcpListener::bind(("127.0.0.1", port))
+            .await
+            .with_context(|| format!("cannot listen on 127.0.0.1:{port}"))?;
         let port = listener.local_addr()?.port();
         let routes = Routes::default();
         let active = routes.clone();
@@ -60,14 +104,12 @@ impl Proxy {
                     result = listener.accept(), if clients.len() < 128 => {
                         let Ok((socket, peer)) = result else { break };
                         let routes = active.clone();
-                        let connect = connect.clone();
                         clients.spawn(async move {
                             let service = service_fn(move |request| {
                                 let routes = routes.clone();
-                                let connect = connect.clone();
-                                async move {
+                                        async move {
                                     Ok::<_, std::convert::Infallible>(
-                                        proxy_request(request, &routes, connect, port, peer.port()).await
+                                        proxy_request(request, &routes, port, peer.port()).await
                                     )
                                 }
                             });
@@ -84,7 +126,18 @@ impl Proxy {
         Ok(Self { port, routes, task })
     }
 
-    pub fn add(&self, domain: String, host: String, port: u16) -> anyhow::Result<u16> {
+    fn add<F, Fut, Stream>(
+        &self,
+        domain: String,
+        host: String,
+        port: u16,
+        connect: F,
+    ) -> anyhow::Result<Registration>
+    where
+        F: Fn(String, u16, u16) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = anyhow::Result<Stream>> + Send + 'static,
+        Stream: Upstream + 'static,
+    {
         anyhow::ensure!(
             valid_domain(&domain) && port != 0 && !host.is_empty(),
             "invalid HTTP mapping"
@@ -94,12 +147,23 @@ impl Proxy {
             !routes.contains_key(&domain),
             "HTTP domain is already in use"
         );
-        routes.insert(domain, (host, port));
-        Ok(self.port)
-    }
-
-    pub fn remove(&self, domain: &str) {
-        self.routes.lock().unwrap().remove(domain);
+        let target = host.clone();
+        routes.insert(
+            domain.clone(),
+            Arc::new(Route {
+                host,
+                port,
+                connect: Box::new(move |peer| {
+                    let stream = connect(target.clone(), port, peer);
+                    Box::pin(async move { Ok(Box::new(stream.await?) as Box<dyn Upstream>) })
+                }),
+            }),
+        );
+        Ok(Registration {
+            routes: self.routes.clone(),
+            domain,
+            port: self.port,
+        })
     }
 }
 
@@ -153,18 +217,12 @@ fn response(status: StatusCode, message: &'static str) -> Response<Body> {
     response
 }
 
-async fn proxy_request<F, Fut, Stream>(
+async fn proxy_request(
     mut request: Request<Incoming>,
     routes: &Routes,
-    connect: F,
     port: u16,
     peer: u16,
-) -> Response<Body>
-where
-    F: FnOnce(String, u16, u16) -> Fut,
-    Fut: Future<Output = anyhow::Result<Stream>>,
-    Stream: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
-{
+) -> Response<Body> {
     let Some(domain) = request_domain(&request, port) else {
         return response(StatusCode::BAD_REQUEST, "Invalid local mapping address");
     };
@@ -189,7 +247,7 @@ where
         );
     }
     let target = routes.lock().unwrap().get(&domain).cloned();
-    let Some((host, target_port)) = target else {
+    let Some(target) = target else {
         return response(
             StatusCode::NOT_FOUND,
             "HTTP mapping is stopped or unavailable",
@@ -213,7 +271,7 @@ where
     let browser = websocket.then(|| hyper::upgrade::on(&mut request));
     strip_hop_headers(request.headers_mut(), websocket);
     let result = tokio::time::timeout(Duration::from_secs(30), async {
-        let stream = connect(host.clone(), target_port, peer).await?;
+        let stream = (target.connect)(peer).await?;
         let (mut sender, connection) =
             hyper::client::conn::http1::handshake(TokioIo::new(stream)).await?;
         tokio::spawn(connection.with_upgrades());
@@ -230,6 +288,7 @@ where
     if upgraded && let Some(browser) = browser {
         let server = hyper::upgrade::on(&mut upstream);
         let routes = routes.clone();
+        let target = Arc::downgrade(&target);
         tokio::spawn(async move {
             if let (Ok(browser), Ok(server)) = tokio::join!(browser, server) {
                 let mut browser = TokioIo::new(browser);
@@ -240,14 +299,14 @@ where
                     tokio::select! {
                         _ = &mut transfer => break,
                         _ = tokio::time::sleep(Duration::from_millis(250)) => {
-                            if !routes.lock().unwrap().contains_key(&domain) { break; }
+                            if !routes.lock().unwrap().get(&domain).is_some_and(|route| Arc::downgrade(route).ptr_eq(&target)) { break; }
                         }
                     }
                 }
             }
         });
     }
-    rewrite_redirect(upstream.headers_mut(), &host, target_port, &origin);
+    rewrite_redirect(upstream.headers_mut(), &target.host, target.port, &origin);
     strip_hop_headers(upstream.headers_mut(), upgraded);
     upstream.map(BodyExt::boxed_unsync)
 }
@@ -335,24 +394,24 @@ mod tests {
             net::TcpStream,
         };
 
-        let proxy = Proxy::listen(|host, target, _| async move {
-            assert_eq!(host, "127.0.0.1");
-            Ok(TcpStream::connect((host.as_str(), target)).await?)
-        })
-        .await
-        .unwrap();
+        let proxy = Proxy::listen(0).await.unwrap();
+        assert!(Proxy::listen(proxy.port).await.is_err());
+        let mut registrations = HashMap::new();
         for (domain, body) in [("one.localhost", "one"), ("two.localhost", "two")] {
             let upstream = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
-            assert_eq!(
-                proxy
-                    .add(
-                        domain.into(),
-                        "127.0.0.1".into(),
-                        upstream.local_addr().unwrap().port()
-                    )
-                    .unwrap(),
-                proxy.port
-            );
+            let registration = proxy
+                .add(
+                    domain.into(),
+                    "127.0.0.1".into(),
+                    upstream.local_addr().unwrap().port(),
+                    |host, target, _| async move {
+                        assert_eq!(host, "127.0.0.1");
+                        Ok(TcpStream::connect((host.as_str(), target)).await?)
+                    },
+                )
+                .unwrap();
+            assert_eq!(registration.port, proxy.port);
+            registrations.insert(domain, registration);
             tokio::spawn(async move {
                 let (socket, _) = upstream.accept().await.unwrap();
                 let service = service_fn(move |request: Request<Incoming>| async move {
@@ -391,7 +450,7 @@ mod tests {
         };
         assert!(request("one.localhost").await.ends_with("one"));
         assert!(request("two.localhost").await.ends_with("two"));
-        proxy.remove("one.localhost");
+        registrations.remove("one.localhost");
         assert!(request("one.localhost").await.starts_with("HTTP/1.1 404"));
     }
 
