@@ -3583,3 +3583,16 @@ _version: 2
 "Browser → .localhost → SSH → HTTP service":
   en: "Browser → .localhost → SSH → HTTP service"
   zh-CN: "浏览器 → .localhost → SSH → HTTP 服务"
+
+"Local listening port":
+  en: "Local listening port"
+  zh-CN: "本机监听端口"
+"Enter a port between 1 and 65535.":
+  en: "Enter a port between 1 and 65535."
+  zh-CN: "请输入 1 到 65535 之间的端口号。"
+"HTTP listening port saved.":
+  en: "HTTP listening port saved."
+  zh-CN: "已保存 HTTP 监听端口。"
+"All HTTP mappings share this port. Stop active HTTP mappings before starting them on the new port.":
+  en: "All HTTP mappings share this port. Stop active HTTP mappings before starting them on the new port."
+  zh-CN: "所有 HTTP 映射共用此端口。更换端口后，请先停止运行中的 HTTP 映射，再重新启动。"

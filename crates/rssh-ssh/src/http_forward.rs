@@ -20,7 +20,15 @@ use tokio::{
     task::{JoinHandle, JoinSet},
 };
 
-const HTTP_FORWARD_PORT: u16 = 18080;
+pub const DEFAULT_HTTP_FORWARD_PORT: u16 = 18080;
+
+pub fn http_forward_origin(domain: &str, port: u16) -> String {
+    if port == 80 {
+        format!("http://{domain}")
+    } else {
+        format!("http://{domain}:{port}")
+    }
+}
 
 trait Upstream: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send {}
 impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send> Upstream for T {}
@@ -52,18 +60,30 @@ impl Drop for Registration {
 struct Proxy {
     port: u16,
     routes: Routes,
-    task: JoinHandle<()>,
+    task: Option<JoinHandle<()>>,
 }
 
 pub(crate) async fn register<H: Handler<Error = anyhow::Error> + 'static>(
     ssh: Arc<Handle<H>>,
     domain: String,
+    listen_port: u16,
     host: String,
     port: u16,
 ) -> anyhow::Result<Registration> {
     static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
     static PROXY: tokio::sync::Mutex<Option<Proxy>> = tokio::sync::Mutex::const_new(None);
     let mut proxy = PROXY.lock().await;
+    anyhow::ensure!(listen_port != 0, "HTTP mapping requires a fixed local port");
+    if let Some(active) = proxy.as_ref().filter(|active| active.port != listen_port) {
+        anyhow::ensure!(
+            active.routes.lock().unwrap().is_empty(),
+            "stop all HTTP mappings before changing the listening port"
+        );
+        // Release the old listener before another registration can use its port.
+        if let Some(old) = proxy.take() {
+            old.stop().await;
+        }
+    }
     if proxy.is_none() {
         let runtime = RUNTIME.get_or_init(|| {
             tokio::runtime::Builder::new_multi_thread()
@@ -72,7 +92,7 @@ pub(crate) async fn register<H: Handler<Error = anyhow::Error> + 'static>(
                 .build()
                 .expect("cannot start the HTTP mapping runtime")
         });
-        *proxy = Some(runtime.spawn(Proxy::listen(HTTP_FORWARD_PORT)).await??);
+        *proxy = Some(runtime.spawn(Proxy::listen(listen_port)).await??);
     }
     proxy
         .as_ref()
@@ -123,7 +143,11 @@ impl Proxy {
                 }
             }
         });
-        Ok(Self { port, routes, task })
+        Ok(Self {
+            port,
+            routes,
+            task: Some(task),
+        })
     }
 
     fn add<F, Fut, Stream>(
@@ -167,9 +191,20 @@ impl Proxy {
     }
 }
 
+impl Proxy {
+    async fn stop(mut self) {
+        if let Some(task) = self.task.take() {
+            task.abort();
+            let _ = task.await;
+        }
+    }
+}
+
 impl Drop for Proxy {
     fn drop(&mut self) {
-        self.task.abort();
+        if let Some(task) = &self.task {
+            task.abort();
+        }
     }
 }
 
@@ -203,8 +238,14 @@ fn request_domain<T>(request: &Request<T>, port: u16) -> Option<String> {
         .ok()?
         .parse()
         .ok()?;
-    let domain = authority.host().to_ascii_lowercase();
-    (authority.port_u16() == Some(port) && valid_domain(&domain)).then_some(domain)
+    let host = authority.host();
+    let domain = host.to_ascii_lowercase();
+    let request_port = if authority.as_str() == host {
+        80
+    } else {
+        authority.port_u16()?
+    };
+    (request_port == port && valid_domain(&domain)).then_some(domain)
 }
 
 fn response(status: StatusCode, message: &'static str) -> Response<Body> {
@@ -226,7 +267,7 @@ async fn proxy_request(
     let Some(domain) = request_domain(&request, port) else {
         return response(StatusCode::BAD_REQUEST, "Invalid local mapping address");
     };
-    let origin = format!("http://{domain}:{port}");
+    let origin = http_forward_origin(&domain, port);
     if request
         .headers()
         .get("sec-fetch-site")
@@ -454,6 +495,14 @@ mod tests {
         assert!(request("one.localhost").await.starts_with("HTTP/1.1 404"));
     }
 
+    #[tokio::test]
+    async fn fixed_port_can_be_reused_after_the_listener_stops() {
+        let proxy = Proxy::listen(0).await.unwrap();
+        let port = proxy.port;
+        proxy.stop().await;
+        assert_eq!(Proxy::listen(port).await.unwrap().port, port);
+    }
+
     #[test]
     fn routing_requires_the_exact_local_authority() {
         let request = |host: &str, uri: &str| {
@@ -466,6 +515,23 @@ mod tests {
         assert_eq!(
             request_domain(&request("ADMIN.localhost:18080", "/"), 18080).as_deref(),
             Some("admin.localhost")
+        );
+        assert_eq!(
+            request_domain(&request("admin.localhost", "/"), 80).as_deref(),
+            Some("admin.localhost")
+        );
+        assert_eq!(request_domain(&request("admin.localhost", "/"), 9090), None);
+        assert_eq!(
+            request_domain(&request("admin.localhost:99999", "/"), 80),
+            None
+        );
+        assert_eq!(
+            http_forward_origin("admin.localhost", 80),
+            "http://admin.localhost"
+        );
+        assert_eq!(
+            http_forward_origin("admin.localhost", 9090),
+            "http://admin.localhost:9090"
         );
         assert_eq!(
             request_domain(&request("admin.localhost:80", "/"), 18080),

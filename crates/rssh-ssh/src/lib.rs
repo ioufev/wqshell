@@ -15,7 +15,7 @@ use russh::keys::agent::client::AgentClient;
 pub mod generated_key;
 mod host_key;
 mod http_forward;
-pub use http_forward::valid_domain as valid_http_domain;
+pub use http_forward::{DEFAULT_HTTP_FORWARD_PORT, http_forward_origin, valid_domain as valid_http_domain};
 mod socks;
 pub use host_key::HostKeyChallenge;
 use russh::keys::{PrivateKeyWithHashAlg, load_secret_key};
@@ -50,7 +50,7 @@ pub struct JumpHop {
 /// A port forwarding request attached to a live session.
 #[derive(Clone, Debug)]
 pub enum Forward {
-    Http { domain: String, target_host: String, target_port: u16 },
+    Http { domain: String, listen_port: u16, target_host: String, target_port: u16 },
     /// Expose a SOCKS5 proxy on the local loopback interface (ssh -D).
     Dynamic { listen_port: u16 },
     /// Listen on 127.0.0.1:`listen_port` locally and tunnel to the target
@@ -1392,9 +1392,9 @@ async fn start_forward<H: client::Handler<Error = anyhow::Error> + 'static>(
         bail!("the forward is already running");
     }
     match forward {
-        Forward::Http { domain, target_host, target_port } => {
+        Forward::Http { domain, listen_port, target_host, target_port } => {
             let registration =
-                http_forward::register(handle.clone(), domain, target_host, target_port).await?;
+                http_forward::register(handle.clone(), domain, listen_port, target_host, target_port).await?;
             let port = registration.port;
             tasks.insert(id, RunningForward::Http(registration));
             Ok(port)

@@ -31,6 +31,7 @@ type LanguageCallback = dyn Fn(Language, &mut Window, &mut App);
 type AppearanceCallback = dyn Fn(Appearance, &mut Window, &mut App);
 type SchemeCallback = dyn Fn(TerminalScheme, &mut Window, &mut App);
 type FontCallback = dyn Fn(String, u32, u32, &mut Window, &mut App);
+type HttpForwardPortCallback = dyn Fn(u16, &mut Window, &mut App) -> bool;
 type ExtendedCallback = dyn Fn(Settings, &mut Window, &mut App);
 
 #[derive(Clone)]
@@ -40,6 +41,7 @@ pub struct SettingsCallbacks {
     pub scheme: Rc<SchemeCallback>,
     pub font: Rc<FontCallback>,
     pub extended: Rc<ExtendedCallback>,
+    pub http_forward_port: Rc<HttpForwardPortCallback>,
     pub sync: Option<Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>>,
 }
 
@@ -54,6 +56,7 @@ enum SettingsSection {
     TerminalBackground,
     TerminalInteraction,
     Transfers,
+    PortForwarding,
     KeywordHighlighting,
     KeyboardShortcuts,
 }
@@ -122,8 +125,12 @@ fn build_settings(
         scheme: change_scheme_inner,
         font: change_font_inner,
         extended: change_extended,
+        http_forward_port: change_http_forward_port,
         sync,
     } = callbacks;
+    let http_port = cx.new(|cx| {
+        InputState::new(window, cx).default_value(settings.http_forward_port.to_string())
+    });
     let section = Rc::new(Cell::new(SettingsSection::General));
     let terminal_expanded = Rc::new(Cell::new(true));
     let language_index = Language::ALL
@@ -552,6 +559,45 @@ fn build_settings(
                                     on_extended_change_for_content.clone(),
                                     cx,
                                 ),
+                                SettingsSection::PortForwarding => v_flex()
+                                    .gap_3()
+                                    .child(div().text_lg().font_weight(FontWeight::SEMIBOLD)
+                                        .child(t!("Port forwarding")))
+                                    .child(div().text_sm().font_weight(FontWeight::MEDIUM)
+                                        .child(t!("HTTP mapping")))
+                                    .child(h_flex()
+                                        .gap_3()
+                                        .items_center()
+                                        .child(div().text_sm().child(t!("Local listening port")))
+                                        .child(div().w(px(104.)).child(
+                                            crate::dialog_input::form_input(&http_port, window, cx, |input| {
+                                                input.id("http-forward-listening-port")
+                                            }),
+                                        ))
+                                        .child(Button::new("save-http-forward-port")
+                                            .outline()
+                                            .small()
+                                            .label(t!("Save"))
+                                            .on_click({
+                                                let http_port = http_port.clone();
+                                                let change_http_forward_port = change_http_forward_port.clone();
+                                                let applied = extended_settings.clone();
+                                                move |_, window, cx| {
+                                                    let port = http_port.read(cx).value().trim().parse::<u16>();
+                                                    let Ok(port @ 1..=u16::MAX) = port else {
+                                                        window.push_notification(t!("Enter a port between 1 and 65535.").into_owned(), cx);
+                                                        return;
+                                                    };
+                                                    if change_http_forward_port(port, window, cx) {
+                                                        applied.borrow_mut().http_forward_port = port;
+                                                        http_port.update(cx, |input, cx| input.set_value(port.to_string(), window, cx));
+                                                        window.push_notification(t!("HTTP listening port saved.").into_owned(), cx);
+                                                    }
+                                                }
+                                            })))
+                                    .child(div().text_sm().text_color(cx.theme().muted_foreground)
+                                        .child(t!("All HTTP mappings share this port. Stop active HTTP mappings before starting them on the new port.")))
+                                    .into_any_element(),
                                 SettingsSection::KeywordHighlighting => v_flex()
                                     .size_full()
                                     .child(highlight_editor.clone())
@@ -620,6 +666,12 @@ fn settings_navigation(
             "settings-transfers",
             t!("Transfers"),
             SettingsSection::Transfers,
+            false,
+        ))
+        .child(item(
+            "settings-port-forwarding",
+            t!("Port forwarding"),
+            SettingsSection::PortForwarding,
             false,
         ))
         .child(

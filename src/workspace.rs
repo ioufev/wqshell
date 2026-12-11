@@ -92,6 +92,10 @@ pub struct Workspace {
     _subscriptions: Vec<Subscription>,
 }
 
+struct HttpMappingPort(u16);
+
+impl Global for HttpMappingPort {}
+
 struct Tab {
     id: usize,
     host: Host,
@@ -662,6 +666,9 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Self {
         let mut settings = settings;
+        if cx.try_global::<HttpMappingPort>().is_none() {
+            cx.set_global(HttpMappingPort(settings.http_forward_port));
+        }
         crate::shortcuts::apply(&settings.shortcut_overrides, cx);
         settings.appearance.apply(window, cx);
         gpui_kit::component::theme::Theme::global_mut(cx).font_size = px(settings.interface_font_size as f32 / 0.875);
@@ -859,6 +866,7 @@ impl Workspace {
             terminal_visuals: self.terminal_visuals.clone(),
             download_directory: self.download_directory.clone(),
             ask_download_destination: self.ask_download_destination,
+            http_forward_port: cx.global::<HttpMappingPort>().0,
             file_icon_theme: self.file_icon_theme,
             cursor_style: self.cursor_style,
             cursor_blinking: self.cursor_blinking,
@@ -1095,6 +1103,7 @@ impl Workspace {
         let scheme_workspace = cx.entity().clone();
         let font_workspace = cx.entity().clone();
         let extended_workspace = cx.entity().clone();
+        let forwarding_workspace = cx.entity().clone();
         let sync_store = self.store.clone();
         let sync_secrets = self.secrets.clone();
         let settings = self.current_settings(cx);
@@ -1128,6 +1137,22 @@ impl Workspace {
                         workspace.set_terminal_font(family, size, line_height, window, cx);
                     });
                     cx.refresh_windows();
+                }),
+                http_forward_port: Rc::new(move |port, window, cx| {
+                    forwarding_workspace.update(cx, |workspace, cx| {
+                        let mut settings = workspace.current_settings(cx);
+                        settings.http_forward_port = port;
+                        match settings.save() {
+                            Ok(()) => {
+                                cx.set_global(HttpMappingPort(port));
+                                true
+                            }
+                            Err(error) => {
+                                window.push_notification(format!("{error:#}"), cx);
+                                false
+                            }
+                        }
+                    })
                 }),
                 extended: Rc::new(move |next, window, cx| {
                     extended_workspace.update(cx, |workspace, cx| {
@@ -4100,6 +4125,7 @@ impl Workspace {
         let forward = match rule.direction {
             ForwardDirection::Http => rssh_ssh::Forward::Http {
                 domain: rule.listen_host,
+                listen_port: cx.global::<HttpMappingPort>().0,
                 target_host: rule.target_host,
                 target_port: rule.target_port,
             },
@@ -4352,9 +4378,10 @@ impl Workspace {
                     _ => rule.listen_port,
                 };
                 let access = match rule.direction {
-                    ForwardDirection::Http if listening => {
-                        Some(format!("http://{}:{port}/", rule.listen_host))
-                    }
+                    ForwardDirection::Http if listening => Some(format!(
+                        "{}/",
+                        rssh_ssh::http_forward_origin(&rule.listen_host, port)
+                    )),
                     ForwardDirection::Http => None,
                     ForwardDirection::Remote => {
                         Some(format_forward_endpoint(&rule.listen_host, port))

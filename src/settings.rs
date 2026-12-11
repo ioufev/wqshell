@@ -303,6 +303,8 @@ pub struct SettingsExtras {
     pub download_directory: PathBuf,
     #[serde(default)]
     pub ask_download_destination: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub http_forward_port: Option<u16>,
     #[serde(default)]
     pub file_icon_theme: crate::file_icons::FileIconTheme,
     #[serde(default)]
@@ -338,6 +340,7 @@ pub struct Settings {
     pub terminal_visuals: TerminalVisuals,
     pub download_directory: PathBuf,
     pub ask_download_destination: bool,
+    pub http_forward_port: u16,
     pub file_icon_theme: crate::file_icons::FileIconTheme,
     pub cursor_style: CursorStyle,
     pub cursor_blinking: bool,
@@ -360,6 +363,7 @@ impl Default for Settings {
             terminal_visuals: TerminalVisuals::default(),
             download_directory: default_download_directory(),
             ask_download_destination: false,
+            http_forward_port: rssh_ssh::DEFAULT_HTTP_FORWARD_PORT,
             file_icon_theme: Default::default(),
             cursor_style: CursorStyle::default(),
             cursor_blinking: true,
@@ -433,6 +437,9 @@ impl Settings {
         settings.terminal_visuals.opacity = settings.terminal_visuals.opacity.min(100);
         settings.terminal_visuals.brightness = settings.terminal_visuals.brightness.clamp(50, 150);
         settings.ask_download_destination = extras.ask_download_destination;
+        if let Some(port) = extras.http_forward_port.filter(|port| *port != 0) {
+            settings.http_forward_port = port;
+        }
         settings.file_icon_theme = extras.file_icon_theme;
         settings.cursor_style = extras.cursor_style;
         settings.cursor_blinking = extras.cursor_blinking;
@@ -520,6 +527,7 @@ impl Settings {
             terminal_visuals: self.terminal_visuals,
             download_directory: self.download_directory,
             ask_download_destination: self.ask_download_destination,
+            http_forward_port: Some(self.http_forward_port),
             file_icon_theme: self.file_icon_theme,
             cursor_style: self.cursor_style,
             cursor_blinking: self.cursor_blinking,
@@ -790,6 +798,26 @@ mod tests {
         );
         assert_ne!(legacy, serialized);
         assert_eq!(Settings::parse(&legacy), settings);
+    }
+
+    #[test]
+    fn http_forward_port_round_trips_and_defaults_for_old_settings() {
+        let default = rssh_ssh::DEFAULT_HTTP_FORWARD_PORT;
+        assert_eq!(Settings::parse("").http_forward_port, default);
+        assert_eq!(
+            Settings::parse("http_forward_port = 0").http_forward_port,
+            default
+        );
+        for port in [80, 9090] {
+            let settings = Settings {
+                http_forward_port: port,
+                ..Settings::default()
+            };
+            assert_eq!(
+                Settings::parse(&settings.serialize()).http_forward_port,
+                port
+            );
+        }
     }
 
     #[test]
