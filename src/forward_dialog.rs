@@ -36,6 +36,52 @@ fn domain_label(name: &str) -> String {
     slug.trim_matches('-').to_owned()
 }
 
+#[derive(Clone)]
+struct RuleDraft {
+    name: Entity<InputState>,
+    listen_host: Entity<InputState>,
+    listen_port: Entity<InputState>,
+    target_host: Entity<InputState>,
+    target_port: Entity<InputState>,
+}
+
+impl RuleDraft {
+    fn new(existing: Option<&ForwardRule>, window: &mut Window, cx: &mut App) -> Self {
+        let name = existing.map(|rule| rule.name.clone()).unwrap_or_default();
+        let listen_host = existing
+            .filter(|rule| rule.direction == ForwardDirection::Remote)
+            .map(|rule| rule.listen_host.clone())
+            .unwrap_or_else(|| "127.0.0.1".into());
+        let listen_port = existing
+            .filter(|rule| rule.listen_port != 0)
+            .map(|rule| rule.listen_port.to_string())
+            .unwrap_or_default();
+        let target_host = existing
+            .filter(|rule| !rule.target_host.is_empty())
+            .map(|rule| rule.target_host.clone())
+            .unwrap_or_else(|| "127.0.0.1".into());
+        let target_port = existing
+            .filter(|rule| rule.target_port != 0)
+            .map(|rule| rule.target_port.to_string())
+            .unwrap_or_default();
+        Self {
+            name: cx.new(|cx| InputState::new(window, cx).default_value(name)),
+            listen_host: cx.new(|cx| InputState::new(window, cx).default_value(listen_host)),
+            listen_port: cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder("8080")
+                    .default_value(listen_port)
+            }),
+            target_host: cx.new(|cx| InputState::new(window, cx).default_value(target_host)),
+            target_port: cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder("80")
+                    .default_value(target_port)
+            }),
+        }
+    }
+}
+
 struct RulesModel {
     rules: Vec<ForwardRule>,
 }
@@ -107,51 +153,9 @@ fn open_form(
             cx,
         )
     });
-    let name = cx.new(|cx| {
-        InputState::new(window, cx).default_value(
-            existing
-                .as_ref()
-                .map(|r| r.name.clone())
-                .unwrap_or_default(),
-        )
-    });
-    let listen_host = cx.new(|cx| {
-        InputState::new(window, cx).default_value(
-            existing
-                .as_ref()
-                .filter(|r| r.direction == ForwardDirection::Remote)
-                .map(|r| r.listen_host.clone())
-                .unwrap_or_else(|| "127.0.0.1".into()),
-        )
-    });
-    let listen_port = cx.new(|cx| {
-        InputState::new(window, cx)
-            .placeholder("8080")
-            .default_value(
-                existing
-                    .as_ref()
-                    .filter(|r| r.listen_port != 0)
-                    .map(|r| r.listen_port.to_string())
-                    .unwrap_or_default(),
-            )
-    });
-    let target_host = cx.new(|cx| {
-        InputState::new(window, cx).default_value(
-            existing
-                .as_ref()
-                .filter(|r| !r.target_host.is_empty())
-                .map(|r| r.target_host.clone())
-                .unwrap_or_else(|| "127.0.0.1".into()),
-        )
-    });
-    let target_port = cx.new(|cx| {
-        InputState::new(window, cx).placeholder("80").default_value(
-            existing
-                .as_ref()
-                .filter(|r| r.target_port != 0)
-                .map(|r| r.target_port.to_string())
-                .unwrap_or_default(),
-        )
+    let drafts: [RuleDraft; 4] = std::array::from_fn(|index| {
+        let existing = existing.as_ref().filter(|_| index == initial_direction);
+        RuleDraft::new(existing, window, cx)
     });
     let domain = cx.new(|cx| {
         InputState::new(window, cx)
@@ -167,35 +171,17 @@ fn open_form(
 
     window.open_dialog(cx, move |dialog, _, _| {
         let existing = existing.clone();
-        let name = name.clone();
         let domain = domain.clone();
-        let model = model.clone();
-        let store = store.clone();
+        let content_model = model.clone();
+        let content_store = store.clone();
         let host_id = host_id.clone();
         let host_name = host_name.clone();
         let host_label = host_label.clone();
-        let direction = direction.clone();
-        let listen_host = listen_host.clone();
-        let listen_port = listen_port.clone();
-        let target_host = target_host.clone();
-        let target_port = target_port.clone();
-
-        let content_model = model.clone();
-        let content_store = store.clone();
         let content_direction = direction.clone();
-        let content_listen_host = listen_host.clone();
-        let content_listen_port = listen_port.clone();
-        let content_target_host = target_host.clone();
-        let content_target_port = target_port.clone();
-
+        let drafts = drafts.clone();
         let on_added = on_added.clone();
         let add_model = model.clone();
         let add_store = store.clone();
-        let add_direction = direction.clone();
-        let add_listen_host = listen_host.clone();
-        let add_listen_port = listen_port.clone();
-        let add_target_host = target_host.clone();
-        let add_target_port = target_port.clone();
 
         dialog
             .title(title.clone())
@@ -206,7 +192,9 @@ fn open_form(
                     .read(cx)
                     .selected_index(cx)
                     .map(|p| p.row)
+                    .filter(|row| *row < drafts.len())
                     .unwrap_or(0);
+                let draft = &drafts[selected_direction];
 
                 let mut list = v_flex().id("forward-rules").test_support().gap_1();
                 if rules.is_empty() {
@@ -256,7 +244,7 @@ fn open_form(
                     )
                 });
                 form = form.child(field().label(t!("Name").into_owned()).child(form_input(
-                    &name,
+                    &draft.name,
                     window,
                     cx,
                     |input| input.id("rule-name"),
@@ -276,7 +264,7 @@ fn open_form(
                                     field()
                                         .label(t!("Listen host (on the server)").into_owned())
                                         .child(form_input(
-                                            &content_listen_host,
+                                            &draft.listen_host,
                                             window,
                                             cx,
                                             |input| input.id("rule-listen-host"),
@@ -290,7 +278,7 @@ fn open_form(
                                 }))
                                 .child(div().w(px(132.)).flex_none().child(
                                     field().label(t!("Listen port").into_owned()).child(
-                                        form_input(&content_listen_port, window, cx, |input| {
+                                        form_input(&draft.listen_port, window, cx, |input| {
                                             input.id("rule-listen-port")
                                         }),
                                     ),
@@ -306,14 +294,14 @@ fn open_form(
                                 .gap_3()
                                 .child(div().flex_1().min_w_0().child(
                                     field().label(t!("Target host").into_owned()).child(
-                                        form_input(&content_target_host, window, cx, |input| {
+                                        form_input(&draft.target_host, window, cx, |input| {
                                             input.id("rule-target-host")
                                         }),
                                     ),
                                 ))
                                 .child(div().w(px(132.)).flex_none().child(
                                     field().label(t!("Target port").into_owned()).child(
-                                        form_input(&content_target_port, window, cx, |input| {
+                                        form_input(&draft.target_port, window, cx, |input| {
                                             input.id("rule-target-port")
                                         }),
                                     ),
@@ -327,14 +315,9 @@ fn open_form(
                 let add_store = add_store.clone();
                 let host_id = host_id.clone();
                 let host_label = host_label.clone();
-                let add_direction = add_direction.clone();
-                let add_listen_host = add_listen_host.clone();
-                let add_listen_port = add_listen_port.clone();
-                let add_target_host = add_target_host.clone();
-                let add_target_port = add_target_port.clone();
                 let existing = existing.clone();
                 let editing = existing.is_some();
-                let name = name.clone();
+                let draft = draft.clone();
                 let domain = domain.clone();
                 content.child(
                     v_flex()
@@ -373,11 +356,8 @@ fn open_form(
                                             t!("Add rule")
                                         })
                                         .on_click(move |_, window, cx| {
-                                            let row = add_direction
-                                                .read(cx)
-                                                .selected_index(cx)
-                                                .map_or(0, |p| p.row);
-                                            let title = name.read(cx).value().trim().to_owned();
+                                            let row = selected_direction;
+                                            let title = draft.name.read(cx).value().trim().to_owned();
                                             let domain_input = domain.read(cx).value();
                                             let domain_name =
                                                 if row == 3 && domain_input.trim().is_empty() {
@@ -392,7 +372,7 @@ fn open_form(
                                                 } else {
                                                     domain_input.trim().to_ascii_lowercase()
                                                 };
-                                            let listen_address = add_listen_host.read(cx).value();
+                                            let listen_address = draft.listen_host.read(cx).value();
                                             let rule = build_rule(
                                                 &host_id,
                                                 row,
@@ -401,9 +381,9 @@ fn open_form(
                                                 } else {
                                                     &listen_address
                                                 },
-                                                &add_listen_port.read(cx).value(),
-                                                &add_target_host.read(cx).value(),
-                                                &add_target_port.read(cx).value(),
+                                                &draft.listen_port.read(cx).value(),
+                                                &draft.target_host.read(cx).value(),
+                                                &draft.target_port.read(cx).value(),
                                             );
                                             let mut rule = match rule {
                                                 Ok(rule) => rule,

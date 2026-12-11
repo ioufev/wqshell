@@ -104,6 +104,7 @@ impl SettingsHarness {
         let callback_scheme = self.terminal_scheme.clone();
         let callback_font = self.terminal_font.clone();
         let callback_settings = self.settings.clone();
+        let callback_forwarding = self.settings.clone();
         let (family, size, line_height) = callback_font.borrow().clone();
         let mut next_settings = callback_settings.borrow().clone();
         next_settings.language = self.language.get();
@@ -134,6 +135,10 @@ impl SettingsHarness {
                 font: Rc::new(move |family, size, line_height, _, cx| {
                     *callback_font.borrow_mut() = (family, size, line_height);
                     cx.refresh_windows();
+                }),
+                http_forward_port: Rc::new(move |port, _, _| {
+                    callback_forwarding.borrow_mut().http_forward_port = port;
+                    true
                 }),
                 extended: Rc::new(move |next, _, cx| {
                     *callback_settings.borrow_mut() = next;
@@ -2031,8 +2036,22 @@ fn shell_tabs_switch_host_scoped_tool_tabs(cx: &mut TestAppContext) {
         assert!(window.try_find("forward-row-1").is_some());
         window.click(("edit-forward-rule", 1usize), cx);
         assert!(window.try_find("rule-domain").is_some());
-        window.press("escape", cx);
+
+        // An HTTP target must not silently become the target of a TCP rule.
+        window.click(("forward-direction", 0usize), cx);
+        assert!(window.try_find("rule-domain").is_none());
+        window.click("rule-listen-port", cx);
+        window.input("9090", cx);
+        window.click("add-rule", cx);
         window.render_frame(cx);
+        assert!(window.try_find("rule-listen-port").is_some());
+
+        // Switching back restores the HTTP draft, including its target port.
+        window.click(("forward-direction", 3usize), cx);
+        assert!(window.try_find("rule-listen-port").is_none());
+        window.click("add-rule", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("rule-domain").is_none());
 
         workspace_check.update(cx, |workspace, cx| {
             workspace.insert_network_output_for_layout_test(
