@@ -1179,11 +1179,18 @@ fn settings_offer_system_light_and_dark_appearance(cx: &mut TestAppContext) {
         assert!(window.try_find("rssh-about-icon").is_some());
         window.click("open-source-licenses", cx);
         window.render_frame(cx);
-        assert!(window.try_find("open-source-notices").is_some());
+        assert!(window.find("open-source-license-projects").visible());
+        assert!(window.try_find("open-source-notices").is_none());
+        window.click("license-project-GPUI", cx);
+        window.render_frame(cx);
+        assert!(window.find("open-source-notices").visible());
         assert!(window.find("copy-open-source-notices").visible());
         window.press("escape", cx);
         window.render_frame(cx);
         assert!(window.try_find("open-source-notices").is_none());
+        assert!(window.find("open-source-license-projects").visible());
+        window.press("escape", cx);
+        window.render_frame(cx);
         assert!(window.try_find("rssh-about-content").is_some());
 
         assert!(window.try_find("about-project-GPUI Kit").is_none());

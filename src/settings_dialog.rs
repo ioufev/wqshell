@@ -963,26 +963,76 @@ fn about_project_list(
         }))
 }
 
-fn open_source_licenses(window: &mut Window, cx: &mut App) {
-    const NOTICES: &str = include_str!(concat!(env!("OUT_DIR"), "/open-source-notices.txt"));
+macro_rules! license_text {
+    ($path:literal) => {
+        include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/", $path))
+    };
+}
 
+const LICENSE_NOTICES: &[(&str, &str)] = &[
+    ("rssh", license_text!("LICENSE")),
+    ("rssh-hosts", license_text!("crates/rssh-hosts/LICENSE")),
+    ("rssh-ssh", license_text!("crates/rssh-ssh/LICENSE")),
+    ("rssh-sftp", license_text!("crates/rssh-sftp/LICENSE")),
+    ("GPUI", license_text!("vendor/gpui-pre/LICENSE-APACHE")),
+    ("russh-sftp", license_text!("vendor/russh-sftp/LICENSE")),
+    ("libgit2", license_text!("assets/licenses/libgit2-GPL2-linking-exception.txt")),
+    ("OpenSSL", license_text!("assets/licenses/openssl-Apache-2.0.txt")),
+    ("Tree-sitter Nginx", license_text!("assets/licenses/tree-sitter-nginx-MIT.txt")),
+    ("Cascadia Mono", license_text!("assets/fonts/licenses/CascadiaMono-OFL.txt")),
+    ("DejaVu Sans Mono", license_text!("assets/fonts/licenses/DejaVu-LICENSE.txt")),
+    ("IBM Plex Mono", license_text!("assets/fonts/licenses/IBMPlexMono-OFL.txt")),
+    ("JetBrains Mono NL", license_text!("assets/fonts/licenses/JetBrainsMonoNL-OFL.txt")),
+    ("Nerd Fonts", concat!(
+        license_text!("assets/fonts/licenses/NerdFonts-DejaVu-LICENSE.txt"), "\n\n",
+        license_text!("assets/fonts/licenses/NerdFonts-DejaVu-README.md"), "\n\n",
+        license_text!("assets/fonts/licenses/NerdFonts-Glyph-Sources.md"), "\n\n",
+        license_text!("assets/fonts/licenses/NerdFonts-License-Audit.md"),
+    )),
+    ("Codicons", license_text!("assets/fonts/licenses/Codicons.txt")),
+    ("Devicon", license_text!("assets/fonts/licenses/Devicon.txt")),
+    ("Font Awesome", license_text!("assets/fonts/licenses/Font-Awesome.txt")),
+    ("Font Logos", license_text!("assets/fonts/licenses/Font-Logos.txt")),
+    ("Hack", license_text!("assets/fonts/licenses/Hack.txt")),
+    ("IEC Power Symbols", license_text!("assets/fonts/licenses/IEC-Power-Symbols.txt")),
+    ("Material Design", license_text!("assets/fonts/licenses/Material-Design.txt")),
+    ("Octicons", license_text!("assets/fonts/licenses/Octicons.txt")),
+    ("Pomicons", license_text!("assets/fonts/licenses/Pomicons.txt")),
+    ("Powerline", license_text!("assets/fonts/licenses/Powerline.txt")),
+    ("Powerline Extra", license_text!("assets/fonts/licenses/Powerline-Extra.txt")),
+    ("Seti UI", license_text!("assets/fonts/licenses/Seti-UI.txt")),
+    ("Weather Icons", license_text!("assets/fonts/licenses/Weather-Icons.txt")),
+    ("Apache 2.0", license_text!("assets/fonts/licenses/Apache-2.0.txt")),
+];
+
+fn open_source_licenses(window: &mut Window, cx: &mut App) {
     window.open_dialog(cx, |dialog, window, _| {
+        let width = (window.viewport_size().width - px(48.)).min(px(680.));
+        dialog.title(t!("Open-source licenses")).width(width).content(|body, _, _| {
+            body.child(h_flex().id("open-source-license-projects").test_support()
+                .flex_wrap().gap_2().children(LICENSE_NOTICES.iter().map(|&(project, text)| {
+                    Button::new(ElementId::Name(format!("license-project-{project}").into()))
+                        .small().outline().label(project)
+                        .on_click(move |_, window, cx| open_license_notice(project, text, window, cx))
+                })))
+        })
+    });
+}
+
+fn open_license_notice(project: &'static str, text: &'static str, window: &mut Window, cx: &mut App) {
+    window.open_dialog(cx, move |dialog, window, _| {
         let viewport = window.viewport_size();
         let width = (viewport.width - px(48.)).min(px(680.));
         let height = (viewport.height - px(175.)).clamp(px(48.), px(440.));
-        dialog
-            .title(t!("Open-source licenses"))
-            .width(width)
+        dialog.title(project).width(width)
             .content(move |body, _, _| {
-                body.child(
-                    div().id("open-source-notices").test_support()
-                        .h(height).p_3().overflow_y_scroll().text_sm().child(NOTICES),
-                )
+                body.child(div().id("open-source-notices").test_support()
+                    .h(height).p_3().overflow_y_scroll().text_sm().child(text))
             })
             .footer(gpui_kit::component::dialog::DialogFooter::new().child(
                 Button::new("copy-open-source-notices").outline().small()
                     .label(t!("Copy license text"))
-                    .on_click(|_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(NOTICES.to_owned()))),
+                    .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(text.to_owned()))),
             ))
     });
 }
