@@ -4098,6 +4098,11 @@ impl Workspace {
             return;
         };
         let forward = match rule.direction {
+            ForwardDirection::Http => rssh_ssh::Forward::Http {
+                domain: rule.listen_host,
+                target_host: rule.target_host,
+                target_port: rule.target_port,
+            },
             ForwardDirection::Dynamic => rssh_ssh::Forward::Dynamic {
                 listen_port: rule.listen_port,
             },
@@ -4325,10 +4330,38 @@ impl Workspace {
                     t!("Start forwarding")
                 };
                 let direction = match rule.direction {
+                    ForwardDirection::Http => t!("HTTP mapping"),
                     ForwardDirection::Local => t!("Local (-L)"),
                     ForwardDirection::Remote => t!("Remote (-R)"),
                     ForwardDirection::Dynamic => t!("Dynamic (-D)"),
                 };
+                let title = if rule.name.is_empty() {
+                    if rule.direction == ForwardDirection::Dynamic {
+                        direction.to_string()
+                    } else {
+                        format!("{}:{}", rule.target_host, rule.target_port)
+                    }
+                } else {
+                    rule.name.clone()
+                };
+                let port = match state {
+                    TunnelState::Listening { port, .. } => *port,
+                    _ => rule.listen_port,
+                };
+                let access = match rule.direction {
+                    ForwardDirection::Http if listening => {
+                        Some(format!("http://{}:{port}/", rule.listen_host))
+                    }
+                    ForwardDirection::Http => None,
+                    ForwardDirection::Remote => {
+                        Some(format_forward_endpoint(&rule.listen_host, port))
+                    }
+                    _ => Some(format!("127.0.0.1:{port}")),
+                };
+                let rule_to_edit = rule.clone();
+                let edit_host = host.clone();
+                let store = self.store.clone();
+                let workspace = workspace.clone();
                 let status_color = match state {
                     TunnelState::Listening { .. } => visual::success_icon(cx),
                     TunnelState::Error(_) => cx.theme().danger,
@@ -4358,7 +4391,12 @@ impl Workspace {
                                 h_flex()
                                     .gap_2()
                                     .items_center()
-                                    .child(div().text_sm().child(direction))
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .child(title),
+                                    )
                                     .child(div().text_xs().text_color(status_color).child(status)),
                             )
                             .child(
@@ -4366,49 +4404,128 @@ impl Workspace {
                                     .text_sm()
                                     .text_color(cx.theme().muted_foreground)
                                     .font(font(cx.theme().mono_font_family.clone()))
-                                    .child(forward_rule_label(rule)),
+                                    .child(format!(
+                                        "{} · {}",
+                                        direction,
+                                        match &access {
+                                            Some(address)
+                                                if rule.direction == ForwardDirection::Http =>
+                                                format!(
+                                                    "{address} → {}",
+                                                    format_forward_endpoint(
+                                                        &rule.target_host,
+                                                        rule.target_port
+                                                    )
+                                                ),
+                                            Some(address) =>
+                                                format!("{address} · {}", forward_rule_label(rule)),
+                                            None => forward_rule_label(rule),
+                                        }
+                                    )),
                             ),
                     )
+                    .when_some(access, |row, address| {
+                        let copy_address = address.clone();
+                        row.child(
+                            Button::new(("copy-forward-address", index))
+                                .ghost()
+                                .xsmall()
+                                .icon(IconName::Copy)
+                                .tooltip(t!("Copy address"))
+                                .on_click(move |_, _, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(
+                                        copy_address.clone(),
+                                    ))
+                                }),
+                        )
+                        .when(
+                            rule.direction == ForwardDirection::Http,
+                            |row| {
+                                row.child(
+                                    Button::new(("open-http-forward", index))
+                                        .ghost()
+                                        .xsmall()
+                                        .icon(IconName::ExternalLink)
+                                        .tooltip(t!("Open in browser"))
+                                        .on_click(move |_, _, cx| cx.open_url(&address)),
+                                )
+                            },
+                        )
+                    })
                     .child(
-                        Button::new(ElementId::Name(format!("toggle-forward-{index}").into()))
+                        Button::new(("edit-forward-rule", index))
                             .ghost()
                             .xsmall()
-                            .icon(if listening {
-                                IconName::Square
+                            .icon(IconName::Pencil)
+                            .tooltip(if state.active() {
+                                t!("Stop the rule before editing")
                             } else {
-                                IconName::Play
+                                t!("Edit forwarding rule")
                             })
-                            .tooltip(toggle_label.clone())
-                            .accessibility_label(toggle_label)
-                            .disabled(state.busy())
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if listening {
-                                    this.stop_tunnel(tab_id, toggle_rule_id.clone(), cx);
-                                } else {
+                            .disabled(state.active() || state.busy())
+                            .on_click(move |_, window, cx| {
+                                let workspace = workspace.clone();
+                                crate::forward_dialog::open_edit(
+                                    &edit_host,
+                                    store.clone(),
+                                    rule_to_edit.clone(),
+                                    window,
+                                    cx,
+                                    Rc::new(move |cx| {
+                                        let _ = workspace.update(cx, |_, cx| cx.notify());
+                                    }),
+                                );
+                            }),
+                    )
+                    .child(
+                        gpui_kit::component::switch::Switch::new(ElementId::Name(
+                            format!("toggle-forward-{index}").into(),
+                        ))
+                        .checked(listening)
+                        .accessibility_label(toggle_label)
+                        .disabled(state.busy())
+                        .on_click(cx.listener(
+                            move |this, enabled: &bool, _, cx| {
+                                if *enabled {
                                     this.start_tunnel(
                                         tab_id,
                                         &toggle_host,
                                         toggle_rule_id.clone(),
                                         cx,
                                     );
+                                } else {
+                                    this.stop_tunnel(tab_id, toggle_rule_id.clone(), cx);
                                 }
-                            })),
+                            },
+                        )),
                     )
                     .child(
-                        Button::new(ElementId::Name(format!("delete-forward-{index}").into()))
+                        Button::new(("more-forward-actions", index))
                             .ghost()
                             .xsmall()
-                            .icon(IconName::Trash)
-                            .tooltip(t!("Delete"))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.delete_tunnel_rule(
-                                    tab_id,
-                                    &delete_host,
-                                    rule_id.clone(),
-                                    window,
-                                    cx,
-                                );
-                            })),
+                            .icon(IconName::Ellipsis)
+                            .tooltip(t!("More actions"))
+                            .dropdown_menu_with_anchor(Anchor::TopRight, {
+                                let workspace = cx.entity().downgrade();
+                                move |menu, _, _| {
+                                    let workspace = workspace.clone();
+                                    let host = delete_host.clone();
+                                    let id = rule_id.clone();
+                                    menu.item(PopupMenuItem::new(t!("Delete")).on_click(
+                                        move |_, window, cx| {
+                                            let _ = workspace.update(cx, |this, cx| {
+                                                this.delete_tunnel_rule(
+                                                    tab_id,
+                                                    &host,
+                                                    id.clone(),
+                                                    window,
+                                                    cx,
+                                                );
+                                            });
+                                        },
+                                    ))
+                                }
+                            }),
                     )
                     .into_any_element()
             }));
@@ -5949,8 +6066,22 @@ async fn connect_host(
     }
 }
 
+fn format_forward_endpoint(host: &str, port: u16) -> String {
+    let host = if host.is_empty() { "127.0.0.1" } else { host };
+    if host.parse::<std::net::Ipv6Addr>().is_ok() {
+        format!("[{host}]:{port}")
+    } else {
+        format!("{host}:{port}")
+    }
+}
+
 fn forward_rule_label(rule: &rssh_hosts::ForwardRule) -> String {
     match rule.direction {
+        ForwardDirection::Http => format!(
+            "{} → {}",
+            rule.listen_host,
+            format_forward_endpoint(&rule.target_host, rule.target_port)
+        ),
         ForwardDirection::Dynamic => format!("-D 127.0.0.1:{} · SOCKS5", rule.listen_port),
         ForwardDirection::Local => format!(
             "-L 127.0.0.1:{} → {}:{}",

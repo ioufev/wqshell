@@ -3547,3 +3547,39 @@ _version: 2
 "Correct sync password":
   en: "Correct sync password"
   zh-CN: "更正同步密码"
+
+"HTTP mapping":
+  en: "HTTP mapping"
+  zh-CN: "HTTP 映射"
+
+"Local domain":
+  en: "Local domain"
+  zh-CN: "本地域名"
+
+"Edit forwarding rule":
+  en: "Edit forwarding rule"
+  zh-CN: "编辑转发规则"
+
+"Stop the rule before editing":
+  en: "Stop the rule before editing"
+  zh-CN: "停止转发后可编辑"
+
+"Copy address":
+  en: "Copy address"
+  zh-CN: "复制访问地址"
+
+"Open in browser":
+  en: "Open in browser"
+  zh-CN: "在浏览器打开"
+
+"Enter a valid .localhost domain.":
+  en: "Enter a valid .localhost domain."
+  zh-CN: "请输入有效的 .localhost 域名。"
+
+"The browser connects to a local domain and the SSH server reaches the HTTP service.":
+  en: "The browser connects to a local domain and the SSH server reaches the HTTP service."
+  zh-CN: "浏览器通过本地域名访问，由 SSH 服务器连接目标 HTTP 服务。"
+
+"Browser → .localhost → SSH → HTTP service":
+  en: "Browser → .localhost → SSH → HTTP service"
+  zh-CN: "浏览器 → .localhost → SSH → HTTP 服务"

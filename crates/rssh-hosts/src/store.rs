@@ -10,7 +10,7 @@ use crate::model::{
     ForwardRule, Group, Host,
 };
 
-const SCHEMA_VERSION: i64 = 5;
+const SCHEMA_VERSION: i64 = 6;
 pub const DIRECTORY_BOOKMARK_LIMIT: usize = 5;
 
 pub struct Store {
@@ -107,7 +107,7 @@ impl Store {
                 "ALTER TABLE forward_rules ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1;",
             )?;
             conn.pragma_update(None, "user_version", 3)?;
-        } else if version != 3 && version != 4 && version != SCHEMA_VERSION {
+        } else if version != 3 && version != 4 && version != 5 && version != SCHEMA_VERSION {
             anyhow::bail!("unsupported database schema version {version}");
         }
         if version < 4 {
@@ -130,6 +130,14 @@ impl Store {
                     family TEXT NOT NULL,
                     label TEXT NOT NULL
                 );",
+            )?;
+            migration.pragma_update(None, "user_version", 5)?;
+            migration.commit()?;
+        }
+        if version < 6 {
+            let migration = conn.unchecked_transaction()?;
+            migration.execute_batch(
+                "ALTER TABLE forward_rules ADD COLUMN name TEXT NOT NULL DEFAULT '';",
             )?;
             migration.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             migration.commit()?;
@@ -546,6 +554,7 @@ impl Store {
                 snapshot.forwards.insert(
                     rule.id,
                     sync::Forward {
+                        name: rule.name,
                         host_id: rule.host_id,
                         direction: rule.direction,
                         listen_host: rule.listen_host,
@@ -663,6 +672,7 @@ impl Store {
                     &tx,
                     &ForwardRule {
                         id: id.clone(),
+                        name: forward.name.clone(),
                         host_id: forward.host_id.clone(),
                         direction: forward.direction,
                         listen_host: forward.listen_host.clone(),
@@ -899,15 +909,17 @@ impl Store {
 
     fn read_forward_rules(conn: &Connection, host_id: &str) -> Result<Vec<ForwardRule>> {
         let mut stmt = conn.prepare(
-            "SELECT id, host_id, direction, listen_host, listen_port, target_host, target_port, enabled
+            "SELECT id, host_id, direction, listen_host, listen_port, target_host, target_port, enabled, name
              FROM forward_rules WHERE host_id = ?1 ORDER BY rowid",
         )?;
         let rows = stmt.query_map([host_id], |row| {
             let direction: String = row.get(2)?;
             Ok(ForwardRule {
                 id: row.get(0)?,
+                name: row.get(8)?,
                 host_id: row.get(1)?,
                 direction: match direction.as_str() {
+                    "http" => ForwardDirection::Http,
                     "local" => ForwardDirection::Local,
                     "remote" => ForwardDirection::Remote,
                     "dynamic" => ForwardDirection::Dynamic,
@@ -929,7 +941,7 @@ impl Store {
 
     fn write_forward_rule(conn: &Connection, rule: &ForwardRule) -> Result<()> {
         anyhow::ensure!(
-            rule.listen_port > 0,
+            rule.direction == ForwardDirection::Http || rule.listen_port > 0,
             "listen port must be between 1 and 65535"
         );
         anyhow::ensure!(
@@ -947,20 +959,21 @@ impl Store {
         )?;
         anyhow::ensure!(exists, "host {} not found", rule.host_id);
         let direction = match rule.direction {
+            ForwardDirection::Http => "http",
             ForwardDirection::Local => "local",
             ForwardDirection::Remote => "remote",
             ForwardDirection::Dynamic => "dynamic",
         };
         conn.execute(
-            "INSERT INTO forward_rules (id, host_id, direction, listen_host, listen_port, target_host, target_port, enabled)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+            "INSERT INTO forward_rules (id, host_id, direction, listen_host, listen_port, target_host, target_port, enabled, name)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
              ON CONFLICT(id) DO UPDATE SET
                 direction = excluded.direction, listen_host = excluded.listen_host,
                 listen_port = excluded.listen_port, target_host = excluded.target_host,
-                target_port = excluded.target_port, enabled = excluded.enabled",
+                target_port = excluded.target_port, enabled = excluded.enabled, name = excluded.name",
             rusqlite::params![
                 rule.id, rule.host_id, direction, rule.listen_host, rule.listen_port as i64,
-                rule.target_host, rule.target_port as i64, rule.enabled
+                rule.target_host, rule.target_port as i64, rule.enabled, rule.name
             ],
         )?;
         Ok(())
@@ -1501,6 +1514,7 @@ mod tests {
         let host = Host::new("web-1", "10.0.0.5", "deploy");
         store.save_host(&host).unwrap();
         let rule = ForwardRule {
+            name: String::new(),
             id: crate::new_id(),
             host_id: host.id.clone(),
             direction: ForwardDirection::Local,
@@ -1537,6 +1551,14 @@ mod tests {
         invalid.id = crate::new_id();
         invalid.listen_port = 0;
         assert!(store.save_forward_rule(&invalid).is_err());
+
+        let mut http = rule;
+        http.direction = ForwardDirection::Http;
+        http.name = "Admin".into();
+        http.listen_host = "admin.localhost".into();
+        http.listen_port = 0;
+        store.save_forward_rule(&http).unwrap();
+        assert_eq!(store.forward_rules(&host.id).unwrap(), vec![http]);
 
         store.delete_host(&host.id).unwrap();
         assert!(

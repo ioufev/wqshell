@@ -22,6 +22,7 @@ fn directions() -> Vec<String> {
         t!("Local (-L)").into_owned(),
         t!("Remote (-R)").into_owned(),
         t!("Dynamic (-D)").into_owned(),
+        t!("HTTP mapping").into_owned(),
     ]
 }
 
@@ -31,7 +32,7 @@ struct RulesModel {
 
 /// Manage the port forwarding rules applied when this host's terminal connects.
 pub fn open(host: &Host, store: Store, window: &mut Window, cx: &mut App) {
-    open_form(host, store, None, window, cx);
+    open_form(host, store, None, None, window, cx);
 }
 
 type RuleAdded = Rc<dyn Fn(&mut App)>;
@@ -43,12 +44,24 @@ pub(crate) fn open_new(
     cx: &mut App,
     on_added: RuleAdded,
 ) {
-    open_form(host, store, Some(on_added), window, cx);
+    open_form(host, store, None, Some(on_added), window, cx);
+}
+
+pub(crate) fn open_edit(
+    host: &Host,
+    store: Store,
+    rule: ForwardRule,
+    window: &mut Window,
+    cx: &mut App,
+    on_saved: RuleAdded,
+) {
+    open_form(host, store, Some(rule), Some(on_saved), window, cx);
 }
 
 fn open_form(
     host: &Host,
     store: Store,
+    existing: Option<ForwardRule>,
     on_added: Option<RuleAdded>,
     window: &mut Window,
     cx: &mut App,
@@ -57,29 +70,91 @@ fn open_form(
     let model = cx.new(|_| RulesModel { rules });
     let host_id = host.id.clone();
     let host_name = host.name.clone();
-    let title = if on_added.is_some() {
+    let title = if existing.is_some() {
+        t!("Edit forwarding rule")
+    } else if on_added.is_some() {
         t!("New forwarding rule")
     } else {
         t!("Port forwarding — {name}", name = &host.name)
     }
     .into_owned();
 
-    let direction =
-        cx.new(|cx| SelectState::new(directions(), Some(IndexPath::new(0)), window, cx));
+    let initial_direction = existing.as_ref().map_or(0, |rule| match rule.direction {
+        ForwardDirection::Local => 0,
+        ForwardDirection::Remote => 1,
+        ForwardDirection::Dynamic => 2,
+        ForwardDirection::Http => 3,
+    });
+    let direction = cx.new(|cx| {
+        SelectState::new(
+            directions(),
+            Some(IndexPath::new(initial_direction)),
+            window,
+            cx,
+        )
+    });
+    let name = cx.new(|cx| {
+        InputState::new(window, cx).default_value(
+            existing
+                .as_ref()
+                .map(|r| r.name.clone())
+                .unwrap_or_default(),
+        )
+    });
     let listen_host = cx.new(|cx| {
-        InputState::new(window, cx)
-            .placeholder("127.0.0.1")
-            .default_value("127.0.0.1")
+        InputState::new(window, cx).default_value(
+            existing
+                .as_ref()
+                .filter(|r| r.direction == ForwardDirection::Remote)
+                .map(|r| r.listen_host.clone())
+                .unwrap_or_else(|| "127.0.0.1".into()),
+        )
     });
-    let listen_port = cx.new(|cx| InputState::new(window, cx).placeholder("8080"));
+    let listen_port = cx.new(|cx| {
+        InputState::new(window, cx)
+            .placeholder("8080")
+            .default_value(
+                existing
+                    .as_ref()
+                    .filter(|r| r.listen_port != 0)
+                    .map(|r| r.listen_port.to_string())
+                    .unwrap_or_default(),
+            )
+    });
     let target_host = cx.new(|cx| {
-        InputState::new(window, cx)
-            .placeholder(t!("host reachable from the server"))
-            .default_value("127.0.0.1")
+        InputState::new(window, cx).default_value(
+            existing
+                .as_ref()
+                .filter(|r| !r.target_host.is_empty())
+                .map(|r| r.target_host.clone())
+                .unwrap_or_else(|| "127.0.0.1".into()),
+        )
     });
-    let target_port = cx.new(|cx| InputState::new(window, cx).placeholder("80"));
+    let target_port = cx.new(|cx| {
+        InputState::new(window, cx).placeholder("80").default_value(
+            existing
+                .as_ref()
+                .filter(|r| r.target_port != 0)
+                .map(|r| r.target_port.to_string())
+                .unwrap_or_default(),
+        )
+    });
+    let domain = cx.new(|cx| {
+        InputState::new(window, cx)
+            .placeholder("service.localhost")
+            .default_value(
+                existing
+                    .as_ref()
+                    .filter(|r| r.direction == ForwardDirection::Http)
+                    .map(|r| r.listen_host.clone())
+                    .unwrap_or_default(),
+            )
+    });
 
     window.open_dialog(cx, move |dialog, _, _| {
+        let existing = existing.clone();
+        let name = name.clone();
+        let domain = domain.clone();
         let model = model.clone();
         let store = store.clone();
         let host_id = host_id.clone();
@@ -165,39 +240,72 @@ fn open_form(
                             .child(Select::new(&content_direction).focus_ring(false)),
                     )
                 });
-                if selected_direction == 1 {
+                form = form.child(field().label(t!("Name").into_owned()).child(form_input(
+                    &name,
+                    window,
+                    cx,
+                    |input| input.id("rule-name"),
+                )));
+                if selected_direction == 3 {
+                    form = form.child(field().label(t!("Local domain").into_owned()).child(
+                        form_input(&domain, window, cx, |input| input.id("rule-domain")),
+                    ));
+                }
+                if selected_direction != 3 {
                     form = form.child(
-                        field()
-                            .label(t!("Listen host (on the server)").into_owned())
-                            .child(form_input(&content_listen_host, window, cx, |input| {
-                                input.id("rule-listen-host")
-                            })),
+                        field().child(
+                            h_flex()
+                                .items_start()
+                                .gap_3()
+                                .child(div().flex_1().min_w_0().child(if selected_direction == 1 {
+                                    field()
+                                        .label(t!("Listen host (on the server)").into_owned())
+                                        .child(form_input(
+                                            &content_listen_host,
+                                            window,
+                                            cx,
+                                            |input| input.id("rule-listen-host"),
+                                        ))
+                                        .into_any_element()
+                                } else {
+                                    field()
+                                        .label(t!("Local listener").into_owned())
+                                        .child(div().text_sm().child("127.0.0.1"))
+                                        .into_any_element()
+                                }))
+                                .child(div().w(px(132.)).flex_none().child(
+                                    field().label(t!("Listen port").into_owned()).child(
+                                        form_input(&content_listen_port, window, cx, |input| {
+                                            input.id("rule-listen-port")
+                                        }),
+                                    ),
+                                )),
+                        ),
                     );
                 }
-                form = form
-                    .child(
-                        field()
-                            .label(t!("Listen port").into_owned())
-                            .child(form_input(&content_listen_port, window, cx, |input| {
-                                input.id("rule-listen-port")
-                            })),
-                    )
-                    .when(selected_direction != 2, |form| {
-                        form.child(
-                            field()
-                                .label(t!("Target host").into_owned())
-                                .child(form_input(&content_target_host, window, cx, |input| {
-                                    input.id("rule-target-host")
-                                })),
-                        )
-                        .child(
-                            field()
-                                .label(t!("Target port").into_owned())
-                                .child(form_input(&content_target_port, window, cx, |input| {
-                                    input.id("rule-target-port")
-                                })),
-                        )
-                    });
+                if selected_direction != 2 {
+                    form = form.child(
+                        field().child(
+                            h_flex()
+                                .items_start()
+                                .gap_3()
+                                .child(div().flex_1().min_w_0().child(
+                                    field().label(t!("Target host").into_owned()).child(
+                                        form_input(&content_target_host, window, cx, |input| {
+                                            input.id("rule-target-host")
+                                        }),
+                                    ),
+                                ))
+                                .child(div().w(px(132.)).flex_none().child(
+                                    field().label(t!("Target port").into_owned()).child(
+                                        form_input(&content_target_port, window, cx, |input| {
+                                            input.id("rule-target-port")
+                                        }),
+                                    ),
+                                )),
+                        ),
+                    );
+                }
 
                 let on_added = on_added.clone();
                 let add_model = add_model.clone();
@@ -208,6 +316,10 @@ fn open_form(
                 let add_listen_port = add_listen_port.clone();
                 let add_target_host = add_target_host.clone();
                 let add_target_port = add_target_port.clone();
+                let existing = existing.clone();
+                let editing = existing.is_some();
+                let name = name.clone();
+                let domain = domain.clone();
                 content.child(
                     v_flex()
                         .id("forward-form")
@@ -237,31 +349,71 @@ fn open_form(
                                     Button::new("add-rule")
                                         .primary()
                                         .icon(IconName::Plus)
-                                        .label(if creating {
+                                        .label(if editing {
+                                            t!("Save")
+                                        } else if creating {
                                             t!("Create")
                                         } else {
                                             t!("Add rule")
                                         })
                                         .on_click(move |_, window, cx| {
+                                            let row = add_direction
+                                                .read(cx)
+                                                .selected_index(cx)
+                                                .map_or(0, |p| p.row);
+                                            let title = name.read(cx).value().trim().to_owned();
+                                            let domain_input = domain.read(cx).value();
+                                            let domain_name =
+                                                if row == 3 && domain_input.trim().is_empty() {
+                                                    let slug: String = title
+                                                        .to_ascii_lowercase()
+                                                        .chars()
+                                                        .take(63)
+                                                        .map(|c| {
+                                                            if c.is_ascii_alphanumeric() {
+                                                                c
+                                                            } else {
+                                                                '-'
+                                                            }
+                                                        })
+                                                        .collect();
+                                                    let slug = slug.trim_matches('-');
+                                                    if slug.is_empty() {
+                                                        format!(
+                                                            "service-{}.localhost",
+                                                            &rssh_hosts::new_id()[..8]
+                                                        )
+                                                    } else {
+                                                        format!("{slug}.localhost")
+                                                    }
+                                                } else {
+                                                    domain_input.trim().to_ascii_lowercase()
+                                                };
+                                            let listen_address = add_listen_host.read(cx).value();
                                             let rule = build_rule(
                                                 &host_id,
-                                                add_direction
-                                                    .read(cx)
-                                                    .selected_index(cx)
-                                                    .map(|p| p.row)
-                                                    .unwrap_or(0),
-                                                &add_listen_host.read(cx).value(),
+                                                row,
+                                                if row == 3 {
+                                                    &domain_name
+                                                } else {
+                                                    &listen_address
+                                                },
                                                 &add_listen_port.read(cx).value(),
                                                 &add_target_host.read(cx).value(),
                                                 &add_target_port.read(cx).value(),
                                             );
-                                            let rule = match rule {
+                                            let mut rule = match rule {
                                                 Ok(rule) => rule,
                                                 Err(message) => {
                                                     window.push_notification(message, cx);
                                                     return;
                                                 }
                                             };
+                                            rule.name = title;
+                                            if let Some(existing) = &existing {
+                                                rule.id = existing.id.clone();
+                                                rule.enabled = existing.enabled;
+                                            }
                                             if let Err(err) = add_store.save_forward_rule(&rule) {
                                                 window.push_notification(format!("{err:#}"), cx);
                                                 return;
@@ -318,6 +470,13 @@ fn direction_picker(
 }
 
 fn route_preview(direction: usize, host: &str, cx: &App) -> impl IntoElement {
+    let http = direction == 3;
+    if http {
+        return v_flex().p_3().gap_1().rounded_md().bg(cx.theme().muted)
+            .child(div().text_sm().child(t!("Browser → .localhost → SSH → HTTP service")))
+            .child(div().text_xs().text_color(cx.theme().muted_foreground)
+                .child(t!("The browser connects to a local domain and the SSH server reaches the HTTP service.")));
+    }
     let remote = direction == 1;
     let dynamic = direction == 2;
     let entry = if remote {
@@ -389,7 +548,11 @@ pub fn build_rule(
             .into_owned()),
         }
     };
-    let listen_port = parse_port(listen_port, &t!("Listen port"))?;
+    let listen_port = if direction_row == 3 {
+        0
+    } else {
+        parse_port(listen_port, &t!("Listen port"))?
+    };
     let dynamic = direction_row == 2;
     let target_port = if dynamic {
         0
@@ -400,7 +563,13 @@ pub fn build_rule(
     if !dynamic && target_host.is_empty() {
         return Err(t!("Enter the target host.").into_owned());
     }
-    let (direction, listen_host) = if direction_row == 1 {
+    let (direction, listen_host) = if direction_row == 3 {
+        let domain = listen_host.trim().to_ascii_lowercase();
+        if !rssh_ssh::valid_http_domain(&domain) {
+            return Err(t!("Enter a valid .localhost domain.").into_owned());
+        }
+        (ForwardDirection::Http, domain)
+    } else if direction_row == 1 {
         let host = listen_host.trim();
         (
             ForwardDirection::Remote,
@@ -417,6 +586,7 @@ pub fn build_rule(
     };
     Ok(ForwardRule {
         id: rssh_hosts::new_id(),
+        name: String::new(),
         host_id: host_id.to_string(),
         direction,
         listen_host,
@@ -429,6 +599,12 @@ pub fn build_rule(
 
 fn rule_label(rule: &ForwardRule) -> String {
     let flag = match rule.direction {
+        ForwardDirection::Http => {
+            return format!(
+                "{} → {}:{}",
+                rule.listen_host, rule.target_host, rule.target_port
+            );
+        }
         ForwardDirection::Local => "-L",
         ForwardDirection::Remote => "-R",
         ForwardDirection::Dynamic => return format!("-D 127.0.0.1:{} · SOCKS5", rule.listen_port),

@@ -16,3 +16,13 @@ tokio = { version = "1", features = ["rt", "net", "sync", "time", "macros", "fs"
 [dev-dependencies]
 tempfile = "3"
 tokio = { version = "1", features = ["rt-multi-thread"] }
+[dependencies.hyper]
+version = "1"
+features = ["client", "server", "http1"]
+
+[dependencies.hyper-util]
+version = "0.1"
+features = ["tokio"]
+
+[dependencies.http-body-util]
+version = "0.1"

@@ -14,6 +14,8 @@ use russh::client::{self, AuthResult, Handle, KeyboardInteractiveAuthResponse};
 use russh::keys::agent::client::AgentClient;
 pub mod generated_key;
 mod host_key;
+mod http_forward;
+pub use http_forward::valid_domain as valid_http_domain;
 mod socks;
 pub use host_key::HostKeyChallenge;
 use russh::keys::{PrivateKeyWithHashAlg, load_secret_key};
@@ -48,6 +50,7 @@ pub struct JumpHop {
 /// A port forwarding request attached to a live session.
 #[derive(Clone, Debug)]
 pub enum Forward {
+    Http { domain: String, target_host: String, target_port: u16 },
     /// Expose a SOCKS5 proxy on the local loopback interface (ssh -D).
     Dynamic { listen_port: u16 },
     /// Listen on 127.0.0.1:`listen_port` locally and tunnel to the target
@@ -1241,6 +1244,7 @@ async fn exec_pty<H: client::Handler<Error = anyhow::Error>>(
 }
 
 enum RunningForward {
+    Http { proxy: Arc<http_forward::Proxy>, domain: String },
     Local(JoinHandle<()>),
     Remote { host: String, port: u32 },
 }
@@ -1346,8 +1350,10 @@ async fn pump<H: client::Handler<Error = anyhow::Error> + 'static>(
         }
     }
     for (_, forward) in forward_tasks.drain() {
-        if let RunningForward::Local(task) = forward {
-            task.abort();
+        match forward {
+            RunningForward::Local(task) => task.abort(),
+            RunningForward::Http { proxy, domain } => proxy.remove(&domain),
+            RunningForward::Remote { .. } => {}
         }
     }
     forwards.lock().unwrap_or_else(|e| e.into_inner()).clear();
@@ -1386,6 +1392,19 @@ async fn start_forward<H: client::Handler<Error = anyhow::Error> + 'static>(
         bail!("the forward is already running");
     }
     match forward {
+        Forward::Http { domain, target_host, target_port } => {
+            let proxy = tasks.values().find_map(|forward| match forward {
+                RunningForward::Http { proxy, .. } => Some(proxy.clone()),
+                _ => None,
+            });
+            let proxy = match proxy {
+                Some(proxy) => proxy,
+                None => Arc::new(http_forward::Proxy::start(handle.clone()).await?),
+            };
+            let port = proxy.add(domain.clone(), target_host, target_port)?;
+            tasks.insert(id, RunningForward::Http { proxy, domain });
+            Ok(port)
+        }
         Forward::Dynamic { listen_port } => {
             let listener = TcpListener::bind(("127.0.0.1", listen_port))
                 .await
@@ -1472,6 +1491,10 @@ async fn stop_forward<H: client::Handler<Error = anyhow::Error> + 'static>(
         bail!("the forward is not running");
     };
     match forward {
+        RunningForward::Http { proxy, domain } => {
+            proxy.remove(&domain);
+            Ok(())
+        }
         RunningForward::Local(task) => {
             task.abort();
             Ok(())

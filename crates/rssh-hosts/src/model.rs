@@ -56,6 +56,7 @@ impl Host {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ForwardDirection {
+    Http,
     Dynamic,
     /// Local (-L): listen locally, forward to the target through the server.
     Local,
@@ -67,6 +68,8 @@ pub enum ForwardDirection {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ForwardRule {
     pub id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
     pub host_id: String,
     pub direction: ForwardDirection,
     /// Bind address for the listening side (remote rules only; local binds 127.0.0.1).

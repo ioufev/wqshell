@@ -2017,6 +2017,23 @@ fn shell_tabs_switch_host_scoped_tool_tabs(cx: &mut TestAppContext) {
         assert!(window.try_find("rule-listen-port").is_none());
         assert!(window.try_find("forward-row-0").is_some());
 
+        window.click("new-forward-rule", cx);
+        window.click(("forward-direction", 3usize), cx);
+        assert!(window.try_find("rule-listen-port").is_none());
+        window.click("rule-name", cx);
+        window.input("Admin", cx);
+        window.click("rule-domain", cx);
+        window.input("admin.localhost", cx);
+        window.click("rule-target-port", cx);
+        window.input("3000", cx);
+        window.click("add-rule", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("forward-row-1").is_some());
+        window.click(("edit-forward-rule", 1usize), cx);
+        assert!(window.try_find("rule-domain").is_some());
+        window.press("escape", cx);
+        window.render_frame(cx);
+
         workspace_check.update(cx, |workspace, cx| {
             workspace.insert_network_output_for_layout_test(
                 &alpha_id,

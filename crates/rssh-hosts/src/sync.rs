@@ -29,6 +29,8 @@ pub struct Host {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Forward {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
     pub host_id: String,
     pub direction: ForwardDirection,
     pub listen_host: String,
@@ -90,7 +92,7 @@ impl Snapshot {
                 "forward {id} references missing host"
             );
             ensure!(
-                rule.listen_port != 0
+                (rule.direction == ForwardDirection::Http || rule.listen_port != 0)
                     && (rule.direction == ForwardDirection::Dynamic
                         || (rule.target_port != 0 && !rule.target_host.trim().is_empty())),
                 "invalid forward {id}"
