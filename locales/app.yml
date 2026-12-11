@@ -3596,3 +3596,13 @@ _version: 2
 "All HTTP mappings share this port. Stop active HTTP mappings before starting them on the new port.":
   en: "All HTTP mappings share this port. Stop active HTTP mappings before starting them on the new port."
   zh-CN: "所有 HTTP 映射共用此端口。更换端口后，请先停止运行中的 HTTP 映射，再重新启动。"
+
+"Maximize window":
+  en: "Maximize window"
+  zh-CN: "最大化窗口"
+"Restore window":
+  en: "Restore window"
+  zh-CN: "还原窗口"
+"Close window":
+  en: "Close window"
+  zh-CN: "关闭窗口"

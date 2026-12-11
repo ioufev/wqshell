@@ -15,7 +15,7 @@ fn open_main_window(store: Store, secrets: Arc<EncryptedSecretStore>, cx: &mut A
         cx.open_window(
             WindowOptions {
                 window_min_size: Some(gpui_kit::size(px(720.), px(480.))),
-                ..main_window_options()
+                ..Workspace::window_options()
             },
             |window, cx| {
                 let view = cx.new(|cx| {
@@ -35,20 +35,6 @@ fn open_main_window(store: Store, secrets: Arc<EncryptedSecretStore>, cx: &mut A
         .expect("failed to open window");
     })
     .detach();
-}
-
-fn main_window_options() -> WindowOptions {
-    #[cfg(target_os = "macos")]
-    return gpui_kit::component::TitleBar::window_options();
-
-    #[cfg(not(target_os = "macos"))]
-    WindowOptions {
-        titlebar: Some(TitlebarOptions {
-            title: Some("rssh".into()),
-            ..Default::default()
-        }),
-        ..Default::default()
-    }
 }
 
 fn register_terminal_fonts(cx: &App) {

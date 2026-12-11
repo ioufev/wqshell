@@ -48,6 +48,71 @@ use crate::terminal::{Terminal, TerminalStatus, TerminalView};
 use crate::terminal::{background, highlight::HighlightSet};
 use crate::visual;
 
+const TOP_BAR_HEIGHT: f32 = 34.;
+const WINDOWS_CAPTION_BUTTON_WIDTH: f32 = 46.;
+const WINDOWS_CAPTION_DRAG_WIDTH: f32 = 32.;
+
+fn windows_caption_controls(window: &Window, cx: &App) -> impl IntoElement {
+    let supported = window.window_controls();
+    let maximized = window.is_maximized();
+    let button = |id, area, icon, label, close| {
+        div()
+            .id(id)
+            .test_support()
+            .aria_label(label)
+            .window_control_area(area)
+            .w(px(WINDOWS_CAPTION_BUTTON_WIDTH))
+            .h_full()
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .hover(|style| {
+                if close {
+                    style.bg(cx.theme().danger).text_color(cx.theme().danger_foreground)
+                } else {
+                    style.bg(visual::hover(cx))
+                }
+            })
+            .child(Icon::new(icon).small())
+    };
+    h_flex()
+        .id("windows-caption-controls")
+        .test_support()
+        .flex_none()
+        .h(px(TOP_BAR_HEIGHT))
+        .when(supported.minimize, |row| {
+            row.child(button(
+                "window-minimize",
+                WindowControlArea::Min,
+                IconName::WindowMinimize,
+                t!("Minimize window"),
+                false,
+            ))
+        })
+        .when(supported.maximize, |row| {
+            let (icon, label) = if maximized {
+                (IconName::WindowRestore, t!("Restore window"))
+            } else {
+                (IconName::WindowMaximize, t!("Maximize window"))
+            };
+            row.child(button(
+                "window-maximize",
+                WindowControlArea::Max,
+                icon,
+                label,
+                false,
+            ))
+        })
+        .child(button(
+            "window-close",
+            WindowControlArea::Close,
+            IconName::WindowClose,
+            t!("Close window"),
+            true,
+        ))
+}
+
 pub struct Workspace {
     store: Store,
     secrets: Arc<dyn SecretStore>,
@@ -873,6 +938,20 @@ impl Workspace {
             highlights: self.highlights.clone(),
             shortcut_overrides: self.shortcut_overrides.clone(),
             disabled_shortcut_keys: self.disabled_shortcut_keys.clone(),
+        }
+    }
+
+    pub fn window_options() -> WindowOptions {
+        if cfg!(target_os = "macos") {
+            return TitleBar::window_options();
+        }
+        WindowOptions {
+            titlebar: Some(TitlebarOptions {
+                title: Some("rssh".into()),
+                appears_transparent: cfg!(target_os = "windows"),
+                ..Default::default()
+            }),
+            ..Default::default()
         }
     }
 
@@ -3138,24 +3217,19 @@ impl Workspace {
         let settings = self.current_settings(cx);
         let result = cx.open_window(
             WindowOptions {
-                titlebar: Some(if cfg!(target_os = "macos") {
-                    TitleBar::title_bar_options()
-                } else {
-                    TitlebarOptions {
-                        title: Some("rssh".into()),
-                        ..Default::default()
-                    }
-                }),
-                app_owns_titlebar_drag: cfg!(target_os = "macos"),
                 window_min_size: Some(size(px(720.), px(480.))),
-                ..Default::default()
+                ..Self::window_options()
             },
             |window, cx| {
                 let workspace = cx.new(|cx| {
-                    let mut workspace =
+                    let workspace =
                         Self::new_with_settings(store, secrets, settings, window, cx);
                     #[cfg(target_os = "macos")]
-                    workspace.enable_macos_top_bar(window, cx);
+                    let workspace = {
+                        let mut workspace = workspace;
+                        workspace.enable_macos_top_bar(window, cx);
+                        workspace
+                    };
                     workspace
                 });
                 let destination = workspace.downgrade();
@@ -3512,7 +3586,16 @@ impl Workspace {
     fn render_tab_bar(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         const ROW_HEIGHT: f32 = 32.;
         const MORE_WIDTH: f32 = 28.;
-        const FIRST_ROW_HEIGHT: f32 = 34.;
+        let windows_caption = cfg!(target_os = "windows") && !window.is_fullscreen();
+        let caption_width = if windows_caption {
+            let controls = window.window_controls();
+            WINDOWS_CAPTION_DRAG_WIDTH
+                + TAB_GAP
+                + WINDOWS_CAPTION_BUTTON_WIDTH
+                    * (1 + u8::from(controls.minimize) + u8::from(controls.maximize)) as f32
+        } else {
+            0.
+        };
 
         let layout_controls_width = if self.terminal_fullscreen { 44. } else { 72. };
         let panel_offset = if self.terminal_fullscreen {
@@ -3527,8 +3610,11 @@ impl Workspace {
             .filter_map(|(index, tab)| (tab.kind == TabKind::Terminal).then_some(index))
             .collect::<Vec<_>>();
         let row_limit = if self.terminal_fullscreen { 1 } else { 3 };
-        let available =
-            window.viewport_size().width.as_f32() - panel_offset - layout_controls_width - 16.;
+        let available = window.viewport_size().width.as_f32()
+            - panel_offset
+            - layout_controls_width
+            - caption_width
+            - 16.;
         let columns =
             |width: f32| (((width + TAB_GAP) / (TAB_MIN_WIDTH + TAB_GAP)).floor() as usize).max(1);
         let needs_more = indices.len() > columns(available) * row_limit;
@@ -3598,7 +3684,7 @@ impl Workspace {
             .w_full()
             .min_w_0()
             .h(px(
-                FIRST_ROW_HEIGHT + (row_count - 1) as f32 * (ROW_HEIGHT + TAB_GAP)
+                TOP_BAR_HEIGHT + (row_count - 1) as f32 * (ROW_HEIGHT + TAB_GAP)
             ))
             .flex_none()
             .items_start()
@@ -3630,12 +3716,23 @@ impl Workspace {
                                                 self.render_terminal_tab(index, width, cx)
                                             }),
                                     )
+                                    .when(windows_caption && row == 0, |row| {
+                                        row.child(
+                                            div()
+                                                .id("windows-caption-drag")
+                                                .test_support()
+                                                .h_full()
+                                                .min_w(px(WINDOWS_CAPTION_DRAG_WIDTH))
+                                                .flex_1()
+                                                .window_control_area(WindowControlArea::Drag),
+                                        )
+                                    })
                             }),
                     ),
             )
             .child(
                 h_flex()
-                    .h(px(FIRST_ROW_HEIGHT))
+                    .h(px(TOP_BAR_HEIGHT))
                     .items_center()
                     .flex_none()
                     .when(needs_more, |toolbar| {
@@ -3674,6 +3771,9 @@ impl Workspace {
                             .child(self.render_terminal_layout_controls(cx)),
                     ),
             )
+            .when(windows_caption, |bar| {
+                bar.child(windows_caption_controls(window, cx))
+            })
             .into_any_element()
     }
 
@@ -6815,6 +6915,17 @@ impl Render for Workspace {
                                 .border_color(visual::divider(cx)),
                         )
                     });
+                    let this = this.when(cfg!(target_os = "windows") && !window.is_fullscreen(), |main| {
+                        main.child(
+                            h_flex()
+                                .h(px(TOP_BAR_HEIGHT))
+                                .flex_none()
+                                .border_b_1()
+                                .border_color(visual::divider(cx))
+                                .child(div().flex_1().h_full().window_control_area(WindowControlArea::Drag))
+                                .child(windows_caption_controls(window, cx)),
+                        )
+                    });
                     match &self.selected_host {
                         Some(host) => this.child(self.render_host_detail(host, cx)),
                         None => this.child(
@@ -6904,6 +7015,21 @@ impl Render for Workspace {
                                     .test_support()
                                     .size_full()
                                     .bg(visual::sidebar(cx))
+                                    .when(cfg!(target_os = "windows") && !window.is_fullscreen(), |sidebar| {
+                                        sidebar.child(
+                                            h_flex()
+                                                .id("sidebar-titlebar")
+                                                .test_support()
+                                                .window_control_area(WindowControlArea::Drag)
+                                                .h(px(TOP_BAR_HEIGHT))
+                                                .flex_none()
+                                                .px_3()
+                                                .bg(visual::canvas(cx))
+                                                .border_b_1()
+                                                .border_color(visual::divider(cx))
+                                                .child(div().id("sidebar-app-name").test_support().text_sm().child("rssh")),
+                                        )
+                                    })
                                     .when(self.macos_top_bar, |sidebar| {
                                         sidebar.child(
                                             div()
