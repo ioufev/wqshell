@@ -3658,3 +3658,7 @@ _version: 2
 "SSH target via {host}":
   en: "SSH target via %{host}"
   zh-CN: "SSH 端目标 · 经由 %{host}"
+
+"Restart forwarding to use {domain}":
+  en: "Restart forwarding to use %{domain}"
+  zh-CN: "重启转发后使用 %{domain}"

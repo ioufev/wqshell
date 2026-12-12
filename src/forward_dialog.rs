@@ -17,6 +17,18 @@ use rssh_hosts::{ForwardDirection, ForwardRule, Host, Store};
 use crate::dialog_input::form_input;
 use crate::i18n::t;
 
+pub(crate) fn http_domain_parts(domain: &str) -> (&str, &str) {
+    let prefix = domain.strip_suffix(".localhost").unwrap_or(domain);
+    prefix.rsplit_once('.').unwrap_or((prefix, ""))
+}
+
+pub(crate) fn effective_http_domain(domain: &str, host_alias: Option<&str>) -> String {
+    match host_alias {
+        Some(alias) => format!("{}.{alias}.localhost", http_domain_parts(domain).0),
+        None => domain.to_owned(),
+    }
+}
+
 fn directions() -> Vec<String> {
     vec![
         t!("Local (-L)").into_owned(),
@@ -146,11 +158,8 @@ fn open_form(
     let existing_domain = existing
         .as_ref()
         .filter(|rule| rule.direction == ForwardDirection::Http)
-        .and_then(|rule| rule.listen_host.strip_suffix(".localhost"))
-        .unwrap_or_default();
-    let (service, alias) = existing_domain
-        .rsplit_once('.')
-        .unwrap_or((existing_domain, ""));
+        .map_or("", |rule| rule.listen_host.as_str());
+    let (service, alias) = http_domain_parts(existing_domain);
     let legacy_domain = !service.is_empty() && alias.is_empty();
     let domain = cx.new(|cx| {
         InputState::new(window, cx)
@@ -655,4 +664,25 @@ fn rule_label(rule: &ForwardRule) -> String {
         "{flag}  {listen_host}:{} → {}:{}",
         rule.listen_port, rule.target_host, rule.target_port
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::effective_http_domain;
+
+    #[test]
+    fn saved_http_rules_use_the_current_host_alias() {
+        assert_eq!(
+            effective_http_domain("excalidraw.2.localhost", Some("dev")),
+            "excalidraw.dev.localhost"
+        );
+        assert_eq!(
+            effective_http_domain("excalidraw.localhost", Some("dev")),
+            "excalidraw.dev.localhost"
+        );
+        assert_eq!(
+            effective_http_domain("excalidraw.2.localhost", None),
+            "excalidraw.2.localhost"
+        );
+    }
 }

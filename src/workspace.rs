@@ -539,7 +539,7 @@ struct RemoteToolOutput {
 enum TunnelState {
     Stopped,
     Starting,
-    Listening { id: u64, port: u16 },
+    Listening { id: u64, port: u16, http_domain: Option<String> },
     Stopping,
     Error(String),
 }
@@ -4483,9 +4483,16 @@ impl Workspace {
         else {
             return;
         };
+        let http_domain = (rule.direction == ForwardDirection::Http).then(|| {
+            let saved_host = self.store.host(&host.id).ok().flatten();
+            crate::forward_dialog::effective_http_domain(
+                &rule.listen_host,
+                saved_host.as_ref().unwrap_or(host).http_alias.as_deref(),
+            )
+        });
         let forward = match rule.direction {
             ForwardDirection::Http => rssh_ssh::Forward::Http {
-                domain: rule.listen_host,
+                domain: http_domain.clone().expect("HTTP mapping domain"),
                 listen_port: cx.global::<HttpMappingPort>().0,
                 target_host: rule.target_host,
                 target_port: rule.target_port,
@@ -4529,7 +4536,7 @@ impl Workspace {
             };
             let _ = this.update(cx, |this, cx| {
                 let state = match result {
-                    Ok(port) => TunnelState::Listening { id, port },
+                    Ok(port) => TunnelState::Listening { id, port, http_domain },
                     Err(err) => TunnelState::Error(format!("{err:#}")),
                 };
                 this.set_tunnel_state(tab_id, &rule_id, state, cx);
@@ -4672,6 +4679,8 @@ impl Workspace {
         tab_id: usize,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let saved_host = self.store.host(&host.id).ok().flatten();
+        let host_alias = saved_host.as_ref().unwrap_or(host).http_alias.as_deref();
         let rules = self.store.forward_rules(&host.id).unwrap_or_default();
         let edit_host = host.clone();
         let edit_store = self.store.clone();
@@ -4701,11 +4710,23 @@ impl Workspace {
                 let toggle_host = host.clone();
                 let rule_id = rule.id.clone();
                 let toggle_rule_id = rule_id.clone();
+                let configured_domain = (rule.direction == ForwardDirection::Http).then(|| {
+                    crate::forward_dialog::effective_http_domain(&rule.listen_host, host_alias)
+                });
+                let active_domain = match state {
+                    TunnelState::Listening { http_domain, .. } => http_domain.as_deref(),
+                    _ => None,
+                };
+                let displayed_domain = active_domain.or(configured_domain.as_deref());
                 let status = match state {
                     TunnelState::Stopped => t!("Stopped").into_owned(),
                     TunnelState::Starting => t!("Starting…").into_owned(),
-                    TunnelState::Listening { .. } if rule.direction == ForwardDirection::Http => {
-                        t!("Running").into_owned()
+                    TunnelState::Listening { .. } if let Some(domain) = active_domain => {
+                        if configured_domain.as_deref() == Some(domain) {
+                            t!("Running").into_owned()
+                        } else {
+                            t!("Restart forwarding to use {domain}", domain = configured_domain.as_deref().unwrap_or(domain)).into_owned()
+                        }
                     }
                     TunnelState::Listening { port, .. } => {
                         t!("Listening on port {port}", port = port).into_owned()
@@ -4744,7 +4765,7 @@ impl Workspace {
                 let access = match rule.direction {
                     ForwardDirection::Http if listening => Some(format!(
                         "{}/",
-                        rssh_ssh::http_forward_origin(&rule.listen_host, port)
+                        rssh_ssh::http_forward_origin(displayed_domain.unwrap_or(&rule.listen_host), port)
                     )),
                     ForwardDirection::Http => None,
                     ForwardDirection::Remote => {
@@ -4802,8 +4823,10 @@ impl Workspace {
                                         "{} · {}",
                                         direction,
                                         match &access {
-                                            Some(_) if rule.direction == ForwardDirection::Http =>
-                                                forward_rule_label(rule),
+                                            _ if let Some(domain) = displayed_domain => format!(
+                                                "{domain} → {}",
+                                                format_forward_endpoint(&rule.target_host, rule.target_port),
+                                            ),
                                             Some(address) =>
                                                 format!("{address} · {}", forward_rule_label(rule)),
                                             None => forward_rule_label(rule),
