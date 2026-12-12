@@ -40,7 +40,7 @@ use crate::settings::{Appearance, CursorStyle, HighlightSettings, Settings, Term
 use crate::settings_dialog;
 use crate::sftp::{SftpView, TransferLog};
 use crate::shortcuts::{
-    CloseTab, CommandHistory, NextTab, OpenSettings, PreviousTab, ToggleTerminalFullscreen,
+    CloseTab, CommandHistory, NextTab, OpenHttpForwardSettings, OpenSettings, PreviousTab, ToggleTerminalFullscreen,
     WORKSPACE_CONTEXT,
 };
 use crate::terminal::theme::{TerminalScheme, to_hsla};
@@ -119,7 +119,7 @@ pub struct Workspace {
     secrets: Arc<dyn SecretStore>,
     runtime: Arc<tokio::runtime::Runtime>,
     host_panel: Entity<HostPanel>,
-    settings_window: Option<WindowHandle<Root>>,
+    settings_window: Option<(WindowHandle<Root>, Rc<Cell<settings_dialog::SettingsSection>>)>,
     window_handle: AnyWindowHandle,
     monitor: Entity<MonitorPanel>,
     selected_host: Option<Host>,
@@ -162,6 +162,11 @@ pub struct Workspace {
 struct HttpMappingPort(u16);
 
 impl Global for HttpMappingPort {}
+
+pub(crate) fn http_mapping_port(cx: &App) -> u16 {
+    cx.try_global::<HttpMappingPort>()
+        .map_or(rssh_ssh::DEFAULT_HTTP_FORWARD_PORT, |value| value.0)
+}
 
 struct TerminalSplit {
     tabs: [usize; 2],
@@ -1180,13 +1185,27 @@ impl Workspace {
     }
 
     fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(handle) = self.settings_window
-            && handle
-                .update(cx, |_, window, _| window.activate_window())
-                .is_ok()
+        self.open_settings_section(None, window, cx);
+    }
+
+    fn open_settings_section(
+        &mut self,
+        section: Option<settings_dialog::SettingsSection>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some((handle, current_section)) = &self.settings_window
+            && handle.update(cx, |_, window, cx| {
+                if let Some(section) = section {
+                    current_section.set(section);
+                    cx.refresh_windows();
+                }
+                window.activate_window();
+            }).is_ok()
         {
             return;
         }
+        let section = Rc::new(Cell::new(section.unwrap_or(settings_dialog::SettingsSection::General)));
         let language_workspace = cx.entity().clone();
         let appearance_workspace = cx.entity().clone();
         let scheme_workspace = cx.entity().clone();
@@ -1249,8 +1268,9 @@ impl Workspace {
                     });
                 }),
             },
+            section.clone(),
         ) {
-            Ok(handle) => self.settings_window = Some(handle),
+            Ok(handle) => self.settings_window = Some((handle, section)),
             Err(error) => window.push_notification(error.to_string(), cx),
         }
     }
@@ -4706,7 +4726,10 @@ impl Workspace {
                     ForwardDirection::Dynamic => t!("Dynamic (-D)"),
                 };
                 let title = if rule.name.is_empty() {
-                    if rule.direction == ForwardDirection::Dynamic {
+                    if rule.direction == ForwardDirection::Http {
+                        let domain = rule.listen_host.strip_suffix(".localhost").unwrap_or(&rule.listen_host);
+                        domain.rsplit_once('.').map_or(domain, |(service, _)| service).to_owned()
+                    } else if rule.direction == ForwardDirection::Dynamic {
                         direction.to_string()
                     } else {
                         format!("{}:{}", rule.target_host, rule.target_port)
@@ -7232,6 +7255,9 @@ impl Render for Workspace {
             }))
             .key_context(WORKSPACE_CONTEXT)
             .on_action(on_settings)
+            .on_action(cx.listener(|this, _: &OpenHttpForwardSettings, window, cx| {
+                this.open_settings_section(Some(settings_dialog::SettingsSection::PortForwarding), window, cx);
+            }))
             .on_action(on_close)
             .on_action(on_next)
             .on_action(on_previous)

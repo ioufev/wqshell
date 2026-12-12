@@ -3645,3 +3645,16 @@ _version: 2
 "Separate split terminals":
   en: "Separate split terminals"
   zh-CN: "解除左右分屏"
+
+"Display name (optional)":
+  en: "Display name (optional)"
+  zh-CN: "显示名称（可选）"
+"Local access address":
+  en: "Local access address"
+  zh-CN: "本地访问地址"
+"Port settings":
+  en: "Port settings"
+  zh-CN: "端口设置"
+"SSH target via {host}":
+  en: "SSH target via %{host}"
+  zh-CN: "SSH 端目标 · 经由 %{host}"

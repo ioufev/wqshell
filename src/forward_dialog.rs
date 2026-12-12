@@ -6,7 +6,7 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     form::{field, v_form},
     h_flex,
-    input::InputState,
+    input::{Input, InputEvent, InputState},
     select::{Select, SelectState},
     v_flex,
 };
@@ -165,9 +165,16 @@ fn open_form(
         .clone()
         .unwrap_or_else(|| alias.to_owned());
 
+    let address_preview = Rc::new(cx.subscribe(&domain, |_, event, cx| {
+        if matches!(event, InputEvent::Change) {
+            cx.refresh_windows();
+        }
+    }));
+
     window.open_dialog(cx, move |dialog, _, _| {
         let existing = existing.clone();
         let domain = domain.clone();
+        let address_preview = address_preview.clone();
         let content_model = model.clone();
         let content_store = store.clone();
         let host_id = host_id.clone();
@@ -183,6 +190,7 @@ fn open_form(
             .title(title.clone())
             .width(px(560.))
             .content(move |content, window, cx| {
+                let _address_preview = &address_preview;
                 let rules = content_model.read(cx).rules.clone();
                 let selected_direction = content_direction
                     .read(cx)
@@ -239,29 +247,55 @@ fn open_form(
                             .child(Select::new(&content_direction).focus_ring(false)),
                     )
                 });
-                form = form.child(field().label(t!("Name").into_owned()).child(form_input(
+                form = form.child(field().label(if selected_direction == 3 { t!("Display name (optional)") } else { t!("Name") }.into_owned()).child(form_input(
                     &draft.name,
                     window,
                     cx,
                     |input| input.id("rule-name"),
                 )));
                 if selected_direction == 3 {
+                    let port = crate::workspace::http_mapping_port(cx);
+                    let suffix = if alias.is_empty() {
+                        ".localhost".to_owned()
+                    } else {
+                        format!(".{alias}.localhost")
+                    };
+                    let suffix = if port == 80 { suffix } else { format!("{suffix}:{port}") };
+                    let service = domain.read(cx).value().trim().to_ascii_lowercase();
+                    let preview = format!("http://{service}{suffix}");
+                    let has_alias = !alias.is_empty() || legacy_domain;
+                    let focused = domain.read(cx).focus_handle(cx).is_focused(window);
                     form = form.child(
-                        field().child(v_flex()
-                            .gap_2()
-                            .child(h_flex().gap_3().items_start()
-                                .child(div().flex_1().min_w_0().child(
-                                    field().label(t!("Service name").into_owned()).child(
-                                        form_input(&domain, window, cx, |input| input.id("rule-domain")),
-                                    ),
-                                ))
-                                .child(div().flex_1().min_w_0().child(
-                                    field().label(t!("Host alias").into_owned()).child(
-                                        div().text_sm().child(if alias.is_empty() { "—" } else { alias.as_str() }.to_owned()),
-                                    ),
-                                )))
-                            .child(div().text_xs().text_color(cx.theme().muted_foreground)
-                                .child(t!("Local domain format: service.host-alias.localhost")))),
+                        field().label(t!("Local access address").into_owned()).child(
+                            v_flex().gap_1()
+                                .child(h_flex().gap_2().items_center()
+                                    .child(h_flex().flex_1().min_w_0().overflow_hidden()
+                                        .rounded_md().border_1()
+                                        .border_color(crate::dialog_input::form_border_color(focused, cx))
+                                        .child(div().px_2().text_sm().text_color(cx.theme().muted_foreground).child("http://"))
+                                        .child(crate::dialog_input::blur_input_on_outside_click(
+                                            &domain, cx, Input::new(&domain).bordered(false)
+                                                .focus_bordered(false).id("rule-domain")
+                                                .aria_label(t!("Service name")).w_full(),
+                                        ).flex_1())
+                                        .child(div().flex_none().px_2().self_stretch()
+                                            .flex().items_center().bg(cx.theme().muted)
+                                            .text_sm().child(suffix)))
+                                    .child(Button::new("http-forward-port-settings").ghost().small()
+                                        .label(t!("Port settings"))
+                                        .on_click(|_, window, cx| window.dispatch_action(
+                                            Box::new(crate::shortcuts::OpenHttpForwardSettings), cx,
+                                        ))))
+                                .when(!has_alias || !service.is_empty(), |row| {
+                                    row.child(div().id("http-forward-url-preview").test_support()
+                                        .text_xs().text_color(cx.theme().muted_foreground)
+                                        .child(if has_alias {
+                                            preview
+                                        } else {
+                                            t!("Set a host alias in Edit Host before creating an HTTP mapping.").into_owned()
+                                        }))
+                                }),
+                        ),
                     );
                 }
                 if selected_direction != 3 {
@@ -301,6 +335,12 @@ fn open_form(
                 if selected_direction != 2 {
                     form = form.child(
                         field().child(
+                            v_flex()
+                                .gap_1()
+                                .when(selected_direction == 3, |target| target.child(
+                                    div().text_sm().child(t!("SSH target via {host}", host = &host_name)),
+                                ))
+                                .child(
                             h_flex()
                                 .items_start()
                                 .gap_3()
@@ -318,6 +358,7 @@ fn open_form(
                                         }),
                                     ),
                                 )),
+                                ),
                         ),
                     );
                 }
@@ -466,10 +507,12 @@ fn direction_picker(
 fn route_preview(direction: usize, host: &str, cx: &App) -> impl IntoElement {
     let http = direction == 3;
     if http {
-        return v_flex().p_3().gap_1().rounded_md().bg(cx.theme().muted)
-            .child(div().text_sm().child(t!("Browser → .localhost → SSH → HTTP service")))
-            .child(div().text_xs().text_color(cx.theme().muted_foreground)
-                .child(t!("The browser connects to a local domain and the SSH server reaches the HTTP service.")));
+        return v_flex().child(
+            div()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(t!("Browser → .localhost → SSH → HTTP service")),
+        );
     }
     let remote = direction == 1;
     let dynamic = direction == 2;

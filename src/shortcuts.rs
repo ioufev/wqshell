@@ -12,6 +12,7 @@ actions!(
     rssh,
     [
         OpenSettings,
+        OpenHttpForwardSettings,
         CloseTab,
         NextTab,
         PreviousTab,

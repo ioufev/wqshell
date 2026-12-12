@@ -2030,6 +2030,9 @@ fn shell_tabs_switch_host_scoped_tool_tabs(cx: &mut TestAppContext) {
         window.input("Admin", cx);
         window.click("rule-domain", cx);
         window.input("admin", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("http-forward-url-preview").is_some());
+        assert!(window.try_find("http-forward-port-settings").is_some());
         window.click("rule-target-port", cx);
         window.input("3000", cx);
         window.click("add-rule", cx);

@@ -46,7 +46,7 @@ pub struct SettingsCallbacks {
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
-enum SettingsSection {
+pub(crate) enum SettingsSection {
     General,
     Appearance,
     About,
@@ -62,7 +62,7 @@ enum SettingsSection {
 }
 
 pub fn open(window: &mut Window, cx: &mut App, settings: Settings, callbacks: SettingsCallbacks) {
-    let content = build_settings(window, cx, settings, callbacks);
+    let content = build_settings(window, cx, settings, callbacks, Rc::new(Cell::new(SettingsSection::General)));
     window.open_dialog(cx, move |dialog, window, _| {
         let width = (window.viewport_size().width.as_f32() - 48.).clamp(640., 900.);
         dialog.title(t!("Settings")).width(px(width)).content({
@@ -90,6 +90,7 @@ pub(crate) fn open_window(
     cx: &mut App,
     settings: Settings,
     callbacks: SettingsCallbacks,
+    section: Rc<Cell<SettingsSection>>,
 ) -> anyhow::Result<WindowHandle<Root>> {
     cx.open_window(
         WindowOptions {
@@ -106,7 +107,7 @@ pub(crate) fn open_window(
             ..Default::default()
         },
         |window, cx| {
-            let content = build_settings(window, cx, settings, callbacks);
+            let content = build_settings(window, cx, settings, callbacks, section);
             let view = cx.new(|_| SettingsView(content));
             cx.new(|cx| Root::new(view, window, cx))
         },
@@ -118,6 +119,7 @@ fn build_settings(
     cx: &mut App,
     settings: Settings,
     callbacks: SettingsCallbacks,
+    section: Rc<Cell<SettingsSection>>,
 ) -> SettingsContent {
     let SettingsCallbacks {
         language: change_language_inner,
@@ -131,7 +133,6 @@ fn build_settings(
     let http_port = cx.new(|cx| {
         InputState::new(window, cx).default_value(settings.http_forward_port.to_string())
     });
-    let section = Rc::new(Cell::new(SettingsSection::General));
     let terminal_expanded = Rc::new(Cell::new(true));
     let language_index = Language::ALL
         .iter()
