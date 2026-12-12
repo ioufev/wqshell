@@ -49,6 +49,7 @@ use crate::terminal::{background, highlight::HighlightSet};
 use crate::visual;
 
 const TOP_BAR_HEIGHT: f32 = 34.;
+const WINDOWS_TAB_TOP_INSET: f32 = 8.;
 const WINDOWS_CAPTION_BUTTON_WIDTH: f32 = 46.;
 const WINDOWS_CAPTION_DRAG_WIDTH: f32 = 32.;
 
@@ -3587,6 +3588,7 @@ impl Workspace {
         const ROW_HEIGHT: f32 = 32.;
         const MORE_WIDTH: f32 = 28.;
         let windows_caption = cfg!(target_os = "windows") && !window.is_fullscreen();
+        let tab_top_inset = if windows_caption { WINDOWS_TAB_TOP_INSET } else { 0. };
         let caption_width = if windows_caption {
             let controls = window.window_controls();
             WINDOWS_CAPTION_DRAG_WIDTH
@@ -3684,7 +3686,7 @@ impl Workspace {
             .w_full()
             .min_w_0()
             .h(px(
-                TOP_BAR_HEIGHT + (row_count - 1) as f32 * (ROW_HEIGHT + TAB_GAP)
+                TOP_BAR_HEIGHT + tab_top_inset + (row_count - 1) as f32 * (ROW_HEIGHT + TAB_GAP)
             ))
             .flex_none()
             .items_start()
@@ -3698,7 +3700,20 @@ impl Workspace {
                     .flex_1()
                     .gap_1()
                     .px_2()
-                    .pt(px(1.))
+                    .relative()
+                    .pt(px(1. + tab_top_inset))
+                    .when(windows_caption, |strip| {
+                        strip.child(
+                            div()
+                                .id("windows-tab-top-inset")
+                                .absolute()
+                                .top_0()
+                                .left_0()
+                                .w_full()
+                                .h(px(WINDOWS_TAB_TOP_INSET))
+                                .window_control_area(WindowControlArea::Drag),
+                        )
+                    })
                     .children(
                         preferred
                             .chunks(columns)
@@ -6918,7 +6933,7 @@ impl Render for Workspace {
                     let this = this.when(cfg!(target_os = "windows") && !window.is_fullscreen(), |main| {
                         main.child(
                             h_flex()
-                                .h(px(TOP_BAR_HEIGHT))
+                                .h(px(TOP_BAR_HEIGHT + WINDOWS_TAB_TOP_INSET))
                                 .flex_none()
                                 .border_b_1()
                                 .border_color(visual::divider(cx))
@@ -7021,7 +7036,7 @@ impl Render for Workspace {
                                                 .id("sidebar-titlebar")
                                                 .test_support()
                                                 .window_control_area(WindowControlArea::Drag)
-                                                .h(px(TOP_BAR_HEIGHT))
+                                                .h(px(TOP_BAR_HEIGHT + WINDOWS_TAB_TOP_INSET))
                                                 .flex_none()
                                                 .px_3()
                                                 .bg(visual::canvas(cx))
