@@ -1918,14 +1918,14 @@ fn shell_tabs_switch_host_scoped_tool_tabs(cx: &mut TestAppContext) {
     let alpha_id = alpha.id.clone();
     let beta_id = beta.id.clone();
 
+    let store = Store::open_in_memory().unwrap();
     let mut workspace_check = None;
     let handle = cx.open_window(size(px(1100.), px(800.)), |window, cx| {
         let workspace = cx.new(|cx| {
-            let store = Store::open_in_memory().unwrap();
             store.save_host(&alpha).unwrap();
             store.save_host(&beta).unwrap();
             let mut workspace =
-                Workspace::new(store, Arc::new(MemorySecretStore::default()), window, cx);
+                Workspace::new(store.clone(), Arc::new(MemorySecretStore::default()), window, cx);
             workspace.insert_terminal_for_layout_test(alpha.clone(), alpha_view.clone(), cx);
             workspace.insert_tool_tab_for_layout_test(alpha.clone(), cx);
             workspace.insert_terminal_for_layout_test(beta.clone(), beta_view, cx);
@@ -2035,6 +2035,9 @@ fn shell_tabs_switch_host_scoped_tool_tabs(cx: &mut TestAppContext) {
         window.click("add-rule", cx);
         window.render_frame(cx);
         assert!(window.try_find("forward-row-1").is_some());
+        let mut changed_host = store.host(&alpha_id).unwrap().unwrap();
+        changed_host.http_alias = Some("prod".into());
+        store.save_host(&changed_host).unwrap();
         window.click(("edit-forward-rule", 1usize), cx);
         assert!(window.try_find("rule-domain").is_some());
 
@@ -2053,6 +2056,9 @@ fn shell_tabs_switch_host_scoped_tool_tabs(cx: &mut TestAppContext) {
         window.click("add-rule", cx);
         window.render_frame(cx);
         assert!(window.try_find("rule-domain").is_none());
+        let rules = store.forward_rules(&alpha_id).unwrap();
+        let mapping = rules.iter().find(|rule| rule.direction == ForwardDirection::Http).unwrap();
+        assert_eq!(mapping.listen_host, "admin.prod.localhost");
 
         workspace_check.update(cx, |workspace, cx| {
             workspace.insert_network_output_for_layout_test(

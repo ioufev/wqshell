@@ -158,16 +158,12 @@ fn open_form(
             .default_value(service.to_owned())
     });
     let saved_host = store.host(&host_id).ok().flatten();
-    let alias = if existing_domain.is_empty() {
-        saved_host
-            .as_ref()
-            .unwrap_or(host)
-            .http_alias
-            .clone()
-            .unwrap_or_default()
-    } else {
-        alias.to_owned()
-    };
+    let alias = saved_host
+        .as_ref()
+        .unwrap_or(host)
+        .http_alias
+        .clone()
+        .unwrap_or_else(|| alias.to_owned());
 
     window.open_dialog(cx, move |dialog, _, _| {
         let existing = existing.clone();
