@@ -1176,6 +1176,8 @@ fn settings_offer_system_light_and_dark_appearance(cx: &mut TestAppContext) {
         window.click("settings-sync", cx);
         window.render_frame(cx);
         assert!(window.find("sync-form").visible());
+        assert!(window.try_find("sync-history").is_none());
+        assert!(window.try_find("copy-saved-sync-password").is_none());
         assert!(window.try_find("open-connection-sync").is_none());
 
         window.click("settings-about", cx);

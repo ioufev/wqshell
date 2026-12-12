@@ -24,15 +24,24 @@ use rssh_hosts::{
 use zeroize::Zeroizing;
 
 pub use backend::Location;
-pub use history::Entry;
+#[cfg(test)]
+use history::Entry;
 
 pub struct ConnectionsChanged;
 impl gpui_kit::Global for ConnectionsChanged {}
 
 pub enum Outcome {
-    Updated { entries: Vec<Entry>, changed: bool },
+    Updated {
+        #[cfg(test)]
+        entries: Vec<Entry>,
+        changed: bool,
+    },
     Conflict(Merge),
     LocalChanged,
+    JoinPreview {
+        hosts: usize,
+        groups: usize,
+    },
 }
 
 pub struct Resolution {
@@ -97,6 +106,30 @@ pub fn run_authorized(
     vault: Option<&dyn rssh_hosts::SecretStore>,
     resolution: Option<Resolution>,
 ) -> Result<Report> {
+    run_for_setup(
+        store,
+        path,
+        location,
+        password,
+        stored_token,
+        vault,
+        resolution,
+        None,
+    )
+}
+
+// A joining device reviews the merge before publishing or applying it. The
+// confirmed versions must still match when the user clicks Apply.
+pub(super) fn run_for_setup(
+    store: &Store,
+    path: &Path,
+    location: &Location,
+    password: &str,
+    stored_token: &mut Zeroizing<String>,
+    vault: Option<&dyn rssh_hosts::SecretStore>,
+    resolution: Option<Resolution>,
+    join: Option<&BTreeSet<git2::Oid>>,
+) -> Result<Report> {
     let (_lock, history, device) = open_history(path)?;
     let saved_token = vault
         .and_then(|vault| config::secrets(vault, location).ok())
@@ -145,7 +178,7 @@ pub fn run_authorized(
             Box::new(cloud::Cloud::new(cloud::Service::OneDrive(&token), &device))
         }
     };
-    synchronize(
+    let report = synchronize(
         store,
         &history,
         &device,
@@ -154,7 +187,12 @@ pub fn run_authorized(
         resolution,
         current,
         local,
-    )
+        join,
+    )?;
+    if matches!(report.outcome, Outcome::Updated { .. }) {
+        let _ = config::record_success(path);
+    }
+    Ok(report)
 }
 
 fn synchronize(
@@ -166,9 +204,16 @@ fn synchronize(
     resolution: Option<Resolution>,
     current: rssh_hosts::sync::Snapshot,
     local: git2::Oid,
+    join: Option<&BTreeSet<git2::Oid>>,
 ) -> Result<Report> {
     for attempt in 0..3 {
         let envelopes = backend.fetch()?;
+        if join.is_some() && envelopes.is_empty() {
+            anyhow::bail!(
+                "{}",
+                crate::i18n::t!("No existing sync data was found at this location.")
+            );
+        }
         let mut heads = BTreeSet::new();
         let mut ciphers = BTreeMap::new();
         for envelope in &envelopes {
@@ -236,6 +281,15 @@ fn synchronize(
                 }
             }
         }
+        if join.is_some_and(|confirmed| *confirmed != versions) {
+            return Ok(Report {
+                outcome: Outcome::JoinPreview {
+                    hosts: snapshot.hosts.len(),
+                    groups: snapshot.groups.len(),
+                },
+                versions,
+            });
+        }
         if !heads.contains(&head) {
             let new_cipher;
             let cipher = if let Some(cipher) = ciphers.values().next() {
@@ -260,6 +314,7 @@ fn synchronize(
         history.set_head(head)?;
         return Ok(Report {
             outcome: Outcome::Updated {
+                #[cfg(test)]
                 entries: history.entries()?,
                 changed: current != snapshot,
             },
@@ -283,11 +338,19 @@ fn object_name(snapshot: &rssh_hosts::sync::Snapshot, path: &[String]) -> Option
     }
 }
 
+fn disconnect(path: &Path) -> Result<()> {
+    let (_lock, _, _) = open_history(path)?;
+    fs::remove_file(path.join("location.json"))?;
+    Ok(())
+}
+
+#[cfg(test)]
 pub fn entries(path: &Path) -> Result<Vec<Entry>> {
     let (_lock, history, _) = open_history(path)?;
     history.entries()
 }
 
+#[cfg(test)]
 pub fn restore(store: &Store, path: &Path, id: git2::Oid) -> Result<Vec<Entry>> {
     let (_lock, history, device) = open_history(path)?;
     let (current, _) = capture_pending(store, &history, &device)?;

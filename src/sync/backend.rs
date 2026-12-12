@@ -132,6 +132,10 @@ impl<'a> Gist<'a> {
     }
 
     pub fn find_or_create(token: &str) -> Result<String> {
+        Self::find(token)?.map_or_else(|| Self::create(token), Ok)
+    }
+
+    pub fn find(token: &str) -> Result<Option<String>> {
         #[derive(Deserialize)]
         struct Listed {
             id: String,
@@ -169,10 +173,12 @@ impl<'a> Gist<'a> {
                 }
             }
             if last {
-                return found.map_or_else(|| Self::create(token), Ok);
+                return Ok(found);
             }
         }
-        found.context("Gist list is too large. Enter the existing Gist under Advanced.")
+        found
+            .map(Some)
+            .context("Gist list is too large. Enter the existing Gist under Advanced.")
     }
 
     pub fn create(token: &str) -> Result<String> {

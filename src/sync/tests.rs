@@ -26,6 +26,61 @@ fn synchronize(
 }
 
 #[test]
+fn joining_reviews_before_applying_and_rechecks_changed_versions() {
+    let storage = tempfile::tempdir().unwrap();
+    let source_state = tempfile::tempdir().unwrap();
+    let join_state = tempfile::tempdir().unwrap();
+    let location = Location::Folder(storage.path().to_owned());
+    let source = Store::open_in_memory().unwrap();
+    let target = Store::open_in_memory().unwrap();
+    let review = |versions: &std::collections::BTreeSet<git2::Oid>| {
+        super::run_for_setup(
+            &target,
+            join_state.path(),
+            &location,
+            "test sync password",
+            &mut Zeroizing::new(String::new()),
+            None,
+            None,
+            Some(versions),
+        )
+    };
+    assert!(review(&Default::default()).is_err());
+    let host = Host::new("prod", "example.test", "ops");
+    source.save_host(&host).unwrap();
+    synchronize(&source, source_state.path(), &location, None);
+    let preview = review(&Default::default()).unwrap();
+    assert!(matches!(
+        preview.outcome,
+        Outcome::JoinPreview { hosts: 1, .. }
+    ));
+    assert!(target.hosts().unwrap().is_empty());
+    assert_eq!(
+        std::fs::read_dir(storage.path().join("rssh-sync-v1"))
+            .unwrap()
+            .count(),
+        1
+    );
+
+    source
+        .save_host(&Host::new("dev", "dev.example.test", "ops"))
+        .unwrap();
+    synchronize(&source, source_state.path(), &location, None);
+    let refreshed = review(&preview.versions).unwrap();
+    assert!(matches!(
+        refreshed.outcome,
+        Outcome::JoinPreview { hosts: 2, .. }
+    ));
+    assert!(target.hosts().unwrap().is_empty());
+
+    assert!(matches!(
+        review(&refreshed.versions).unwrap().outcome,
+        Outcome::Updated { .. }
+    ));
+    assert_eq!(target.hosts().unwrap().len(), 2);
+}
+
+#[test]
 fn offline_edits_conflicts_deletions_and_restore_use_shared_git_ancestry() {
     let shared = tempfile::tempdir().unwrap();
     let state_a = tempfile::tempdir().unwrap();
@@ -178,7 +233,8 @@ fn an_upload_with_a_lost_acknowledgement_is_not_repeated() {
             "test sync password",
             None,
             current.clone(),
-            local
+            local,
+            None,
         )
         .is_err()
     );
@@ -191,6 +247,7 @@ fn an_upload_with_a_lost_acknowledgement_is_not_repeated() {
         None,
         current,
         local,
+        None,
     )
     .unwrap();
     let Outcome::Updated { entries, .. } = report.outcome else {

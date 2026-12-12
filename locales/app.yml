@@ -3662,3 +3662,65 @@ _version: 2
 "Restart forwarding to use {domain}":
   en: "Restart forwarding to use %{domain}"
   zh-CN: "重启转发后使用 %{domain}"
+
+"Create sync":
+  en: "Create sync"
+  zh-CN: "创建同步"
+"Join existing sync":
+  en: "Join existing sync"
+  zh-CN: "加入已有同步"
+"Sync connections and groups between devices. Your data is encrypted before upload.":
+  en: "Sync connections and groups between devices. Your data is encrypted before upload."
+  zh-CN: "在设备间同步连接和分组。数据会在本机加密后上传。"
+"Manage connection":
+  en: "Manage connection"
+  zh-CN: "管理连接"
+"Storage: {provider}":
+  en: "Storage: %{provider}"
+  zh-CN: "存储位置 %{provider}"
+"No recent sync result":
+  en: "No recent sync result"
+  zh-CN: "暂无最近同步结果"
+"Last successful sync: {date}":
+  en: "Last successful sync: %{date}"
+  zh-CN: "最近成功同步 %{date}"
+"Confirm sync password":
+  en: "Confirm sync password"
+  zh-CN: "确认同步密码"
+"Continue":
+  en: "Continue"
+  zh-CN: "继续"
+"Back":
+  en: "Back"
+  zh-CN: "返回"
+"Preview merge":
+  en: "Preview merge"
+  zh-CN: "预览合并"
+"Confirm and sync":
+  en: "Confirm and sync"
+  zh-CN: "确认并同步"
+"Connect and sync":
+  en: "Connect and sync"
+  zh-CN: "连接并同步"
+"Automatic sync":
+  en: "Automatic sync"
+  zh-CN: "自动同步"
+"After merging: {hosts} connections and {groups} groups.":
+  en: "After merging: %{hosts} connections and %{groups} groups."
+  zh-CN: "合并后有 %{hosts} 个连接和 %{groups} 个分组。"
+"No existing sync data was found at this location.":
+  en: "No existing sync data was found at this location."
+  zh-CN: "该存储位置没有已有的同步数据。"
+"Enter the sync password from your other device.":
+  en: "Enter the sync password from your other device."
+  zh-CN: "请输入另一台设备上设置的同步密码。"
+"Use at least 12 characters. You will need this password on other devices.":
+  en: "Use at least 12 characters. You will need this password on other devices."
+  zh-CN: "至少使用 12 个字符。其他设备加入同步时需要此密码。"
+"Storage authorized":
+  en: "Storage authorized"
+  zh-CN: "存储已授权"
+
+"Disconnect this device":
+  en: "Disconnect this device"
+  zh-CN: "断开此设备"

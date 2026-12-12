@@ -119,6 +119,36 @@ pub fn secrets(
     ))
 }
 
+pub fn last_success(root: &Path) -> Option<chrono::DateTime<chrono::Local>> {
+    let time = fs::read_to_string(root.join("last-success"))
+        .ok()?
+        .parse()
+        .ok()?;
+    chrono::DateTime::from_timestamp(time, 0).map(|time| time.with_timezone(&chrono::Local))
+}
+
+pub fn record_success(root: &Path) -> Result<()> {
+    use std::io::Write as _;
+    let mut file = tempfile::NamedTempFile::new_in(root)?;
+    write!(file, "{}", chrono::Utc::now().timestamp())?;
+    file.persist(root.join("last-success"))?;
+    Ok(())
+}
+
+pub fn set_automatic(root: &Path, automatic: bool) -> Result<()> {
+    let mut settings = load(root)?.context("no configured sync location")?;
+    settings.automatic = automatic;
+    save_location(root, &settings)
+}
+
+fn save_location(root: &Path, settings: &Saved) -> Result<()> {
+    let mut file = tempfile::NamedTempFile::new_in(root)?;
+    serde_json::to_writer(file.as_file_mut(), settings)?;
+    file.as_file().sync_all()?;
+    file.persist(root.join("location.json"))?;
+    Ok(())
+}
+
 pub fn save(
     root: &Path,
     vault: &dyn SecretStore,
@@ -127,11 +157,7 @@ pub fn save(
     token: &str,
 ) -> Result<()> {
     save_credentials(vault, &settings.location, password, token)?;
-    let mut file = tempfile::NamedTempFile::new_in(root)?;
-    serde_json::to_writer(file.as_file_mut(), settings)?;
-    file.as_file().sync_all()?;
-    file.persist(root.join("location.json"))?;
-    Ok(())
+    save_location(root, settings)
 }
 
 pub fn save_credentials(

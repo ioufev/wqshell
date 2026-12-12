@@ -1,7 +1,7 @@
 use std::{collections::BTreeMap, io::Write, path::Path};
 
 use anyhow::{Context, Result, bail, ensure};
-use git2::{Buf, ErrorCode, ObjectType, Oid, Repository, Signature, Sort};
+use git2::{Buf, ErrorCode, ObjectType, Oid, Repository, Signature};
 use rssh_hosts::sync::{self, Merge, Side, Snapshot};
 use serde::{Deserialize, Serialize};
 
@@ -18,11 +18,10 @@ pub struct Revision {
     pub action: String,
 }
 
+#[cfg(test)]
 pub struct Entry {
     pub id: Oid,
-    pub time: i64,
     pub revision: Revision,
-    pub changed_objects: Vec<String>,
 }
 
 pub enum Reconcile {
@@ -171,59 +170,23 @@ impl History {
         )?)
     }
 
-    fn entry(&self, id: Oid) -> Result<Entry> {
-        let commit = self.0.find_commit(id)?;
-        let current = self.snapshot(id)?;
-        let previous = if commit.parent_count() > 0 {
-            self.snapshot(commit.parent_id(0)?)?
-        } else {
-            Snapshot::default()
-        };
-        let mut changed_objects = Vec::new();
-        changed_names(
-            &previous.hosts,
-            &current.hosts,
-            |host| host.name.clone(),
-            &mut changed_objects,
-        );
-        changed_names(
-            &previous.groups,
-            &current.groups,
-            |group| group.name.clone(),
-            &mut changed_objects,
-        );
-        changed_names(
-            &previous.forwards,
-            &current.forwards,
-            |rule| {
-                let host = current
-                    .hosts
-                    .get(&rule.host_id)
-                    .or_else(|| previous.hosts.get(&rule.host_id));
-                format!(
-                    "{} :{}",
-                    host.map_or(rule.host_id.as_str(), |host| host.name.as_str()),
-                    rule.listen_port
-                )
-            },
-            &mut changed_objects,
-        );
-        Ok(Entry {
-            id,
-            time: commit.time().seconds(),
-            revision: self.revision(id)?,
-            changed_objects,
-        })
-    }
-
+    #[cfg(test)]
     pub fn entries(&self) -> Result<Vec<Entry>> {
         let Some(head) = self.head()? else {
             return Ok(Vec::new());
         };
         let mut walk = self.0.revwalk()?;
-        walk.set_sorting(Sort::TOPOLOGICAL | Sort::TIME)?;
+        walk.set_sorting(git2::Sort::TOPOLOGICAL | git2::Sort::TIME)?;
         walk.push(head)?;
-        walk.take(100).map(|id| self.entry(id?)).collect()
+        walk.take(100)
+            .map(|id| {
+                let id = id?;
+                Ok(Entry {
+                    id,
+                    revision: self.revision(id)?,
+                })
+            })
+            .collect()
     }
 
     pub fn capture(
@@ -323,23 +286,5 @@ impl History {
         }
         self.snapshot(head)?;
         Ok(head)
-    }
-}
-
-fn changed_names<T: Eq>(
-    previous: &BTreeMap<String, T>,
-    current: &BTreeMap<String, T>,
-    name: impl Fn(&T) -> String,
-    changes: &mut Vec<String>,
-) {
-    let ids: std::collections::BTreeSet<_> = previous.keys().chain(current.keys()).collect();
-    for id in ids {
-        let before = previous.get(id);
-        let after = current.get(id);
-        if before != after
-            && let Some(record) = after.or(before)
-        {
-            changes.push(name(record));
-        }
     }
 }
