@@ -1904,7 +1904,8 @@ fn same_host_sessions_keep_tool_tabs_independent(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn shell_tabs_switch_host_scoped_tool_tabs(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
-    let alpha = Host::new("alpha", "127.0.0.1", "deploy");
+    let mut alpha = Host::new("alpha", "127.0.0.1", "deploy");
+    alpha.http_alias = Some("dev".into());
     let beta = Host::new(
         "beta production bastion with a deliberately long connection name",
         "127.0.0.2",
@@ -2029,8 +2030,6 @@ fn shell_tabs_switch_host_scoped_tool_tabs(cx: &mut TestAppContext) {
         window.input("Admin", cx);
         window.click("rule-domain", cx);
         window.input("admin", cx);
-        window.click("rule-host-alias", cx);
-        window.input("dev", cx);
         window.click("rule-target-port", cx);
         window.input("3000", cx);
         window.click("add-rule", cx);

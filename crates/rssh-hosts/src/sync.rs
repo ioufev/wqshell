@@ -20,6 +20,8 @@ pub struct Connection {
 #[serde(deny_unknown_fields)]
 pub struct Host {
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub http_alias: Option<String>,
     pub group_id: Option<String>,
     pub sort_order: i64,
     pub connection: Connection,

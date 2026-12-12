@@ -451,6 +451,11 @@ fn open(
             .placeholder(t!("Display name"))
             .default_value(initial_name.clone())
     });
+    let http_alias = cx.new(|cx| {
+        InputState::new(window, cx)
+            .placeholder("dev")
+            .default_value(default(|host| host.http_alias.clone().unwrap_or_default()))
+    });
     // Multiline inputs retain IME composition until the committed Change event.
     let name_window = window.window_handle();
     let accepted_name = std::cell::RefCell::new(initial_name);
@@ -616,6 +621,8 @@ fn open(
         let jump_candidates = jump_candidates.clone();
         let credentials = credentials.clone();
 
+        let http_alias = http_alias.clone();
+        let content_http_alias = http_alias.clone();
         let content_name = name.clone();
         let probe_runtime = probe_runtime.clone();
         let content_address = address.clone();
@@ -672,6 +679,12 @@ fn open(
                                             .w_full(),
                                     )
                             }),
+                    )
+                    .child(
+                        field()
+                            .label(t!("HTTP host alias (optional)").into_owned())
+                            .col_span(10)
+                            .child(form_input(&content_http_alias, window, cx, |input| input.id("host-http-alias"))),
                     )
                     .child(
                         field()
@@ -873,6 +886,15 @@ fn open(
                         Some(jump_candidates[jump_ix - 1].id.clone())
                     };
 
+                    let alias = http_alias.read(cx).value().trim().to_ascii_lowercase();
+                    if !alias.is_empty()
+                        && (alias.contains('.') || !rssh_ssh::valid_http_domain(&format!("{alias}.localhost")))
+                    {
+                        window.push_notification(t!("Use letters, digits or hyphens for the host alias."), cx);
+                        focus_name(&http_alias, None, window, cx);
+                        return false;
+                    }
+
                     let mut host = existing.clone().unwrap_or_else(|| {
                         Host::new(
                             name_value.clone(),
@@ -881,6 +903,7 @@ fn open(
                         )
                     });
                     host.name = name_value;
+                    host.http_alias = (!alias.is_empty()).then_some(alias);
                     host.address = address_value;
                     host.port = port_value;
                     host.username = username_value;

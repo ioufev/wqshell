@@ -10,7 +10,7 @@ use crate::model::{
     ForwardRule, Group, Host,
 };
 
-const SCHEMA_VERSION: i64 = 6;
+const SCHEMA_VERSION: i64 = 7;
 pub const DIRECTORY_BOOKMARK_LIMIT: usize = 5;
 
 pub struct Store {
@@ -107,7 +107,7 @@ impl Store {
                 "ALTER TABLE forward_rules ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1;",
             )?;
             conn.pragma_update(None, "user_version", 3)?;
-        } else if version != 3 && version != 4 && version != 5 && version != SCHEMA_VERSION {
+        } else if version != 3 && version != 4 && version != 5 && version != 6 && version != SCHEMA_VERSION {
             anyhow::bail!("unsupported database schema version {version}");
         }
         if version < 4 {
@@ -139,6 +139,12 @@ impl Store {
             migration.execute_batch(
                 "ALTER TABLE forward_rules ADD COLUMN name TEXT NOT NULL DEFAULT '';",
             )?;
+            migration.pragma_update(None, "user_version", 6)?;
+            migration.commit()?;
+        }
+        if version < 7 {
+            let migration = conn.unchecked_transaction()?;
+            migration.execute_batch("ALTER TABLE hosts ADD COLUMN http_alias TEXT;")?;
             migration.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             migration.commit()?;
         }
@@ -345,7 +351,7 @@ impl Store {
 
     fn read_hosts(conn: &Connection) -> Result<Vec<Host>> {
         let mut stmt = conn.prepare(
-            "SELECT id, name, group_id, address, port, username, auth_kind, auth_ref, sort_order, jump_host_id
+            "SELECT id, name, group_id, address, port, username, auth_kind, auth_ref, sort_order, jump_host_id, http_alias
              FROM hosts ORDER BY sort_order, name",
         )?;
         let rows = stmt.query_map([], |row| {
@@ -361,6 +367,7 @@ impl Store {
                 auth: decode_auth(&auth_kind, &auth_ref),
                 sort_order: row.get(8)?,
                 jump_host_id: row.get(9)?,
+                http_alias: row.get(10)?,
             })
         })?;
         Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
@@ -445,16 +452,17 @@ impl Store {
             rusqlite::params![host.id, host.address, host.port, host.jump_host_id],
         )?;
         conn.execute(
-            "INSERT INTO hosts (id, name, group_id, address, port, username, auth_kind, auth_ref, sort_order, jump_host_id)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+            "INSERT INTO hosts (id, name, group_id, address, port, username, auth_kind, auth_ref, sort_order, jump_host_id, http_alias)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
              ON CONFLICT(id) DO UPDATE SET
                 name = excluded.name, group_id = excluded.group_id, address = excluded.address,
                 port = excluded.port, username = excluded.username,
                 auth_kind = excluded.auth_kind, auth_ref = excluded.auth_ref,
-                sort_order = excluded.sort_order, jump_host_id = excluded.jump_host_id",
+                sort_order = excluded.sort_order, jump_host_id = excluded.jump_host_id,
+                http_alias = excluded.http_alias",
             rusqlite::params![
                 host.id, host.name, host.group_id, host.address, host.port as i64,
-                host.username, auth_kind, auth_ref, host.sort_order, host.jump_host_id
+                host.username, auth_kind, auth_ref, host.sort_order, host.jump_host_id, host.http_alias
             ],
         )?;
         Ok(())
@@ -568,6 +576,7 @@ impl Store {
                 host.id,
                 sync::Host {
                     name: host.name,
+                    http_alias: host.http_alias,
                     group_id: host.group_id,
                     sort_order: host.sort_order,
                     connection: sync::Connection {
@@ -639,6 +648,7 @@ impl Store {
             let mut entry = Host {
                 id: id.clone(),
                 name: host.name.clone(),
+                http_alias: host.http_alias.clone(),
                 group_id: host.group_id.clone(),
                 address: host.connection.address.clone(),
                 port: host.connection.port,

@@ -157,11 +157,17 @@ fn open_form(
             .placeholder("excalidraw")
             .default_value(service.to_owned())
     });
-    let alias = cx.new(|cx| {
-        InputState::new(window, cx)
-            .placeholder("dev")
-            .default_value(alias.to_owned())
-    });
+    let saved_host = store.host(&host_id).ok().flatten();
+    let alias = if existing_domain.is_empty() {
+        saved_host
+            .as_ref()
+            .unwrap_or(host)
+            .http_alias
+            .clone()
+            .unwrap_or_default()
+    } else {
+        alias.to_owned()
+    };
 
     window.open_dialog(cx, move |dialog, _, _| {
         let existing = existing.clone();
@@ -255,7 +261,7 @@ fn open_form(
                                 ))
                                 .child(div().flex_1().min_w_0().child(
                                     field().label(t!("Host alias").into_owned()).child(
-                                        form_input(&alias, window, cx, |input| input.id("rule-host-alias")),
+                                        div().text_sm().child(if alias.is_empty() { "—" } else { alias.as_str() }.to_owned()),
                                     ),
                                 )))
                             .child(div().text_xs().text_color(cx.theme().muted_foreground)
@@ -371,11 +377,13 @@ fn open_form(
                                             let mut listen_address = draft.listen_host.read(cx).value().to_string();
                                             if row == 3 {
                                                 let service = domain.read(cx).value();
-                                                let alias = alias.read(cx).value();
                                                 let service = service.trim().to_ascii_lowercase();
-                                                let alias = alias.trim().to_ascii_lowercase();
-                                                if service.is_empty() || alias.contains('.') || (alias.is_empty() && !legacy_domain) {
-                                                    window.push_notification(t!("Enter a service name and a single-label host alias.").into_owned(), cx);
+                                                if alias.is_empty() && !legacy_domain {
+                                                    window.push_notification(t!("Set a host alias in Edit Host before creating an HTTP mapping.").into_owned(), cx);
+                                                    return;
+                                                }
+                                                if service.is_empty() {
+                                                    window.push_notification(t!("Enter a service name.").into_owned(), cx);
                                                     return;
                                                 }
                                                 listen_address = if alias.is_empty() {

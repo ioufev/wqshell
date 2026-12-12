@@ -3616,6 +3616,15 @@ _version: 2
 "Local domain format: service.host-alias.localhost":
   en: "Local domain format: service.host-alias.localhost"
   zh-CN: "访问域名格式为 服务名.主机别名.localhost"
-"Enter a service name and a single-label host alias.":
-  en: "Enter a service name and a single-label host alias."
-  zh-CN: "请输入服务名和不含点号的主机别名。"
+"HTTP host alias (optional)":
+  en: "HTTP host alias (optional)"
+  zh-CN: "HTTP 主机别名（可选）"
+"Use letters, digits or hyphens for the host alias.":
+  en: "Use letters, digits or hyphens for the host alias."
+  zh-CN: "主机别名只能使用字母、数字或连字符，且不能以连字符开头或结尾。"
+"Set a host alias in Edit Host before creating an HTTP mapping.":
+  en: "Set a host alias in Edit Host before creating an HTTP mapping."
+  zh-CN: "请先在「编辑主机」中设置主机别名，再新建 HTTP 映射。"
+"Enter a service name.":
+  en: "Enter a service name."
+  zh-CN: "请输入服务名。"

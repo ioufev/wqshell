@@ -24,6 +24,8 @@ pub enum AuthMethod {
 pub struct Host {
     pub id: String,
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub http_alias: Option<String>,
     pub group_id: Option<String>,
     pub address: String,
     pub port: u16,
@@ -43,6 +45,7 @@ impl Host {
         Self {
             id: crate::new_id(),
             name: name.into(),
+            http_alias: None,
             group_id: None,
             address: address.into(),
             port: 22,
