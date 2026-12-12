@@ -3586,7 +3586,7 @@ impl Workspace {
             .id(ElementId::Name(format!("tab-{}", tab.id).into()))
             .test_support()
             .aria_label(label.clone())
-            .when(self.split_partner(tab_id).is_some(), |tab| {
+            .when(active && self.split_partner(tab_id).is_some(), |tab| {
                 tab.border_t_2().border_color(visual::icon(cx))
             })
             .tooltip(move |_, cx| cx.new(|_| Tooltip::new(full_name.clone())).into())
@@ -3940,7 +3940,21 @@ impl Workspace {
         let workspace = cx.entity().downgrade();
         let sidebar_width = if self.terminal_fullscreen { px(0.) } else { self.workspace_sidebar_width };
         let half_width = (window.viewport_size().width - sidebar_width) / 2.;
-        let mut panes = h_resizable(("terminal-horizontal-split", left)).with_state(&divider);
+        let mut panes = h_resizable(("terminal-horizontal-split", left))
+            .with_state(&divider)
+            .with_handle_appearance(Rc::new(|handle, _, _| {
+                let line = Hsla::from(rgb(0x000000)).opacity(0.28);
+                let highlight = Hsla::from(rgb(0xffffff)).opacity(0.22);
+                Some(
+                    div()
+                        .w(px(1.))
+                        .h_full()
+                        .flex_none()
+                        .bg(if handle.is_active() { highlight } else { line })
+                        .group_hover("handle", |line| line.bg(highlight))
+                        .into_any_element(),
+                )
+            }));
         for id in [left, right] {
             let right_offset = right_offset.clone();
             let drop_layout = drop_layout.clone();
@@ -3979,8 +3993,6 @@ impl Workspace {
                             )
                         })
                         .overflow_hidden()
-                        .border_1()
-                        .border_color(if id == active_id { visual::icon(cx) } else { visual::divider(cx) })
                         .capture_any_mouse_down(cx.listener(
                             move |this, event: &MouseDownEvent, window, cx| {
                                 if event.button == MouseButton::Left
@@ -4186,6 +4198,9 @@ impl Workspace {
                 )
                 .into_any_element(),
             TabState::Open(view) => {
+                let split = self.terminal_splits.iter().find(|split| split.tabs.contains(&tab.id));
+                let left_margin = if split.is_some_and(|split| split.tabs[1] == tab.id) { 0. } else { 1. };
+                let right_margin = if split.is_some_and(|split| split.tabs[0] == tab.id) { 0. } else { 8. };
                 if self.active_tab == Some(index) && self.pending_focus == Some(tab.id) {
                     let focus_handle = view.read(cx).focus_handle().clone();
                     focus_handle.focus(window, cx);
@@ -4205,7 +4220,8 @@ impl Workspace {
                             .flex_1()
                             .min_h_0()
                             .overflow_hidden()
-                            .px(px(8.))
+                            .pl(px(left_margin))
+                            .pr(px(right_margin))
                             .pb(px(1.))
                             .child(view.clone()),
                     )
