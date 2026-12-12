@@ -27,7 +27,7 @@ use gpui_kit::{
     EntityInputHandler, FocusHandle, Font, FontStyle, FontWeight, GlobalElementId, Hsla,
     InputHandler, InteractiveElement as _, IntoElement, KeyDownEvent, Modifiers, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Point, Render,
-    ScrollDelta, ScrollWheelEvent, ShapedLine, StrikethroughStyle, Style, Styled as _,
+    ScrollDelta, ScrollWheelEvent, ShapedLine, StatefulInteractiveElement as _, StrikethroughStyle, Style, Styled as _,
     Subscription, Task, TestSupportExt as _, TextAlign, TextInputConfiguration, TextRun,
     UTF16Selection, UnderlineStyle, Window, div, fill, font, point, px, relative, rgb, size,
 };
@@ -49,6 +49,9 @@ type Reconnect = Rc<dyn Fn(bool, &mut App)>;
 pub struct TerminalView {
     pub host: Host,
     pub terminal: Entity<Terminal>,
+    pub(crate) last_activated: std::time::Instant,
+    batch_output: Option<(Entity<crate::group_task::TerminalOutput>, Subscription)>,
+    batch_output_expanded: bool,
     focus_handle: FocusHandle,
     reconnect: Option<Reconnect>,
     last_auto_recovery: Option<std::time::Instant>,
@@ -80,6 +83,9 @@ impl TerminalView {
         Self {
             host,
             terminal: terminal.clone(),
+            last_activated: std::time::Instant::now(),
+            batch_output: None,
+            batch_output_expanded: true,
             focus_handle: cx.focus_handle(),
             reconnect: None,
             last_auto_recovery: None,
@@ -474,6 +480,75 @@ impl TerminalView {
     }
 }
 
+impl TerminalView {
+    pub(crate) fn show_batch_output(
+        &mut self,
+        output: Entity<crate::group_task::TerminalOutput>,
+        cx: &mut Context<Self>,
+    ) {
+        let subscription = cx.observe(&output, |_, _, cx| cx.notify());
+        self.batch_output = Some((output, subscription));
+        self.batch_output_expanded = true;
+        cx.notify();
+    }
+
+    fn render_batch_output(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let (output, _) = self.batch_output.as_ref()?;
+        let output = output.read(cx);
+        let alt_screen = self.terminal.read(cx).term().lock().mode().contains(TermMode::ALT_SCREEN);
+        let expanded = self.batch_output_expanded && !alt_screen;
+        let command = &output.command;
+        let result = output.result.clone().unwrap_or_else(|| t!("Batch command in progress").into_owned());
+        let body = expanded.then(|| {
+            let text = String::from_utf8_lossy(&output.bytes);
+            let tail = text.match_indices('\n').rev().nth(7).map_or(0, |(index, _)| index + 1);
+            text[tail..].chars()
+                .filter(|ch| !ch.is_control() || matches!(ch, '\n' | '\t'))
+                .collect::<String>()
+        });
+        Some(v_flex()
+            .id("terminal-batch-output")
+            .test_support()
+            .absolute()
+            .top(px(8.))
+            .right(px(8.))
+            .left(px(8.))
+            .rounded_md()
+            .shadow_md()
+            .px_3()
+            .py_1()
+            .border_1()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().background)
+            .text_color(cx.theme().foreground)
+            .text_xs()
+            .child(h_flex().gap_2()
+                .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis()
+                    .child(format!("{result} · {command}")))
+                .when(!alt_screen, |row| row.child(
+                    Button::new("toggle-terminal-batch-output")
+                        .ghost().xsmall()
+                        .label(if expanded { t!("Collapse output") } else { t!("Expand output") })
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.batch_output_expanded = !this.batch_output_expanded;
+                            cx.notify();
+                        })),
+                ))
+                .child(Button::new("dismiss-terminal-batch-output")
+                    .ghost().xsmall().icon(IconName::X).tooltip(t!("Close"))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.batch_output = None;
+                        cx.notify();
+                    }))))
+            .when_some(body.filter(|text| !text.is_empty()), |pane, text| {
+                pane.child(div().id("terminal-batch-output-text").test_support().max_h(px(112.))
+                    .overflow_y_scroll().whitespace_nowrap()
+                    .font(font(cx.theme().mono_font_family.clone()))
+                    .children(text.split('\n').map(|line| div().child(line.to_owned()))))
+            }))
+    }
+}
+
 impl Render for TerminalView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.terminal.read(cx).palette();
@@ -481,7 +556,7 @@ impl Render for TerminalView {
         let status = self.terminal.read(cx).status.clone();
         let mut terminal_font = font(self.font_family.clone());
         terminal_font.weight = FontWeight::NORMAL;
-        v_flex()
+        let emulator = v_flex()
             .id("terminal-view")
             .relative()
             .flex_1()
@@ -663,7 +738,14 @@ impl Render for TerminalView {
                             },
                         ),
                 )
-            })
+            });
+        v_flex()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .child(emulator)
+            .children(self.render_batch_output(cx))
+
     }
 }
 
@@ -1498,6 +1580,43 @@ impl InputHandler for RepeatingKeys {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui_kit::test]
+    fn batch_output_hides_details_in_alternate_screen(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::AppContext as _;
+
+        use gpui_kit::test::TestWindowExt as _;
+
+        cx.update(gpui_kit::init);
+        let terminal = cx.new(|_| Terminal::new(80, 24));
+        let output = cx.new(|_| crate::group_task::TerminalOutput {
+            command: "printf hello".into(),
+            bytes: b"hello".to_vec(),
+            result: None,
+        });
+        let handle = cx.open_window(size(px(800.), px(480.)), |_, cx| {
+            let mut view = TerminalView::new(
+                Host::new("server", "localhost", "user"),
+                terminal.clone(),
+                cx,
+            );
+            view.show_batch_output(output, cx);
+            view
+        });
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("terminal-batch-output-text").is_some());
+
+            terminal.update(cx, |terminal, cx| {
+                terminal.feed(b"\x1b[?1049h");
+                cx.notify();
+            });
+            window.render_frame(cx);
+            assert!(window.try_find("terminal-batch-output").is_some());
+            assert!(window.try_find("terminal-batch-output-text").is_none());
+        })
+        .unwrap();
+    }
 
     #[test]
     fn command_paste_softens_only_the_matching_inverse_echo() {

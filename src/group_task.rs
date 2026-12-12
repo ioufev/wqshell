@@ -267,7 +267,10 @@ fn command_for(directory: &str, command: &str) -> String {
     }
 }
 
-async fn run(host: Host, auth: Auth, jumps: Vec<JumpHop>, plan: Arc<Plan>) -> Report {
+async fn run(
+    host: Host, auth: Auth, jumps: Vec<JumpHop>, plan: Arc<Plan>,
+    mut output: impl FnMut(&[u8]),
+) -> Report {
     let mut result = Report::default();
     let sftp = match rssh_sftp::connect_jumps(
         &jumps,
@@ -305,6 +308,7 @@ async fn run(host: Host, auth: Auth, jumps: Vec<JumpHop>, plan: Arc<Plan>) -> Re
                 let execution = tokio::time::timeout(
                     COMMAND_TIMEOUT,
                     sftp.exec_with_output(&command, |error, bytes| {
+                        output(bytes);
                         if error {
                             append_output(&mut result.error, bytes);
                         } else {
@@ -346,6 +350,7 @@ struct GroupTask {
     operation: Operation,
     runtime: Arc<tokio::runtime::Runtime>,
     prepare: Prepare,
+    terminal_target: TerminalTarget,
     command: Entity<TextareaState>,
     command_expanded: bool,
     files: Vec<PathBuf>,
@@ -359,12 +364,27 @@ struct GroupTask {
     details: Option<usize>,
 }
 
+pub(crate) type TerminalTarget = Rc<dyn Fn(&Host, &mut App) -> Option<Entity<crate::terminal::TerminalView>>>;
+
+#[derive(Default)]
+pub(crate) struct TerminalOutput {
+    pub command: String,
+    pub bytes: Vec<u8>,
+    pub result: Option<String>,
+}
+
+enum Update {
+    Output(usize, Vec<u8>),
+    Finished(usize, Report),
+}
+
 pub(crate) fn open(
     group: &str,
     hosts: &[Host],
     operation: Operation,
     runtime: Arc<tokio::runtime::Runtime>,
     prepare: Prepare,
+    terminal_target: TerminalTarget,
     cx: &mut App,
 ) -> anyhow::Result<()> {
     let group = group.to_owned();
@@ -394,6 +414,7 @@ pub(crate) fn open(
                 operation,
                 runtime,
                 prepare,
+                terminal_target,
                 command: cx.new(|cx| {
                     TextareaState::new(window, cx)
                         .rows(2)
@@ -537,17 +558,35 @@ impl GroupTask {
         };
         let mut reports = Vec::with_capacity(count);
         let mut targets = Vec::new();
+        let mut terminals = Vec::with_capacity(count);
         for (index, host) in self.selected_hosts().enumerate() {
+            let terminal = plan.command.as_ref().and_then(|command| {
+                let terminal = (self.terminal_target)(host, cx)?;
+                let output = cx.new(|_| TerminalOutput {
+                    command: command.lines().next().unwrap_or_default().chars().take(240).collect(),
+                    ..TerminalOutput::default()
+                });
+                terminal.update(cx, |view, cx| view.show_batch_output(output.clone(), cx));
+                Some(output)
+            });
+            let mirror = terminal.is_some();
+            terminals.push(terminal);
             match (self.prepare)(host) {
                 Ok((auth, jumps)) => {
                     reports.push(Report::default());
-                    targets.push((index, host.clone(), auth, jumps));
+                    targets.push((index, host.clone(), auth, jumps, mirror));
                 }
-                Err(error) => reports.push(Report {
-                    status: Status::ConnectionFailed,
-                    detail: format!("{error:#}"),
-                    ..Report::default()
-                }),
+                Err(error) => {
+                    let report = Report {
+                        status: Status::ConnectionFailed,
+                        detail: format!("{error:#}"),
+                        ..Report::default()
+                    };
+                    if let Some(terminal) = &terminals[index] {
+                        Self::finish_terminal_output(terminal, &report, cx);
+                    }
+                    reports.push(report);
+                }
             }
         }
         self.reports = Some(reports);
@@ -556,10 +595,10 @@ impl GroupTask {
         if targets.is_empty() {
             return;
         }
-        let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         self.runtime.spawn(async move {
             let permits = Arc::new(tokio::sync::Semaphore::new(4));
-            for (index, host, auth, jumps) in targets {
+            for (index, host, auth, jumps, mirror) in targets {
                 let plan = plan.clone();
                 let permits = permits.clone();
                 let tx = tx.clone();
@@ -568,27 +607,54 @@ impl GroupTask {
                         .acquire_owned()
                         .await
                         .expect("group semaphore stays open");
-                    let report = run(host, auth, jumps, plan).await;
-                    let _ = tx.send((index, report)).await;
+                    let mut remaining = if mirror { OUTPUT_LIMIT } else { 0 };
+                    let report = run(host, auth, jumps, plan, |bytes| {
+                        let count = bytes.len().min(remaining);
+                        if count != 0 {
+                            remaining -= count;
+                            let _ = tx.send(Update::Output(index, bytes[..count].to_vec()));
+                        }
+                    }).await;
+                    let _ = tx.send(Update::Finished(index, report));
                 });
             }
         });
         cx.spawn_in(window, async move |this, cx| {
-            while let Some((index, report)) = rx.recv().await {
+            let mut updates = Vec::new();
+            while rx.recv_many(&mut updates, 128).await != 0 {
                 let _ = this.update_in(cx, |this, _, cx| {
-                    if let Some(reports) = &mut this.reports {
-                        reports[index] = report;
+                    for update in updates.drain(..) {
+                        match update {
+                            Update::Output(index, bytes) => {
+                                if let Some(terminal) = &terminals[index] {
+                                    terminal.update(cx, |output, cx| {
+                                        output.bytes.extend(bytes);
+                                        cx.notify();
+                                    });
+                                }
+                            }
+                            Update::Finished(index, report) => {
+                                if let Some(terminal) = &terminals[index] {
+                                    Self::finish_terminal_output(terminal, &report, cx);
+                                }
+                                if let Some(reports) = &mut this.reports {
+                                    reports[index] = report;
+                                }
+                                cx.notify();
+                            }
+                        }
                     }
-                    cx.notify();
                 });
             }
             let _ = this.update_in(cx, |this, _, cx| {
                 if let Some(reports) = &mut this.reports {
-                    for report in reports
-                        .iter_mut()
-                        .filter(|report| report.status == Status::Pending)
-                    {
-                        report.status = Status::Unknown;
+                    for (index, report) in reports.iter_mut().enumerate() {
+                        if report.status == Status::Pending {
+                            report.status = Status::Unknown;
+                            if let Some(terminal) = &terminals[index] {
+                                Self::finish_terminal_output(terminal, report, cx);
+                            }
+                        }
                     }
                 }
                 this.running = false;
@@ -597,6 +663,18 @@ impl GroupTask {
         })
         .detach();
     }
+    fn finish_terminal_output(terminal: &Entity<TerminalOutput>, report: &Report, cx: &mut App) {
+        terminal.update(cx, |output, cx| {
+            let status = report.status.label();
+            output.result = Some(if report.detail.is_empty() {
+                status
+            } else {
+                format!("{status} · {}", report.detail)
+            });
+            cx.notify();
+        });
+    }
+
 }
 
 fn execution_field(

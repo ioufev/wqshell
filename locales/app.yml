@@ -3628,3 +3628,13 @@ _version: 2
 "Enter a service name.":
   en: "Enter a service name."
   zh-CN: "请输入服务名。"
+
+"Batch command in progress":
+  en: "Batch command in progress"
+  zh-CN: "批量命令执行中"
+"Collapse output":
+  en: "Collapse output"
+  zh-CN: "收起输出"
+"Expand output":
+  en: "Expand output"
+  zh-CN: "展开输出"

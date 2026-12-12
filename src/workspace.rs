@@ -778,6 +778,7 @@ impl Workspace {
                             *operation,
                             this.runtime.clone(),
                             prepare,
+                            Rc::new(Self::batch_terminal_target),
                             cx,
                         ) {
                             window.push_notification(error.to_string(), cx);
@@ -1497,6 +1498,25 @@ impl Workspace {
         self.activate_tab(next, cx);
     }
 
+    fn batch_terminal_target(host: &Host, cx: &mut App) -> Option<Entity<TerminalView>> {
+        cx.windows()
+            .into_iter()
+            .filter_map(|handle| handle.downcast::<Root>())
+            .filter_map(|handle| handle.read(cx).ok()?.view().clone().downcast::<Self>().ok())
+            .filter_map(|workspace| {
+                workspace.read(cx).tabs.iter().filter_map(|tab| {
+                    if tab.kind == TabKind::Terminal && tab.host.id == host.id
+                        && let TabState::Open(view) = &tab.state
+                        && view.read(cx).terminal.read(cx).is_connected()
+                    {
+                        return Some(view.clone());
+                    }
+                    None
+                }).max_by_key(|view| view.read(cx).last_activated)
+            })
+            .max_by_key(|view| view.read(cx).last_activated)
+    }
+
     fn activate_tab(&mut self, index: usize, cx: &mut Context<Self>) {
         let Some(tab) = self.tabs.get(index) else {
             return;
@@ -1506,7 +1526,10 @@ impl Workspace {
         }
         let tab_id = tab.id;
         let terminal = match &tab.state {
-            TabState::Open(view) => Some(view.read(cx).terminal.clone()),
+            TabState::Open(view) => Some(view.update(cx, |view, _| {
+                view.last_activated = std::time::Instant::now();
+                view.terminal.clone()
+            })),
             _ => None,
         };
         self.active_tab = Some(index);
