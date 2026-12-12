@@ -3606,3 +3606,16 @@ _version: 2
 "Close window":
   en: "Close window"
   zh-CN: "关闭窗口"
+
+"Service name":
+  en: "Service name"
+  zh-CN: "服务名"
+"Host alias":
+  en: "Host alias"
+  zh-CN: "主机别名"
+"Local domain format: service.host-alias.localhost":
+  en: "Local domain format: service.host-alias.localhost"
+  zh-CN: "访问域名格式为 服务名.主机别名.localhost"
+"Enter a service name and a single-label host alias.":
+  en: "Enter a service name and a single-label host alias."
+  zh-CN: "请输入服务名和不含点号的主机别名。"

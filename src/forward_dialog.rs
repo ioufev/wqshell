@@ -26,16 +26,6 @@ fn directions() -> Vec<String> {
     ]
 }
 
-fn domain_label(name: &str) -> String {
-    let slug: String = name
-        .to_ascii_lowercase()
-        .chars()
-        .take(63)
-        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
-        .collect();
-    slug.trim_matches('-').to_owned()
-}
-
 #[derive(Clone)]
 struct RuleDraft {
     name: Entity<InputState>,
@@ -126,10 +116,6 @@ fn open_form(
     let model = cx.new(|_| RulesModel { rules });
     let host_id = host.id.clone();
     let host_name = host.name.clone();
-    let host_label = match domain_label(&host_name) {
-        slug if slug.is_empty() => format!("host-{}", &host_id[..host_id.len().min(8)]),
-        slug => slug,
-    };
     let title = if existing.is_some() {
         t!("Edit forwarding rule")
     } else if on_added.is_some() {
@@ -157,16 +143,24 @@ fn open_form(
         let existing = existing.as_ref().filter(|_| index == initial_direction);
         RuleDraft::new(existing, window, cx)
     });
+    let existing_domain = existing
+        .as_ref()
+        .filter(|rule| rule.direction == ForwardDirection::Http)
+        .and_then(|rule| rule.listen_host.strip_suffix(".localhost"))
+        .unwrap_or_default();
+    let (service, alias) = existing_domain
+        .rsplit_once('.')
+        .unwrap_or((existing_domain, ""));
+    let legacy_domain = !service.is_empty() && alias.is_empty();
     let domain = cx.new(|cx| {
         InputState::new(window, cx)
-            .placeholder(format!("service.{host_label}.localhost"))
-            .default_value(
-                existing
-                    .as_ref()
-                    .filter(|r| r.direction == ForwardDirection::Http)
-                    .map(|r| r.listen_host.clone())
-                    .unwrap_or_default(),
-            )
+            .placeholder("excalidraw")
+            .default_value(service.to_owned())
+    });
+    let alias = cx.new(|cx| {
+        InputState::new(window, cx)
+            .placeholder("dev")
+            .default_value(alias.to_owned())
     });
 
     window.open_dialog(cx, move |dialog, _, _| {
@@ -176,7 +170,7 @@ fn open_form(
         let content_store = store.clone();
         let host_id = host_id.clone();
         let host_name = host_name.clone();
-        let host_label = host_label.clone();
+        let alias = alias.clone();
         let content_direction = direction.clone();
         let drafts = drafts.clone();
         let on_added = on_added.clone();
@@ -250,9 +244,23 @@ fn open_form(
                     |input| input.id("rule-name"),
                 )));
                 if selected_direction == 3 {
-                    form = form.child(field().label(t!("Local domain").into_owned()).child(
-                        form_input(&domain, window, cx, |input| input.id("rule-domain")),
-                    ));
+                    form = form.child(
+                        field().child(v_flex()
+                            .gap_2()
+                            .child(h_flex().gap_3().items_start()
+                                .child(div().flex_1().min_w_0().child(
+                                    field().label(t!("Service name").into_owned()).child(
+                                        form_input(&domain, window, cx, |input| input.id("rule-domain")),
+                                    ),
+                                ))
+                                .child(div().flex_1().min_w_0().child(
+                                    field().label(t!("Host alias").into_owned()).child(
+                                        form_input(&alias, window, cx, |input| input.id("rule-host-alias")),
+                                    ),
+                                )))
+                            .child(div().text_xs().text_color(cx.theme().muted_foreground)
+                                .child(t!("Local domain format: service.host-alias.localhost")))),
+                    );
                 }
                 if selected_direction != 3 {
                     form = form.child(
@@ -273,7 +281,9 @@ fn open_form(
                                 } else {
                                     field()
                                         .label(t!("Local listener").into_owned())
-                                        .child(div().text_sm().child("127.0.0.1"))
+                                        .child(h_flex().h(px(32.)).px_2().rounded_md().border_1()
+                                            .border_color(cx.theme().input).bg(cx.theme().muted)
+                                            .items_center().text_sm().child("127.0.0.1"))
                                         .into_any_element()
                                 }))
                                 .child(div().w(px(132.)).flex_none().child(
@@ -314,7 +324,7 @@ fn open_form(
                 let add_model = add_model.clone();
                 let add_store = add_store.clone();
                 let host_id = host_id.clone();
-                let host_label = host_label.clone();
+                let alias = alias.clone();
                 let existing = existing.clone();
                 let editing = existing.is_some();
                 let draft = draft.clone();
@@ -347,7 +357,7 @@ fn open_form(
                                 .child(
                                     Button::new("add-rule")
                                         .primary()
-                                        .icon(IconName::Plus)
+                                        .when(!editing, |button| button.icon(IconName::Plus))
                                         .label(if editing {
                                             t!("Save")
                                         } else if creating {
@@ -358,29 +368,26 @@ fn open_form(
                                         .on_click(move |_, window, cx| {
                                             let row = selected_direction;
                                             let title = draft.name.read(cx).value().trim().to_owned();
-                                            let domain_input = domain.read(cx).value();
-                                            let domain_name =
-                                                if row == 3 && domain_input.trim().is_empty() {
-                                                    let service = match domain_label(&title) {
-                                                        slug if slug.is_empty() => format!(
-                                                            "service-{}",
-                                                            &rssh_hosts::new_id()[..8]
-                                                        ),
-                                                        slug => slug,
-                                                    };
-                                                    format!("{service}.{host_label}.localhost")
+                                            let mut listen_address = draft.listen_host.read(cx).value().to_string();
+                                            if row == 3 {
+                                                let service = domain.read(cx).value();
+                                                let alias = alias.read(cx).value();
+                                                let service = service.trim().to_ascii_lowercase();
+                                                let alias = alias.trim().to_ascii_lowercase();
+                                                if service.is_empty() || alias.contains('.') || (alias.is_empty() && !legacy_domain) {
+                                                    window.push_notification(t!("Enter a service name and a single-label host alias.").into_owned(), cx);
+                                                    return;
+                                                }
+                                                listen_address = if alias.is_empty() {
+                                                    format!("{service}.localhost")
                                                 } else {
-                                                    domain_input.trim().to_ascii_lowercase()
+                                                    format!("{service}.{alias}.localhost")
                                                 };
-                                            let listen_address = draft.listen_host.read(cx).value();
+                                            }
                                             let rule = build_rule(
                                                 &host_id,
                                                 row,
-                                                if row == 3 {
-                                                    &domain_name
-                                                } else {
-                                                    &listen_address
-                                                },
+                                                &listen_address,
                                                 &draft.listen_port.read(cx).value(),
                                                 &draft.target_host.read(cx).value(),
                                                 &draft.target_port.read(cx).value(),

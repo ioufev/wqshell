@@ -2028,7 +2028,9 @@ fn shell_tabs_switch_host_scoped_tool_tabs(cx: &mut TestAppContext) {
         window.click("rule-name", cx);
         window.input("Admin", cx);
         window.click("rule-domain", cx);
-        window.input("admin.localhost", cx);
+        window.input("admin", cx);
+        window.click("rule-host-alias", cx);
+        window.input("dev", cx);
         window.click("rule-target-port", cx);
         window.input("3000", cx);
         window.click("add-rule", cx);
