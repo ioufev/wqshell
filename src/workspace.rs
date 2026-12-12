@@ -131,6 +131,7 @@ pub struct Workspace {
     workspace_sidebar_width: Pixels,
     sidebar_split: Entity<ResizableState>,
     tool_states: HashMap<usize, ToolState>,
+    terminal_splits: Vec<TerminalSplit>,
     command_library: CommandLibrary,
     next_tab_id: usize,
     dragged_tab: Rc<Cell<Option<usize>>>,
@@ -161,6 +162,11 @@ pub struct Workspace {
 struct HttpMappingPort(u16);
 
 impl Global for HttpMappingPort {}
+
+struct TerminalSplit {
+    tabs: [usize; 2],
+    divider: Entity<ResizableState>,
+}
 
 struct Tab {
     id: usize,
@@ -881,6 +887,7 @@ impl Workspace {
             workspace_sidebar_width: px(280.),
             sidebar_split: cx.new(|_| ResizableState::default()),
             tool_states: HashMap::new(),
+            terminal_splits: Vec::new(),
             command_library: CommandLibrary::load(),
             next_tab_id: 0,
             dragged_tab: Rc::default(),
@@ -2747,19 +2754,23 @@ impl Workspace {
                 _ => {}
             }
         }
+        let partner = self.split_partner(tab_id);
+        self.terminal_splits.retain(|split| !split.tabs.contains(&tab_id));
         self.tabs.retain(|tab| !removed_ids.contains(&tab.id));
         self.active_tab = match active_id {
             Some(id) if !removed_ids.contains(&id) => self
                 .tabs
                 .iter()
                 .position(|tab| tab.id == id && tab.kind == TabKind::Terminal),
-            _ => (index..self.tabs.len())
-                .find(|index| self.tabs[*index].kind == TabKind::Terminal)
-                .or_else(|| {
-                    (0..index.min(self.tabs.len()))
-                        .rev()
-                        .find(|index| self.tabs[*index].kind == TabKind::Terminal)
-                }),
+            _ => partner.and_then(|id| self.terminal_index_by_id(id)).or_else(|| {
+                (index..self.tabs.len())
+                    .find(|index| self.tabs[*index].kind == TabKind::Terminal)
+                    .or_else(|| {
+                        (0..index.min(self.tabs.len()))
+                            .rev()
+                            .find(|index| self.tabs[*index].kind == TabKind::Terminal)
+                    })
+            }),
         };
         if closing_terminal {
             self.tool_states.remove(&tab_id);
@@ -3017,6 +3028,8 @@ impl Workspace {
             .files_tab_index(id)
             .map(|index| self.tabs.remove(index));
         let index = self.terminal_index_by_id(id)?;
+        let partner = self.split_partner(id);
+        self.terminal_splits.retain(|split| !split.tabs.contains(&id));
         let terminal = self.tabs.remove(index);
         let mut tools = self.tool_states.remove(&id).unwrap_or_default();
         tools
@@ -3024,6 +3037,7 @@ impl Workspace {
             .get_or_insert_with(|| self.runtime.clone());
         let next = old_active
             .and_then(|id| self.terminal_index_by_id(id))
+            .or_else(|| partner.and_then(|id| self.terminal_index_by_id(id)))
             .or_else(|| {
                 (index..self.tabs.len())
                     .chain((0..index).rev())
@@ -3278,6 +3292,34 @@ impl Workspace {
         }
     }
 
+    fn split_terminal_with(&mut self, tab_id: usize, cx: &mut Context<Self>) {
+        let Some(active) = self.active_terminal_id().filter(|active| *active != tab_id) else {
+            return;
+        };
+        if self.terminal_index_by_id(tab_id).is_none() {
+            return;
+        }
+        self.terminal_splits.retain(|split| {
+            !split.tabs.contains(&active) && !split.tabs.contains(&tab_id)
+        });
+        self.terminal_splits.push(TerminalSplit {
+            tabs: [active, tab_id],
+            divider: cx.new(|_| ResizableState::default()),
+        });
+        cx.notify();
+    }
+
+    fn split_partner(&self, id: usize) -> Option<usize> {
+        self.terminal_splits.iter().find_map(|split| {
+            let [left, right] = split.tabs;
+            if id == left {
+                Some(right)
+            } else {
+                (id == right).then_some(left)
+            }
+        })
+    }
+
     fn terminal_tab_menu(
         &self,
         tab_id: usize,
@@ -3330,6 +3372,28 @@ impl Workspace {
             source: workspace.clone(),
             id: tab_id,
             label: tab.host.name.clone(),
+        };
+        let split_workspace = workspace.clone();
+        let can_split = self.active_terminal_id().is_some_and(|active| active != tab_id)
+            && self.split_partner(tab_id) != self.active_terminal_id();
+        let paired = self.split_partner(tab_id).is_some();
+        let menu = if paired {
+            let separate_workspace = workspace.clone();
+            menu.item(PopupMenuItem::new(t!("Separate split terminals")).on_click(move |_, _, cx| {
+                let _ = separate_workspace.update(cx, |this, cx| {
+                    this.terminal_splits.retain(|split| !split.tabs.contains(&tab_id));
+                    cx.notify();
+                });
+            }))
+        } else {
+            menu
+        };
+        let menu = if can_split {
+            menu.item(PopupMenuItem::new(t!("Split with current terminal")).on_click(move |_, _, cx| {
+                let _ = split_workspace.update(cx, |this, cx| this.split_terminal_with(tab_id, cx));
+            }))
+        } else {
+            menu
         };
         menu.item(
             PopupMenuItem::new(t!("Reconnect"))
@@ -3520,6 +3584,9 @@ impl Workspace {
             .id(ElementId::Name(format!("tab-{}", tab.id).into()))
             .test_support()
             .aria_label(label.clone())
+            .when(self.split_partner(tab_id).is_some(), |tab| {
+                tab.border_t_2().border_color(visual::icon(cx))
+            })
             .tooltip(move |_, cx| cx.new(|_| Tooltip::new(full_name.clone())).into())
             .group(group.as_str())
             .relative()
@@ -3819,6 +3886,60 @@ impl Workspace {
             .into_any_element()
     }
 
+    fn render_session_terminals(
+        &mut self,
+        active: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let active_id = self.tabs[active].id;
+        let host = self.tabs[active].host.clone();
+        let Some(split) = self.terminal_splits.iter().find(|split| split.tabs.contains(&active_id))
+        else {
+            return self.render_terminal_panel(Some(active), &host, window, cx);
+        };
+        let [left, right] = split.tabs;
+        let divider = split.divider.clone();
+        let sidebar_width = if self.terminal_fullscreen { px(0.) } else { self.workspace_sidebar_width };
+        let half_width = (window.viewport_size().width - sidebar_width) / 2.;
+        let mut panes = h_resizable(("terminal-horizontal-split", left)).with_state(&divider);
+        for id in [left, right] {
+            let index = self.terminal_index_by_id(id).expect("split tab is present");
+            let host = self.tabs[index].host.clone();
+            let panel = self.render_terminal_panel(Some(index), &host, window, cx);
+            panes = panes.child(
+                resizable_panel()
+                    .size(half_width)
+                    .size_range(px(140.)..Pixels::MAX)
+                    .child(v_flex()
+                        .id(("split-terminal-pane", id))
+                        .test_support()
+                        .size_full()
+                        .overflow_hidden()
+                        .border_1()
+                        .border_color(if id == active_id { visual::icon(cx) } else { visual::divider(cx) })
+                        .capture_any_mouse_down(cx.listener(
+                            move |this, event: &MouseDownEvent, window, cx| {
+                                if event.button == MouseButton::Left
+                                    && this.active_terminal_id() != Some(id)
+                                    && let Some(index) = this.terminal_index_by_id(id)
+                                {
+                                    this.activate_tab(index, cx);
+                                    if let TabState::Open(view) = &this.tabs[index].state {
+                                        view.read(cx).focus_handle().clone().focus(window, cx);
+                                        this.pending_focus = None;
+                                    } else {
+                                        window.blur(cx);
+                                    }
+                                }
+                            },
+                        ))
+                        .child(panel)),
+            );
+        }
+        panes.into_any_element()
+    }
+
     fn render_tab_content(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(active) = self.active_tab else {
             return div().into_any_element();
@@ -3827,9 +3948,8 @@ impl Workspace {
             return div().into_any_element();
         };
         let host = tab.host.clone();
-        let terminal_index = Some(active);
         let tab_id = tab.id;
-        let terminal = self.render_terminal_panel(terminal_index, &host, window, cx);
+        let terminal = self.render_session_terminals(active, window, cx);
         let state = self.tool_states.entry(tab_id).or_default();
         let content = if self.terminal_fullscreen || state.tools_hidden {
             terminal
@@ -7349,6 +7469,65 @@ mod tests {
         assert_eq!(snapshot.sockets.len(), 3);
         assert_eq!(snapshot.sockets[0].local, "127.0.0.1:8080");
         assert_eq!(snapshot.sockets[2].state, "UNCONN");
+    }
+
+    #[gpui_kit::test]
+    fn split_terminals_keep_their_sessions_and_activate_on_click(cx: &mut gpui_kit::TestAppContext) {
+        use super::{Workspace, Terminal, TerminalView};
+        use gpui_kit::component::Root;
+        use gpui_kit::test::TestWindowExt as _;
+        use gpui_kit::*;
+        use rssh_hosts::{Host, MemorySecretStore, Store};
+        use std::sync::Arc;
+
+        cx.update(gpui_kit::init);
+        let mut workspace = None;
+        let handle = cx.open_window(size(px(1100.), px(800.)), |window, cx| {
+            let view = cx.new(|cx| {
+                let mut view = Workspace::new(
+                    Store::open_in_memory().unwrap(),
+                    Arc::new(MemorySecretStore::default()),
+                    window,
+                    cx,
+                );
+                for name in ["left", "right", "other"] {
+                    let host = Host::new(name, "localhost", "user");
+                    let terminal = cx.new(|_| Terminal::new(80, 24));
+                    let terminal_view = cx.new(|cx| TerminalView::new(host.clone(), terminal, cx));
+                    view.insert_terminal_for_layout_test(host, terminal_view, cx);
+                }
+                view.activate_tab(0, cx);
+                view.split_terminal_with(1, cx);
+                view
+            });
+            workspace = Some(view.clone());
+            Root::new(view, window, cx)
+        });
+        let workspace = workspace.unwrap();
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            let left = window.find(("split-terminal-pane", 0usize)).bounds();
+            let right = window.find(("split-terminal-pane", 1usize)).bounds();
+            assert!(left.right() <= right.left());
+
+            window.click(("split-terminal-pane", 1usize), cx);
+            assert_eq!(workspace.read(cx).active_terminal_id(), Some(1));
+            let super::TabState::Open(view) = &workspace.read(cx).tabs[1].state else {
+                panic!("right terminal should stay open");
+            };
+            assert!(view.read(cx).focus_handle().is_focused(window));
+
+
+            window.click("tab-2", cx);
+            assert!(window.try_find(("split-terminal-pane", 0usize)).is_none());
+            window.click("tab-0", cx);
+            assert!(window.try_find(("split-terminal-pane", 1usize)).is_some());
+
+            workspace.update(cx, |view, cx| view.close_tab(0, cx));
+            window.render_frame(cx);
+            assert_eq!(workspace.read(cx).active_terminal_id(), Some(1));
+            assert!(window.try_find(("split-terminal-pane", 1usize)).is_none());
+        }).unwrap();
     }
 
     #[gpui_kit::test]

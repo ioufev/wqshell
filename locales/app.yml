@@ -3638,3 +3638,10 @@ _version: 2
 "Expand output":
   en: "Expand output"
   zh-CN: "展开输出"
+
+"Split with current terminal":
+  en: "Split with current terminal"
+  zh-CN: "与当前终端左右分屏"
+"Separate split terminals":
+  en: "Separate split terminals"
+  zh-CN: "解除左右分屏"
