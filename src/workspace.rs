@@ -166,6 +166,7 @@ impl Global for HttpMappingPort {}
 struct TerminalSplit {
     tabs: [usize; 2],
     divider: Entity<ResizableState>,
+    right_offset: Rc<Cell<Option<Pixels>>>,
 }
 
 struct Tab {
@@ -3305,6 +3306,7 @@ impl Workspace {
         self.terminal_splits.push(TerminalSplit {
             tabs: [active, tab_id],
             divider: cx.new(|_| ResizableState::default()),
+            right_offset: Rc::new(Cell::new(None)),
         });
         cx.notify();
     }
@@ -3699,28 +3701,52 @@ impl Workspace {
         } else {
             self.workspace_sidebar_width.as_f32()
         };
-        let indices = self
+        let width = window.viewport_size().width.as_f32() - panel_offset;
+        let split = self.active_terminal_id().and_then(|active| {
+            self.terminal_splits.iter().find(|split| split.tabs.contains(&active))
+        });
+        let right_tab = split.and_then(|split| self.terminal_index_by_id(split.tabs[1]));
+        let left_tab = split.and_then(|split| self.terminal_index_by_id(split.tabs[0]));
+        let right_offset = split.map_or(0., |split| {
+            split.right_offset.get().map_or(width / 2., |offset| offset.as_f32())
+        }).clamp(0., (width - 48.).max(0.));
+        let mut indices = self
             .tabs
             .iter()
             .enumerate()
-            .filter_map(|(index, tab)| (tab.kind == TabKind::Terminal).then_some(index))
+            .filter_map(|(index, tab)| {
+                (tab.kind == TabKind::Terminal && Some(index) != right_tab).then_some(index)
+            })
             .collect::<Vec<_>>();
+        if let Some(left) = left_tab {
+            indices.retain(|index| *index != left);
+            indices.insert(0, left);
+        }
+
         let row_limit = if self.terminal_fullscreen { 1 } else { 3 };
-        let available = window.viewport_size().width.as_f32()
-            - panel_offset
-            - layout_controls_width
-            - caption_width
-            - 16.;
+        let toolbar_width = layout_controls_width + caption_width;
+        let available = if right_tab.is_some() {
+            right_offset - 16.
+        } else {
+            width - toolbar_width - 16.
+        };
         let columns =
             |width: f32| (((width + TAB_GAP) / (TAB_MIN_WIDTH + TAB_GAP)).floor() as usize).max(1);
         let needs_more = indices.len() > columns(available) * row_limit;
-        let available = (available - if needs_more { MORE_WIDTH } else { 0. }).max(1.);
+        let more_width = if needs_more { MORE_WIDTH } else { 0. };
+        let available = (available - if right_tab.is_none() { more_width } else { 0. }).max(1.);
+        let right_space = width - right_offset - 16.;
+        let right_first_row = right_space - toolbar_width - more_width >= TAB_MIN_WIDTH;
+        let right_width = (right_space
+            - if right_first_row { toolbar_width + more_width } else { 0. })
+            .max(1.);
         let columns = columns(available);
         let visible_count = indices.len().min(columns * row_limit);
         let (visible, hidden) = indices.split_at(visible_count);
         let mut visible = visible.to_vec();
         let mut hidden = hidden.to_vec();
-        if let Some(active) = self.active_tab
+        if right_tab.is_none()
+            && let Some(active) = self.active_tab
             && let Some(hidden_index) = hidden.iter().position(|&index| index == active)
             && let Some(last_visible) = visible.last_mut()
         {
@@ -3737,29 +3763,28 @@ impl Workspace {
         let text = window.text_style();
         let text_system = window.text_system();
         let font_size = window.rem_size() * 0.875;
+        let preferred_width = |index: usize| {
+            let label = &self.tabs[index].host.name;
+            let run = TextRun {
+                len: label.len(),
+                font: text.font(),
+                color: text.color,
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            let width = text_system
+                .shape_line(label.clone().into(), font_size, &[run], None)
+                .width();
+            // Padding, connection indicator and close button.
+            (width.as_f32().ceil() + 66.).clamp(TAB_MIN_WIDTH, TAB_MAX_WIDTH)
+        };
         let preferred = visible
             .iter()
-            .map(|&index| {
-                let label = &self.tabs[index].host.name;
-                let run = TextRun {
-                    len: label.len(),
-                    font: text.font(),
-                    color: text.color,
-                    background_color: None,
-                    underline: None,
-                    strikethrough: None,
-                };
-                let width = text_system
-                    .shape_line(label.clone().into(), font_size, &[run], None)
-                    .width();
-                // Padding, connection indicator and close button.
-                (
-                    index,
-                    (width.as_f32().ceil() + 66.).clamp(TAB_MIN_WIDTH, TAB_MAX_WIDTH),
-                )
-            })
+            .map(|&index| (index, preferred_width(index)))
             .collect::<Vec<_>>();
-        let row_count = visible.len().div_ceil(columns).max(1);
+        let minimum_rows = if right_tab.is_some() && !right_first_row { 2 } else { 1 };
+        let row_count = visible.len().div_ceil(columns).max(minimum_rows);
         let workspace = cx.entity().downgrade();
         let drop_layout = self.tab_drop_layout.clone();
         h_flex()
@@ -3825,7 +3850,7 @@ impl Workspace {
                                                 self.render_terminal_tab(index, width, cx)
                                             }),
                                     )
-                                    .when(windows_caption && row == 0, |row| {
+                                    .when(windows_caption && row == 0 && right_tab.is_none(), |row| {
                                         row.child(
                                             div()
                                                 .id("windows-caption-drag")
@@ -3880,6 +3905,16 @@ impl Workspace {
                             .child(self.render_terminal_layout_controls(cx)),
                     ),
             )
+            .when_some(right_tab, |bar, index| {
+                bar.child(
+                    div()
+                        .absolute()
+                        .left(px(right_offset + 8.))
+                        .top(px(1. + tab_top_inset + if right_first_row { 0. } else { ROW_HEIGHT + TAB_GAP }))
+                        .h(px(ROW_HEIGHT))
+                        .child(self.render_terminal_tab(index, px(preferred_width(index).min(right_width)), cx)),
+                )
+            })
             .when(windows_caption, |bar| {
                 bar.child(windows_caption_controls(window, cx))
             })
@@ -3900,10 +3935,16 @@ impl Workspace {
         };
         let [left, right] = split.tabs;
         let divider = split.divider.clone();
+        let right_offset = split.right_offset.clone();
+        let drop_layout = self.tab_drop_layout.clone();
+        let workspace = cx.entity().downgrade();
         let sidebar_width = if self.terminal_fullscreen { px(0.) } else { self.workspace_sidebar_width };
         let half_width = (window.viewport_size().width - sidebar_width) / 2.;
         let mut panes = h_resizable(("terminal-horizontal-split", left)).with_state(&divider);
         for id in [left, right] {
+            let right_offset = right_offset.clone();
+            let drop_layout = drop_layout.clone();
+            let workspace = workspace.clone();
             let index = self.terminal_index_by_id(id).expect("split tab is present");
             let host = self.tabs[index].host.clone();
             let panel = self.render_terminal_panel(Some(index), &host, window, cx);
@@ -3915,6 +3956,28 @@ impl Workspace {
                         .id(("split-terminal-pane", id))
                         .test_support()
                         .size_full()
+                        .relative()
+                        .when(id == right, |pane| {
+                            pane.child(
+                                canvas(
+                                    move |bounds, window, cx| {
+                                        let Some(bar) = drop_layout.borrow().bar else {
+                                            return;
+                                        };
+                                        // Use the rendered pane edge, including any divider gap.
+                                        let offset = bounds.left() - bar.left();
+                                        if right_offset.replace(Some(offset)) != Some(offset) {
+                                            window.defer(cx, move |_, cx| {
+                                                let _ = workspace.update(cx, |_, cx| cx.notify());
+                                            });
+                                        }
+                                    },
+                                    |_, _, _, _| {},
+                                )
+                                .absolute()
+                                .size_full(),
+                            )
+                        })
                         .overflow_hidden()
                         .border_1()
                         .border_color(if id == active_id { visual::icon(cx) } else { visual::divider(cx) })
@@ -7509,6 +7572,19 @@ mod tests {
             let left = window.find(("split-terminal-pane", 0usize)).bounds();
             let right = window.find(("split-terminal-pane", 1usize)).bounds();
             assert!(left.right() <= right.left());
+            assert!((window.find("tab-0").bounds().left() - left.left() - px(8.)).abs() <= px(2.));
+            assert!((window.find("tab-1").bounds().left() - right.left() - px(8.)).abs() <= px(2.));
+
+            let divider = workspace.read(cx).terminal_splits[0].divider.clone();
+            divider.update(cx, |divider, cx| {
+                divider.resize_panel(0, left.size.width + px(64.), window, cx);
+            });
+            window.render_frame(cx);
+            window.render_frame(cx);
+            let resized_right = window.find(("split-terminal-pane", 1usize)).bounds();
+            assert!(resized_right.left() > right.left() + px(32.));
+            assert!((window.find("tab-1").bounds().left() - resized_right.left() - px(8.)).abs() <= px(2.));
+
 
             window.click(("split-terminal-pane", 1usize), cx);
             assert_eq!(workspace.read(cx).active_terminal_id(), Some(1));
