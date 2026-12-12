@@ -233,13 +233,16 @@ impl HighlightPreset {
             .into_iter()
             .zip(examples)
             .enumerate()
-            .filter_map(move |(index, entry)| {
+            .filter_map(move |(index, (mut rule, example))| {
+                if index < 3 {
+                    rule.pattern = format!("(?i:{})", rule.pattern);
+                }
                 match self {
                     Self::Log => index < 3,
                     Self::Operations => true,
                     Self::Network => index < 6,
                 }
-                .then_some(entry)
+                .then_some((rule, example))
             })
     }
 }

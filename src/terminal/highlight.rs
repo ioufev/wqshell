@@ -286,6 +286,22 @@ mod tests {
     }
 
     #[test]
+    fn built_in_log_levels_match_mixed_case_without_changing_custom_patterns() {
+        let settings = HighlightSettings {
+            enabled: true,
+            preset: crate::settings::HighlightPreset::Log,
+            rules: vec![HighlightRule::new(r"\bCUSTOM\b")],
+            ..HighlightSettings::default()
+        };
+        let lines = vec!["warning Failed error custom".into()];
+        let marks = HighlightSet::from_settings(&settings, Language::English).rows(&lines);
+        assert_eq!(marks[0][0], Some(rgb(0x7b8312)));
+        assert_eq!(marks[0][8], Some(rgb(0xe14646)));
+        assert_eq!(marks[0][15], Some(rgb(0xe14646)));
+        assert_eq!(marks[0][21], None);
+    }
+
+    #[test]
     fn invalid_rules_are_ignored() {
         let set = HighlightSet::new(&[
             HighlightRule::new("["),
