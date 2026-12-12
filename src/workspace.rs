@@ -3167,6 +3167,15 @@ impl Workspace {
             if before == Some(drag.id) {
                 return;
             }
+            if let Some(target) = before
+                && let Some(split) = self.terminal_splits.iter_mut().find(|split| {
+                    split.tabs.contains(&drag.id) && split.tabs.contains(&target)
+                })
+            {
+                split.tabs.swap(0, 1);
+                cx.notify();
+                return;
+            }
             let tab = self.tabs.remove(from);
             let to = before
                 .and_then(|id| self.terminal_index_by_id(id))
@@ -3606,9 +3615,6 @@ impl Workspace {
             .id(ElementId::Name(format!("tab-{}", tab.id).into()))
             .test_support()
             .aria_label(label.clone())
-            .when(active && self.split_partner(tab_id).is_some(), |tab| {
-                tab.border_t_2().border_color(visual::icon(cx))
-            })
             .tooltip(move |_, cx| cx.new(|_| Tooltip::new(full_name.clone())).into())
             .group(group.as_str())
             .relative()
@@ -3746,16 +3752,16 @@ impl Workspace {
         let row_limit = if self.terminal_fullscreen { 1 } else { 3 };
         let toolbar_width = layout_controls_width + caption_width;
         let available = if right_tab.is_some() {
-            right_offset - 16.
+            right_offset - 1.
         } else {
-            width - toolbar_width - 16.
+            width - toolbar_width - 9.
         };
         let columns =
             |width: f32| (((width + TAB_GAP) / (TAB_MIN_WIDTH + TAB_GAP)).floor() as usize).max(1);
         let needs_more = indices.len() > columns(available) * row_limit;
         let more_width = if needs_more { MORE_WIDTH } else { 0. };
         let available = (available - if right_tab.is_none() { more_width } else { 0. }).max(1.);
-        let right_space = width - right_offset - 16.;
+        let right_space = width - right_offset - 8.;
         let right_first_row = right_space - toolbar_width - more_width >= TAB_MIN_WIDTH;
         let right_width = (right_space
             - if right_first_row { toolbar_width + more_width } else { 0. })
@@ -3838,7 +3844,8 @@ impl Workspace {
                     .min_w_0()
                     .flex_1()
                     .gap_1()
-                    .px_2()
+                    .pl(px(1.))
+                    .pr_2()
                     .relative()
                     .pt(px(1. + tab_top_inset))
                     .when(windows_caption, |strip| {
@@ -3929,7 +3936,7 @@ impl Workspace {
                 bar.child(
                     div()
                         .absolute()
-                        .left(px(right_offset + 8.))
+                        .left(px(right_offset))
                         .top(px(1. + tab_top_inset + if right_first_row { 0. } else { ROW_HEIGHT + TAB_GAP }))
                         .h(px(ROW_HEIGHT))
                         .child(self.render_terminal_tab(index, px(preferred_width(index).min(right_width)), cx)),
@@ -7637,8 +7644,8 @@ mod tests {
             let left = window.find(("split-terminal-pane", 0usize)).bounds();
             let right = window.find(("split-terminal-pane", 1usize)).bounds();
             assert!(left.right() <= right.left());
-            assert!((window.find("tab-0").bounds().left() - left.left() - px(8.)).abs() <= px(2.));
-            assert!((window.find("tab-1").bounds().left() - right.left() - px(8.)).abs() <= px(2.));
+            assert!((window.find("tab-0").bounds().left() - left.left() - px(1.)).abs() <= px(2.));
+            assert!((window.find("tab-1").bounds().left() - right.left()).abs() <= px(2.));
 
             let divider = workspace.read(cx).terminal_splits[0].divider.clone();
             divider.update(cx, |divider, cx| {
@@ -7648,7 +7655,7 @@ mod tests {
             window.render_frame(cx);
             let resized_right = window.find(("split-terminal-pane", 1usize)).bounds();
             assert!(resized_right.left() > right.left() + px(32.));
-            assert!((window.find("tab-1").bounds().left() - resized_right.left() - px(8.)).abs() <= px(2.));
+            assert!((window.find("tab-1").bounds().left() - resized_right.left()).abs() <= px(2.));
 
 
             window.click(("split-terminal-pane", 1usize), cx);
@@ -7658,6 +7665,17 @@ mod tests {
             };
             assert!(view.read(cx).focus_handle().is_focused(window));
 
+
+            let from = window.find("tab-1").bounds().center();
+            let to = window.find("tab-0").bounds().center();
+            window.drag(from, to, cx);
+            window.render_frame(cx);
+            window.render_frame(cx);
+            assert_eq!(workspace.read(cx).active_terminal_id(), Some(1));
+            assert_eq!(workspace.read(cx).terminal_splits[0].tabs, [1, 0]);
+            let swapped_right = window.find(("split-terminal-pane", 0usize)).bounds();
+            assert!((swapped_right.left() - resized_right.left()).abs() <= px(2.));
+            assert!((window.find("tab-0").bounds().left() - swapped_right.left()).abs() <= px(2.));
 
             window.click("tab-2", cx);
             assert!(window.try_find(("split-terminal-pane", 0usize)).is_none());
