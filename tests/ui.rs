@@ -3663,7 +3663,10 @@ fn extended_settings_pages_apply_and_persist_changes(cx: &mut TestAppContext) {
         window.render_frame(cx);
         assert!(!settings.borrow().highlights.builtins_enabled);
         assert!(window.try_find("highlight-preview-status").is_some());
-        window.click("highlight-builtins-switch", cx);
+        window.click("highlight-enabled-switch", cx);
+        window.click("highlight-enabled-switch", cx);
+        assert!(settings.borrow().highlights.enabled);
+        assert!(settings.borrow().highlights.builtins_enabled);
         window.click("highlight-sample-toggle", cx);
         assert!(window.try_find("highlight-sample").is_some());
         window.click("highlight-sample", cx);

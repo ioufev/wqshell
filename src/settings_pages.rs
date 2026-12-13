@@ -834,6 +834,9 @@ impl Render for HighlightRulesEditor {
         let rules = settings.highlights.rules.clone();
         let change = self.change.clone();
         let count = rules.len();
+        let has_custom_rules = rules.iter().any(|rule| {
+            rule.enabled && rule.valid_pattern() && rule.valid_color()
+        });
         let sample = self.sample.read(cx).value();
         let samples = preview_lines(if self.show_sample { &sample } else { "" });
         let content = v_flex()
@@ -854,6 +857,9 @@ impl Render for HighlightRulesEditor {
                     move |value, window, cx| {
                         let mut next = settings.clone();
                         next.highlights.enabled = value;
+                        if value && !has_custom_rules {
+                            next.highlights.builtins_enabled = true;
+                        }
                         change(next, window, cx);
                     }
                 },
@@ -861,7 +867,7 @@ impl Render for HighlightRulesEditor {
             ))
             .child(self.render_builtins(&settings, cx))
             .when(enabled && !settings.highlights.builtins_enabled
-                && !rules.iter().any(|rule| rule.enabled && rule.valid_pattern() && rule.valid_color()),
+                && !has_custom_rules,
                 |content| {
                     content.child(h_flex().gap_2().items_center().flex_wrap()
                         .child(div().text_sm().text_color(cx.theme().muted_foreground)
