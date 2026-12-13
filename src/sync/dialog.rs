@@ -3,7 +3,7 @@ use std::{collections::BTreeMap, path::PathBuf, rc::Rc, sync::Arc};
 
 use gpui_kit::{
     component::{
-        ActiveTheme, Disableable, Sizable,
+        ActiveTheme, Disableable, Sizable, WindowExt,
         button::{Button, ButtonVariants as _},
         input::{InputContentType, InputState},
         switch::Switch,
@@ -87,8 +87,16 @@ pub fn page(
     let form = std::cell::RefCell::new(None);
     move |window, cx| {
         if form.borrow().is_none() {
-            *form.borrow_mut() =
-                build_form(store.clone(), secrets.clone(), reload.clone(), window, cx);
+            *form.borrow_mut() = super::config::root().map(|root| {
+                build_form(
+                    root,
+                    store.clone(),
+                    secrets.clone(),
+                    reload.clone(),
+                    window,
+                    cx,
+                )
+            });
         }
         form.borrow()
             .as_ref()
@@ -135,14 +143,14 @@ fn location_fields(location: Option<Location>) -> (Provider, String, String, Str
 }
 
 fn build_form(
+    root: PathBuf,
     store: Store,
     secrets: Arc<dyn SecretStore>,
     reload: Reload,
     window: &mut Window,
     cx: &mut App,
-) -> Option<Entity<SyncForm>> {
-    let root = super::config::root()?;
-    Some(cx.new(|cx| {
+) -> Entity<SyncForm> {
+    cx.new(|cx| {
         let saved = super::config::load(&root).ok().flatten();
         let automatic = saved.as_ref().is_some_and(|saved| saved.automatic);
         let connected = saved.is_some();
@@ -204,7 +212,7 @@ fn build_form(
             versions: Default::default(),
             choices: BTreeMap::new(),
         }
-    }))
+    })
 }
 
 struct SyncForm {
@@ -542,6 +550,9 @@ impl SyncForm {
                         ..
                     })
                 ) {
+                    if this.editing_connection {
+                        window.close_dialog(cx);
+                    }
                     this.editing_connection = false;
                     this.connected = true;
                     this.setup = None;
@@ -686,59 +697,105 @@ impl SyncForm {
     }
 }
 
+struct SyncSetupDialog(Entity<SyncForm>);
+
+impl Render for SyncSetupDialog {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let max_height = (window.viewport_size().height - px(130.)).max(px(140.));
+        div()
+            .id("sync-setup-dialog")
+            .test_support()
+            .max_h(max_height)
+            .overflow_y_scroll()
+            .child(
+                self.0
+                    .update(cx, |form, cx| form.render_content(true, window, cx)),
+            )
+    }
+}
+
 impl Render for SyncForm {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.render_content(false, window, cx)
+    }
+}
+
+impl SyncForm {
+    fn open_setup(&mut self, setup: Option<Setup>, window: &mut Window, cx: &mut Context<Self>) {
+        self.setup = setup;
+        self.editing_connection = true;
+        self.status = None;
+        let form = cx.entity();
+        let content = cx.new(|cx: &mut Context<SyncSetupDialog>| {
+            cx.observe(&form, |_, _, cx| cx.notify()).detach();
+            SyncSetupDialog(form.clone())
+        });
+        window.open_dialog(cx, move |dialog, _, _| {
+            dialog
+                .title(match setup {
+                    Some(Setup::Create) => t!("Create sync"),
+                    Some(Setup::Join) => t!("Join existing sync"),
+                    None => t!("Manage connection"),
+                })
+                .width(px(540.))
+                .close_button(false)
+                .keyboard(false)
+                .overlay_closable(false)
+                .child(content.clone())
+        });
+        cx.notify();
+    }
+
+    fn render_content(
+        &mut self,
+        in_dialog: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let joining = self.setup == Some(Setup::Join);
-        let dashboard = self.connected && !self.editing_connection;
+        let dashboard = self.connected && !in_dialog;
         let password_step = self.saved_password.is_none()
-            && (self.setup == Some(Setup::Create) || self.join_password_step || self.connected);
-        let choose_storage = self.editing_connection
+            && (self.setup == Some(Setup::Create) || self.join_password_step || self.connected)
+            && in_dialog;
+        let choose_storage = in_dialog
+            && self.editing_connection
             && !self.join_password_step
             && (joining || self.saved_password.is_some());
         let ready = self.saved_password.is_some()
-            && (dashboard || (self.editing_connection && (!joining || self.join_password_step)));
+            && (dashboard || (in_dialog && (!joining || self.join_password_step)));
 
-        div().id("sync-form").test_support().child(
+        div().id(if in_dialog { "sync-wizard" } else { "sync-form" }).test_support().child(
             gpui_kit::component::v_flex()
                 .gap_3()
-                .when(!self.connected && self.setup.is_none(), |body| {
+                .when(!self.connected && !in_dialog, |body| {
                     body.child(div().text_sm().text_color(cx.theme().muted_foreground)
                         .child(t!("Sync connections and groups between devices. Your data is encrypted before upload.")))
                         .child(gpui_kit::component::h_flex().gap_2()
-                            .child(Button::new("create-sync").small().primary().label(t!("Create sync"))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.setup = Some(Setup::Create);
-                                    this.editing_connection = true;
-                                    this.status = None;
-                                    cx.notify();
+                            .child(Button::new("create-sync").small().primary().label(t!("Create sync")).disabled(self.editing_connection)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.open_setup(Some(Setup::Create), window, cx);
                                 })))
-                            .child(Button::new("join-sync").small().outline().label(t!("Join existing sync"))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.setup = Some(Setup::Join);
-                                    this.editing_connection = true;
-                                    this.status = None;
-                                    cx.notify();
+                            .child(Button::new("join-sync").small().outline().label(t!("Join existing sync")).disabled(self.editing_connection)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.open_setup(Some(Setup::Join), window, cx);
                                 }))))
                 })
-                .when(self.editing_connection, |body| {
-                    body.child(gpui_kit::component::h_flex().justify_between().items_center()
-                        .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(match self.setup {
-                            Some(Setup::Create) => t!("Create sync"),
-                            Some(Setup::Join) => t!("Join existing sync"),
-                            None => t!("Manage connection"),
-                        }))
+                .when(in_dialog, |body| {
+                    body.child(gpui_kit::component::h_flex().justify_end()
                         .child(Button::new("cancel-sync-setup").small().ghost().label(t!("Cancel"))
                             .disabled(self.running).on_click(cx.listener(|this, _, window, cx| {
                                 this.cancel_setup(window, cx);
+                                if !this.editing_connection {
+                                    window.close_dialog(cx);
+                                }
                             }))))
                 })
                 .when(dashboard, |body| {
                     body.child(gpui_kit::component::h_flex().gap_2().items_center()
                         .child(div().flex_1().text_sm().child(t!("Storage: {provider}", provider = self.provider.label())))
                         .child(Button::new("edit-sync-connection").small().outline().label(t!("Manage connection"))
-                            .disabled(self.running).on_click(cx.listener(|this, _, _, cx| {
-                                this.editing_connection = true;
-                                cx.notify();
+                            .disabled(self.running || self.editing_connection).on_click(cx.listener(|this, _, window, cx| {
+                                this.open_setup(None, window, cx);
                             }))))
                         .child(div().text_sm().text_color(cx.theme().muted_foreground).child(
                             self.last_success.map_or_else(
@@ -746,7 +803,7 @@ impl Render for SyncForm {
                                 |date| t!("Last successful sync: {date}", date = date.format("%Y-%m-%d %H:%M").to_string()).into_owned(),
                             )))
                 })
-                .when(self.saved_password.is_some() && !self.connected && self.setup.is_some(), |body| {
+                .when(in_dialog && self.saved_password.is_some() && !self.connected && self.setup.is_some(), |body| {
                     body.child(
                         gpui_kit::component::h_flex().child(
                             Button::new("correct-sync-password")
@@ -1104,7 +1161,7 @@ impl Render for SyncForm {
                     body.child(div().text_sm().text_color(cx.theme().muted_foreground)
                         .child(t!("Storage authorized")))
                 })
-                .when(self.connected && self.editing_connection, |body| {
+                .when(in_dialog && self.connected && self.editing_connection, |body| {
                     body.child(Button::new("disconnect-sync").small().outline()
                         .label(t!("Disconnect this device"))
                         .disabled(self.running)
@@ -1114,6 +1171,7 @@ impl Render for SyncForm {
                                     this.connected = false;
                                     this.automatic = false;
                                     this.cancel_setup(window, cx);
+                                    window.close_dialog(cx);
                                 }
                                 Err(error) => {
                                     this.status = Some((error.to_string(), true));
@@ -1135,7 +1193,7 @@ impl Render for SyncForm {
                             cx.notify();
                         })))
                 })
-                .when(joining && self.join_password_step, |body| {
+                .when(in_dialog && joining && self.join_password_step, |body| {
                     body.child(Button::new("sync-join-back").small().ghost().label(t!("Back"))
                         .disabled(self.running).on_click(cx.listener(|this, _, _, cx| {
                             this.join_password_step = false;
@@ -1144,7 +1202,7 @@ impl Render for SyncForm {
                             cx.notify();
                         })))
                 })
-                .when_some(self.join_preview.as_ref(), |body, (hosts, groups, _)| {
+                .when_some(self.join_preview.as_ref().filter(|_| in_dialog), |body, (hosts, groups, _)| {
                     body.child(div().text_sm().child(t!(
                         "After merging: {hosts} connections and {groups} groups.",
                         hosts = hosts, groups = groups,
@@ -1184,10 +1242,10 @@ impl Render for SyncForm {
                                 cx.notify();
                             }))))
                 })
-                .when(self.running, |body| {
+                .when(self.running && (in_dialog || !self.editing_connection), |body| {
                     body.child(div().text_sm().child(t!("Synchronizing…")))
                 })
-                .when_some(self.status.clone(), |body, (message, error)| {
+                .when_some(self.status.clone().filter(|_| in_dialog || !self.editing_connection), |body, (message, error)| {
                     body.child(
                         div()
                             .text_sm()
@@ -1199,7 +1257,7 @@ impl Render for SyncForm {
                             .child(message),
                     )
                 })
-                .children(self.conflicts.iter().enumerate().map(|(index, conflict)| {
+                .children(self.conflicts.iter().filter(|_| in_dialog || !self.editing_connection).enumerate().map(|(index, conflict)| {
                     gpui_kit::component::v_flex()
                         .gap_1()
                         .text_sm()
@@ -1244,7 +1302,7 @@ impl Render for SyncForm {
                         )
                 }))
 
-        )
+        ).into_any_element()
     }
 }
 
@@ -1326,5 +1384,65 @@ fn conflict_value(value: Option<&serde_json::Value>) -> String {
             }
         }
         Some(value) => value.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SyncForm, build_form};
+    use gpui_kit::component::Root;
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{
+        AppContext as _, Context, Entity, IntoElement, ParentElement, Render, TestAppContext,
+        Window, div, px, size,
+    };
+    use wqshell_hosts::{MemorySecretStore, Store};
+    use std::{rc::Rc, sync::Arc};
+
+    struct TestSettings(Entity<SyncForm>);
+
+    impl Render for TestSettings {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .child(self.0.clone())
+                .children(Root::render_dialog_layer(window, cx))
+        }
+    }
+
+    #[gpui_kit::test]
+    fn setup_and_join_open_modal_steps(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let data = tempfile::tempdir().unwrap();
+        let handle = cx.open_window(size(px(760.), px(560.)), |window, cx| {
+            let form = build_form(
+                data.path().to_owned(),
+                Store::open_in_memory().unwrap(),
+                Arc::new(MemorySecretStore::default()),
+                Rc::new(|_| {}),
+                window,
+                cx,
+            );
+            let settings = cx.new(|_| TestSettings(form));
+            Root::new(settings, window, cx)
+        });
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("sync-setup-dialog").is_none());
+            window.click("create-sync", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("sync-setup-dialog").is_some());
+            assert!(window.try_find("save-sync-password").is_some());
+            assert!(window.try_find(("sync-backend", 0usize)).is_none());
+
+            window.click("cancel-sync-setup", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("sync-setup-dialog").is_none());
+            window.click("join-sync", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("sync-setup-dialog").is_some());
+            assert!(window.try_find("sync-join-continue").is_some());
+            assert!(window.try_find("save-sync-password").is_none());
+        })
+        .unwrap();
     }
 }
