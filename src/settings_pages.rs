@@ -860,6 +860,23 @@ impl Render for HighlightRulesEditor {
                 cx,
             ))
             .child(self.render_builtins(&settings, cx))
+            .when(enabled && !settings.highlights.builtins_enabled
+                && !rules.iter().any(|rule| rule.enabled && rule.valid_pattern() && rule.valid_color()),
+                |content| {
+                    content.child(h_flex().gap_2().items_center().flex_wrap()
+                        .child(div().text_sm().text_color(cx.theme().muted_foreground)
+                            .child(t!("Highlighting is on, but no rules are active.")))
+                        .child(Button::new("highlight-enable-builtins")
+                            .small()
+                            .outline()
+                            .label(t!("Enable built-in highlighting rules"))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                let mut next = this.settings.borrow().clone();
+                                next.highlights.builtins_enabled = true;
+                                this.commit(next, window, cx);
+                            }))))
+                },
+            )
             .child(self.render_preview(&settings, &samples, cx))
             .child(
                 div()

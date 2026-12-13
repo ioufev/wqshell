@@ -3724,3 +3724,7 @@ _version: 2
 "Disconnect this device":
   en: "Disconnect this device"
   zh-CN: "断开此设备"
+
+"Highlighting is on, but no rules are active.":
+  en: "Highlighting is on, but no rules are active."
+  zh-CN: "关键字高亮已开启，但当前没有生效的规则。"
