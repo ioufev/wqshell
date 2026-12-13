@@ -239,7 +239,7 @@ pub static THEMES: &[TerminalTheme] = &[
                 rgb(0xcc6666),
                 rgb(0xb5bd68),
                 rgb(0xf0c674),
-                rgb(0xa6cff5),
+                rgb(0xb3d8fa),
                 rgb(0xb294bb),
                 rgb(0x8abeb7),
                 rgb(0xffffff),

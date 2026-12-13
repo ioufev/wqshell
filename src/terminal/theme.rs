@@ -352,7 +352,7 @@ mod tests {
         assert_eq!(palette.ansi[12], rgb(0xc1e0ff));
         assert_eq!(palette.foreground, rgb(0xffffff));
         assert_eq!(palette.ansi[7], rgb(0xffffff));
-        assert_eq!(palette.ansi[4], rgb(0xa6cff5));
+        assert_eq!(palette.ansi[4], rgb(0xb3d8fa));
         assert_eq!(&palette.ansi[..4], &tomorrow.ansi[..4]);
         assert_eq!(&palette.ansi[5..7], &tomorrow.ansi[5..7]);
         assert_eq!(palette.background, rgb(0x2d5064));
