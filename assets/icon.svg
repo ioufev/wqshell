@@ -32,8 +32,10 @@
   <path d="M334 117 401 48a14 14 0 0 1 16-3l51 20a17 17 0 0 1 10 16v61H334Z" fill="url(#sidebar)"/>
   <rect x="142" y="130" width="342" height="342" rx="77" fill="url(#screen)" stroke="#DED9E8" stroke-opacity=".18" stroke-width="2"/>
   <g>
-    <path d="M49 115 61 172 77 133 94 172 108 115"
-          transform="matrix(1 0 -.18 1 26 0)" fill="none" stroke="url(#letter)" stroke-width="12" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M47 116 55 159 69 132 83 159 92 116
+             M121 116c-11 0-17 8-17 21s6 22 17 22 17-9 17-22-6-21-17-21z
+             M124 148l16 15"
+          transform="matrix(1 0 -.18 1 26 0)" fill="none" stroke="url(#letter)" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/>
     <path d="m210 245 84 53-84 53m120 9h91"
           fill="none" stroke="#A2F9D8" stroke-width="23" stroke-linecap="round" stroke-linejoin="round"/>
     <g id="glint" transform="translate(14 -4) scale(1 .92)">
