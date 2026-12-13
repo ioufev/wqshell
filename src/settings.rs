@@ -259,7 +259,7 @@ pub struct HighlightSettings {
 impl Default for HighlightSettings {
     fn default() -> Self {
         Self {
-            enabled: false,
+            enabled: true,
             builtins_enabled: true,
             preset: HighlightPreset::default(),
             rules: Vec::new(),
@@ -315,7 +315,7 @@ pub struct SettingsExtras {
     #[serde(default = "default_true")]
     pub cursor_blinking: bool,
     #[serde(default)]
-    pub highlight_enabled: bool,
+    pub highlight_enabled: Option<bool>,
     #[serde(default)]
     pub highlight_rules: Vec<HighlightRule>,
     #[serde(default)]
@@ -460,7 +460,7 @@ impl Settings {
             None => false,
         };
         settings.highlights = HighlightSettings {
-            enabled: extras.highlight_enabled,
+            enabled: extras.highlight_enabled.unwrap_or(settings.highlights.enabled),
             builtins_enabled,
             preset: extras.highlight_preset,
             rules,
@@ -534,7 +534,7 @@ impl Settings {
             file_icon_theme: self.file_icon_theme,
             cursor_style: self.cursor_style,
             cursor_blinking: self.cursor_blinking,
-            highlight_enabled: self.highlights.enabled,
+            highlight_enabled: Some(self.highlights.enabled),
             highlight_rules: self.highlights.rules,
             highlight_presets_initialized: true,
             highlight_builtins_enabled: Some(self.highlights.builtins_enabled),
@@ -860,16 +860,25 @@ mod tests {
         assert!(!settings.ask_download_destination);
         assert_eq!(settings.cursor_style, CursorStyle::Block);
         assert!(settings.cursor_blinking);
-        assert!(!settings.highlights.enabled);
+        assert!(settings.highlights.enabled);
         assert!(settings.highlights.rules.is_empty());
         assert!(settings.highlights.builtins_enabled);
         assert!(settings.shortcut_overrides.is_empty());
     }
 
     #[test]
+    fn keyword_highlighting_defaults_on_and_preserves_explicit_opt_out() {
+        assert!(Settings::default().highlights.enabled);
+        assert!(Settings::parse("").highlights.enabled);
+        let disabled = Settings::parse("highlight_enabled = false");
+        assert!(!disabled.highlights.enabled);
+        assert_eq!(Settings::parse(&disabled.clone().serialize()), disabled);
+    }
+
+    #[test]
     fn untouched_legacy_presets_move_out_of_custom_rules() {
         let legacy = SettingsExtras {
-            highlight_enabled: true,
+            highlight_enabled: Some(true),
             highlight_rules: default_highlight_rules(Language::English),
             highlight_presets_initialized: true,
             ..SettingsExtras::default()
@@ -887,7 +896,7 @@ mod tests {
         edited[0].note = "My errors".into();
         for rules in [edited, Vec::new()] {
             let legacy = SettingsExtras {
-                highlight_enabled: true,
+                highlight_enabled: Some(true),
                 highlight_rules: rules.clone(),
                 highlight_presets_initialized: true,
                 ..SettingsExtras::default()
