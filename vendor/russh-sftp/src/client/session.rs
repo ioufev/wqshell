@@ -1,4 +1,4 @@
-// Modified for rssh: preserve each directory entry’s server-provided longname.
+// Modified for wqshell: preserve each directory entry’s server-provided longname.
 use std::sync::Arc;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 

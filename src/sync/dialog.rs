@@ -11,7 +11,7 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
     *,
 };
-use rssh_hosts::{
+use wqshell_hosts::{
     SecretStore, Store,
     sync::{Conflict, Merge, Side},
 };
@@ -1025,7 +1025,7 @@ impl Render for SyncForm {
                                     self.github_code.clone(),
                                     |body, code| {
                                         body.child(div().text_sm().child(t!(
-                                            "Enter this code in GitHub to authorize rssh."
+                                            "Enter this code in GitHub to authorize wqshell."
                                         )))
                                         .child(
                                             gpui_kit::component::h_flex()

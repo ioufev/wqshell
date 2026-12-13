@@ -35,7 +35,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use rssh_hosts::{DIRECTORY_BOOKMARK_LIMIT, Host, Store};
+use wqshell_hosts::{DIRECTORY_BOOKMARK_LIMIT, Host, Store};
 
 #[derive(Clone, Copy)]
 enum TransferSource {
@@ -158,10 +158,10 @@ struct PendingFileTransfer {
 }
 
 enum FileCheckpoint {
-    Download(rssh_sftp::DownloadCheckpoint),
+    Download(wqshell_sftp::DownloadCheckpoint),
     Upload {
-        target: Option<rssh_sftp::UploadTarget>,
-        state: rssh_sftp::UploadCheckpoint,
+        target: Option<wqshell_sftp::UploadTarget>,
+        state: wqshell_sftp::UploadCheckpoint,
     },
 }
 
@@ -277,8 +277,8 @@ pub type OpenFolderInTerminal = Arc<dyn Fn(&str, &mut Window, &mut App) + Send +
 pub struct SftpView {
     host: Host,
     store: Store,
-    sftp: Arc<rssh_sftp::Sftp>,
-    login_sftp: Arc<rssh_sftp::Sftp>,
+    sftp: Arc<wqshell_sftp::Sftp>,
+    login_sftp: Arc<wqshell_sftp::Sftp>,
     switching_identity: bool,
     closed: bool,
     reconnect_files: Option<Rc<dyn Fn(&mut App)>>,
@@ -309,7 +309,7 @@ impl SftpView {
     pub fn new(
         host: Host,
         store: Store,
-        sftp: rssh_sftp::Sftp,
+        sftp: wqshell_sftp::Sftp,
         runtime: Arc<tokio::runtime::Runtime>,
         transfers: Entity<TransferLog>,
         previous_path: Option<String>,
@@ -567,7 +567,7 @@ impl SftpView {
                         });
                         this.set_initial_listing(Ok((home, path, entries)), cx);
                     }
-                    Err(error) if error.is::<rssh_sftp::SudoPasswordRequired>() => {
+                    Err(error) if error.is::<wqshell_sftp::SudoPasswordRequired>() => {
                         this.status = None;
                         let view = cx.entity().downgrade();
                         let _ = cx.update_window(window, |_, window, cx| {
@@ -1437,7 +1437,7 @@ impl SftpView {
         &self,
         plan: DroppedUpload,
         size: u64,
-        conflict: rssh_sftp::UploadTarget,
+        conflict: wqshell_sftp::UploadTarget,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1524,7 +1524,7 @@ impl SftpView {
         &mut self,
         plan: DroppedUpload,
         size: u64,
-        expected: Option<rssh_sftp::UploadTarget>,
+        expected: Option<wqshell_sftp::UploadTarget>,
         window: AnyWindowHandle,
         cx: &mut Context<Self>,
     ) {
@@ -1997,8 +1997,8 @@ impl SftpView {
                     && this.transfer_id == Some(id)
                     && (result.is_ok()
                         || result.as_ref().is_err_and(|error| {
-                            error.is::<rssh_sftp::TransferChanged>()
-                                || rssh_sftp::is_remote_permission_denied(error)
+                            error.is::<wqshell_sftp::TransferChanged>()
+                                || wqshell_sftp::is_remote_permission_denied(error)
                         }))
                 {
                     this.transfers.update(cx, |log, _| log.pending_file = None);
@@ -2045,7 +2045,7 @@ impl SftpView {
             && self.host.username != "root"
             && result
                 .as_ref()
-                .is_err_and(rssh_sftp::is_remote_permission_denied);
+                .is_err_and(wqshell_sftp::is_remote_permission_denied);
         let bytes = result.as_ref().ok().copied();
         if let Some(id) = transfer_id {
             self.transfers.update(cx, |log, cx| {
@@ -3034,7 +3034,7 @@ impl SftpView {
 }
 
 fn file_transfer_error(error: &anyhow::Error, upload: bool) -> String {
-    if rssh_sftp::is_remote_permission_denied(error) {
+    if wqshell_sftp::is_remote_permission_denied(error) {
         if upload {
             t!("Permission denied. You may lack write access to the remote destination.")
                 .into_owned()
@@ -3886,7 +3886,7 @@ fn archive_member(name: &str) -> anyhow::Result<&str> {
 }
 
 async fn download_packed_folder(
-    sftp: &rssh_sftp::Sftp,
+    sftp: &wqshell_sftp::Sftp,
     remote: &str,
     local: &Path,
     mut progress: impl FnMut(u64),
@@ -3955,7 +3955,7 @@ async fn local_folder_size(path: &std::path::Path) -> anyhow::Result<u64> {
 }
 
 async fn upload_folder(
-    sftp: &rssh_sftp::Sftp,
+    sftp: &wqshell_sftp::Sftp,
     local: &std::path::Path,
     remote: &str,
     mut progress: impl FnMut(u64),
@@ -3964,7 +3964,7 @@ async fn upload_folder(
     upload_folder_contents(sftp, local, remote, &mut progress).await
 }
 
-async fn ensure_remote_dir(sftp: &rssh_sftp::Sftp, path: &str) -> anyhow::Result<()> {
+async fn ensure_remote_dir(sftp: &wqshell_sftp::Sftp, path: &str) -> anyhow::Result<()> {
     if let Err(error) = sftp.create_dir(path).await {
         sftp.list_dir(path)
             .await
@@ -3974,7 +3974,7 @@ async fn ensure_remote_dir(sftp: &rssh_sftp::Sftp, path: &str) -> anyhow::Result
 }
 
 async fn upload_folder_contents(
-    sftp: &rssh_sftp::Sftp,
+    sftp: &wqshell_sftp::Sftp,
     local: &std::path::Path,
     remote: &str,
     progress: &mut impl FnMut(u64),
@@ -4011,7 +4011,7 @@ async fn upload_folder_contents(
     Ok(transferred)
 }
 
-async fn list_remote(sftp: &rssh_sftp::Sftp, path: &str) -> anyhow::Result<Vec<FileEntry>> {
+async fn list_remote(sftp: &wqshell_sftp::Sftp, path: &str) -> anyhow::Result<Vec<FileEntry>> {
     let entries = sftp.list_dir(path).await?;
     Ok(entries
         .into_iter()
@@ -4030,7 +4030,7 @@ async fn list_remote(sftp: &rssh_sftp::Sftp, path: &str) -> anyhow::Result<Vec<F
 }
 
 async fn build_remote_tree(
-    sftp: &rssh_sftp::Sftp,
+    sftp: &wqshell_sftp::Sftp,
     path: &str,
     entries: &[FileEntry],
 ) -> anyhow::Result<TreeNode> {

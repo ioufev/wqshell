@@ -1,5 +1,5 @@
-use rssh::forward_dialog::build_rule;
-use rssh_hosts::ForwardDirection;
+use wqshell::forward_dialog::build_rule;
+use wqshell_hosts::ForwardDirection;
 
 #[test]
 fn build_rule_validates_ports_and_target() {

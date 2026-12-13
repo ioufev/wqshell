@@ -366,7 +366,7 @@ impl Default for Settings {
             terminal_visuals: TerminalVisuals::default(),
             download_directory: default_download_directory(),
             ask_download_destination: false,
-            http_forward_port: rssh_ssh::DEFAULT_HTTP_FORWARD_PORT,
+            http_forward_port: wqshell_ssh::DEFAULT_HTTP_FORWARD_PORT,
             file_icon_theme: Default::default(),
             cursor_style: CursorStyle::default(),
             cursor_blinking: true,
@@ -415,7 +415,7 @@ impl Settings {
             Ok(contents) => Self::parse(&contents),
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => Self::default(),
             Err(err) => {
-                eprintln!("rssh: cannot read settings: {err}");
+                eprintln!("wqshell: cannot read settings: {err}");
                 Self::default()
             }
         }
@@ -658,7 +658,7 @@ fn default_terminal_font() -> &'static str {
 }
 
 fn settings_path() -> Option<PathBuf> {
-    dirs::data_dir().map(|path| path.join("rssh").join("settings.toml"))
+    dirs::data_dir().map(|path| path.join("wqshell").join("settings.toml"))
 }
 
 #[cfg(test)]
@@ -805,7 +805,7 @@ mod tests {
 
     #[test]
     fn http_forward_port_round_trips_and_defaults_for_old_settings() {
-        let default = rssh_ssh::DEFAULT_HTTP_FORWARD_PORT;
+        let default = wqshell_ssh::DEFAULT_HTTP_FORWARD_PORT;
         assert_eq!(Settings::parse("").http_forward_port, default);
         assert_eq!(
             Settings::parse("http_forward_port = 0").http_forward_port,
@@ -826,7 +826,7 @@ mod tests {
     #[test]
     fn extended_settings_round_trip() {
         let settings = Settings {
-            download_directory: "/tmp/rssh-downloads".into(),
+            download_directory: "/tmp/wqshell-downloads".into(),
             ask_download_destination: true,
             file_icon_theme: crate::file_icons::FileIconTheme::Monochrome,
             cursor_style: CursorStyle::Beam,

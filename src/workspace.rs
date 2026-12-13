@@ -23,12 +23,12 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use rssh_hosts::{
+use wqshell_hosts::{
     AuthMethod, CredentialKind, ForwardDirection, Host, SecretStore, Store,
     credential_passphrase_key, credential_password_key, host_key_passphrase_key, host_password_key,
     saved_key_passphrase,
 };
-use rssh_ssh::{Auth, ConnectionFailure, ConnectionStage, HostKeyChallenge};
+use wqshell_ssh::{Auth, ConnectionFailure, ConnectionStage, HostKeyChallenge};
 
 use crate::command_store::CommandLibrary;
 use crate::dialog_input::tool_search;
@@ -165,7 +165,7 @@ impl Global for HttpMappingPort {}
 
 pub(crate) fn http_mapping_port(cx: &App) -> u16 {
     cx.try_global::<HttpMappingPort>()
-        .map_or(rssh_ssh::DEFAULT_HTTP_FORWARD_PORT, |value| value.0)
+        .map_or(wqshell_ssh::DEFAULT_HTTP_FORWARD_PORT, |value| value.0)
 }
 
 struct TerminalSplit {
@@ -286,8 +286,8 @@ enum TabState {
 }
 
 enum ConnectOutcome {
-    Shell(rssh_ssh::Session),
-    Files(rssh_sftp::Sftp),
+    Shell(wqshell_ssh::Session),
+    Files(wqshell_sftp::Sftp),
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -962,7 +962,7 @@ impl Workspace {
         }
         WindowOptions {
             titlebar: Some(TitlebarOptions {
-                title: Some("rssh".into()),
+                title: Some("wqshell".into()),
                 appears_transparent: cfg!(target_os = "windows"),
                 ..Default::default()
             }),
@@ -1791,7 +1791,7 @@ impl Workspace {
         let Some(writer) = terminal.read(cx).session_writer() else { return };
         let command = format!(
             "exec sudo -S -p {} -u root -- /bin/sh -c {}",
-            shell_quote(rssh_ssh::SUDO_PROMPT),
+            shell_quote(wqshell_ssh::SUDO_PROMPT),
             shell_quote(&remote_tool_command(ToolKind::Network)),
         );
         let receiver = match writer.exec_sudo(command, password) {
@@ -1832,7 +1832,7 @@ impl Workspace {
                         state.network.started = true;
                         false
                     }
-                    Err(error) if error.is::<rssh_ssh::SudoPasswordRequired>() => true,
+                    Err(error) if error.is::<wqshell_ssh::SudoPasswordRequired>() => true,
                     Err(error) => {
                         state.network.error = Some(error.to_string());
                         false
@@ -2291,7 +2291,7 @@ impl Workspace {
                     for seconds in [1, 2] {
                         tokio::time::sleep(Duration::from_secs(seconds)).await;
                         match connect_host(&host, auth.clone(), &jumps, kind).await {
-                            Err(error) if rssh_ssh::is_transient_connection_error(&error) => {
+                            Err(error) if wqshell_ssh::is_transient_connection_error(&error) => {
                                 continue;
                             }
                             result => return result,
@@ -2484,7 +2484,7 @@ impl Workspace {
         }))
     }
 
-    fn prepare_connect(&self, host: &Host) -> anyhow::Result<(Auth, Vec<rssh_ssh::JumpHop>)> {
+    fn prepare_connect(&self, host: &Host) -> anyhow::Result<(Auth, Vec<wqshell_ssh::JumpHop>)> {
         Self::prepare_connection(&self.store, &*self.secrets, host)
     }
 
@@ -2492,7 +2492,7 @@ impl Workspace {
         store: &Store,
         secrets: &dyn SecretStore,
         host: &Host,
-    ) -> anyhow::Result<(Auth, Vec<rssh_ssh::JumpHop>)> {
+    ) -> anyhow::Result<(Auth, Vec<wqshell_ssh::JumpHop>)> {
         let auth = Self::resolve_auth(store, secrets, host)?;
         let chain = Self::read_jump_chain(store, host).with_context(|| {
             ConnectionFailure::new(ConnectionStage::Configuration, &host.address, host.port)
@@ -2502,7 +2502,7 @@ impl Workspace {
             .iter()
             .rev()
             .map(|jump| {
-                Ok(rssh_ssh::JumpHop {
+                Ok(wqshell_ssh::JumpHop {
                     host: jump.address.clone(),
                     port: jump.port,
                     username: jump.username.clone(),
@@ -2892,7 +2892,7 @@ impl Workspace {
         let endpoint = endpoint_label(&address, port);
         let (tx, rx) = tokio::sync::oneshot::channel();
         self.runtime.spawn(async move {
-            let _ = tx.send(rssh_ssh::probe_tcp(&address, port).await);
+            let _ = tx.send(wqshell_ssh::probe_tcp(&address, port).await);
         });
         window.push_notification(t!("Testing TCP connection…"), cx);
         window.spawn(cx, async move |cx| {
@@ -4498,21 +4498,21 @@ impl Workspace {
             )
         });
         let forward = match rule.direction {
-            ForwardDirection::Http => rssh_ssh::Forward::Http {
+            ForwardDirection::Http => wqshell_ssh::Forward::Http {
                 domain: http_domain.clone().expect("HTTP mapping domain"),
                 listen_port: cx.global::<HttpMappingPort>().0,
                 target_host: rule.target_host,
                 target_port: rule.target_port,
             },
-            ForwardDirection::Dynamic => rssh_ssh::Forward::Dynamic {
+            ForwardDirection::Dynamic => wqshell_ssh::Forward::Dynamic {
                 listen_port: rule.listen_port,
             },
-            ForwardDirection::Local => rssh_ssh::Forward::Local {
+            ForwardDirection::Local => wqshell_ssh::Forward::Local {
                 listen_port: rule.listen_port,
                 target_host: rule.target_host,
                 target_port: rule.target_port,
             },
-            ForwardDirection::Remote => rssh_ssh::Forward::Remote {
+            ForwardDirection::Remote => wqshell_ssh::Forward::Remote {
                 listen_host: if rule.listen_host.is_empty() {
                     "127.0.0.1".to_string()
                 } else {
@@ -4772,7 +4772,7 @@ impl Workspace {
                 let access = match rule.direction {
                     ForwardDirection::Http if listening => Some(format!(
                         "{}/",
-                        rssh_ssh::http_forward_origin(displayed_domain.unwrap_or(&rule.listen_host), port)
+                        wqshell_ssh::http_forward_origin(displayed_domain.unwrap_or(&rule.listen_host), port)
                     )),
                     ForwardDirection::Http => None,
                     ForwardDirection::Remote => {
@@ -5651,7 +5651,7 @@ impl Workspace {
                 .processes
                 .text
                 .lines()
-                .find(|line| line.starts_with("---RSSH-MEM---")),
+                .find(|line| line.starts_with("---WQSHELL-MEM---")),
         );
         let mut rows = state
             .process_rows
@@ -6460,11 +6460,11 @@ impl Workspace {
 async fn connect_host(
     host: &Host,
     auth: Auth,
-    jumps: &[rssh_ssh::JumpHop],
+    jumps: &[wqshell_ssh::JumpHop],
     kind: TabKind,
 ) -> anyhow::Result<ConnectOutcome> {
     match kind {
-        TabKind::Terminal => rssh_ssh::connect_jumps(
+        TabKind::Terminal => wqshell_ssh::connect_jumps(
             jumps,
             &host.address,
             host.port,
@@ -6476,7 +6476,7 @@ async fn connect_host(
         .await
         .map(ConnectOutcome::Shell),
         TabKind::Sftp { .. } => {
-            rssh_sftp::connect_jumps(jumps, &host.address, host.port, &host.username, auth)
+            wqshell_sftp::connect_jumps(jumps, &host.address, host.port, &host.username, auth)
                 .await
                 .map(ConnectOutcome::Files)
         }
@@ -6492,7 +6492,7 @@ fn format_forward_endpoint(host: &str, port: u16) -> String {
     }
 }
 
-fn forward_rule_label(rule: &rssh_hosts::ForwardRule) -> String {
+fn forward_rule_label(rule: &wqshell_hosts::ForwardRule) -> String {
     match rule.direction {
         ForwardDirection::Http => format!(
             "{} → {}",
@@ -6522,12 +6522,12 @@ fn parse_processes(output: &str) -> Vec<ProcessInfo> {
     let total_memory = parse_process_memory(
         output
             .lines()
-            .find(|line| line.starts_with("---RSSH-MEM---")),
+            .find(|line| line.starts_with("---WQSHELL-MEM---")),
     );
     output
         .lines()
         .filter_map(|line| {
-            if line.starts_with("---RSSH-") {
+            if line.starts_with("---WQSHELL-") {
                 return None;
             }
             if line.contains('\t') {
@@ -6587,7 +6587,7 @@ fn parse_processes(output: &str) -> Vec<ProcessInfo> {
 }
 
 fn parse_process_memory(line: Option<&str>) -> u64 {
-    line.and_then(|line| line.trim().strip_prefix("---RSSH-MEM---"))
+    line.and_then(|line| line.trim().strip_prefix("---WQSHELL-MEM---"))
         .and_then(|value| value.parse().ok())
         .unwrap_or(0)
 }
@@ -6607,7 +6607,7 @@ struct ProcessDetail {
 
 impl ProcessDetail {
     fn parse(output: &str) -> Option<Self> {
-        let (fields, command) = output.split_once("\n---RSSH-COMMAND---\n")?;
+        let (fields, command) = output.split_once("\n---WQSHELL-COMMAND---\n")?;
         let fields = fields
             .split('\n')
             .map(|field| field.trim().to_owned())
@@ -6696,7 +6696,7 @@ fi
 [ -n "$command" ] || command=$(pfield "$pid" args)
 [ "$(identity)" = "$expected" ] || exit 3
 printf '%s\n' "$parent_name" "$state" "$started" "$elapsed" "$cpu_time" "$vsz" \
-  "$threads" "$tty" "$priority" "$nice" "$children" "$descendants" '---RSSH-COMMAND---' "$command"
+  "$threads" "$tty" "$priority" "$nice" "$children" "$descendants" '---WQSHELL-COMMAND---' "$command"
 "#,
         pid = process.pid,
         expected = shell_quote(process.started.trim()),
@@ -6750,7 +6750,7 @@ elif command -v sysctl >/dev/null 2>&1; then
 else
   mem=0
 fi
-printf '%s\n' "---RSSH-MEM---${mem:-0}"
+printf '%s\n' "---WQSHELL-MEM---${mem:-0}"
 if ps -axo pid=,user=,pcpu=,rss=,args= >/dev/null 2>&1; then
   ps -axo pid=,user=,pcpu=,rss=,args= 2>/dev/null
 elif ps -eo pid=,user=,pcpu=,rss=,args= >/dev/null 2>&1; then
@@ -6787,7 +6787,7 @@ fi | {
 "#
         .to_string(),
         ToolKind::Network => r#"export LC_ALL=C
-m() { printf '%s\n' "---RSSH-$1---"; }
+m() { printf '%s\n' "---WQSHELL-$1---"; }
 s=''
 if command -v ss >/dev/null 2>&1; then
   s=$(ss -tunapiH 2>/dev/null || ss -tunapi 2>/dev/null)
@@ -6826,7 +6826,7 @@ fn parse_network_snapshot(output: &str) -> NetworkSnapshot {
     let mut section = "";
     for line in output.lines() {
         if let Some(name) = line
-            .strip_prefix("---RSSH-")
+            .strip_prefix("---WQSHELL-")
             .and_then(|line| line.strip_suffix("---"))
         {
             section = name;
@@ -7229,7 +7229,7 @@ impl Render for Workspace {
                                 .justify_center()
                                 .gap_2()
                                 .text_color(cx.theme().muted_foreground)
-                                .child(div().text_lg().child("rssh"))
+                                .child(div().text_lg().child("wqshell"))
                                 .child(t!(
                                     "Double-click a host to connect, or create one with “New host”."
                                 )),
@@ -7324,7 +7324,7 @@ impl Render for Workspace {
                                                 .bg(visual::canvas(cx))
                                                 .border_b_1()
                                                 .border_color(visual::divider(cx))
-                                                .child(div().id("sidebar-app-name").test_support().text_sm().child("rssh")),
+                                                .child(div().id("sidebar-app-name").test_support().text_sm().child("wqshell")),
                                         )
                                     })
                                     .when(self.macos_top_bar, |sidebar| {
@@ -7342,12 +7342,12 @@ impl Render for Workspace {
                                                             div()
                                                                 .id("sidebar-app-name")
                                                                 .test_support()
-                                                                .aria_label("rssh")
+                                                                .aria_label("wqshell")
                                                                 .text_sm()
                                                                 .text_color(
                                                                     cx.theme().muted_foreground,
                                                                 )
-                                                                .child("rssh"),
+                                                                .child("wqshell"),
                                                         ),
                                                 ),
                                         )
@@ -7534,7 +7534,7 @@ mod tests {
     #[test]
     fn process_identity_and_memory_percentage_are_parsed() {
         let rows = parse_processes(
-            "---RSSH-MEM---104857600\n42\tdeploy\t7.5\t1024\t123456\tpython worker.py --label=hello world\n",
+            "---WQSHELL-MEM---104857600\n42\tdeploy\t7.5\t1024\t123456\tpython worker.py --label=hello world\n",
         );
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].pid, 42);
@@ -7587,7 +7587,7 @@ mod tests {
     #[test]
     fn proc_network_fallback_resolves_socket_owners() {
         let snapshot = parse_network_snapshot(
-            "---RSSH-IF---\nlo UNKNOWN 127.0.0.1/8\n---RSSH-ROUTE---\ndefault via 10.0.0.1\n---RSSH-TCP---\n  sl local_address rem_address st tx_queue rx_queue tr tm->when retrnsmt uid timeout inode\n  0: 0100007F:1F90 00000000:0000 0A 00000000:00000000 00:00000000 00000000 1000 0 12345 1\n---RSSH-FD---\n/proc/42/fd/:\nlrwx------ 1 root root 64 socket:[12345]\n---RSSH-COMM---\n42 nginx\n---RSSH-END---\n",
+            "---WQSHELL-IF---\nlo UNKNOWN 127.0.0.1/8\n---WQSHELL-ROUTE---\ndefault via 10.0.0.1\n---WQSHELL-TCP---\n  sl local_address rem_address st tx_queue rx_queue tr tm->when retrnsmt uid timeout inode\n  0: 0100007F:1F90 00000000:0000 0A 00000000:00000000 00:00000000 00000000 1000 0 12345 1\n---WQSHELL-FD---\n/proc/42/fd/:\nlrwx------ 1 root root 64 socket:[12345]\n---WQSHELL-COMM---\n42 nginx\n---WQSHELL-END---\n",
         );
         assert_eq!(snapshot.sockets.len(), 1);
         assert_eq!(snapshot.sockets[0].local, "127.0.0.1:8080");
@@ -7599,7 +7599,7 @@ mod tests {
     #[test]
     fn netstat_fallback_parses_tcp_and_unconnected_udp() {
         let snapshot = parse_network_snapshot(
-            "---RSSH-NETSTAT---\ntcp4 0 0 127.0.0.1.8080 *.* LISTEN\ntcp4 0 0 127.0.0.1.50000 127.0.0.1.8080 ESTABLISHED\nudp4 0 0 127.0.0.1.5353 *.*\n---RSSH-END---\n",
+            "---WQSHELL-NETSTAT---\ntcp4 0 0 127.0.0.1.8080 *.* LISTEN\ntcp4 0 0 127.0.0.1.50000 127.0.0.1.8080 ESTABLISHED\nudp4 0 0 127.0.0.1.5353 *.*\n---WQSHELL-END---\n",
         );
         assert_eq!(snapshot.sockets.len(), 3);
         assert_eq!(snapshot.sockets[0].local, "127.0.0.1:8080");
@@ -7612,7 +7612,7 @@ mod tests {
         use gpui_kit::component::Root;
         use gpui_kit::test::TestWindowExt as _;
         use gpui_kit::*;
-        use rssh_hosts::{Host, MemorySecretStore, Store};
+        use wqshell_hosts::{Host, MemorySecretStore, Store};
         use std::sync::Arc;
 
         cx.update(gpui_kit::init);
@@ -7695,7 +7695,7 @@ mod tests {
         use gpui_kit::component::Root;
         use gpui_kit::test::TestWindowExt as _;
         use gpui_kit::*;
-        use rssh_hosts::{Host, MemorySecretStore, Store};
+        use wqshell_hosts::{Host, MemorySecretStore, Store};
         use std::sync::Arc;
 
         cx.update(gpui_kit::init);
@@ -7814,7 +7814,7 @@ mod tests {
         use gpui_kit::component::Root;
         use gpui_kit::test::TestWindowExt as _;
         use gpui_kit::{AppContext as _, point, px, size};
-        use rssh_hosts::{Host, MemorySecretStore, Store};
+        use wqshell_hosts::{Host, MemorySecretStore, Store};
         use std::sync::Arc;
 
         cx.update(|cx| {
@@ -7911,7 +7911,7 @@ mod tests {
         use gpui_kit::component::Root;
         use gpui_kit::test::TestWindowExt as _;
         use gpui_kit::{AppContext as _, point, px, size};
-        use rssh_hosts::{MemorySecretStore, Store};
+        use wqshell_hosts::{MemorySecretStore, Store};
         use std::sync::Arc;
 
         cx.update(gpui_kit::init);

@@ -32,12 +32,12 @@ impl CloudAuth {
     fn client_id(self) -> Result<String> {
         let id = match self {
             Self::Google => setting(
-                "RSSH_GOOGLE_CLIENT_ID",
-                option_env!("RSSH_GOOGLE_CLIENT_ID"),
+                "WQSHELL_GOOGLE_CLIENT_ID",
+                option_env!("WQSHELL_GOOGLE_CLIENT_ID"),
             ),
             Self::Microsoft => setting(
-                "RSSH_ONEDRIVE_CLIENT_ID",
-                option_env!("RSSH_ONEDRIVE_CLIENT_ID"),
+                "WQSHELL_ONEDRIVE_CLIENT_ID",
+                option_env!("WQSHELL_ONEDRIVE_CLIENT_ID"),
             ),
         };
         id.context("This build has no OAuth client ID for this storage provider.")
@@ -70,8 +70,8 @@ impl CloudAuth {
         let client_id = self.client_id()?;
         let google_desktop_secret = Zeroizing::new(match self {
             Self::Google => setting(
-                "RSSH_GOOGLE_DESKTOP_CLIENT_SECRET",
-                option_env!("RSSH_GOOGLE_DESKTOP_CLIENT_SECRET"),
+                "WQSHELL_GOOGLE_DESKTOP_CLIENT_SECRET",
+                option_env!("WQSHELL_GOOGLE_DESKTOP_CLIENT_SECRET"),
             )
             .unwrap_or_default(),
             Self::Microsoft => String::new(),
@@ -244,12 +244,12 @@ fn reply(socket: &mut TcpStream, success: bool) {
     let (status, text) = if success {
         (
             "200 OK",
-            "Authorization complete. Return to rssh. / 授权完成，请返回 rssh。",
+            "Authorization complete. Return to wqshell. / 授权完成，请返回 wqshell。",
         )
     } else {
         (
             "400 Bad Request",
-            "Authorization could not complete. Return to rssh. / 授权未完成，请返回 rssh。",
+            "Authorization could not complete. Return to wqshell. / 授权未完成，请返回 wqshell。",
         )
     };
     let _ = write!(

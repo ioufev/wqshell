@@ -44,7 +44,7 @@ impl Language {
 }
 
 pub fn init(language: Language) {
-    let locale = std::env::var("RSSH_LANGUAGE")
+    let locale = std::env::var("WQSHELL_LANGUAGE")
         .ok()
         .as_deref()
         .and_then(normalize_locale)
@@ -78,12 +78,12 @@ fn normalize_locale(value: &str) -> Option<&'static str> {
     }
 }
 
-pub(crate) fn tcp_probe_summary(result: &rssh_ssh::TcpProbe) -> String {
+pub(crate) fn tcp_probe_summary(result: &wqshell_ssh::TcpProbe) -> String {
     match result {
-        rssh_ssh::TcpProbe::DnsFailed(error) => {
+        wqshell_ssh::TcpProbe::DnsFailed(error) => {
             t!("Address lookup failed: {error}", error = error).into_owned()
         }
-        rssh_ssh::TcpProbe::TcpFailed { addresses, error } => {
+        wqshell_ssh::TcpProbe::TcpFailed { addresses, error } => {
             let addresses = addresses
                 .iter()
                 .take(6)
@@ -97,7 +97,7 @@ pub(crate) fn tcp_probe_summary(result: &rssh_ssh::TcpProbe) -> String {
             )
             .into_owned()
         }
-        rssh_ssh::TcpProbe::Reachable { address, elapsed } => t!(
+        wqshell_ssh::TcpProbe::Reachable { address, elapsed } => t!(
             "TCP connection to {address} succeeded in {ms} ms.",
             address = address,
             ms = format!("{:.1}", elapsed.as_secs_f64() * 1000.)

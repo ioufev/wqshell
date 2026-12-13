@@ -1,8 +1,8 @@
 # 致谢 / Acknowledgments
 
-rssh 的 SSH、终端与 SFTP 工作流在设计过程中参考了以下项目。交互参考在这里致谢，随程序分发的第三方内容仍按各自的来源和许可证标注。
+wqshell 的 SSH、终端与 SFTP 工作流在设计过程中参考了以下项目。交互参考在这里致谢，随程序分发的第三方内容仍按各自的来源和许可证标注。
 
-rssh drew on the following projects when designing its SSH, terminal, and SFTP workflows. Bundled third-party material retains its own attribution and license.
+wqshell drew on the following projects when designing its SSH, terminal, and SFTP workflows. Bundled third-party material retains its own attribution and license.
 
 | 项目 / Project | 参考内容 / Design references |
 | --- | --- |
@@ -18,8 +18,8 @@ rssh drew on the following projects when designing its SSH, terminal, and SFTP w
 
 - **终端配色 / Terminal color schemes** — 内置配色表从 [Ghostty](https://github.com/ghostty-org/ghostty) 的主题集合选取。每套主题的原始来源及许可证见 [配色清单](src/terminal/ghostty_themes.rs)。 / The bundled collection draws from Ghostty's theme catalog. The linked catalog records each theme's original source and license.
 - **字体与字形 / Fonts and glyphs** — DejaVu Sans Mono、DejaVuSansM Nerd Font Mono、Cascadia Mono、IBM Plex Mono、JetBrains Mono NL 的上游版本、版权和许可文件见 [字体许可目录](assets/fonts/licenses/README.md)。 / The font notices record upstream versions, copyrights, and licenses.
-- **GPUI** — rssh includes a patched [gpui-pre 0.3.6](https://crates.io/crates/gpui-pre/0.3.6) under Apache-2.0. The [local patch notes](vendor/gpui-pre/RSSH-PATCH.md) describe the glyph outline changes.
-- **russh-sftp** — rssh includes a patched [russh-sftp 3.0.1](https://github.com/AspectUnk/russh-sftp) under Apache-2.0 to preserve ownership names from directory listings. The license is in [vendor/russh-sftp/LICENSE](vendor/russh-sftp/LICENSE).
+- **GPUI** — wqshell includes a patched [gpui-pre 0.3.6](https://crates.io/crates/gpui-pre/0.3.6) under Apache-2.0. The [local patch notes](vendor/gpui-pre/WQSHELL-PATCH.md) describe the glyph outline changes.
+- **russh-sftp** — wqshell includes a patched [russh-sftp 3.0.1](https://github.com/AspectUnk/russh-sftp) under Apache-2.0 to preserve ownership names from directory listings. The license is in [vendor/russh-sftp/LICENSE](vendor/russh-sftp/LICENSE).
 - **Tree-sitter Nginx** — [Nginx configuration grammar](https://github.com/opa-oz/tree-sitter-nginx), licensed under [MIT](assets/licenses/tree-sitter-nginx-MIT.txt).
 
 - **libgit2** — [GPL-2.0 with linking exception](assets/licenses/libgit2-GPL2-linking-exception.txt). Upstream source: [libgit2](https://github.com/libgit2/libgit2).

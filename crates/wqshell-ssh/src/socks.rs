@@ -197,10 +197,10 @@ mod tests {
                 let mut status = [0; 10];
                 client.read_exact(&mut status).await?;
                 assert_eq!(status[..2], [5, 0]);
-                client.write_all(b"rssh").await?;
+                client.write_all(b"ping").await?;
                 let mut response = [0; 4];
                 client.read_exact(&mut response).await?;
-                assert_eq!(&response, b"rssh");
+                assert_eq!(&response, b"ping");
                 Ok::<_, anyhow::Error>(())
             }
             .await;

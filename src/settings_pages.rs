@@ -216,7 +216,7 @@ impl Render for BackgroundEditor {
                 div()
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
-                    .child(t!("rssh keeps a local copy of the chosen image.")),
+                    .child(t!("wqshell keeps a local copy of the chosen image.")),
             )
             .child(
                 v_flex().gap_2().child(label(t!("Image fit"))).child(

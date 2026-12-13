@@ -94,7 +94,7 @@ impl Sftp {
                 .filter(|path| !path.as_os_str().is_empty())
                 .unwrap_or(Path::new("."));
             let partial = tempfile::Builder::new()
-                .prefix(".rssh-")
+                .prefix(".wqshell-")
                 .suffix(".part")
                 .tempfile_in(parent)?;
             checkpoint.partial = Some((partial, stamp.clone(), target));
@@ -177,7 +177,7 @@ impl Sftp {
             (output, offset.min(checkpoint.confirmed))
         } else {
             let parent = remote.rsplit_once('/').map_or("", |(parent, _)| parent);
-            let path = format!("{parent}/.rssh-{}.part", uuid::Uuid::new_v4());
+            let path = format!("{parent}/.wqshell-{}.part", uuid::Uuid::new_v4());
             let output = self
                 .session
                 .open_with_flags(

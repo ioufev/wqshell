@@ -333,7 +333,7 @@ type OpenFiles = Rc<dyn Fn(Engine, String, String, &mut Window, &mut App)>;
 
 pub(crate) struct DockerOverview {
     terminal: Entity<Terminal>,
-    host: rssh_hosts::Host,
+    host: wqshell_hosts::Host,
     instances: Vec<(Engine, Instance)>,
     active: usize,
     selected: Option<String>,
@@ -360,7 +360,7 @@ pub(crate) struct DockerOverview {
 impl DockerOverview {
     pub(crate) fn new(
         terminal: Entity<Terminal>,
-        host: rssh_hosts::Host,
+        host: wqshell_hosts::Host,
         open_files: OpenFiles,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -2818,15 +2818,15 @@ esac
                 "--stop-timeout",
                 "1",
                 "--label",
-                "com.docker.compose.project=rssh-fixture",
+                "com.docker.compose.project=wqshell-fixture",
                 "--label",
                 "com.docker.compose.service=web",
                 "--label",
-                "com.docker.compose.project.working_dir=/srv/rssh-fixture",
+                "com.docker.compose.project.working_dir=/srv/wqshell-fixture",
                 "--label",
-                "com.docker.compose.project.config_files=/srv/rssh-fixture/compose.yaml",
+                "com.docker.compose.project.config_files=/srv/wqshell-fixture/compose.yaml",
                 "--env",
-                "RSSH_FIXTURE_SECRET=never-export-this-value",
+                "WQSHELL_FIXTURE_SECRET=never-export-this-value",
                 "--restart",
                 "no",
                 "-p",
@@ -2862,9 +2862,9 @@ esac
             .iter()
             .find(|row| row.container.id == fixture.0)
             .unwrap();
-        assert_eq!(row.project, "rssh-fixture");
-        assert_eq!(row.files.directory, "/srv/rssh-fixture");
-        assert_eq!(row.files.config, "/srv/rssh-fixture/compose.yaml");
+        assert_eq!(row.project, "wqshell-fixture");
+        assert_eq!(row.files.directory, "/srv/wqshell-fixture");
+        assert_eq!(row.files.config, "/srv/wqshell-fixture/compose.yaml");
         assert!(!row.ports.is_empty());
         let out = shell(&details_command(Engine::Current, &instance.id, &fixture.0));
         assert!(!out.contains("never-export-this-value"));
@@ -2903,7 +2903,7 @@ esac
         let handle = cx.open_window(size(px(1000.), px(600.)), |window, cx| {
             let terminal = cx.new(|_| Terminal::new(80, 24));
             let view = cx.new(|cx| {
-                let mut view = DockerOverview::new(terminal, rssh_hosts::Host::new("test", "127.0.0.1", "user"), Rc::new(move |_, instance, container, _, _| {
+                let mut view = DockerOverview::new(terminal, wqshell_hosts::Host::new("test", "127.0.0.1", "user"), Rc::new(move |_, instance, container, _, _| {
                     assert_eq!(instance, "test");
                     assert_eq!(container, "container-id");
                     callback.set(true);

@@ -8,8 +8,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context as _, anyhow, bail};
-pub use rssh_ssh::Auth;
-use rssh_ssh::{ClientHandler, open_handle, open_handle_through};
+pub use wqshell_ssh::Auth;
+use wqshell_ssh::{ClientHandler, open_handle, open_handle_through};
 use russh::Disconnect;
 use russh::client::Handle;
 use russh_sftp::client::{SftpSession, error::Error as SftpError};
@@ -125,7 +125,7 @@ async fn connect_inner(host: &str, port: u16, username: &str, auth: Auth) -> any
 /// the client outward. The chain is owned by the returned session and
 /// disconnected when it closes. An empty chain connects directly.
 pub async fn connect_jumps(
-    jumps: &[rssh_ssh::JumpHop],
+    jumps: &[wqshell_ssh::JumpHop],
     host: &str,
     port: u16,
     username: &str,
@@ -140,7 +140,7 @@ pub async fn connect_jumps(
 }
 
 async fn connect_jumps_inner(
-    jumps: &[rssh_ssh::JumpHop],
+    jumps: &[wqshell_ssh::JumpHop],
     host: &str,
     port: u16,
     username: &str,
@@ -229,8 +229,8 @@ impl Sftp {
     pub async fn elevate(&self, password: Option<String>) -> anyhow::Result<Self> {
         let password = password.map(zeroize::Zeroizing::new);
         let token = uuid::Uuid::new_v4();
-        let prompt = format!("rssh-sudo-password-{token}");
-        let ready = format!("rssh-sudo-ready-{token}");
+        let prompt = format!("wqshell-sudo-password-{token}");
+        let ready = format!("wqshell-sudo-ready-{token}");
         let mut channel =
             tokio::time::timeout(Duration::from_secs(10), self.handle.channel_open_session())
                 .await
@@ -520,7 +520,7 @@ impl Sftp {
             .rsplit_once('/')
             .context("missing remote parent directory")?
             .0;
-        let stage = format!("{parent}/.rssh-edit-{}.part", uuid::Uuid::new_v4());
+        let stage = format!("{parent}/.wqshell-edit-{}.part", uuid::Uuid::new_v4());
         let mut stage_created = false;
         let result = tokio::time::timeout(Duration::from_secs(30), async {
             let mut file = self

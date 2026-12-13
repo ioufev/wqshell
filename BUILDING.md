@@ -4,15 +4,15 @@
 
 | 平台 | Rust 目标 | 当前验证范围 | 发布产物 |
 | --- | --- | --- | --- |
-| macOS Apple Silicon | `aarch64-apple-darwin` | 发布构建、打包和签名已验证 | `dist/rssh-macos-arm64.zip` |
-| macOS Intel | `x86_64-apple-darwin` | 引入同步依赖前已验证交叉构建、打包和签名，当前版本和 Intel 实机待验证 | `dist/rssh-macos-x86_64.zip` |
-| Windows x64 | `x86_64-pc-windows-msvc` | 引入同步依赖前已验证交叉编译及 ZIP 完整性，当前版本和 Windows 实机待验证 | `rssh.exe`，可制成 ZIP |
+| macOS Apple Silicon | `aarch64-apple-darwin` | 发布构建、打包和签名已验证 | `dist/wqshell-macos-arm64.zip` |
+| macOS Intel | `x86_64-apple-darwin` | 引入同步依赖前已验证交叉构建、打包和签名，当前版本和 Intel 实机待验证 | `dist/wqshell-macos-x86_64.zip` |
+| Windows x64 | `x86_64-pc-windows-msvc` | 引入同步依赖前已验证交叉编译及 ZIP 完整性，当前版本和 Windows 实机待验证 | `wqshell.exe`，可制成 ZIP |
 | Linux ARM64 | `aarch64-unknown-linux-gnu` | 引入同步依赖前在 Debian 13 ARM64 容器中通过 `cargo check`，当前版本和桌面运行待验证 | ELF 可执行文件，可制成 `.tar.gz` |
 | Linux x64 | `x86_64-unknown-linux-gnu` | 依赖解析通过，原生编译和运行待验证 | ELF 可执行文件，可制成 `.tar.gz` |
 
 示例以仓库根目录为起点，保留 `Cargo.lock`，使用 `--locked` 构建。macOS 构建机可通过显式选择目标生成两种架构的应用包。Windows 和 Linux 以下演示原生构建。可用 `rustc -Vv` 检查当前工具链。
 
-rssh 当前自带 macOS 应用包脚本。Windows 和 Linux 的步骤生成便携压缩包。Linux ARM64 验证命令为 `cargo check --locked --bin rssh`，使用 Debian 13 ARM64 和 Rust 1.99.1。
+wqshell 当前自带 macOS 应用包脚本。Windows 和 Linux 的步骤生成便携压缩包。Linux ARM64 验证命令为 `cargo check --locked --bin wqshell`，使用 Debian 13 ARM64 和 Rust 1.99.1。
 
 ## macOS
 
@@ -26,22 +26,22 @@ rustup target add aarch64-apple-darwin x86_64-apple-darwin
 ./scripts/package-macos.sh x86_64
 ```
 
-省略参数时，脚本使用 `uname -m` 返回的架构。原始可执行文件在 `target/<Rust 目标>/release/rssh`，应用包和 ZIP 按架构分别保存。
+省略参数时，脚本使用 `uname -m` 返回的架构。原始可执行文件在 `target/<Rust 目标>/release/wqshell`，应用包和 ZIP 按架构分别保存。
 
 | 架构 | 应用包 | ZIP |
 | --- | --- | --- |
-| Apple Silicon | `dist/rssh-macos-arm64/rssh.app` | `dist/rssh-macos-arm64.zip` |
-| Intel | `dist/rssh-macos-x86_64/rssh.app` | `dist/rssh-macos-x86_64.zip` |
+| Apple Silicon | `dist/wqshell-macos-arm64/wqshell.app` | `dist/wqshell-macos-arm64.zip` |
+| Intel | `dist/wqshell-macos-x86_64/wqshell.app` | `dist/wqshell-macos-x86_64.zip` |
 
 脚本根据 `Info.plist` 声明设定构建的最低 macOS 版本（当前为 11.0），核对二进制架构和最低系统版本，并做临时签名和签名检查。声明版本上的实际运行仍需验证。在对应机器上打开应用前，可执行以下检查（将 `arm64` 换成相应架构）。
 
 ```sh
-codesign --verify --deep --strict dist/rssh-macos-arm64/rssh.app
-unzip -t dist/rssh-macos-arm64.zip
-open dist/rssh-macos-arm64/rssh.app
+codesign --verify --deep --strict dist/wqshell-macos-arm64/wqshell.app
+unzip -t dist/wqshell-macos-arm64.zip
+open dist/wqshell-macos-arm64/wqshell.app
 ```
 
-可用 `RSSH_BUNDLE_ID=com.example.rssh ./scripts/package-macos.sh arm64` 指定 Bundle ID。
+可用 `WQSHELL_BUNDLE_ID=com.example.wqshell ./scripts/package-macos.sh arm64` 指定 Bundle ID。
 
 公开分发需另行完成 Developer ID 签名与 Apple 公证。
 
@@ -51,8 +51,8 @@ open dist/rssh-macos-arm64/rssh.app
 
 ```powershell
 rustup toolchain install stable-x86_64-pc-windows-msvc
-cargo +stable-x86_64-pc-windows-msvc build --release --locked --bin rssh
-.\target\release\rssh.exe
+cargo +stable-x86_64-pc-windows-msvc build --release --locked --bin wqshell
+.\target\release\wqshell.exe
 ```
 
 启动检查完成并关闭程序后，生成 ZIP：
@@ -60,7 +60,7 @@ cargo +stable-x86_64-pc-windows-msvc build --release --locked --bin rssh
 ```powershell
 New-Item -ItemType Directory -Force dist | Out-Null
 Copy-Item .\vendor\gpui-pre\LICENSE-APACHE .\dist\GPUI-LICENSE-APACHE
-Compress-Archive -Path .\target\release\rssh.exe, .\assets\fonts\licenses, .\LICENSE, .\ACKNOWLEDGMENTS.md, .\dist\GPUI-LICENSE-APACHE -DestinationPath .\dist\rssh-windows-x64.zip -Force
+Compress-Archive -Path .\target\release\wqshell.exe, .\assets\fonts\licenses, .\LICENSE, .\ACKNOWLEDGMENTS.md, .\dist\GPUI-LICENSE-APACHE -DestinationPath .\dist\wqshell-windows-x64.zip -Force
 ```
 
 分发前在干净 Windows 环境中解压并启动，检查 VC++ 运行库等系统依赖。使用 SSH Agent 时需要运行 Windows OpenSSH Authentication Agent 服务。打包上传和打包下载需要 `Get-Command tar.exe` 能找到本机的 `tar.exe`。
@@ -74,21 +74,21 @@ sudo apt update
 sudo apt install build-essential clang pkg-config libfontconfig-dev libwayland-dev \
   libwebkit2gtk-4.1-dev libxkbcommon-x11-dev libx11-xcb-dev \
   libssl-dev libzstd-dev vulkan-validationlayers libvulkan1 tar
-cargo build --release --locked --bin rssh
-./target/release/rssh
+cargo build --release --locked --bin wqshell
+./target/release/wqshell
 ```
 
 启动检查完成并关闭程序后，按当前架构生成便携包：
 
 ```sh
 arch=$(uname -m)
-package="rssh-linux-${arch}"
-install -Dm755 target/release/rssh "dist/${package}/rssh"
+package="wqshell-linux-${arch}"
+install -Dm755 target/release/wqshell "dist/${package}/wqshell"
 cp -R assets/fonts/licenses "dist/${package}/licenses"
 cp LICENSE ACKNOWLEDGMENTS.md "dist/${package}/"
 cp vendor/gpui-pre/LICENSE-APACHE "dist/${package}/GPUI-LICENSE-APACHE"
 (cd dist && tar -czf "${package}.tar.gz" "${package}")
-ldd "dist/${package}/rssh"
+ldd "dist/${package}/wqshell"
 ```
 
 请在计划支持的发行版上检查动态库和 GUI。Linux 包仍依赖目标系统的 glibc、桌面库及 GPU 驱动，选择构建系统时应考虑目标发行版的库版本。
@@ -98,7 +98,7 @@ ldd "dist/${package}/rssh"
 - 在各目标系统运行 `cargo test --workspace --locked`，记录跳过的用例。
 - 从最终产物启动并检查窗口、字体、键盘快捷键、剪贴板和文件选择器。
 - 使用测试服务器验证 SSH 登录、SFTP 上传下载、端口转发及打包上传下载。系统监控还取决于远端操作系统和可用命令。
-- 按目标系统和架构分别保存产物。主机数据和本地凭据由 rssh 在用户数据目录管理。
+- 按目标系统和架构分别保存产物。主机数据和本地凭据由 wqshell 在用户数据目录管理。
 
 
 ## 随包字体
@@ -114,12 +114,12 @@ IBM Plex Mono 和 JetBrains Mono NL。发布二进制时，
 
 ## CLI 与 MCP
 
-桌面和命令行共用一个可执行文件。直接启动 `rssh` 打开桌面，带参数执行时进入命令行。macOS 应用包内的路径为 `rssh.app/Contents/MacOS/rssh`，Windows 使用 `rssh.exe`。
+桌面和命令行共用一个可执行文件。直接启动 `wqshell` 打开桌面，带参数执行时进入命令行。macOS 应用包内的路径为 `wqshell.app/Contents/MacOS/wqshell`，Windows 使用 `wqshell.exe`。
 
 ```sh
-rssh --help
-rssh inspect "测试机" uptime
-rssh inspect "测试机" logs nginx.service
+wqshell --help
+wqshell inspect "测试机" uptime
+wqshell inspect "测试机" logs nginx.service
 ```
 
 `inspect` 按已保存的主机名称精确匹配。遇到同名请先在桌面版中区分。诊断支持 `disk`、`memory`、`uptime`、`service` 和 `logs`。后两项需指定 systemd 单元。命令使用当前系统用户保存的连接配置、凭据和主机指纹记录。首次遇到未知指纹时，请用桌面版核对。
@@ -129,8 +129,8 @@ rssh inspect "测试机" logs nginx.service
 ```json
 {
   "mcpServers": {
-    "rssh": {
-      "command": "/Applications/rssh.app/Contents/MacOS/rssh",
+    "wqshell": {
+      "command": "/Applications/wqshell.app/Contents/MacOS/wqshell",
       "args": ["mcp", "stdio"]
     }
   }
@@ -143,11 +143,11 @@ MCP 工具 `inspect_host` 与 CLI 共用诊断实现，接收 `host`、`operatio
 
 在「设置 → 同步」先设置一次同步密码，再选择同步位置。切换存储渠道时沿用已保存的同步密码。先在一台电脑同步，再在其他电脑填写相同的位置和同步密码。同步覆盖主机、分组、远程目录书签和端口转发规则。SSH 认证绑定和转发启用状态由每台设备管理。新同步来的连接，以及远端修改了连接参数的连接，需要在本机重新选择登录方式。同步密码至少 12 个字符，和后端访问凭据一起保存在本机加密密码库。
 
-- **GitHub Gist**：先设置同步密码，再点击「使用 GitHub 授权」，将应用显示的验证码输入 GitHub。授权后会查找账号里的 rssh Gist，找不到时才新建。若有多个同步 Gist，可在「高级」指定链接。「高级」也可填写具有 Gist 权限的 GitHub 令牌。发行构建需配置自己注册的 GitHub OAuth App，开启 Device Flow，并在构建前设置公开的客户端 ID（`RSSH_GITHUB_CLIENT_ID`）。开发版也可在启动程序前设置同名环境变量。无需把客户端密钥放进应用。
-- **Google Drive**：通过浏览器授权，使用 `drive.appdata` 范围。发行构建配置 `RSSH_GOOGLE_CLIENT_ID`，使用启用了 Drive API 的 Google Desktop OAuth 客户端。如果该客户端要求交换参数，再配置 `RSSH_GOOGLE_DESKTOP_CLIENT_SECRET`。仅使用桌面客户端的此参数。
-- **OneDrive**：通过浏览器授权，使用 `Files.ReadWrite.AppFolder` 和 `offline_access`。发行构建配置 `RSSH_ONEDRIVE_CLIENT_ID`，在 Microsoft 的应用注册中配置移动和桌面应用平台及 `http://localhost` 回调地址。
+- **GitHub Gist**：先设置同步密码，再点击「使用 GitHub 授权」，将应用显示的验证码输入 GitHub。首次创建同步时，将 Gist 地址留空即可自动创建 Secret Gist。加入已有同步时可在「高级」指定链接。手动创建时，只添加一个名为 `wqshell-sync.txt` 的纯文本文件，内容填 `wqshell encrypted configuration history`，然后将链接填入「高级」。「高级」也可填写具有 Gist 权限的 GitHub 令牌。发行构建需配置自己注册的 GitHub OAuth App，开启 Device Flow，并在构建前设置公开的客户端 ID（`WQSHELL_GITHUB_CLIENT_ID`）。开发版也可在启动程序前设置同名环境变量。无需把客户端密钥放进应用。
+- **Google Drive**：通过浏览器授权，使用 `drive.appdata` 范围。发行构建配置 `WQSHELL_GOOGLE_CLIENT_ID`，使用启用了 Drive API 的 Google Desktop OAuth 客户端。如果该客户端要求交换参数，再配置 `WQSHELL_GOOGLE_DESKTOP_CLIENT_SECRET`。仅使用桌面客户端的此参数。
+- **OneDrive**：通过浏览器授权，使用 `Files.ReadWrite.AppFolder` 和 `offline_access`。发行构建配置 `WQSHELL_ONEDRIVE_CLIENT_ID`，在 Microsoft 的应用注册中配置移动和桌面应用平台及 `http://localhost` 回调地址。
 - **WebDAV**：输入已存在的 HTTPS 文件夹、用户名和应用密码。
-- **S3**：输入路径式 HTTPS 地址，例如 `https://s3.example.com/my-bucket/rssh/`，然后填写区域和密钥。同步凭据需要该前缀的列出、获取和写入权限。
-- **本地文件夹**：选同一个共享或网盘同步文件夹。rssh 会在里面创建 `rssh-sync-v1` 子目录。
+- **S3**：输入路径式 HTTPS 地址，例如 `https://s3.example.com/my-bucket/wqshell/`，然后填写区域和密钥。同步凭据需要该前缀的列出、获取和写入权限。
+- **本地文件夹**：选同一个共享或网盘同步文件夹。wqshell 会在里面创建 `wqshell-sync-v1` 子目录。
 
-rssh 在本地 Git 裸仓库中保存配置历史，上传前使用 Argon2id 派生密钥并用 AES-256-GCM 加密 Git 数据。同步历史的恢复动作会生成新版本。首次引入同步后，Windows 原生编译还需要 Perl 和 NASM，以便构建静态链接的 OpenSSL。
+wqshell 在本地 Git 裸仓库中保存配置历史，上传前使用 Argon2id 派生密钥并用 AES-256-GCM 加密 Git 数据。同步历史的恢复动作会生成新版本。首次引入同步后，Windows 原生编译还需要 Perl 和 NASM，以便构建静态链接的 OpenSSL。

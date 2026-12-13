@@ -2,7 +2,7 @@ use std::{collections::BTreeMap, io::Write, path::Path};
 
 use anyhow::{Context, Result, bail, ensure};
 use git2::{Buf, ErrorCode, ObjectType, Oid, Repository, Signature};
-use rssh_hosts::sync::{self, Merge, Side, Snapshot};
+use wqshell_hosts::sync::{self, Merge, Side, Snapshot};
 use serde::{Deserialize, Serialize};
 
 const HEAD: &str = "refs/heads/connections";
@@ -47,7 +47,7 @@ impl History {
     }
 
     pub fn set_head(&self, head: Oid) -> Result<()> {
-        self.0.reference(HEAD, head, true, "rssh synchronization")?;
+        self.0.reference(HEAD, head, true, "wqshell synchronization")?;
         Ok(())
     }
 
@@ -90,9 +90,9 @@ impl History {
             action: action.to_owned(),
         })?;
         let signature = if let Some(seconds) = recorded_at {
-            Signature::new("rssh", "sync@rssh.invalid", &git2::Time::new(seconds, 0))?
+            Signature::new("wqshell", "sync@wqshell.invalid", &git2::Time::new(seconds, 0))?
         } else {
-            Signature::now("rssh", "sync@rssh.invalid")?
+            Signature::now("wqshell", "sync@wqshell.invalid")?
         };
         Ok(self.0.commit(
             None,

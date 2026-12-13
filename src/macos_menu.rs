@@ -5,7 +5,7 @@ use objc2_app_kit::NSApplication;
 use crate::{i18n::t, shortcuts::OpenSettings};
 
 actions!(
-    rssh_macos,
+    wqshell_macos,
     [About, Hide, HideOthers, ShowAll, Quit, Minimize, Zoom]
 );
 
@@ -56,16 +56,16 @@ pub(crate) fn refresh(cx: &App) {
         return;
     }
     cx.set_menus([
-        Menu::new("rssh").items([
-            MenuItem::action(t!("About rssh"), About),
+        Menu::new("wqshell").items([
+            MenuItem::action(t!("About wqshell"), About),
             MenuItem::separator(),
             MenuItem::action(t!("Settings"), OpenSettings),
             MenuItem::separator(),
-            MenuItem::action(t!("Hide rssh"), Hide),
+            MenuItem::action(t!("Hide wqshell"), Hide),
             MenuItem::action(t!("Hide others"), HideOthers),
             MenuItem::action(t!("Show all"), ShowAll),
             MenuItem::separator(),
-            MenuItem::action(t!("Quit rssh"), Quit),
+            MenuItem::action(t!("Quit wqshell"), Quit),
         ]),
         Menu::new(t!("Window")).items([
             MenuItem::action(t!("Minimize window"), Minimize),

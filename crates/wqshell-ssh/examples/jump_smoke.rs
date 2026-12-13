@@ -1,12 +1,12 @@
 //! Manual smoke test for a shell through a jump host (ProxyJump):
-//! cargo run -p rssh-ssh --example jump_smoke -- 127.0.0.1 2222 127.0.0.1 2223 $USER /tmp/rssh-smoke/client_key
+//! cargo run -p wqshell-ssh --example jump_smoke -- 127.0.0.1 2222 127.0.0.1 2223 $USER /tmp/wqshell-smoke/client_key
 //!
 //! Both SSH servers run on this machine; the session to the target rides a
 //! direct-tcpip channel on the jump server.
 
 use std::time::Duration;
 
-use rssh_ssh::{Auth, JumpHop, SessionEvent, connect_jumps};
+use wqshell_ssh::{Auth, JumpHop, SessionEvent, connect_jumps};
 
 #[tokio::main(flavor = "multi_thread", worker_threads = 2)]
 async fn main() -> anyhow::Result<()> {
@@ -43,7 +43,7 @@ async fn main() -> anyhow::Result<()> {
     );
 
     let (writer, mut events) = session.split();
-    writer.write(b"echo rssh-jump-$((6*7))\rexit\r".to_vec())?;
+    writer.write(b"echo wqshell-jump-$((6*7))\rexit\r".to_vec())?;
 
     let mut output = Vec::new();
     let mut reason = None;
@@ -64,7 +64,7 @@ async fn main() -> anyhow::Result<()> {
     let text = String::from_utf8_lossy(&output);
     println!("--- session output ---\n{text}\n----------------------");
     anyhow::ensure!(
-        text.contains("rssh-jump-42"),
+        text.contains("wqshell-jump-42"),
         "command output missing; disconnect reason: {reason:?}"
     );
     println!("jump smoke test passed (disconnect reason: {reason:?})");

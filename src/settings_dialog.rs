@@ -860,7 +860,7 @@ pub(crate) fn open_about(window: &mut Window, cx: &mut App) {
     window.open_dialog(cx, |dialog, window, _| {
         let width = (window.viewport_size().width - px(48.)).min(px(420.));
         dialog
-            .title(t!("About rssh"))
+            .title(t!("About wqshell"))
             .width(width)
             .content(|body, _, _| body.child(about_content()))
     });
@@ -870,7 +870,7 @@ fn about_content() -> impl IntoElement {
     static ICON: std::sync::OnceLock<std::sync::Arc<RenderImage>> = std::sync::OnceLock::new();
     let icon = ICON.get_or_init(|| {
         let mut pixels = image::load_from_memory(include_bytes!("../assets/icon.png"))
-            .expect("valid embedded rssh application icon")
+            .expect("valid embedded wqshell application icon")
             .thumbnail(192, 192)
             .into_rgba8();
         for pixel in pixels.pixels_mut() {
@@ -882,7 +882,7 @@ fn about_content() -> impl IntoElement {
     let phrase = t!("Powered by {software}");
     let (before, after) = phrase.split_once("{software}").unwrap_or(("", ""));
     v_flex()
-        .id("rssh-about-content")
+        .id("wqshell-about-content")
         .test_support()
         .gap_3()
         .child(
@@ -891,7 +891,7 @@ fn about_content() -> impl IntoElement {
                 .gap_3()
                 .child(
                     div()
-                        .id("rssh-about-icon")
+                        .id("wqshell-about-icon")
                         .test_support()
                         .size(px(56.))
                         .flex_none()
@@ -904,7 +904,7 @@ fn about_content() -> impl IntoElement {
                             div()
                                 .text_lg()
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .child("rssh"),
+                                .child("wqshell"),
                         )
                         .child(div().text_sm().child(format!(
                             "{} {}",
@@ -980,7 +980,7 @@ fn open_about_projects(window: &mut Window, cx: &mut App) {
                 let height = (window.viewport_size().height - px(160.)).clamp(px(160.), px(440.));
                 body.child(
                     v_flex()
-                        .id("rssh-about-projects")
+                        .id("wqshell-about-projects")
                         .test_support()
                         .gap_3()
                         .max_h(height)
@@ -1023,10 +1023,10 @@ macro_rules! license_text {
 }
 
 const LICENSE_NOTICES: &[(&str, &str)] = &[
-    ("rssh", license_text!("LICENSE")),
-    ("rssh-hosts", license_text!("crates/rssh-hosts/LICENSE")),
-    ("rssh-ssh", license_text!("crates/rssh-ssh/LICENSE")),
-    ("rssh-sftp", license_text!("crates/rssh-sftp/LICENSE")),
+    ("wqshell", license_text!("LICENSE")),
+    ("wqshell-hosts", license_text!("crates/wqshell-hosts/LICENSE")),
+    ("wqshell-ssh", license_text!("crates/wqshell-ssh/LICENSE")),
+    ("wqshell-sftp", license_text!("crates/wqshell-sftp/LICENSE")),
     ("GPUI", license_text!("vendor/gpui-pre/LICENSE-APACHE")),
     ("russh-sftp", license_text!("vendor/russh-sftp/LICENSE")),
     ("libgit2", license_text!("assets/licenses/libgit2-GPL2-linking-exception.txt")),

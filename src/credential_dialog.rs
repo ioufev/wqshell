@@ -15,7 +15,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use rssh_hosts::{
+use wqshell_hosts::{
     Credential, CredentialKind, SecretStore, Store, credential_passphrase_key,
     credential_password_key, key_passphrase_key, saved_key_passphrase,
 };
@@ -26,7 +26,7 @@ use crate::{
     i18n::t,
     key_fields::{key_file_picker, watch_saved_passphrase},
 };
-use rssh_ssh::generated_key::read_public_key;
+use wqshell_ssh::generated_key::read_public_key;
 
 fn kind_items() -> Vec<String> {
     vec![
@@ -433,7 +433,7 @@ fn open_impl(
                                 .map(|p| p.row)
                                 .unwrap_or(0);
                             let editing = save_model.read(cx).editing.clone();
-                            let id = editing.clone().unwrap_or_else(rssh_hosts::new_id);
+                            let id = editing.clone().unwrap_or_else(wqshell_hosts::new_id);
                             let secret_value = save_secret.read(cx).value();
                             let kind = match kind_row {
                                 0 => CredentialKind::Password,

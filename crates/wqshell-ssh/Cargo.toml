@@ -1,9 +1,9 @@
 [package]
-name = "rssh-ssh"
+name = "wqshell-ssh"
 version = "0.1.0"
 edition = "2024"
 publish = false
-description = "Async SSH sessions for rssh, built on russh"
+description = "Async SSH sessions for wqshell, built on russh"
 license = "MIT"
 
 [dependencies]

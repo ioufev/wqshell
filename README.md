@@ -1,8 +1,8 @@
-# rssh
+# wqshell
 
 **原生 SSH 客户端 / Native SSH Client**
 
-rssh 是使用 Rust 和 GPUI 构建的桌面 SSH 客户端，目前处于开发预览。它把终端、远程文件、主机监控和容器管理放在同一个 SSH 工作区。
+wqshell 是使用 Rust 和 GPUI 构建的桌面 SSH 客户端，目前处于开发预览。它把终端、远程文件、主机监控和容器管理放在同一个 SSH 工作区。
 
 ## 功能 / Features
 
@@ -20,24 +20,24 @@ rssh 是使用 Rust 和 GPUI 构建的桌面 SSH 客户端，目前处于开发�
 安装目标平台的构建依赖后，在仓库根目录运行：
 
 ```sh
-cargo run --locked --bin rssh
-cargo build --release --locked --bin rssh
+cargo run --locked --bin wqshell
+cargo build --release --locked --bin wqshell
 ```
 
 ## 界面语言 / Language
 
 应用启动时默认跟随系统语言：简体中文系统显示中文，英文系统显示英文；无法识别的系统语言默认使用简体中文。也可以在 **Settings → General → Interface language** 中选择 **Follow system**、**English** 或 **简体中文**，界面会立即切换并自动保存，重启后继续生效。
 
-`RSSH_LANGUAGE` 环境变量优先于已保存的语言选择，仅用于强制指定本次启动的界面语言：
+`WQSHELL_LANGUAGE` 环境变量优先于已保存的语言选择，仅用于强制指定本次启动的界面语言：
 
 ```bash
-RSSH_LANGUAGE=zh-CN cargo run --locked
-RSSH_LANGUAGE=en cargo run --locked
+WQSHELL_LANGUAGE=zh-CN cargo run --locked
+WQSHELL_LANGUAGE=en cargo run --locked
 ```
 
 ## 外观与终端配色 / Appearance & Terminal Colors
 
-点击主机面板右上角的齿轮打开设置。「常规」管理界面语言和浅色、深色或跟随系统的外观。「外观」管理界面字体大小。「终端 → 配色」提供可搜索的内置主题、实时预览和恢复默认。默认主题「rssh」使用深蓝渐变背景，终端配色可以独立于界面外观调整。
+点击主机面板右上角的齿轮打开设置。「常规」管理界面语言和浅色、深色或跟随系统的外观。「外观」管理界面字体大小。「终端 → 配色」提供可搜索的内置主题、实时预览和恢复默认。默认主题「wqshell」使用深蓝渐变背景，终端配色可以独立于界面外观调整。
 
 应用还会自动读取本机 Ghostty 主题目录（`~/.config/ghostty/themes`、macOS 的 `~/Library/Application Support/com.mitchellh.ghostty/themes`，以及 Windows 的 `%LOCALAPPDATA%/ghostty/themes`）。把标准 Ghostty 主题文件放入这些目录后，重新打开设置即可在配色列表中搜索并使用；无法确认再分发许可的主题不会内置，但可由用户自行安装。
 
@@ -48,14 +48,14 @@ RSSH_LANGUAGE=en cargo run --locked
 ```toml
 language = "zh-CN"
 appearance = "dark"
-terminal_scheme = "rssh"
+terminal_scheme = "wqshell"
 ```
 
 该文件只保存非敏感界面设置，不保存密码、私钥口令或凭据内容。
 
 在 **设置 → 终端 → 字体** 可选择等宽主字体，并为汉字指定独立字体。默认使用自动字体回退。主字体决定终端网格，字号和行高由两种字体共用，中英混排可在设置页预览。
 
-在 **设置 → 终端 → 背景图片** 可选择 PNG、JPEG 或 WebP。rssh 将图片副本保存在应用数据目录，并支持填满、完整显示、平铺以及独立的图片不透明度与文字亮度调节。设置页的预览和已打开的终端会即时更新。
+在 **设置 → 终端 → 背景图片** 可选择 PNG、JPEG 或 WebP。wqshell 将图片副本保存在应用数据目录，并支持填满、完整显示、平铺以及独立的图片不透明度与文字亮度调节。设置页的预览和已打开的终端会即时更新。
 
 ## 使用说明 / Usage
 
@@ -73,7 +73,7 @@ terminal_scheme = "rssh"
 
 双击主机打开终端，连接成功后会自动打开远程文件面板。顶部标签栏只显示 Shell；切换 Shell 时，右下方会恢复该会话的工具标签、远程目录和滚动位置；关闭 Shell 会同时关闭该会话的文件面板。右键菜单可连接、浏览文件、编辑或删除。
 
-右键主机可复制连接。右键「主机」标题可导出或导入 rssh 的 TOML 连接备份，备份包含主机、分组、跳板关联和转发规则。导入创建新记录。复制和备份均排除密码、私钥路径、口令与共享凭据引用，使用这些认证方式的主机需要重新配置登录。
+右键主机可复制连接。右键「主机」标题可导出或导入 wqshell 的 TOML 连接备份，备份包含主机、分组、跳板关联和转发规则。导入创建新记录。复制和备份均排除密码、私钥路径、口令与共享凭据引用，使用这些认证方式的主机需要重新配置登录。
 
 在终端拖选文字后，浮动工具栏可复制到系统剪贴板，或粘贴到当前终端的 Shell 光标处。多行选区的换行会转成空格，按回车后才提交当前命令。
 
@@ -171,7 +171,7 @@ SSH 会话右下方的「容器文件」用于查看运行中 Docker 容器的�
 
 ## 连接同步 / Connection Sync
 
-从「设置 → 同步」进入。rssh 将主机、分组、远程目录书签和端口转发规则记录在本地 Git 历史里，先加密再同步。SSH 密码、私钥和本机认证绑定留在本机。
+从「设置 → 同步」进入。wqshell 将主机、分组、远程目录书签和端口转发规则记录在本地 Git 历史里，先加密再同步。SSH 密码、私钥和本机认证绑定留在本机。
 
 可使用 GitHub Gist、Google Drive、OneDrive、WebDAV、S3 或文件夹。同步功能目前处于预览。Gist、Google Drive 和 OneDrive 的浏览器授权需要发行构建配置各自的 OAuth 应用。各渠道的配置和限制见[连接同步说明](BUILDING.md#连接同步)。
 
@@ -180,13 +180,13 @@ SSH 会话右下方的「容器文件」用于查看运行中 Docker 容器的�
 macOS 数据目录：
 
 ```text
-~/Library/Application Support/rssh/hosts.db
-~/Library/Application Support/rssh/secrets.vault
-~/Library/Application Support/rssh/vault.key
-~/Library/Application Support/rssh/settings.toml
+~/Library/Application Support/wqshell/hosts.db
+~/Library/Application Support/wqshell/secrets.vault
+~/Library/Application Support/wqshell/vault.key
+~/Library/Application Support/wqshell/settings.toml
 ```
 
-其他平台使用 `dirs::data_dir()` 对应的 `rssh` 目录。
+其他平台使用 `dirs::data_dir()` 对应的 `wqshell` 目录。
 
 - 主机、分组、凭据和转发规则保存在 SQLite
 - 密码与私钥 passphrase 使用 AES-256-GCM 加密后保存到独立的 `secrets.vault`
@@ -214,9 +214,9 @@ src/
   terminal/             终端仿真、绘制与输入
 
 crates/
-  rssh-hosts/           模型、SQLite、独立加密密码库、SSH 配置解析
-  rssh-ssh/             russh 连接、认证、PTY、跳板与转发
-  rssh-sftp/            russh-sftp 会话与文件操作
+  wqshell-hosts/           模型、SQLite、独立加密密码库、SSH 配置解析
+  wqshell-ssh/             russh 连接、认证、PTY、跳板与转发
+  wqshell-sftp/            russh-sftp 会话与文件操作
 
 assets/                 应用图标源文件与 icon.icns
 packaging/macos/         Info.plist
@@ -233,10 +233,10 @@ cargo test --locked --workspace -- --test-threads=1
 自动测试覆盖加密存储、密文篡改检测、密钥文件丢失、SSH 配置解析、跳板循环、转发规则、终端逻辑和主要 GPUI 交互。界面测试串行运行，避免并行修改应用语言。可单独运行密码库测试：
 
 ```bash
-cargo test -p rssh-hosts secrets::tests
+cargo test -p wqshell-hosts secrets::tests
 ```
 
-`crates/rssh-ssh/examples/` 和 `crates/rssh-sftp/examples/` 包含需要本地测试 SSH 服务器的手工冒烟用例，不会由 `cargo test` 自动执行。
+`crates/wqshell-ssh/examples/` 和 `crates/wqshell-sftp/examples/` 包含需要本地测试 SSH 服务器的手工冒烟用例，不会由 `cargo test` 自动执行。
 
 ## 当前状态 / Status
 
@@ -252,8 +252,8 @@ cargo test -p rssh-hosts secrets::tests
 
 ## 许可 / License
 
-- 根应用 `rssh`：[GPL-3.0-only](LICENSE)
-- MIT：[`rssh-hosts`](crates/rssh-hosts/LICENSE)、[`rssh-ssh`](crates/rssh-ssh/LICENSE)、[`rssh-sftp`](crates/rssh-sftp/LICENSE)
+- 根应用 `wqshell`：[GPL-3.0-only](LICENSE)
+- MIT：[`wqshell-hosts`](crates/wqshell-hosts/LICENSE)、[`wqshell-ssh`](crates/wqshell-ssh/LICENSE)、[`wqshell-sftp`](crates/wqshell-sftp/LICENSE)
 - 内置 Ghostty 配色数据：各主题保留原始许可与来源，完整清单见 `src/terminal/ghostty_themes.rs`
 
 依赖项遵循各自许可证。参考项目、内置字体及字形的来源见[致谢与来源 / Acknowledgments](ACKNOWLEDGMENTS.md)。

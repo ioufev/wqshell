@@ -20,7 +20,7 @@ use gpui_kit::{
     },
     *,
 };
-use rssh_ssh::generated_key::GeneratedKey;
+use wqshell_ssh::generated_key::GeneratedKey;
 
 use crate::{
     dialog_input::{blur_on_outside_click, form_border_color, form_input},

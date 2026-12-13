@@ -1,12 +1,12 @@
 //! Manual smoke test for port forwarding against a real SSH server:
-//! cargo run -p rssh-ssh --example forward_smoke -- 127.0.0.1 2222 $USER /tmp/rssh-smoke/client_key
+//! cargo run -p wqshell-ssh --example forward_smoke -- 127.0.0.1 2222 $USER /tmp/wqshell-smoke/client_key
 //!
 //! Starts a local echo server, then verifies a -L and a -R round trip through
 //! the SSH session. The server must allow TCP forwarding (the default).
 
 use std::time::Duration;
 
-use rssh_ssh::{Auth, Forward, connect};
+use wqshell_ssh::{Auth, Forward, connect};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
@@ -60,7 +60,7 @@ async fn main() -> anyhow::Result<()> {
             target_port: echo_port,
         })
         .await?;
-    round_trip(local_port, "rssh-local-42").await?;
+    round_trip(local_port, "wqshell-local-42").await?;
     println!("-L ok: 127.0.0.1:{local_port} -> server -> 127.0.0.1:{echo_port}");
 
     let remote_port = session
@@ -71,7 +71,7 @@ async fn main() -> anyhow::Result<()> {
             target_port: echo_port,
         })
         .await?;
-    round_trip(remote_port, "rssh-remote-42").await?;
+    round_trip(remote_port, "wqshell-remote-42").await?;
     println!("-R ok: server 127.0.0.1:{remote_port} -> client -> 127.0.0.1:{echo_port}");
 
     session.close();

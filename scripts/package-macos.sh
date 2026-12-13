@@ -32,23 +32,23 @@ for command in cargo plutil codesign xcrun ditto; do
 done
 
 VERSION="$(sed -n 's/^version = "\([^"]*\)"/\1/p' "$ROOT/Cargo.toml" | head -n 1)"
-BUNDLE_ID="${RSSH_BUNDLE_ID:-local.rssh.desktop}"
+BUNDLE_ID="${WQSHELL_BUNDLE_ID:-local.wqshell.desktop}"
 DIST_DIR="$ROOT/dist"
-PACKAGE="rssh-macos-$ARCH"
+PACKAGE="wqshell-macos-$ARCH"
 OUTPUT_DIR="$DIST_DIR/$PACKAGE"
 PLIST="$ROOT/packaging/macos/Info.plist"
 MIN_MACOS="$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$PLIST")"
 TARGET_DIR="$ROOT/target"
 mkdir -p "$DIST_DIR"
-STAGING="$(mktemp -d "$DIST_DIR/.rssh-app.XXXXXX")"
-APP="$STAGING/rssh.app"
+STAGING="$(mktemp -d "$DIST_DIR/.wqshell-app.XXXXXX")"
+APP="$STAGING/wqshell.app"
 trap 'rm -rf "$STAGING"' EXIT
 
 MACOSX_DEPLOYMENT_TARGET="$MIN_MACOS" cargo build \
     --manifest-path "$ROOT/Cargo.toml" --target-dir "$TARGET_DIR" \
-    --target "$TARGET" --release --locked --bin rssh
+    --target "$TARGET" --release --locked --bin wqshell
 
-BINARY="$TARGET_DIR/$TARGET/release/rssh"
+BINARY="$TARGET_DIR/$TARGET/release/wqshell"
 if [[ "$(xcrun lipo -archs "$BINARY")" != "$ARCH" ]]; then
     printf 'error: binary architecture does not match %s.\n' "$ARCH" >&2
     exit 1
@@ -61,7 +61,7 @@ if [[ "$BINARY_MIN" != "$MIN_MACOS" ]]; then
 fi
 
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-cp "$BINARY" "$APP/Contents/MacOS/rssh"
+cp "$BINARY" "$APP/Contents/MacOS/wqshell"
 cp "$ROOT/assets/icon.icns" "$APP/Contents/Resources/icon.icns"
 cp "$ROOT/LICENSE" "$ROOT/ACKNOWLEDGMENTS.md" "$APP/Contents/Resources/"
 cp "$ROOT/vendor/gpui-pre/LICENSE-APACHE" "$APP/Contents/Resources/GPUI-LICENSE-APACHE"
@@ -73,19 +73,19 @@ cp "$PLIST" "$APP/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $VERSION" "$APP/Contents/Info.plist"
 plutil -lint "$APP/Contents/Info.plist"
 
-codesign --force --sign - --identifier "$BUNDLE_ID" "$APP/Contents/MacOS/rssh"
+codesign --force --sign - --identifier "$BUNDLE_ID" "$APP/Contents/MacOS/wqshell"
 codesign --force --sign - --identifier "$BUNDLE_ID" "$APP"
 codesign --verify --deep --strict "$APP"
 
 ditto -c -k --keepParent "$APP" "$STAGING/$PACKAGE.zip"
 
 mkdir -p "$OUTPUT_DIR"
-rm -rf "$OUTPUT_DIR/rssh.app"
-mv "$APP" "$OUTPUT_DIR/rssh.app"
+rm -rf "$OUTPUT_DIR/wqshell.app"
+mv "$APP" "$OUTPUT_DIR/wqshell.app"
 mv -f "$STAGING/$PACKAGE.zip" "$DIST_DIR/$PACKAGE.zip"
 
-printf '\nCreated %s\nCreated %s\n' "$OUTPUT_DIR/rssh.app" "$DIST_DIR/$PACKAGE.zip"
+printf '\nCreated %s\nCreated %s\n' "$OUTPUT_DIR/wqshell.app" "$DIST_DIR/$PACKAGE.zip"
 printf 'Version: %s\nBundle ID: %s\nArchitecture: %s\nDeclared minimum macOS: %s\n' \
     "$VERSION" "$BUNDLE_ID" "$ARCH" "$MIN_MACOS"
 printf 'Signing: ad-hoc (not notarized)\n'
-du -sh "$OUTPUT_DIR/rssh.app" "$DIST_DIR/$PACKAGE.zip"
+du -sh "$OUTPUT_DIR/wqshell.app" "$DIST_DIR/$PACKAGE.zip"

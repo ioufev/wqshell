@@ -1,4 +1,4 @@
-// Modified for rssh: expose the server-provided longname.
+// Modified for wqshell: expose the server-provided longname.
 use std::{collections::VecDeque, sync::Arc};
 
 use super::Metadata;

@@ -11,7 +11,7 @@ use gpui_kit::{
     IntoElement, ParentElement, Styled, div,
     gpui::{App, AppContext, Entity, PathPromptOptions, Subscription, Window},
 };
-use rssh_hosts::{SecretStore, key_passphrase_key};
+use wqshell_hosts::{SecretStore, key_passphrase_key};
 
 use crate::i18n::t;
 

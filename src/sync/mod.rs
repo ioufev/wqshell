@@ -17,7 +17,7 @@ use anyhow::{Context, Result, ensure};
 use backend::Backend;
 use crypto::Encryption;
 use history::{History, Reconcile};
-use rssh_hosts::{
+use wqshell_hosts::{
     Store,
     sync::{Merge, Side},
 };
@@ -71,7 +71,7 @@ fn open_history(path: &Path) -> Result<(fs::File, History, String)> {
     let device = match fs::read_to_string(&device_path) {
         Ok(device) => device,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            let device = rssh_hosts::new_id();
+            let device = wqshell_hosts::new_id();
             let temp = tempfile::NamedTempFile::new_in(path)?;
             fs::write(temp.path(), &device)?;
             temp.persist(device_path)?;
@@ -103,7 +103,7 @@ pub fn run_authorized(
     location: &Location,
     password: &str,
     stored_token: &mut Zeroizing<String>,
-    vault: Option<&dyn rssh_hosts::SecretStore>,
+    vault: Option<&dyn wqshell_hosts::SecretStore>,
     resolution: Option<Resolution>,
 ) -> Result<Report> {
     run_for_setup(
@@ -126,7 +126,7 @@ pub(super) fn run_for_setup(
     location: &Location,
     password: &str,
     stored_token: &mut Zeroizing<String>,
-    vault: Option<&dyn rssh_hosts::SecretStore>,
+    vault: Option<&dyn wqshell_hosts::SecretStore>,
     resolution: Option<Resolution>,
     join: Option<&BTreeSet<git2::Oid>>,
 ) -> Result<Report> {
@@ -146,7 +146,7 @@ pub(super) fn run_for_setup(
     let (current, local) = capture_pending(store, &history, &device)?;
     let mut backend: Box<dyn Backend> = match location {
         Location::Folder(path) => {
-            Box::new(backend::Folder(path.join("rssh-sync-v1"), device.clone()))
+            Box::new(backend::Folder(path.join("wqshell-sync-v1"), device.clone()))
         }
         Location::Gist(id) => Box::new(backend::Gist::open(id, &token)?),
         Location::WebDav { address, username } => Box::new(cloud::Cloud::new(
@@ -202,7 +202,7 @@ fn synchronize(
     backend: &mut dyn Backend,
     password: &str,
     resolution: Option<Resolution>,
-    current: rssh_hosts::sync::Snapshot,
+    current: wqshell_hosts::sync::Snapshot,
     local: git2::Oid,
     join: Option<&BTreeSet<git2::Oid>>,
 ) -> Result<Report> {
@@ -324,7 +324,7 @@ fn synchronize(
     unreachable!("the last synchronization attempt returns its result")
 }
 
-fn object_name(snapshot: &rssh_hosts::sync::Snapshot, path: &[String]) -> Option<String> {
+fn object_name(snapshot: &wqshell_hosts::sync::Snapshot, path: &[String]) -> Option<String> {
     let id = path.get(1)?;
     match path.first()?.as_str() {
         "hosts" => snapshot.hosts.get(id).map(|host| host.name.clone()),
@@ -367,7 +367,7 @@ fn capture_pending(
     store: &Store,
     history: &History,
     device: &str,
-) -> Result<(rssh_hosts::sync::Snapshot, git2::Oid)> {
+) -> Result<(wqshell_hosts::sync::Snapshot, git2::Oid)> {
     store.enable_sync_recording()?;
     loop {
         let (snapshot, changes) = store.read_sync_changes()?;
@@ -385,7 +385,7 @@ fn capture_pending(
 #[cfg(test)]
 mod tests;
 
-pub fn background(store: &Store, secrets: &dyn rssh_hosts::SecretStore) -> Result<bool> {
+pub fn background(store: &Store, secrets: &dyn wqshell_hosts::SecretStore) -> Result<bool> {
     let Some(root) = config::root() else {
         return Ok(false);
     };

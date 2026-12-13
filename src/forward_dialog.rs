@@ -12,7 +12,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use rssh_hosts::{ForwardDirection, ForwardRule, Host, Store};
+use wqshell_hosts::{ForwardDirection, ForwardRule, Host, Store};
 
 use crate::dialog_input::form_input;
 use crate::i18n::t;
@@ -611,7 +611,7 @@ pub fn build_rule(
     }
     let (direction, listen_host) = if direction_row == 3 {
         let domain = listen_host.trim().to_ascii_lowercase();
-        if !rssh_ssh::valid_http_domain(&domain) {
+        if !wqshell_ssh::valid_http_domain(&domain) {
             return Err(t!("Enter a valid .localhost domain.").into_owned());
         }
         (ForwardDirection::Http, domain)
@@ -631,7 +631,7 @@ pub fn build_rule(
         (ForwardDirection::Local, String::new())
     };
     Ok(ForwardRule {
-        id: rssh_hosts::new_id(),
+        id: wqshell_hosts::new_id(),
         name: String::new(),
         host_id: host_id.to_string(),
         direction,

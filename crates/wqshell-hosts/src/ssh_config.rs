@@ -1,6 +1,6 @@
 //! Parse OpenSSH client configuration (~/.ssh/config) for host import.
 //!
-//! Only the options rssh can represent are kept: HostName, User, Port,
+//! Only the options wqshell can represent are kept: HostName, User, Port,
 //! IdentityFile and ProxyJump. Global defaults and Host patterns apply in file
 //! order, with the first value winning. Match blocks are skipped.
 
@@ -543,6 +543,6 @@ mod tests {
 
     #[test]
     fn missing_file_errors() {
-        assert!(load(Path::new("/nonexistent/rssh/config")).is_err());
+        assert!(load(Path::new("/nonexistent/wqshell/config")).is_err());
     }
 }

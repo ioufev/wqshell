@@ -64,10 +64,10 @@ impl HostKeyChallenge {
             .write(true)
             .create(true)
             .truncate(false)
-            .open(path.with_extension("rssh-lock"))?;
+            .open(path.with_extension("wqshell-lock"))?;
         lock.lock().context("cannot lock the host key database")?;
 
-        // Another rssh window may already have saved this host while the prompt was open.
+        // Another wqshell window may already have saved this host while the prompt was open.
         match verify_key(&self.host, self.port, &self.key, path) {
             Ok(()) => Ok(()),
             Err(error)
@@ -188,7 +188,7 @@ mod tests {
         });
 
         let handler = crate::ClientHandler {
-            host: "rssh-host-key-test.invalid".into(),
+            host: "wqshell-host-key-test.invalid".into(),
             port: address.port(),
             forwards: Arc::new(Mutex::new(Default::default())),
         };

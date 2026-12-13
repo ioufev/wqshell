@@ -164,7 +164,7 @@ fn parse_bash_history(output: &str) -> Vec<String> {
 }
 
 fn library_path() -> Option<PathBuf> {
-    dirs::data_dir().map(|path| path.join("rssh").join("commands.toml"))
+    dirs::data_dir().map(|path| path.join("wqshell").join("commands.toml"))
 }
 
 #[cfg(test)]

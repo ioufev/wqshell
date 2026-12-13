@@ -1,9 +1,9 @@
 //! Manual smoke test for SFTP through a jump host (ProxyJump):
-//! cargo run -p rssh-sftp --example jump_smoke -- 127.0.0.1 2222 127.0.0.1 2223 $USER /tmp/rssh-smoke/client_key
+//! cargo run -p wqshell-sftp --example jump_smoke -- 127.0.0.1 2222 127.0.0.1 2223 $USER /tmp/wqshell-smoke/client_key
 //!
 //! Uploads, lists and downloads a file on the target through the jump server.
 
-use rssh_sftp::{Auth, connect_jumps};
+use wqshell_sftp::{Auth, connect_jumps};
 
 #[tokio::main(flavor = "multi_thread", worker_threads = 2)]
 async fn main() -> anyhow::Result<()> {
@@ -20,7 +20,7 @@ async fn main() -> anyhow::Result<()> {
     };
 
     let sftp = connect_jumps(
-        &[rssh_ssh::JumpHop {
+        &[wqshell_ssh::JumpHop {
             host: args[1].clone(),
             port: jump_port,
             username: args[5].clone(),
@@ -38,11 +38,11 @@ async fn main() -> anyhow::Result<()> {
     );
 
     let home = sftp.canonicalize(".").await?;
-    let dir = format!("{home}/rssh-sftp-jump-smoke");
+    let dir = format!("{home}/wqshell-sftp-jump-smoke");
     let _ = sftp.remove_dir(&dir).await;
     sftp.create_dir(&dir).await?;
 
-    let local_src = std::env::temp_dir().join("rssh-sftp-jump-src.bin");
+    let local_src = std::env::temp_dir().join("wqshell-sftp-jump-src.bin");
     let payload: Vec<u8> = (0..200_000u32).map(|i| (i % 251) as u8).collect();
     tokio::fs::write(&local_src, &payload).await?;
 
@@ -52,7 +52,7 @@ async fn main() -> anyhow::Result<()> {
     let entries = sftp.list_dir(&dir).await?;
     anyhow::ensure!(entries.len() == 1 && entries[0].size == payload.len() as u64);
 
-    let local_dst = std::env::temp_dir().join("rssh-sftp-jump-dst.bin");
+    let local_dst = std::env::temp_dir().join("wqshell-sftp-jump-dst.bin");
     sftp.download(&remote, &local_dst, |_| {}).await?;
     anyhow::ensure!(tokio::fs::read(&local_dst).await? == payload);
     println!("upload/list/download through the jump host ok");

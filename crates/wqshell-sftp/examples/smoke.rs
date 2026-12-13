@@ -1,7 +1,7 @@
 //! Manual smoke test against a real SSH server with the SFTP subsystem:
-//! cargo run -p rssh-sftp --example smoke -- 127.0.0.1 2222 $USER /tmp/rssh-smoke/client_key
+//! cargo run -p wqshell-sftp --example smoke -- 127.0.0.1 2222 $USER /tmp/wqshell-smoke/client_key
 
-use rssh_sftp::{Auth, connect};
+use wqshell_sftp::{Auth, connect};
 
 #[tokio::main(flavor = "multi_thread", worker_threads = 2)]
 async fn main() -> anyhow::Result<()> {
@@ -24,11 +24,11 @@ async fn main() -> anyhow::Result<()> {
     let home = sftp.canonicalize(".").await?;
     println!("home: {home}");
 
-    let dir = format!("{home}/rssh-sftp-smoke");
+    let dir = format!("{home}/wqshell-sftp-smoke");
     let _ = sftp.remove_dir(&dir).await;
     sftp.create_dir(&dir).await?;
 
-    let local_src = std::env::temp_dir().join("rssh-sftp-src.bin");
+    let local_src = std::env::temp_dir().join("wqshell-sftp-src.bin");
     let payload: Vec<u8> = (0..300_000u32).map(|i| (i % 251) as u8).collect();
     tokio::fs::write(&local_src, &payload).await?;
 
@@ -49,7 +49,7 @@ async fn main() -> anyhow::Result<()> {
         entries[0].size
     );
 
-    let local_dst = std::env::temp_dir().join("rssh-sftp-dst.bin");
+    let local_dst = std::env::temp_dir().join("wqshell-sftp-dst.bin");
     let downloaded = sftp.download(&remote, &local_dst, |_| {}).await?;
     let round_trip = tokio::fs::read(&local_dst).await?;
     anyhow::ensure!(downloaded == payload.len() as u64 && round_trip == payload);

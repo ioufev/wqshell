@@ -16,7 +16,7 @@ use crate::settings::{BackgroundFit, TerminalVisuals};
 pub fn directory() -> anyhow::Result<PathBuf> {
     Ok(dirs::data_dir()
         .context("user data directory is unavailable")?
-        .join("rssh")
+        .join("wqshell")
         .join("terminal-backgrounds"))
 }
 

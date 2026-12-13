@@ -1,5 +1,5 @@
 [package]
-name = "rssh"
+name = "wqshell"
 version = "0.1.0"
 edition = "2024"
 publish = false
@@ -7,22 +7,22 @@ description = "Native SSH client: host manager, terminal, SFTP and port forwardi
 license = "GPL-3.0-only"
 
 [lib]
-name = "rssh"
+name = "wqshell"
 path = "src/lib.rs"
 
 [[bin]]
-name = "rssh"
+name = "wqshell"
 path = "src/main.rs"
 
 [workspace]
-members = ["crates/rssh-hosts", "crates/rssh-ssh", "crates/rssh-sftp"]
+members = ["crates/wqshell-hosts", "crates/wqshell-ssh", "crates/wqshell-sftp"]
 resolver = "3"
 exclude = ["vendor/gpui-pre", "vendor/russh-sftp"]
 
 [dependencies]
-rssh-hosts = { path = "crates/rssh-hosts" }
-rssh-ssh = { path = "crates/rssh-ssh" }
-rssh-sftp = { path = "crates/rssh-sftp" }
+wqshell-hosts = { path = "crates/wqshell-hosts" }
+wqshell-ssh = { path = "crates/wqshell-ssh" }
+wqshell-sftp = { path = "crates/wqshell-sftp" }
 gpui-kit = { version = "0.6.1", features = [
     "tree-sitter", "tree-sitter-bash", "tree-sitter-yaml", "tree-sitter-toml",
     "tree-sitter-rust", "tree-sitter-python", "tree-sitter-javascript", "tree-sitter-typescript",

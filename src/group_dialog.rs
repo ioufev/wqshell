@@ -6,7 +6,7 @@ use gpui_kit::component::{
     input::InputState,
 };
 use gpui_kit::*;
-use rssh_hosts::Group;
+use wqshell_hosts::Group;
 
 use crate::dialog_input::{focus_name, focus_name_on_open, form_input};
 use crate::host_panel::HostPanel;

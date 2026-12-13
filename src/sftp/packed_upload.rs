@@ -5,7 +5,7 @@ use anyhow::Context as _;
 use super::{DroppedUpload, TransferUpdate, join_posix, pack_paths, valid_remote_name};
 use crate::i18n::t;
 
-type Target = Option<rssh_sftp::UploadTarget>;
+type Target = Option<wqshell_sftp::UploadTarget>;
 
 pub(super) struct PackedItem {
     local: PathBuf,
@@ -18,7 +18,7 @@ pub(super) struct PackedItem {
 impl PackedItem {
     pub(super) fn inspect<'a>(
         local: PathBuf,
-        sftp: &'a rssh_sftp::Sftp,
+        sftp: &'a wqshell_sftp::Sftp,
         parent: Option<String>,
     ) -> std::pin::Pin<Box<dyn Future<Output = anyhow::Result<Self>> + Send + 'a>> {
         Box::pin(async move {
@@ -60,7 +60,7 @@ impl PackedItem {
         })
     }
 
-    fn can_replace(&self, target: &rssh_sftp::UploadTarget) -> bool {
+    fn can_replace(&self, target: &wqshell_sftp::UploadTarget) -> bool {
         !self.directory && target.regular && target.stamp.is_some()
     }
 
@@ -79,7 +79,7 @@ impl PackedItem {
 
     fn send_uncompressed<'a>(
         &'a self,
-        sftp: &'a rssh_sftp::Sftp,
+        sftp: &'a wqshell_sftp::Sftp,
         parent: String,
         progress: &'a mut (dyn FnMut(u64) + Send),
     ) -> std::pin::Pin<Box<dyn Future<Output = anyhow::Result<u64>> + Send + 'a>> {
@@ -111,7 +111,7 @@ impl PackedItem {
 
     fn publish<'a>(
         &'a self,
-        sftp: &'a rssh_sftp::Sftp,
+        sftp: &'a wqshell_sftp::Sftp,
         source: String,
         destination: String,
         overwrite: bool,
@@ -167,7 +167,7 @@ impl std::fmt::Display for RemoteExtractionFailed {
 impl std::error::Error for RemoteExtractionFailed {}
 
 struct Staging {
-    sftp: Arc<rssh_sftp::Sftp>,
+    sftp: Arc<wqshell_sftp::Sftp>,
     path: Option<String>,
 }
 
@@ -184,7 +184,7 @@ impl Drop for Staging {
     }
 }
 
-async fn remove_tree(sftp: &rssh_sftp::Sftp, path: &str) -> anyhow::Result<()> {
+async fn remove_tree(sftp: &wqshell_sftp::Sftp, path: &str) -> anyhow::Result<()> {
     sftp.restrict_directory(path).await?;
     for entry in sftp.list_dir(path).await? {
         anyhow::ensure!(
@@ -203,7 +203,7 @@ async fn remove_tree(sftp: &rssh_sftp::Sftp, path: &str) -> anyhow::Result<()> {
 }
 
 async fn validate_contents(
-    sftp: &rssh_sftp::Sftp,
+    sftp: &wqshell_sftp::Sftp,
     path: &str,
     items: &[PackedItem],
 ) -> anyhow::Result<()> {
@@ -242,7 +242,7 @@ async fn validate_contents(
 }
 
 pub(super) async fn upload(
-    sftp: &Arc<rssh_sftp::Sftp>,
+    sftp: &Arc<wqshell_sftp::Sftp>,
     plan: &DroppedUpload,
     items: &[PackedItem],
     overwrite: bool,
@@ -258,7 +258,7 @@ pub(super) async fn upload(
     };
     let path = join_posix(
         &plan.directory,
-        &format!(".rssh-{}.part", uuid::Uuid::new_v4()),
+        &format!(".wqshell-{}.part", uuid::Uuid::new_v4()),
     );
     sftp.create_dir(&path).await?;
     let mut staging = Staging {
@@ -316,15 +316,15 @@ mod tests {
 
     #[test]
     fn merging_directories_lists_only_conflicting_descendants() {
-        let existing_directory = Some(rssh_sftp::UploadTarget {
+        let existing_directory = Some(wqshell_sftp::UploadTarget {
             directory: true,
             regular: false,
             stamp: None,
         });
-        let existing_file = Some(rssh_sftp::UploadTarget {
+        let existing_file = Some(wqshell_sftp::UploadTarget {
             directory: false,
             regular: true,
-            stamp: Some(rssh_sftp::FileStamp {
+            stamp: Some(wqshell_sftp::FileStamp {
                 size: 5,
                 modified: Some(1),
             }),
@@ -362,21 +362,21 @@ mod tests {
 
 #[cfg(test)]
 #[tokio::test]
-#[ignore = "requires an isolated OpenSSH server configured through RSSH_TEST_* variables"]
+#[ignore = "requires an isolated OpenSSH server configured through WQSHELL_TEST_* variables"]
 async fn packed_upload_extracts_merges_skips_and_overwrites() -> anyhow::Result<()> {
     let sftp = Arc::new(
-        rssh_sftp::connect(
-            &std::env::var("RSSH_TEST_HOST")?,
-            std::env::var("RSSH_TEST_PORT")?.parse()?,
-            &std::env::var("RSSH_TEST_USER")?,
-            rssh_sftp::Auth::Key {
-                path: PathBuf::from(std::env::var("RSSH_TEST_KEY")?),
+        wqshell_sftp::connect(
+            &std::env::var("WQSHELL_TEST_HOST")?,
+            std::env::var("WQSHELL_TEST_PORT")?.parse()?,
+            &std::env::var("WQSHELL_TEST_USER")?,
+            wqshell_sftp::Auth::Key {
+                path: PathBuf::from(std::env::var("WQSHELL_TEST_KEY")?),
                 passphrase: None,
             },
         )
         .await?,
     );
-    let root = PathBuf::from(std::env::var("RSSH_TEST_DIR")?);
+    let root = PathBuf::from(std::env::var("WQSHELL_TEST_DIR")?);
     let local = tempfile::tempdir_in(&root)?;
     let destination = tempfile::tempdir_in(&root)?;
     let source = local.path().join("a folder's config");

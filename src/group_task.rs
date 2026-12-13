@@ -17,9 +17,9 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use rssh_hosts::Host;
-use rssh_sftp::Sftp;
-use rssh_ssh::{Auth, JumpHop};
+use wqshell_hosts::Host;
+use wqshell_sftp::Sftp;
+use wqshell_ssh::{Auth, JumpHop};
 
 use crate::{
     dialog_input::{blur_on_outside_click, form_border_color, form_input},
@@ -146,7 +146,7 @@ async fn transfer(sftp: &Sftp, plan: &Plan, result: &mut Report) -> anyhow::Resu
             continue;
         }
         let parent = remote.rsplit_once('/').map_or("", |(parent, _)| parent);
-        let staged = join(parent, &format!(".rssh-upload-{}", uuid::Uuid::new_v4()));
+        let staged = join(parent, &format!(".wqshell-upload-{}", uuid::Uuid::new_v4()));
         let upload = async {
             sftp.upload_new(&entry.local, &staged, |_| {}).await?;
             if let Some(target) = target {
@@ -272,7 +272,7 @@ async fn run(
     mut output: impl FnMut(&[u8]),
 ) -> Report {
     let mut result = Report::default();
-    let sftp = match rssh_sftp::connect_jumps(
+    let sftp = match wqshell_sftp::connect_jumps(
         &jumps,
         &host.address,
         host.port,

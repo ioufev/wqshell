@@ -1,10 +1,10 @@
-// Generated from Ghostty themes compatible with rssh GPL-3.0-only licensing.
+// Generated from Ghostty themes compatible with wqshell GPL-3.0-only licensing.
 // Individual themes retain their original licenses and sources.
 use super::{Palette, TerminalGradient, TerminalScheme, TerminalTheme, rgb};
 
 pub const THEME_COUNT: usize = 219;
 pub const ALL: [TerminalScheme; THEME_COUNT] = [
-    TerminalScheme::new("rssh"),
+    TerminalScheme::new("wqshell"),
     TerminalScheme::new("ghostty"),
     TerminalScheme::new("0x96f"),
     TerminalScheme::new("12-bit-rainbow"),
@@ -226,10 +226,10 @@ pub const ALL: [TerminalScheme; THEME_COUNT] = [
 ];
 
 pub static THEMES: &[TerminalTheme] = &[
-    // GPL-3.0-only: rssh
+    // GPL-3.0-only: wqshell
     TerminalTheme {
-        scheme: TerminalScheme::new("rssh"),
-        label: "rssh",
+        scheme: TerminalScheme::new("wqshell"),
+        label: "wqshell",
         palette: Palette {
             foreground: rgb(0xffffff),
             background: rgb(0x2d5064),
@@ -258,7 +258,7 @@ pub static THEMES: &[TerminalTheme] = &[
             }),
         },
         license: "GPL-3.0-only",
-        source: "rssh",
+        source: "wqshell",
     },
     // MIT: https://github.com/ghostty-org/ghostty
     TerminalTheme {

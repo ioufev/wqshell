@@ -20,7 +20,7 @@ use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::term::{Config, TermMode};
 use alacritty_terminal::vte::ansi::Processor;
 use gpui_kit::{Context, Entity};
-use rssh_ssh::{Session, SessionEvent, SessionWriter};
+use wqshell_ssh::{Session, SessionEvent, SessionWriter};
 
 pub type AlacTerm = Term<EventProxy>;
 
@@ -330,7 +330,7 @@ impl Terminal {
 
     pub fn start_forward(
         &self,
-        forward: rssh_ssh::Forward,
+        forward: wqshell_ssh::Forward,
     ) -> Option<(u64, tokio::sync::oneshot::Receiver<anyhow::Result<u16>>)> {
         self.writer
             .as_ref()

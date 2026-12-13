@@ -31,7 +31,7 @@ use gpui_kit::{
     Subscription, Task, TestSupportExt as _, TextAlign, TextInputConfiguration, TextRun,
     UTF16Selection, UnderlineStyle, Window, div, fill, font, point, px, relative, rgb, size,
 };
-use rssh_hosts::Host;
+use wqshell_hosts::Host;
 use unicode_script::{Script, UnicodeScript};
 
 use super::background;

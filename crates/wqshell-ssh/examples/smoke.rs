@@ -1,9 +1,9 @@
 //! Manual smoke test against a real SSH server:
-//! cargo run -p rssh-ssh --example smoke -- 127.0.0.1 2222 $USER /tmp/rssh-smoke/client_key
+//! cargo run -p wqshell-ssh --example smoke -- 127.0.0.1 2222 $USER /tmp/wqshell-smoke/client_key
 
 use std::time::Duration;
 
-use rssh_ssh::{Auth, SessionEvent, connect};
+use wqshell_ssh::{Auth, SessionEvent, connect};
 
 #[tokio::main(flavor = "multi_thread", worker_threads = 2)]
 async fn main() -> anyhow::Result<()> {

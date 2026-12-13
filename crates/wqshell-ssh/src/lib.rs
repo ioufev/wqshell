@@ -1067,7 +1067,7 @@ impl std::fmt::Display for SudoPasswordRequired {
 
 impl std::error::Error for SudoPasswordRequired {}
 
-pub const SUDO_PROMPT: &str = "rssh-sudo-network-password:";
+pub const SUDO_PROMPT: &str = "wqshell-sudo-network-password:";
 
 async fn exec_sudo<H: client::Handler<Error = anyhow::Error> + 'static>(
     handle: &Handle<H>,

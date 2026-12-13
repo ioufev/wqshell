@@ -1,15 +1,15 @@
 [package]
-name = "rssh-sftp"
+name = "wqshell-sftp"
 version = "0.1.0"
 edition = "2024"
 publish = false
-description = "SFTP file operations for rssh, built on russh-sftp"
+description = "SFTP file operations for wqshell, built on russh-sftp"
 license = "MIT"
 
 [dependencies]
 anyhow = "1"
 encoding_rs = "0.8"
-rssh-ssh = { path = "../rssh-ssh" }
+wqshell-ssh = { path = "../wqshell-ssh" }
 russh = { version = "0.63", default-features = false, features = ["flate2", "ring", "rsa"] }
 russh-sftp = "3"
 tokio = { version = "1", features = ["rt", "fs", "io-util", "sync", "time", "macros"] }

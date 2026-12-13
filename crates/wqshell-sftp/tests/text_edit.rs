@@ -1,18 +1,18 @@
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use rssh_sftp::{Auth, connect};
+use wqshell_sftp::{Auth, connect};
 
 #[tokio::test]
-#[ignore = "requires an isolated SSH server configured through RSSH_TEST_* variables"]
+#[ignore = "requires an isolated SSH server configured through WQSHELL_TEST_* variables"]
 async fn remote_text_round_trip_and_conflict_detection() -> anyhow::Result<()> {
-    let host = std::env::var("RSSH_TEST_HOST")?;
-    let port = std::env::var("RSSH_TEST_PORT")?.parse::<u16>()?;
-    let username = std::env::var("RSSH_TEST_USER")?;
-    let key = PathBuf::from(std::env::var("RSSH_TEST_KEY")?);
-    let directory = PathBuf::from(std::env::var("RSSH_TEST_DIR")?);
+    let host = std::env::var("WQSHELL_TEST_HOST")?;
+    let port = std::env::var("WQSHELL_TEST_PORT")?.parse::<u16>()?;
+    let username = std::env::var("WQSHELL_TEST_USER")?;
+    let key = PathBuf::from(std::env::var("WQSHELL_TEST_KEY")?);
+    let directory = PathBuf::from(std::env::var("WQSHELL_TEST_DIR")?);
     let unique = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
-    let local = directory.join(format!("rssh-text-{}-{unique}.txt", std::process::id()));
+    let local = directory.join(format!("wqshell-text-{}-{unique}.txt", std::process::id()));
     let remote = local.to_string_lossy().into_owned();
     let empty_remote = format!("{remote}.new");
     let link = local.with_extension("link");
@@ -104,18 +104,18 @@ async fn remote_text_round_trip_and_conflict_detection() -> anyhow::Result<()> {
 }
 
 #[tokio::test]
-#[ignore = "requires an isolated OpenSSH SFTP server configured through RSSH_TEST_* variables"]
+#[ignore = "requires an isolated OpenSSH SFTP server configured through WQSHELL_TEST_* variables"]
 async fn staged_upload_preserves_existing_target_until_confirmed_replacement() -> anyhow::Result<()>
 {
-    let host = std::env::var("RSSH_TEST_HOST")?;
-    let port = std::env::var("RSSH_TEST_PORT")?.parse()?;
-    let user = std::env::var("RSSH_TEST_USER")?;
-    let key = PathBuf::from(std::env::var("RSSH_TEST_KEY")?);
-    let directory = std::env::var("RSSH_TEST_DIR")?;
+    let host = std::env::var("WQSHELL_TEST_HOST")?;
+    let port = std::env::var("WQSHELL_TEST_PORT")?.parse()?;
+    let user = std::env::var("WQSHELL_TEST_USER")?;
+    let key = PathBuf::from(std::env::var("WQSHELL_TEST_KEY")?);
+    let directory = std::env::var("WQSHELL_TEST_DIR")?;
     let unique = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
-    let target = format!("{directory}/rssh-upload-{}-{unique}", std::process::id());
+    let target = format!("{directory}/wqshell-upload-{}-{unique}", std::process::id());
     let staged = format!("{target}.part");
-    let local = std::env::temp_dir().join(format!("rssh-upload-{}-{unique}", std::process::id()));
+    let local = std::env::temp_dir().join(format!("wqshell-upload-{}-{unique}", std::process::id()));
     let sftp = connect(
         &host,
         port,

@@ -15,11 +15,11 @@ fn main() {
         .replace('"', "\\\"");
     let resource =
         std::path::PathBuf::from(std::env::var_os("OUT_DIR").expect("Cargo output directory"))
-            .join("rssh.rc");
+            .join("wqshell.rc");
     std::fs::write(&resource, format!("1 ICON \"{icon}\"\n"))
         .expect("write the Windows icon resource");
 
-    embed_resource::compile_for(&resource, ["rssh"], embed_resource::NONE)
+    embed_resource::compile_for(&resource, ["wqshell"], embed_resource::NONE)
         .manifest_required()
         .expect("embed the Windows application icon");
 }

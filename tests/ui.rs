@@ -11,14 +11,14 @@ use gpui_kit::{
     component::Root, component::button::Button, component::h_flex, component::v_flex, div, point,
     px, size,
 };
-use rssh::host_panel::HostPanel;
-use rssh::i18n::Language;
-use rssh::settings::{Appearance, Settings};
-use rssh::settings_dialog;
-use rssh::terminal::theme::TerminalScheme;
-use rssh::terminal::{Terminal, TerminalView};
-use rssh::workspace::Workspace;
-use rssh_hosts::{
+use wqshell::host_panel::HostPanel;
+use wqshell::i18n::Language;
+use wqshell::settings::{Appearance, Settings};
+use wqshell::settings_dialog;
+use wqshell::terminal::theme::TerminalScheme;
+use wqshell::terminal::{Terminal, TerminalView};
+use wqshell::workspace::Workspace;
+use wqshell_hosts::{
     AuthMethod, Credential, CredentialKind, ForwardDirection, Host, MemorySecretStore,
     SecretStore as _, Store, credential_passphrase_key, credential_password_key,
     host_key_passphrase_key, host_password_key, key_passphrase_key,
@@ -748,7 +748,7 @@ fn terminal_view_fills_the_remaining_tab_space(cx: &mut TestAppContext) {
 
     let terminal = cx.new(|_| Terminal::new(40, 10));
     terminal.update(cx, |terminal, _| {
-        terminal.feed(b"rssh terminal ready\r\n");
+        terminal.feed(b"wqshell terminal ready\r\n");
     });
     let terminal_check = terminal.clone();
     let handle = cx.open_window(size(px(960.), px(640.)), |window, cx| {
@@ -783,7 +783,7 @@ fn terminal_view_fills_the_remaining_tab_space(cx: &mut TestAppContext) {
             .take_while(|indexed| indexed.point.line.0 == 0)
             .map(|indexed| indexed.cell.c)
             .collect();
-        assert!(first_line.starts_with("rssh terminal ready"));
+        assert!(first_line.starts_with("wqshell terminal ready"));
     });
 }
 
@@ -795,7 +795,7 @@ fn connected_workspace_has_monitoring_connections_and_split_tools(cx: &mut TestA
     store.save_host(&host).unwrap();
     let terminal = cx.new(|_| Terminal::new(80, 24));
     terminal.update(cx, |terminal, _| {
-        terminal.feed(b"\x1b]0;remote-hostname\x07rssh split terminal ready\r\n");
+        terminal.feed(b"\x1b]0;remote-hostname\x07wqshell split terminal ready\r\n");
     });
     let terminal_view = cx.new(|cx| TerminalView::new(host.clone(), terminal.clone(), cx));
 
@@ -1065,7 +1065,7 @@ fn connected_workspace_has_monitoring_connections_and_split_tools(cx: &mut TestA
             .take_while(|indexed| indexed.point.line.0 == 0)
             .map(|indexed| indexed.cell.c)
             .collect();
-        assert!(content.starts_with("rssh split terminal ready"));
+        assert!(content.starts_with("wqshell split terminal ready"));
     });
     cx.update(|window, cx| {
         let bounds = window.find("terminal-view").bounds();
@@ -1138,7 +1138,7 @@ fn settings_offer_system_light_and_dark_appearance(cx: &mut TestAppContext) {
 
         workspace.update(cx, |workspace, cx| {
             workspace.apply_appearance_for_layout_test(
-                rssh::settings::Appearance::Light,
+                wqshell::settings::Appearance::Light,
                 window,
                 cx,
             );
@@ -1148,12 +1148,12 @@ fn settings_offer_system_light_and_dark_appearance(cx: &mut TestAppContext) {
         assert_eq!(cx.theme().primary, gpui_kit::rgb(0x2563eb).into());
         assert_eq!(
             workspace.read(cx).appearance_for_layout_test(),
-            rssh::settings::Appearance::Light
+            wqshell::settings::Appearance::Light
         );
 
         workspace.update(cx, |workspace, cx| {
             workspace.apply_appearance_for_layout_test(
-                rssh::settings::Appearance::Dark,
+                wqshell::settings::Appearance::Dark,
                 window,
                 cx,
             );
@@ -1162,7 +1162,7 @@ fn settings_offer_system_light_and_dark_appearance(cx: &mut TestAppContext) {
         assert!(cx.theme().is_dark());
         assert_eq!(
             workspace.read(cx).appearance_for_layout_test(),
-            rssh::settings::Appearance::Dark
+            wqshell::settings::Appearance::Dark
         );
 
         assert!(window.try_find("open-source-licenses").is_none());
@@ -1182,8 +1182,8 @@ fn settings_offer_system_light_and_dark_appearance(cx: &mut TestAppContext) {
 
         window.click("settings-about", cx);
         window.render_frame(cx);
-        assert!(window.try_find("rssh-about-content").is_some());
-        assert!(window.try_find("rssh-about-icon").is_some());
+        assert!(window.try_find("wqshell-about-content").is_some());
+        assert!(window.try_find("wqshell-about-icon").is_some());
         window.click("open-source-licenses", cx);
         window.render_frame(cx);
         assert!(window.find("open-source-license-projects").visible());
@@ -1198,20 +1198,20 @@ fn settings_offer_system_light_and_dark_appearance(cx: &mut TestAppContext) {
         assert!(window.find("open-source-license-projects").visible());
         window.press("escape", cx);
         window.render_frame(cx);
-        assert!(window.try_find("rssh-about-content").is_some());
+        assert!(window.try_find("wqshell-about-content").is_some());
 
         assert!(window.try_find("about-project-GPUI Kit").is_none());
         window.click("open-about-projects", cx);
         window.render_frame(cx);
-        assert!(window.try_find("rssh-about-projects").is_some());
+        assert!(window.try_find("wqshell-about-projects").is_some());
         assert!(window.try_find("about-project-GPUI Kit").is_some());
         window.press("escape", cx);
         window.render_frame(cx);
-        assert!(window.try_find("rssh-about-projects").is_none());
-        assert!(window.try_find("rssh-about-content").is_some());
+        assert!(window.try_find("wqshell-about-projects").is_none());
+        assert!(window.try_find("wqshell-about-content").is_some());
         window.click("settings-general", cx);
         window.render_frame(cx);
-        assert!(window.try_find("rssh-about-content").is_none());
+        assert!(window.try_find("wqshell-about-content").is_none());
         assert!(window.try_find("settings-general-page").is_some());
 
         assert!(window.try_find("settings-done").is_none());
@@ -1265,7 +1265,7 @@ fn settings_switch_interface_language_immediately(cx: &mut TestAppContext) {
     cx.update(|_| Language::SimplifiedChinese.apply());
     let language = Rc::new(Cell::new(Language::System));
     let appearance = Rc::new(Cell::new(Appearance::System));
-    let terminal_scheme = Rc::new(Cell::new(TerminalScheme::RSSH));
+    let terminal_scheme = Rc::new(Cell::new(TerminalScheme::WQSHELL));
     let handle = cx.open_window(size(px(1100.), px(800.)), |window, cx| {
         let harness = cx.new(|_| SettingsHarness {
             language: language.clone(),
@@ -1353,7 +1353,7 @@ fn terminal_color_settings_search_preview_and_reset(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let language = Rc::new(Cell::new(Language::System));
     let appearance = Rc::new(Cell::new(Appearance::System));
-    let terminal_scheme = Rc::new(Cell::new(TerminalScheme::RSSH));
+    let terminal_scheme = Rc::new(Cell::new(TerminalScheme::WQSHELL));
     let handle = cx.open_window(size(px(1100.), px(800.)), |window, cx| {
         let harness = cx.new(|_| SettingsHarness {
             language: language.clone(),
@@ -1387,12 +1387,12 @@ fn terminal_color_settings_search_preview_and_reset(cx: &mut TestAppContext) {
         assert!(window.try_find("settings-colors-page").is_some());
         assert!(window.try_find("terminal-scheme-list").is_some());
         assert!(window.try_find("terminal-color-preview").is_some());
-        assert!(window.try_find("terminal-scheme-rssh").is_some());
+        assert!(window.try_find("terminal-scheme-wqshell").is_some());
         assert!(window.try_find("terminal-scheme-ghostty").is_some());
         assert!(window.try_find("terminal-scheme-molokai").is_some());
         assert!(window.try_find("terminal-scheme-nord").is_some());
 
-        window.click("terminal-scheme-rssh", cx);
+        window.click("terminal-scheme-wqshell", cx);
         window.render_frame(cx);
         assert_eq!(terminal_scheme.get(), TerminalScheme::default());
 
@@ -1425,16 +1425,16 @@ fn terminal_font_settings_apply_and_clamp_immediately(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let language = Rc::new(Cell::new(Language::System));
     let appearance = Rc::new(Cell::new(Appearance::System));
-    let terminal_scheme = Rc::new(Cell::new(TerminalScheme::RSSH));
+    let terminal_scheme = Rc::new(Cell::new(TerminalScheme::WQSHELL));
     let default = Settings::default();
-    let family = cx.update(|cx| rssh::settings::resolve_terminal_font(&default.terminal_font, cx));
-    let fonts = cx.update(|cx| rssh::settings::installed_monospace_fonts(&*cx));
+    let family = cx.update(|cx| wqshell::settings::resolve_terminal_font(&default.terminal_font, cx));
+    let fonts = cx.update(|cx| wqshell::settings::installed_monospace_fonts(&*cx));
     let terminal_font = Rc::new(RefCell::new((
         family.clone(),
         default.terminal_font_size,
         default.terminal_line_height,
     )));
-    let chinese_fonts = cx.update(|cx| rssh::settings::installed_chinese_fonts(cx));
+    let chinese_fonts = cx.update(|cx| wqshell::settings::installed_chinese_fonts(cx));
     let settings = Rc::new(RefCell::new(Settings::default()));
     let handle = cx.open_window(size(px(1100.), px(800.)), |window, cx| {
         let harness = cx.new(|_| SettingsHarness {
@@ -1495,8 +1495,8 @@ fn terminal_font_settings_apply_and_clamp_immediately(cx: &mut TestAppContext) {
     cx.update_window(handle.into(), |_, _, _| {
         let current = terminal_font.borrow();
         assert_eq!(current.0, family);
-        assert_eq!(current.1, rssh::settings::MAX_TERMINAL_FONT_SIZE);
-        assert_eq!(current.2, rssh::settings::MIN_TERMINAL_LINE_HEIGHT);
+        assert_eq!(current.1, wqshell::settings::MAX_TERMINAL_FONT_SIZE);
+        assert_eq!(current.2, wqshell::settings::MIN_TERMINAL_LINE_HEIGHT);
     })
     .unwrap();
 
@@ -1560,7 +1560,7 @@ fn terminal_font_settings_apply_and_clamp_immediately(cx: &mut TestAppContext) {
 fn terminal_font_changes_refresh_open_and_new_sessions(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let family = cx
-        .update(|cx| rssh::settings::resolve_terminal_font(&Settings::default().terminal_font, cx));
+        .update(|cx| wqshell::settings::resolve_terminal_font(&Settings::default().terminal_font, cx));
     let alpha = Host::new("alpha", "127.0.0.1", "deploy");
     let beta = Host::new("beta", "127.0.0.2", "deploy");
     let gamma = Host::new("gamma", "127.0.0.3", "deploy");
@@ -1744,13 +1744,13 @@ fn settings_scroll_and_fit_at_the_minimum_window_size(cx: &mut TestAppContext) {
         };
         let search_top = relative_top(window, "terminal-scheme-search");
         let preview_top = relative_top(window, "terminal-preview-viewport");
-        let first_top = relative_top(window, "terminal-scheme-rssh");
+        let first_top = relative_top(window, "terminal-scheme-wqshell");
         window.scroll(
             "terminal-scheme-list",
             ScrollDelta::Lines(point(0., -4.)),
             cx,
         );
-        assert!(relative_top(window, "terminal-scheme-rssh") < first_top);
+        assert!(relative_top(window, "terminal-scheme-wqshell") < first_top);
         assert_eq!(relative_top(window, "terminal-scheme-search"), search_top);
         assert_eq!(
             relative_top(window, "terminal-preview-viewport"),
@@ -1803,9 +1803,9 @@ fn terminal_scheme_changes_refresh_every_open_terminal(cx: &mut TestAppContext) 
         assert_eq!(beta_terminal.read(cx).palette(), expected);
 
         workspace.update(cx, |workspace, cx| {
-            workspace.apply_terminal_scheme_for_layout_test(TerminalScheme::RSSH, cx);
+            workspace.apply_terminal_scheme_for_layout_test(TerminalScheme::WQSHELL, cx);
         });
-        let expected = TerminalScheme::RSSH.palette();
+        let expected = TerminalScheme::WQSHELL.palette();
         assert_eq!(alpha_terminal.read(cx).palette(), expected);
         assert_eq!(beta_terminal.read(cx).palette(), expected);
 
@@ -2068,7 +2068,7 @@ fn shell_tabs_switch_host_scoped_tool_tabs(cx: &mut TestAppContext) {
         workspace_check.update(cx, |workspace, cx| {
             workspace.insert_network_output_for_layout_test(
                 &alpha_id,
-                "---RSSH-IF---\neth0 UP 10.0.0.8/24\n---RSSH-ROUTE---\ndefault via 10.0.0.1 dev eth0\n---RSSH-SS---\ntcp LISTEN 0 128 0.0.0.0:22 0.0.0.0:* users:((\"sshd\",pid=42,fd=3))\ntcp ESTAB 0 0 10.0.0.8:22 10.0.0.20:51500 users:((\"sshd\",pid=42,fd=4))\n---RSSH-END---\n",
+                "---WQSHELL-IF---\neth0 UP 10.0.0.8/24\n---WQSHELL-ROUTE---\ndefault via 10.0.0.1 dev eth0\n---WQSHELL-SS---\ntcp LISTEN 0 128 0.0.0.0:22 0.0.0.0:* users:((\"sshd\",pid=42,fd=3))\ntcp ESTAB 0 0 10.0.0.8:22 10.0.0.20:51500 users:((\"sshd\",pid=42,fd=4))\n---WQSHELL-END---\n",
                 cx,
             );
         });
@@ -2715,7 +2715,7 @@ fn host_and_credential_tabs_manage_saved_credentials(cx: &mut TestAppContext) {
     let private_path = export_dir.path().join("test-key");
     cx.simulate_new_path_selection(|_| Some(private_path.clone()));
     cx.run_until_parked();
-    let private = rssh_ssh::generated_key::GeneratedKey::load(&private_path, None).unwrap();
+    let private = wqshell_ssh::generated_key::GeneratedKey::load(&private_path, None).unwrap();
     assert_eq!(private.public_key().unwrap(), exported.trim());
     cx.update_window(generator, |_, window, cx| {
         window.render_frame(cx);
@@ -3114,7 +3114,7 @@ fn new_host_can_select_a_saved_key_from_login_methods(cx: &mut TestAppContext) {
     let store = Store::open_in_memory().unwrap();
     let secrets = Arc::new(MemorySecretStore::default());
     let key = Credential {
-        id: rssh_hosts::new_id(),
+        id: wqshell_hosts::new_id(),
         name: "Deploy key".into(),
         kind: CredentialKind::Key {
             path: "/tmp/deploy_ed25519".into(),
@@ -3163,7 +3163,7 @@ fn host_can_reference_a_shared_credential(cx: &mut TestAppContext) {
     let store = Store::open_in_memory().unwrap();
     let secrets = Arc::new(MemorySecretStore::default());
     let credential = Credential {
-        id: rssh_hosts::new_id(),
+        id: wqshell_hosts::new_id(),
         name: "team".into(),
         kind: CredentialKind::Password,
     };
@@ -3173,7 +3173,7 @@ fn host_can_reference_a_shared_credential(cx: &mut TestAppContext) {
         .unwrap();
     for index in 0..200 {
         store.save_credential(&Credential {
-            id: rssh_hosts::new_id(),
+            id: wqshell_hosts::new_id(),
             name: format!("z-key-{index:03}"),
             kind: CredentialKind::Key { path: "/tmp/test-key".into() },
         }).unwrap();
@@ -3288,7 +3288,7 @@ fn ssh_config_imports_hosts_with_jumps_and_dedup(cx: &mut TestAppContext) {
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
         let panel = workspace.read(cx).host_panel();
-        rssh::import_dialog::open_path(config.clone(), store.clone(), panel, window, cx);
+        wqshell::import_dialog::open_path(config.clone(), store.clone(), panel, window, cx);
         window.render_frame(cx);
         assert!(window.try_find("import-list").is_some(), "the dialog opens");
 
@@ -3389,7 +3389,7 @@ fn import_missing_config_shows_a_notification(cx: &mut TestAppContext) {
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
         let panel = workspace.read(cx).host_panel();
-        rssh::import_dialog::open_path(missing.clone(), store.clone(), panel, window, cx);
+        wqshell::import_dialog::open_path(missing.clone(), store.clone(), panel, window, cx);
         window.render_frame(cx);
         assert!(
             window.try_find("import-list").is_none(),
@@ -3471,7 +3471,7 @@ fn extended_settings_pages_apply_and_persist_changes(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     cx.update(|_| Language::English.apply());
     let settings = Rc::new(RefCell::new(Settings {
-        highlights: rssh::settings::HighlightSettings {
+        highlights: wqshell::settings::HighlightSettings {
             enabled: true,
             builtins_enabled: true,
             preset: Default::default(),
@@ -3481,7 +3481,7 @@ fn extended_settings_pages_apply_and_persist_changes(cx: &mut TestAppContext) {
     }));
     let language = Rc::new(Cell::new(Language::English));
     let appearance = Rc::new(Cell::new(Appearance::System));
-    let terminal_scheme = Rc::new(Cell::new(TerminalScheme::RSSH));
+    let terminal_scheme = Rc::new(Cell::new(TerminalScheme::WQSHELL));
     let handle = cx.open_window(size(px(1100.), px(800.)), |window, cx| {
         let harness = cx.new(|_| SettingsHarness {
             language: language.clone(),
@@ -3514,7 +3514,7 @@ fn extended_settings_pages_apply_and_persist_changes(cx: &mut TestAppContext) {
         window.press("enter", cx);
         assert_eq!(
             settings.borrow().file_icon_theme,
-            rssh::file_icons::FileIconTheme::Engineering
+            wqshell::file_icons::FileIconTheme::Engineering
         );
     })
     .unwrap();
@@ -3529,7 +3529,7 @@ fn extended_settings_pages_apply_and_persist_changes(cx: &mut TestAppContext) {
         window.press("enter", cx);
         assert_eq!(
             settings.borrow().file_icon_theme,
-            rssh::file_icons::FileIconTheme::Warm
+            wqshell::file_icons::FileIconTheme::Warm
         );
         window.render_frame(cx);
         assert!(window.try_find("download-directory-input").is_none());
@@ -3599,7 +3599,7 @@ fn extended_settings_pages_apply_and_persist_changes(cx: &mut TestAppContext) {
         window.click("cursor-blinking-switch", cx);
         assert_eq!(
             settings.borrow().cursor_style,
-            rssh::settings::CursorStyle::Beam
+            wqshell::settings::CursorStyle::Beam
         );
         assert!(!settings.borrow().cursor_blinking);
 
@@ -3650,7 +3650,7 @@ fn extended_settings_pages_apply_and_persist_changes(cx: &mut TestAppContext) {
         window.render_frame(cx);
         assert_eq!(
             settings.borrow().highlights.preset,
-            rssh::settings::HighlightPreset::Network
+            wqshell::settings::HighlightPreset::Network
         );
         window.hover("highlight-builtins-details", cx);
         window.click("highlight-builtins-details", cx);
@@ -3816,7 +3816,7 @@ fn macos_settings_menu_works_unfocused_with_tabs_attached_to_terminal(cx: &mut T
         let tabs = window.find("tab-bar").bounds();
         let titlebar = window.find("sidebar-titlebar").bounds();
         let app_name = window.find("sidebar-app-name");
-        assert_eq!(app_name.label(), Some("rssh"));
+        assert_eq!(app_name.label(), Some("wqshell"));
         assert!(app_name.visible());
         assert!(app_name.bounds().right() <= titlebar.right());
         assert_eq!(tabs.top(), titlebar.top());
@@ -3837,7 +3837,7 @@ fn macos_settings_menu_works_unfocused_with_tabs_attached_to_terminal(cx: &mut T
         window.click("terminal-fullscreen-toggle", cx);
         assert!(window.find("sidebar-titlebar").visible());
         window.blur(cx);
-        window.dispatch_action(Box::new(rssh::shortcuts::OpenSettings), cx);
+        window.dispatch_action(Box::new(wqshell::shortcuts::OpenSettings), cx);
     })
     .unwrap();
     let settings_window = cx.windows().into_iter().find(|window| *window != handle.into()).unwrap();

@@ -4,13 +4,13 @@ use std::sync::Arc;
 
 use gpui_kit::component::Root;
 use gpui_kit::*;
-use rssh::settings::Settings;
-use rssh::workspace::Workspace;
-use rssh_hosts::{EncryptedSecretStore, Store};
+use wqshell::settings::Settings;
+use wqshell::workspace::Workspace;
+use wqshell_hosts::{EncryptedSecretStore, Store};
 
 fn open_main_window(store: Store, secrets: Arc<EncryptedSecretStore>, cx: &mut App) {
     let settings = Settings::load();
-    rssh::i18n::init(settings.language);
+    wqshell::i18n::init(settings.language);
     cx.spawn(async move |cx| {
         cx.open_window(
             WindowOptions {
@@ -64,7 +64,7 @@ fn register_terminal_fonts(cx: &App) {
         .text_system()
         .add_fonts(fonts.into_iter().map(std::borrow::Cow::Borrowed).collect())
     {
-        rssh::logging::warn("fonts", error);
+        wqshell::logging::warn("fonts", error);
     }
 }
 
@@ -99,7 +99,7 @@ fn main() {
                     .map_err(|_| anyhow::anyhow!("arguments must be valid Unicode"))
             })
             .collect::<anyhow::Result<Vec<_>>>()
-            .and_then(|args| rssh::cli::run(&args));
+            .and_then(|args| wqshell::cli::run(&args));
         if let Err(error) = result {
             eprintln!("{error}");
             std::process::exit(1);
@@ -109,8 +109,8 @@ fn main() {
 
     let data_dir = dirs::data_dir()
         .expect("cannot resolve the user data directory")
-        .join("rssh");
-    rssh::logging::init(&data_dir.join("logs"));
+        .join("wqshell");
+    wqshell::logging::init(&data_dir.join("logs"));
     let store = Store::open(&data_dir.join("hosts.db")).expect("cannot open the hosts database");
     let secrets = Arc::new(
         EncryptedSecretStore::open(&data_dir.join("vault.key"), &data_dir.join("secrets.vault"))
@@ -124,8 +124,8 @@ fn main() {
         register_terminal_fonts(cx);
         gpui_kit::init(cx);
         #[cfg(target_os = "macos")]
-        rssh::macos_menu::init(cx);
-        rssh::shortcuts::init(cx);
+        wqshell::macos_menu::init(cx);
+        wqshell::shortcuts::init(cx);
         open_main_window(store, secrets, cx);
     });
 }

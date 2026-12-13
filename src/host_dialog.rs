@@ -10,7 +10,7 @@ use gpui_kit::component::{
     select::{Select, SelectState},
 };
 use gpui_kit::*;
-use rssh_hosts::{
+use wqshell_hosts::{
     AuthMethod, CredentialKind, Group, Host, host_key_passphrase_key, host_password_key,
     key_passphrase_key,
 };
@@ -184,7 +184,7 @@ enum HostProbe {
 
 enum HostProbeResult {
     Ping(Result<crate::ping::ResultOutput, crate::ping::Error>),
-    Tcp(rssh_ssh::TcpProbe),
+    Tcp(wqshell_ssh::TcpProbe),
 }
 
 fn host_probe_row(
@@ -306,7 +306,7 @@ impl ProbeWindow {
             let result = match kind {
                 HostProbe::Ping => HostProbeResult::Ping(crate::ping::run(&address).await),
                 HostProbe::Tcp => {
-                    HostProbeResult::Tcp(rssh_ssh::probe_tcp(&address, listen_port).await)
+                    HostProbeResult::Tcp(wqshell_ssh::probe_tcp(&address, listen_port).await)
                 }
             };
             let _ = tx.send(result);
@@ -888,7 +888,7 @@ fn open(
 
                     let alias = http_alias.read(cx).value().trim().to_ascii_lowercase();
                     if !alias.is_empty()
-                        && (alias.contains('.') || !rssh_ssh::valid_http_domain(&format!("{alias}.localhost")))
+                        && (alias.contains('.') || !wqshell_ssh::valid_http_domain(&format!("{alias}.localhost")))
                     {
                         window.push_notification(t!("Use letters, digits or hyphens for the host alias."), cx);
                         focus_name(&http_alias, None, window, cx);

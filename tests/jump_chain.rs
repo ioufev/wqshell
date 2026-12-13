@@ -1,5 +1,5 @@
-use rssh::host_dialog::jump_chain_reaches;
-use rssh_hosts::Host;
+use wqshell::host_dialog::jump_chain_reaches;
+use wqshell_hosts::Host;
 
 #[test]
 fn a_host_cannot_be_its_own_jump() {

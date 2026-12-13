@@ -9,7 +9,7 @@ use gpui_kit::component::{
     h_flex, v_flex,
 };
 use gpui_kit::*;
-use rssh_hosts::{Store, ssh_config};
+use wqshell_hosts::{Store, ssh_config};
 
 use crate::host_dialog::jump_chain_reaches;
 use crate::host_panel::HostPanel;

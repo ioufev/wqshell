@@ -21,13 +21,13 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, font, px,
     relative, rgb,
 };
-use rssh_hosts::Host;
+use wqshell_hosts::Host;
 
 use crate::i18n::t;
 use crate::terminal::Terminal;
 use crate::visual;
 
-const LATENCY_COMMAND: &str = "printf rssh-latency";
+const LATENCY_COMMAND: &str = "printf wqshell-latency";
 const PROCESS_MEMORY_COLUMN_WIDTH: f32 = 74.;
 const PROCESS_CPU_COLUMN_WIDTH: f32 = 54.;
 const MONITOR_COMMAND: &str = r#"

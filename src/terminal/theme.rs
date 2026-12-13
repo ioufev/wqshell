@@ -225,12 +225,12 @@ pub struct TerminalTheme {
 
 impl Default for TerminalScheme {
     fn default() -> Self {
-        Self::RSSH
+        Self::WQSHELL
     }
 }
 
 impl TerminalScheme {
-    pub const RSSH: Self = Self::new("rssh");
+    pub const WQSHELL: Self = Self::new("wqshell");
     pub const GHOSTTY: Self = Self::new("ghostty");
     pub const MOLOKAI: Self = Self::new("molokai");
 
@@ -251,7 +251,7 @@ impl TerminalScheme {
     pub fn parse(value: &str) -> Self {
         let value = value.trim();
         if value.eq_ignore_ascii_case("finallyshell") {
-            return Self::RSSH;
+            return Self::WQSHELL;
         }
         Self::ALL
             .iter()
@@ -319,7 +319,7 @@ mod tests {
             assert_eq!(TerminalScheme::parse(scheme.as_str()), scheme);
         }
         assert_eq!(TerminalScheme::parse("unknown"), TerminalScheme::default());
-        assert_eq!(TerminalScheme::parse("finallyshell"), TerminalScheme::RSSH);
+        assert_eq!(TerminalScheme::parse("finallyshell"), TerminalScheme::WQSHELL);
     }
 
     #[test]
@@ -343,12 +343,12 @@ mod tests {
     }
 
     #[test]
-    fn rssh_default_uses_white_text_and_blue_gradient() {
+    fn wqshell_default_uses_white_text_and_blue_gradient() {
         let scheme = TerminalScheme::default();
         let palette = scheme.palette();
         let tomorrow = TerminalScheme::parse("tomorrow-night").palette();
-        assert_eq!(scheme, TerminalScheme::RSSH);
-        assert_eq!(scheme.label(), "rssh");
+        assert_eq!(scheme, TerminalScheme::WQSHELL);
+        assert_eq!(scheme.label(), "wqshell");
         assert_eq!(palette.ansi[12], rgb(0xc1e0ff));
         assert_eq!(palette.foreground, rgb(0xffffff));
         assert_eq!(palette.ansi[7], rgb(0xffffff));

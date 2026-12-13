@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use super::crypto::MAX_ENVELOPE;
 
-const PAYLOAD: &str = "rssh-sync-v1.bin";
+const PAYLOAD: &str = "wqshell-sync-v1.bin";
 const BRANCH: &str = "refs/heads/sync";
 const MAX_FILES: usize = 800;
 
@@ -59,7 +59,7 @@ impl Backend for Folder {
             let name = entry.file_name();
             if name
                 .to_str()
-                .and_then(|name| name.strip_suffix(".rssh"))
+                .and_then(|name| name.strip_suffix(".wqshell"))
                 .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok())
                 && entry.file_type()?.is_file()
             {
@@ -86,7 +86,7 @@ impl Backend for Folder {
     }
 
     fn publish(&mut self, _: git2::Oid, payload: &[u8]) -> Result<()> {
-        let path = self.0.join(format!("{}.rssh", self.1));
+        let path = self.0.join(format!("{}.wqshell", self.1));
         let mut temp = tempfile::NamedTempFile::new_in(&self.0)?;
         temp.write_all(payload)?;
         temp.as_file().sync_all()?;
@@ -153,7 +153,7 @@ impl<'a> Gist<'a> {
                 .get(format!(
                     "https://api.github.com/gists?per_page=100&page={page}"
                 ))
-                .header("User-Agent", "rssh")
+                .header("User-Agent", "wqshell")
                 .header("Accept", "application/vnd.github+json")
                 .header("Authorization", format!("Bearer {token}"))
                 .call()?
@@ -162,12 +162,12 @@ impl<'a> Gist<'a> {
             let last = items.len() < 100;
             for item in items {
                 if !item.public
-                    && item.files.contains_key("rssh-sync.txt")
+                    && item.files.contains_key("wqshell-sync.txt")
                     && (item.files.len() == 1 || item.files.contains_key(PAYLOAD))
                 {
                     ensure!(
                         found.is_none(),
-                        "Multiple rssh Gists found. Choose one under Advanced."
+                        "Multiple wqshell Gists found. Choose one under Advanced."
                     );
                     found = Some(item.id);
                 }
@@ -197,13 +197,13 @@ impl<'a> Gist<'a> {
             .into();
         let result: Created = agent
             .post("https://api.github.com/gists")
-            .header("User-Agent", "rssh")
+            .header("User-Agent", "wqshell")
             .header("Accept", "application/vnd.github+json")
             .header("Authorization", format!("Bearer {token}"))
             .send_json(serde_json::json!({
-                "description": "rssh encrypted configuration",
+                "description": "wqshell encrypted configuration",
                 "public": false,
-                "files": {"rssh-sync.txt": {"content": "rssh encrypted configuration history\n"}}
+                "files": {"wqshell-sync.txt": {"content": "wqshell encrypted configuration history\n"}}
             }))
             .map_err(|error| match error {
                 ureq::Error::StatusCode(status) => {
@@ -253,8 +253,8 @@ impl Backend for Gist<'_> {
         let tree = commit.tree()?;
         let Some(entry) = tree.get_name(PAYLOAD) else {
             ensure!(
-                tree.len() == 1 && tree.get_name("rssh-sync.txt").is_some(),
-                "Gist is not an rssh synchronization location"
+                tree.len() == 1 && tree.get_name("wqshell-sync.txt").is_some(),
+                "Gist is not a wqshell synchronization location"
             );
             return Ok(Vec::new());
         };
@@ -275,12 +275,12 @@ impl Backend for Gist<'_> {
         let mut builder = self.repo.treebuilder(Some(&parent.tree()?))?;
         builder.insert(PAYLOAD, self.repo.blob(payload)?, 0o100644)?;
         let tree = self.repo.find_tree(builder.write()?)?;
-        let signature = git2::Signature::now("rssh", "sync@rssh.invalid")?;
+        let signature = git2::Signature::now("wqshell", "sync@wqshell.invalid")?;
         self.repo.commit(
             Some(BRANCH),
             &signature,
             &signature,
-            "Update encrypted rssh history",
+            "Update encrypted wqshell history",
             &tree,
             &[&parent],
         )?;

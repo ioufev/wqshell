@@ -9,7 +9,7 @@ use crate::remote_editor::SaveTextFile;
 pub const WORKSPACE_CONTEXT: &str = "Workspace";
 
 actions!(
-    rssh,
+    wqshell,
     [
         OpenSettings,
         OpenHttpForwardSettings,

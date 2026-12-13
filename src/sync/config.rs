@@ -4,7 +4,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
-use rssh_hosts::SecretStore;
+use wqshell_hosts::SecretStore;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
@@ -35,7 +35,7 @@ impl Drop for Credentials {
 }
 
 pub fn root() -> Option<PathBuf> {
-    dirs::data_dir().map(|dir| dir.join("rssh").join("sync"))
+    dirs::data_dir().map(|dir| dir.join("wqshell").join("sync"))
 }
 
 pub fn load(root: &Path) -> Result<Option<Saved>> {
@@ -178,7 +178,7 @@ pub fn save_credentials(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rssh_hosts::MemorySecretStore;
+    use wqshell_hosts::MemorySecretStore;
 
     #[test]
     fn sync_password_migrates_from_legacy_credentials_and_is_shared_by_providers() {

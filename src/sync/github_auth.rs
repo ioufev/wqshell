@@ -5,9 +5,9 @@ use serde::Deserialize;
 use zeroize::Zeroizing;
 
 pub fn client_id() -> Option<String> {
-    std::env::var("RSSH_GITHUB_CLIENT_ID")
+    std::env::var("WQSHELL_GITHUB_CLIENT_ID")
         .ok()
-        .or_else(|| option_env!("RSSH_GITHUB_CLIENT_ID").map(str::to_owned))
+        .or_else(|| option_env!("WQSHELL_GITHUB_CLIENT_ID").map(str::to_owned))
         .filter(|value| !value.is_empty())
 }
 

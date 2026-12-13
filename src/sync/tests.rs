@@ -1,6 +1,6 @@
 use std::{collections::BTreeMap, path::Path};
 
-use rssh_hosts::{
+use wqshell_hosts::{
     AuthMethod, Host, Store,
     sync::{Merge, Side},
 };
@@ -56,7 +56,7 @@ fn joining_reviews_before_applying_and_rechecks_changed_versions() {
     ));
     assert!(target.hosts().unwrap().is_empty());
     assert_eq!(
-        std::fs::read_dir(storage.path().join("rssh-sync-v1"))
+        std::fs::read_dir(storage.path().join("wqshell-sync-v1"))
             .unwrap()
             .count(),
         1
@@ -183,7 +183,7 @@ fn gist_git_transport_rejects_a_concurrent_publish() {
     let remote_dir = tempfile::tempdir().unwrap();
     let repo = Repository::init_bare(remote_dir.path()).unwrap();
     let mut tree = repo.treebuilder(None).unwrap();
-    tree.insert("rssh-sync.txt", repo.blob(b"rssh").unwrap(), 0o100644)
+    tree.insert("wqshell-sync.txt", repo.blob(b"wqshell").unwrap(), 0o100644)
         .unwrap();
     let tree = repo.find_tree(tree.write().unwrap()).unwrap();
     let sig = Signature::now("Test", "test@example.invalid").unwrap();

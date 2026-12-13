@@ -53,7 +53,7 @@ impl<'a> Cloud<'a> {
                 .timeout_global(Some(Duration::from_secs(30)))
                 .build()
                 .into(),
-            device: format!("rssh-sync-v1-{device}.bin"),
+            device: format!("wqshell-sync-v1-{device}.bin"),
             objects: Vec::new(),
         }
     }
@@ -174,7 +174,7 @@ impl<'a> Cloud<'a> {
                 let mut uri = Url::parse("https://www.googleapis.com/drive/v3/files")?;
                 uri.query_pairs_mut()
                     .append_pair("spaces", "appDataFolder")
-                    .append_pair("q", "trashed = false and name contains 'rssh-sync-v1-'")
+                    .append_pair("q", "trashed = false and name contains 'wqshell-sync-v1-'")
                     .append_pair("fields", "nextPageToken,files(id,name)")
                     .append_pair("pageSize", "1000");
                 let bytes = body(self.bearer_get(&uri, token)?, MAX_LIST)?;
@@ -416,7 +416,7 @@ impl Backend for Cloud<'_> {
                         .send(payload)
                         .map_err(http_error)?
                 } else {
-                    let boundary = format!("rssh-{}", rssh_hosts::new_id());
+                    let boundary = format!("wqshell-{}", wqshell_hosts::new_id());
                     let metadata =
                         serde_json::json!({ "name": self.device, "parents": ["appDataFolder"] });
                     let mut multipart = format!("--{boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n{metadata}\r\n--{boundary}\r\nContent-Type: application/octet-stream\r\n\r\n").into_bytes();
@@ -483,7 +483,7 @@ fn uri_without_query(base: &str, id: &str) -> Result<Url> {
 
 fn device_file(filename: &str) -> bool {
     filename
-        .strip_prefix("rssh-sync-v1-")
+        .strip_prefix("wqshell-sync-v1-")
         .and_then(|name| name.strip_suffix(".bin"))
         .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok())
 }
@@ -559,7 +559,7 @@ mod tests {
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
             let address = listener.local_addr().unwrap();
             let device = "12345678-1234-1234-1234-123456789abc";
-            let name = format!("rssh-sync-v1-{device}.bin");
+            let name = format!("wqshell-sync-v1-{device}.bin");
             let expected_name = name.clone();
             let server = std::thread::spawn(move || {
                 for request_id in 0..3 {

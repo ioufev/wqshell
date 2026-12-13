@@ -59,7 +59,7 @@ pub fn saved_key_passphrase(
     }
 }
 
-const KEY_FILE_HEADER: &str = "RSSH-VAULT-KEY-1\n";
+const KEY_FILE_HEADER: &str = "WQSHELL-VAULT-KEY-1\n";
 const KEY_SIZE: usize = 32;
 const SALT_SIZE: usize = 16;
 const NONCE_SIZE: usize = 12;
@@ -491,7 +491,7 @@ mod tests {
     fn malformed_key_file_is_rejected() {
         let directory = tempfile::tempdir().unwrap();
         let (key_path, vault_path) = paths(directory.path());
-        fs::write(&key_path, "not an rssh key").unwrap();
+        fs::write(&key_path, "invalid vault key").unwrap();
         assert!(EncryptedSecretStore::open(&key_path, &vault_path).is_err());
         assert!(!vault_path.exists());
     }

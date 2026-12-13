@@ -516,7 +516,7 @@ fn new_file_prompts_for_a_name_and_creates_an_empty_remote_file() {
     assert!(create.contains("t!(\"File created.\")"));
     assert!(create.contains("this.load_remote(refresh.clone(), cx)"));
 
-    let sftp = include_str!("../crates/rssh-sftp/src/lib.rs");
+    let sftp = include_str!("../crates/wqshell-sftp/src/lib.rs");
     assert!(sftp.contains("OpenFlags::CREATE | OpenFlags::WRITE | OpenFlags::EXCLUDE"));
 }
 
@@ -536,7 +536,7 @@ fn editor_binds_save_and_guards_dirty_close_operations() {
             .0
             .contains("bind_keys")
     );
-    assert!(include_str!("main.rs").contains("rssh::shortcuts::init(cx);"));
+    assert!(include_str!("main.rs").contains("wqshell::shortcuts::init(cx);"));
     assert!(source.contains(".key_context(CONTEXT)"));
     assert!(source.contains("window.on_window_should_close("));
     assert!(!source.contains("open-remote-editor-tab"));

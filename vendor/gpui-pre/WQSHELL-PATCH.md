@@ -1,8 +1,8 @@
-# rssh changes to gpui-pre 0.3.6
+# wqshell changes to gpui-pre 0.3.6
 
 Source: https://crates.io/crates/gpui-pre/0.3.6
 
-rssh adds an opt-in glyph-outline paint pass. It expands the platform glyph
+wqshell adds an opt-in glyph-outline paint pass. It expands the platform glyph
 coverage by one device pixel and stores the result in the existing sprite
 atlas. The pass skips color emoji. The regular glyph paint path is unchanged.
 

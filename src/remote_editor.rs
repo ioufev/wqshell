@@ -23,7 +23,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use rssh_sftp::{FileStamp, Sftp, TextEncoding, TextFile};
+use wqshell_sftp::{FileStamp, Sftp, TextEncoding, TextFile};
 
 use crate::{dialog_input::form_input, i18n::t, logging, visual};
 
@@ -55,7 +55,7 @@ fn draft_path(host: &str, remote: &str) -> Option<PathBuf> {
     let id = draft_hash(&format!("{host}\0{remote}"));
     Some(
         dirs::data_dir()?
-            .join("rssh")
+            .join("wqshell")
             .join("editor-drafts")
             .join(id),
     )

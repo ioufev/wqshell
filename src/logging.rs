@@ -11,12 +11,12 @@ pub fn init(directory: &Path) {
         OpenOptions::new()
             .create(true)
             .append(true)
-            .open(directory.join("rssh.log"))
+            .open(directory.join("wqshell.log"))
             .ok()
     })();
-    let path = directory.join("rssh.log");
+    let path = directory.join("wqshell.log");
     if file.is_none() {
-        eprintln!("rssh: cannot open log file {}", path.display());
+        eprintln!("wqshell: cannot open log file {}", path.display());
     }
     let _ = LOG_FILE.set(Mutex::new(file));
     std::panic::set_hook(Box::new(|info| {
@@ -33,7 +33,7 @@ pub fn init(directory: &Path) {
                 .unwrap_or_else(|| "non-string panic payload".into())
         );
         write("ERROR", "panic", &message);
-        eprintln!("rssh: {message}");
+        eprintln!("wqshell: {message}");
     }));
     info("app", format!("logging initialized: {}", path.display()));
 }
@@ -48,12 +48,12 @@ pub fn debug(target: &str, message: impl std::fmt::Display) {
 
 pub fn warn(target: &str, message: impl std::fmt::Display) {
     write("WARN", target, &message.to_string());
-    eprintln!("rssh: {message}");
+    eprintln!("wqshell: {message}");
 }
 
 pub fn error(target: &str, message: impl std::fmt::Display) {
     write("ERROR", target, &message.to_string());
-    eprintln!("rssh: {message}");
+    eprintln!("wqshell: {message}");
 }
 
 fn write(level: &str, target: &str, message: &str) {

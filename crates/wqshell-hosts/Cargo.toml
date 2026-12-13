@@ -1,9 +1,9 @@
 [package]
-name = "rssh-hosts"
+name = "wqshell-hosts"
 version = "0.1.0"
 edition = "2024"
 publish = false
-description = "rssh hosts core: saved hosts, groups and credentials, their database, and secret storage"
+description = "wqshell hosts core: saved hosts, groups and credentials, their database, and secret storage"
 license = "MIT"
 
 [dependencies]

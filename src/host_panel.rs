@@ -17,7 +17,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use rssh_hosts::{
+use wqshell_hosts::{
     ConnectionBackup, Credential, CredentialKind, Group, Host, SecretStore, Store,
     host_key_passphrase_key, host_password_key,
 };
@@ -167,7 +167,7 @@ impl HostPanel {
                 cx.notify();
             }
             Ok(false) => {}
-            Err(error) => eprintln!("rssh: cannot save host system: {error:#}"),
+            Err(error) => eprintln!("wqshell: cannot save host system: {error:#}"),
         }
     }
 
@@ -243,9 +243,9 @@ impl HostPanel {
             .or_else(dirs::home_dir)
             .unwrap_or_default();
         let filename = match scope {
-            BackupScope::All => "rssh-connections.toml",
-            BackupScope::Group(_) => "rssh-group.toml",
-            BackupScope::Host(_) => "rssh-connection.toml",
+            BackupScope::All => "wqshell-connections.toml",
+            BackupScope::Group(_) => "wqshell-group.toml",
+            BackupScope::Host(_) => "wqshell-connection.toml",
         };
         let prompt = cx.prompt_for_new_path(&directory, Some(filename));
         let store = self.store.clone();
@@ -1005,7 +1005,7 @@ impl HostPanel {
                         .tooltip(t!("Copy public key"))
                         .on_click(move |_, window, cx| {
                             crate::key_generation::copy_public_key(
-                                rssh_ssh::generated_key::read_public_key(std::path::Path::new(
+                                wqshell_ssh::generated_key::read_public_key(std::path::Path::new(
                                     &path,
                                 )),
                                 window,
@@ -1232,7 +1232,7 @@ fn host_management_menu(
 }
 
 fn log_error(err: anyhow::Error, _cx: &mut App) {
-    eprintln!("rssh: {err:#}");
+    eprintln!("wqshell: {err:#}");
 }
 
 impl HostPanel {
@@ -1464,14 +1464,14 @@ impl Render for HostPanel {
 
 #[cfg(test)]
 mod tests {
-    use rssh_hosts::{AuthMethod, Credential, CredentialKind, Host, Store};
+    use wqshell_hosts::{AuthMethod, Credential, CredentialKind, Host, Store};
 
     #[gpui_kit::test]
     fn drag_moves_connections_and_groups_between_tree_levels(cx: &mut gpui_kit::TestAppContext) {
         use gpui_kit::component::Root;
         use gpui_kit::test::TestWindowExt as _;
         use gpui_kit::{AppContext as _, ElementId, px, size};
-        use rssh_hosts::MemorySecretStore;
+        use wqshell_hosts::MemorySecretStore;
         use std::sync::Arc;
 
         cx.update(gpui_kit::init);
@@ -1551,7 +1551,7 @@ mod tests {
             let panel = cx.new(|cx| {
                 super::HostPanel::new(
                     store.clone(),
-                    Arc::new(rssh_hosts::MemorySecretStore::default()),
+                    Arc::new(wqshell_hosts::MemorySecretStore::default()),
                     window,
                     cx,
                 )
@@ -1610,7 +1610,7 @@ mod tests {
             },
         };
         source.save_credential(&credential).unwrap();
-        host.id = rssh_hosts::new_id();
+        host.id = wqshell_hosts::new_id();
         host.auth = AuthMethod::Credential { id: credential.id };
         source.save_host(&host).unwrap();
 

@@ -1,4 +1,4 @@
-// Modified for rssh to cache a one-device-pixel glyph outline.
+// Modified for wqshell to cache a one-device-pixel glyph outline.
 pub(super) fn expand(bytes: &[u8], width: usize, height: usize, channels: usize) -> Vec<u8> {
     let stride = width + 2;
     let mut outline = vec![0u8; stride * (height + 2)];

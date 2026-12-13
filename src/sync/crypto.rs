@@ -8,7 +8,7 @@ use zeroize::Zeroizing;
 
 use super::history::MAX_PACK;
 
-const MAGIC: &[u8; 8] = b"RSSHSYN1";
+const MAGIC: &[u8; 8] = b"WQSHSYN1";
 const HEADER: usize = 8 + 16 + 12;
 pub const MAX_ENVELOPE: usize = MAX_PACK + HEADER + 16 + 20;
 
@@ -38,7 +38,7 @@ impl Encryption {
     fn check_header(bytes: &[u8]) -> Result<()> {
         ensure!(
             bytes.len() >= HEADER + 16 && bytes.len() <= MAX_ENVELOPE && bytes.starts_with(MAGIC),
-            "invalid or unsupported encrypted rssh history"
+            "invalid or unsupported encrypted wqshell history"
         );
         Ok(())
     }
