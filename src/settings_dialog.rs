@@ -20,7 +20,7 @@ use gpui_kit::*;
 
 use crate::i18n::{Language, t};
 use crate::settings::{
-    Appearance, MAX_TERMINAL_FONT_SIZE, MAX_TERMINAL_LINE_HEIGHT, MIN_TERMINAL_FONT_SIZE,
+    Appearance, HostIconStyle, MAX_TERMINAL_FONT_SIZE, MAX_TERMINAL_LINE_HEIGHT, MIN_TERMINAL_FONT_SIZE,
     MIN_TERMINAL_LINE_HEIGHT, Settings, installed_chinese_fonts, installed_monospace_fonts,
 };
 use crate::settings_pages::{self, BackgroundEditor, HighlightRulesEditor, ShortcutsEditor};
@@ -495,11 +495,32 @@ fn build_settings(
                                             next.show_host_system_icons = *enabled;
                                             change(next, window, cx);
                                         });
+                                    let current_icon_style = extended_settings.borrow().host_icon_style;
+                                    let icon_styles = ButtonGroup::new("settings-host-icon-style")
+                                        .small()
+                                        .outline()
+                                        .children([
+                                            ("host-icon-style-brand", HostIconStyle::Brand, t!("Brand colors")),
+                                            ("host-icon-style-theme", HostIconStyle::Theme, t!("Theme color")),
+                                        ].into_iter().map(|(id, style, label)| {
+                                            let settings = extended_settings.clone();
+                                            let change = on_extended_change.clone();
+                                            preference_segment(id.to_owned(), current_icon_style == style, cx)
+                                                .label(label)
+                                                .on_click(move |_, window, cx| {
+                                                    let mut next = settings.borrow().clone();
+                                                    next.host_icon_style = style;
+                                                    change(next, window, cx);
+                                                })
+                                        }));
                                     v_flex()
                                         .gap_3()
                                         .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(t!("Appearance")))
                                         .child(preference_row(t!("Interface font size"), controls))
                                         .child(preference_row(t!("Host system icons"), system_icons))
+                                        .when(show_host_system_icons, |page| {
+                                            page.child(preference_row(t!("Host icon style"), icon_styles))
+                                        })
                                         .into_any_element()
                                 }
                                 SettingsSection::Sync => v_flex()

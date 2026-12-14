@@ -22,6 +22,7 @@ use wqshell_hosts::{
     host_key_passphrase_key, host_password_key,
 };
 
+use crate::settings::HostIconStyle;
 use crate::{credential_dialog, group_dialog, host_dialog, i18n::t, import_dialog, visual};
 
 const CONNECTION_BACKUP_LIMIT: u64 = 4 * 1024 * 1024;
@@ -102,8 +103,11 @@ fn host_system_icon(family: &str) -> Option<Arc<RenderImage>> {
     }).clone())
 }
 
-fn host_system_mark(family: &str, cx: &App) -> Option<Icon> {
+fn host_system_mark(family: &str, style: HostIconStyle, cx: &App) -> Option<Icon> {
     let (file, color): (&[u8], Option<u32>) = match family {
+        "ubuntu" => (include_bytes!("../assets/host-icons/ubuntu-mono.svg"), None),
+        "debian" => (include_bytes!("../assets/host-icons/debian-mono.svg"), None),
+        "linux" => (include_bytes!("../assets/host-icons/linux-mono.svg"), None),
         "fedora" => (include_bytes!("../assets/host-icons/fedora.svg"), Some(0x51a2da)),
         "rhel" => (include_bytes!("../assets/host-icons/redhat.svg"), Some(0xee0000)),
         "centos" => (include_bytes!("../assets/host-icons/centos.svg"), Some(0x7753a4)),
@@ -123,9 +127,11 @@ fn host_system_mark(family: &str, cx: &App) -> Option<Icon> {
         "netbsd" => (include_bytes!("../assets/host-icons/netbsd.svg"), Some(0xdf6700)),
         _ => return None,
     };
-    Some(Icon::default().data(file).size(px(18.)).text_color(
-        color.map_or(cx.theme().foreground, |color| rgb(color).into()),
-    ))
+    let color = match style {
+        HostIconStyle::Brand => color.map_or(cx.theme().foreground, |color| rgb(color).into()),
+        HostIconStyle::Theme => visual::icon(cx),
+    };
+    Some(Icon::default().data(file).size(px(18.)).text_color(color))
 }
 
 enum BackupScope {
@@ -142,6 +148,7 @@ pub struct HostPanel {
     hosts: Vec<Host>,
     host_systems: HashMap<String, (String, String)>,
     pub(crate) show_host_system_icons: bool,
+    pub(crate) host_icon_style: HostIconStyle,
     credentials: Vec<Credential>,
     page: PanelPage,
     expanded: HashSet<String>,
@@ -179,6 +186,7 @@ impl HostPanel {
             hosts,
             host_systems,
             show_host_system_icons: true,
+            host_icon_style: HostIconStyle::default(),
             credentials,
             page: PanelPage::Hosts,
             expanded,
@@ -237,14 +245,16 @@ impl HostPanel {
                 .child(fallback())
                 .into_any_element();
         };
-        let content = if let Some(image) = host_system_icon(family) {
+        let content = if self.host_icon_style == HostIconStyle::Brand
+            && let Some(image) = host_system_icon(family)
+        {
             h_flex()
                 .justify_center()
                 .size_full()
                 .when(family == "ubuntu", |badge| badge.rounded_full().bg(rgb(0xffffff)))
                 .child(img(image).size(px(18.)).object_fit(ObjectFit::Contain))
                 .into_any_element()
-        } else if let Some(mark) = host_system_mark(family, cx) {
+        } else if let Some(mark) = host_system_mark(family, self.host_icon_style, cx) {
             mark.into_any_element()
         } else if family == "bsd" {
             div()
@@ -1670,6 +1680,15 @@ mod tests {
                 let icon = window.find(ElementId::Name(format!("host-os-{}", host.id).into()));
                 assert_eq!(icon.label(), Some(*label));
                 assert_eq!(icon.bounds().size, size(px(20.), px(20.)));
+            }
+            panel.update(cx, |panel, cx| {
+                panel.host_icon_style = super::HostIconStyle::Theme;
+                cx.notify();
+            });
+            window.render_frame(cx);
+            for (host, label) in &hosts {
+                let badge = ElementId::Name(format!("host-os-{}", host.id).into());
+                assert_eq!(window.find(badge).label(), Some(*label));
             }
             panel.update(cx, |panel, cx| {
                 panel.show_host_system_icons = false;

@@ -296,6 +296,14 @@ impl Default for TerminalVisuals {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HostIconStyle {
+    #[default]
+    Brand,
+    Theme,
+}
+
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct SettingsExtras {
     #[serde(default)]
@@ -312,6 +320,8 @@ pub struct SettingsExtras {
     pub file_icon_theme: crate::file_icons::FileIconTheme,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub show_host_system_icons: Option<bool>,
+    #[serde(default)]
+    pub host_icon_style: HostIconStyle,
     #[serde(default)]
     pub cursor_style: CursorStyle,
     #[serde(default = "default_true")]
@@ -338,6 +348,7 @@ pub struct Settings {
     pub appearance: Appearance,
     pub interface_font_size: u32,
     pub show_host_system_icons: bool,
+    pub host_icon_style: HostIconStyle,
     pub terminal_scheme: TerminalScheme,
     pub terminal_font: String,
     pub terminal_cjk_font: Option<String>,
@@ -362,6 +373,7 @@ impl Default for Settings {
             appearance: Appearance::default(),
             interface_font_size: 14,
             show_host_system_icons: true,
+            host_icon_style: HostIconStyle::default(),
             terminal_scheme: TerminalScheme::default(),
             terminal_font: default_terminal_font().to_string(),
             terminal_cjk_font: cfg!(target_os = "windows").then(|| "Microsoft YaHei UI".into()),
@@ -449,6 +461,7 @@ impl Settings {
         }
         settings.file_icon_theme = extras.file_icon_theme;
         settings.show_host_system_icons = extras.show_host_system_icons.unwrap_or(true);
+        settings.host_icon_style = extras.host_icon_style;
         settings.cursor_style = extras.cursor_style;
         settings.cursor_blinking = extras.cursor_blinking;
         let mut rules = extras.highlight_rules;
@@ -538,6 +551,7 @@ impl Settings {
             http_forward_port: Some(self.http_forward_port),
             file_icon_theme: self.file_icon_theme,
             show_host_system_icons: Some(self.show_host_system_icons),
+            host_icon_style: self.host_icon_style,
             cursor_style: self.cursor_style,
             cursor_blinking: self.cursor_blinking,
             highlight_enabled: Some(self.highlights.enabled),
@@ -836,6 +850,7 @@ mod tests {
             ask_download_destination: true,
             file_icon_theme: crate::file_icons::FileIconTheme::Monochrome,
             show_host_system_icons: false,
+            host_icon_style: HostIconStyle::Theme,
             cursor_style: CursorStyle::Beam,
             cursor_blinking: false,
             highlights: HighlightSettings {
@@ -866,6 +881,7 @@ mod tests {
         let settings = Settings::parse("appearance = \"dark\"\n");
         assert!(!settings.ask_download_destination);
         assert!(settings.show_host_system_icons);
+        assert_eq!(settings.host_icon_style, HostIconStyle::Brand);
         assert_eq!(settings.cursor_style, CursorStyle::Block);
         assert!(settings.cursor_blinking);
         assert!(settings.highlights.enabled);
