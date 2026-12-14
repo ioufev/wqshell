@@ -102,6 +102,32 @@ fn host_system_icon(family: &str) -> Option<Arc<RenderImage>> {
     }).clone())
 }
 
+fn host_system_mark(family: &str, cx: &App) -> Option<Icon> {
+    let (file, color): (&[u8], Option<u32>) = match family {
+        "fedora" => (include_bytes!("../assets/host-icons/fedora.svg"), Some(0x51a2da)),
+        "rhel" => (include_bytes!("../assets/host-icons/redhat.svg"), Some(0xee0000)),
+        "centos" => (include_bytes!("../assets/host-icons/centos.svg"), Some(0x7753a4)),
+        "rocky" => (include_bytes!("../assets/host-icons/rockylinux.svg"), Some(0x10b981)),
+        "almalinux" => (include_bytes!("../assets/host-icons/almalinux.svg"), None),
+        "arch" => (include_bytes!("../assets/host-icons/archlinux.svg"), Some(0x1793d1)),
+        "alpine" => (include_bytes!("../assets/host-icons/alpinelinux.svg"), Some(0x2584ad)),
+        "suse" => (include_bytes!("../assets/host-icons/opensuse.svg"), Some(0x599a22)),
+        "gentoo" => (include_bytes!("../assets/host-icons/gentoo.svg"), Some(0x7c6f9b)),
+        "kali" => (include_bytes!("../assets/host-icons/kalilinux.svg"), Some(0x557c94)),
+        "manjaro" => (include_bytes!("../assets/host-icons/manjaro.svg"), Some(0x28a882)),
+        "raspbian" => (include_bytes!("../assets/host-icons/raspberrypi.svg"), Some(0xbc2251)),
+        "macos" => (include_bytes!("../assets/host-icons/apple.svg"), None),
+        "windows" => (include_bytes!("../assets/host-icons/windows.svg"), Some(0x0078d4)),
+        "freebsd" => (include_bytes!("../assets/host-icons/freebsd.svg"), Some(0xab2b28)),
+        "openbsd" => (include_bytes!("../assets/host-icons/openbsd.svg"), Some(0xc98511)),
+        "netbsd" => (include_bytes!("../assets/host-icons/netbsd.svg"), Some(0xdf6700)),
+        _ => return None,
+    };
+    Some(Icon::default().data(file).size(px(18.)).text_color(
+        color.map_or(cx.theme().foreground, |color| rgb(color).into()),
+    ))
+}
+
 enum BackupScope {
     All,
     Group(String),
@@ -212,17 +238,14 @@ impl HostPanel {
                 .when(family == "ubuntu", |badge| badge.rounded_full().bg(rgb(0xffffff)))
                 .child(img(image).size(px(18.)).object_fit(ObjectFit::Contain))
                 .into_any_element()
-        } else if let Some(glyph) = match family.as_str() {
-            "macos" => Some("\u{f179}"),
-            "windows" => Some("\u{f17a}"),
-            "bsd" => Some("\u{f30c}"),
-            _ => None,
-        } {
+        } else if let Some(mark) = host_system_mark(family, cx) {
+            mark.into_any_element()
+        } else if family == "bsd" {
             div()
                 .text_size(px(18.))
                 .font_family("DejaVuSansM Nerd Font Mono")
                 .text_color(visual::icon(cx))
-                .child(glyph)
+                .child("\u{f30c}")
                 .into_any_element()
         } else {
             fallback().into_any_element()
@@ -1613,13 +1636,15 @@ mod tests {
 
         cx.update(gpui_kit::init);
         let store = Store::open_in_memory().unwrap();
-        let hosts: Vec<_> = [("ubuntu", "Ubuntu"), ("debian", "Debian"), ("linux", "Linux")]
+        let hosts: Vec<_> = [
+            ("ubuntu", "Ubuntu"), ("debian", "Debian"), ("linux", "Linux"),
+            ("rocky", "Rocky Linux"), ("freebsd", "FreeBSD"), ("windows", "Windows"),
+        ]
             .into_iter()
             .map(|(family, label)| {
                 let host = Host::new(label, format!("{family}.test"), "user");
                 store.save_host(&host).unwrap();
                 assert!(store.remember_host_system(&host, family, label).unwrap());
-                assert!(super::host_system_icon(family).is_some());
                 (host, label)
             })
             .collect();

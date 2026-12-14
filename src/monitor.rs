@@ -37,7 +37,7 @@ printf 'os=%s %s\n' "$(uname -s)" "$(uname -r)"
 printf 'arch=%s\n' "$(uname -m)"
 if [ -r /etc/os-release ]; then
   . /etc/os-release
-  printf 'os_name=%s\nos_id=%s\n' "${PRETTY_NAME:-Linux}" "${ID:-}"
+  printf 'os_name=%s\nos_id=%s\nos_id_like=%s\n' "${PRETTY_NAME:-Linux}" "${ID:-}" "${ID_LIKE:-}"
 elif command -v sw_vers >/dev/null 2>&1; then
   printf 'os_name=%s %s\n' "$(sw_vers -productName)" "$(sw_vers -productVersion)"
 fi
@@ -335,6 +335,7 @@ struct SystemMetrics {
     os: String,
     os_name: Option<String>,
     os_id: Option<String>,
+    os_id_like: Option<String>,
     model: Option<String>,
     cpu_model: Option<String>,
     cores: Option<u64>,
@@ -351,16 +352,44 @@ struct SystemMetrics {
     process_clock: Option<ProcessClock>,
 }
 
-fn system_family(kernel: &str, distribution: Option<&str>) -> Option<&'static str> {
+fn distribution_family(id: &str) -> Option<&'static str> {
+    Some(match id {
+        "ubuntu" => "ubuntu",
+        "debian" => "debian",
+        "fedora" => "fedora",
+        "rhel" | "redhat" => "rhel",
+        "centos" => "centos",
+        "rocky" => "rocky",
+        "almalinux" => "almalinux",
+        "arch" => "arch",
+        "alpine" => "alpine",
+        "opensuse" | "opensuse-leap" | "opensuse-tumbleweed" | "sles" | "sled" | "suse" => "suse",
+        "gentoo" => "gentoo",
+        "kali" => "kali",
+        "manjaro" => "manjaro",
+        "raspbian" => "raspbian",
+        _ => return None,
+    })
+}
+
+fn system_family(
+    kernel: &str,
+    distribution: Option<&str>,
+    related: Option<&str>,
+) -> Option<&'static str> {
     let kernel = kernel.split_whitespace().next()?.to_ascii_lowercase();
     match kernel.as_str() {
-        "linux" => Some(match distribution {
-            Some("ubuntu") => "ubuntu",
-            Some("debian") => "debian",
-            _ => "linux",
-        }),
+        "linux" => Some(
+            distribution
+                .and_then(distribution_family)
+                .or_else(|| related?.split_whitespace().find_map(distribution_family))
+                .unwrap_or("linux"),
+        ),
         "darwin" => Some("macos"),
-        "freebsd" | "openbsd" | "netbsd" | "dragonfly" => Some("bsd"),
+        "freebsd" => Some("freebsd"),
+        "openbsd" => Some("openbsd"),
+        "netbsd" => Some("netbsd"),
+        "dragonfly" => Some("bsd"),
         "windows" => Some("windows"),
         _ if ["mingw", "msys", "cygwin"]
             .iter()
@@ -463,7 +492,11 @@ impl MonitorPanel {
     }
 
     fn report_metrics_system(&self, metrics: &SystemMetrics, cx: &mut App) {
-        if let Some(family) = system_family(&metrics.os, metrics.os_id.as_deref()) {
+        if let Some(family) = system_family(
+            &metrics.os,
+            metrics.os_id.as_deref(),
+            metrics.os_id_like.as_deref(),
+        ) {
             self.report_system(
                 family,
                 metrics.os_name.as_deref().unwrap_or(&metrics.os),
@@ -1779,6 +1812,7 @@ fn parse_metrics(output: &str) -> anyhow::Result<SystemMetrics> {
     let mut os = None;
     let mut os_name = None;
     let mut os_id = None;
+    let mut os_id_like = None;
     let mut model = None;
     let mut cpu_model = None;
     let mut cores = None;
@@ -1804,6 +1838,7 @@ fn parse_metrics(output: &str) -> anyhow::Result<SystemMetrics> {
             "os" => os = Some(value.to_string()),
             "os_name" => os_name = optional_string(value),
             "os_id" => os_id = optional_string(value),
+            "os_id_like" => os_id_like = optional_string(value),
             "model" => model = optional_string(value),
             "cpu_model" => cpu_model = optional_string(value),
             "cores" if !value.is_empty() => {
@@ -1920,6 +1955,7 @@ fn parse_metrics(output: &str) -> anyhow::Result<SystemMetrics> {
         os: os.context("missing operating system")?,
         os_name,
         os_id,
+        os_id_like,
         model,
         cpu_model,
         cores,
@@ -2095,22 +2131,25 @@ mod tests {
 
     #[test]
     fn identifies_common_host_system_families() {
-        assert_eq!(system_family("Linux 6.8", Some("ubuntu")), Some("ubuntu"));
-        assert_eq!(system_family("Linux 6.8", Some("debian")), Some("debian"));
-        assert_eq!(system_family("Linux 6.8", Some("rocky")), Some("linux"));
-        assert_eq!(system_family("Darwin 24.0", None), Some("macos"));
-        assert_eq!(system_family("FreeBSD 14.2", None), Some("bsd"));
-        assert_eq!(system_family("CYGWIN_NT-10.0", None), Some("windows"));
-        assert_eq!(system_family("SunOS 5.11", None), None);
+        assert_eq!(system_family("Linux 6.8", Some("ubuntu"), Some("debian")), Some("ubuntu"));
+        assert_eq!(system_family("Linux 6.8", Some("rocky"), Some("rhel fedora")), Some("rocky"));
+        assert_eq!(system_family("Linux 6.8", Some("linuxmint"), Some("unknown ubuntu debian")), Some("ubuntu"));
+        assert_eq!(system_family("Linux 6.8", Some("unknown"), None), Some("linux"));
+        assert_eq!(system_family("Darwin 24.0", None, None), Some("macos"));
+        assert_eq!(system_family("FreeBSD 14.2", None, None), Some("freebsd"));
+        assert_eq!(system_family("CYGWIN_NT-10.0", None, None), Some("windows"));
+        assert_eq!(system_family("SunOS 5.11", None, None), None);
     }
 
     #[test]
     fn parses_linux_metrics() {
         let metrics = parse_metrics(
-            "hostname=web-1\nos=Linux 6.8.0\nuptime=90061\nload=0.10 0.20 0.30\ncpu=12.5\nmemory=4096 16384\nswap=0 8192\nlatency=12.5\ninterface=eth0 1048576 2097152\ninterface=eth1 4096 8192\n",
+            "hostname=web-1\nos=Linux 6.8.0\nos_id=linuxmint\nos_id_like=ubuntu debian\nuptime=90061\nload=0.10 0.20 0.30\ncpu=12.5\nmemory=4096 16384\nswap=0 8192\nlatency=12.5\ninterface=eth0 1048576 2097152\ninterface=eth1 4096 8192\n",
         )
         .unwrap();
         assert_eq!(metrics.hostname, "web-1");
+        assert_eq!(metrics.os_id.as_deref(), Some("linuxmint"));
+        assert_eq!(metrics.os_id_like.as_deref(), Some("ubuntu debian"));
         assert_eq!(metrics.uptime, 90_061);
         assert_eq!(metrics.load, [0.1, 0.2, 0.3]);
         assert_eq!(metrics.cpu, Some(12.5));
