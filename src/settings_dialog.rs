@@ -483,25 +483,17 @@ fn build_settings(
                                                 change(next, window, cx);
                                             })
                                         }));
-                                    let settings = extended_settings.clone();
-                                    let change = on_extended_change.clone();
-                                    let show_host_system_icons = settings.borrow().show_host_system_icons;
-                                    let system_icons = Switch::new("show-host-system-icons")
-                                        .small()
-                                        .checked(show_host_system_icons)
-                                        .accessibility_label(t!("Host system icons"))
-                                        .on_click(move |enabled, window, cx| {
-                                            let mut next = settings.borrow().clone();
-                                            next.show_host_system_icons = *enabled;
-                                            change(next, window, cx);
-                                        });
-                                    let current_icon_style = extended_settings.borrow().host_icon_style;
+                                    let current_icon_style = {
+                                        let settings = extended_settings.borrow();
+                                        settings.show_host_system_icons.then_some(settings.host_icon_style)
+                                    };
                                     let icon_styles = ButtonGroup::new("settings-host-icon-style")
                                         .small()
                                         .outline()
                                         .children([
-                                            ("host-icon-style-brand", HostIconStyle::Brand, t!("Brand colors")),
-                                            ("host-icon-style-theme", HostIconStyle::Theme, t!("Theme color")),
+                                            ("host-icon-style-generic", None, t!("Generic")),
+                                            ("host-icon-style-brand", Some(HostIconStyle::Brand), t!("Brand colors")),
+                                            ("host-icon-style-theme", Some(HostIconStyle::Theme), t!("Theme color")),
                                         ].into_iter().map(|(id, style, label)| {
                                             let settings = extended_settings.clone();
                                             let change = on_extended_change.clone();
@@ -509,7 +501,10 @@ fn build_settings(
                                                 .label(label)
                                                 .on_click(move |_, window, cx| {
                                                     let mut next = settings.borrow().clone();
-                                                    next.host_icon_style = style;
+                                                    next.show_host_system_icons = style.is_some();
+                                                    if let Some(style) = style {
+                                                        next.host_icon_style = style;
+                                                    }
                                                     change(next, window, cx);
                                                 })
                                         }));
@@ -517,14 +512,11 @@ fn build_settings(
                                         .gap_3()
                                         .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(t!("Appearance")))
                                         .child(preference_row(t!("Interface font size"), controls))
-                                        .child(preference_row(t!("Host system icons"), system_icons))
-                                        .when(show_host_system_icons, |page| {
-                                            page.child(preference_row(t!("Host icon style"), icon_styles))
-                                        })
+                                        .child(preference_row(t!("Host icons"), icon_styles))
                                         .child(
                                             v_flex()
-                                                .gap_1()
-                                                .pt_3()
+                                                .gap(px(2.))
+                                                .pt(px(6.))
                                                 .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(t!("Bottom tabs")))
                                                 .child(div().text_sm().text_color(cx.theme().muted_foreground)
                                                     .child(t!("Files, Transfers and Processes are always shown.")))
@@ -544,7 +536,7 @@ fn build_settings(
                                                                 next.hidden_tool_tabs.insert(kind.id().into());
                                                             }
                                                             change(next, window, cx);
-                                                        }))
+                                                        })).min_h(px(28.))
                                                 })),
                                         )
                                         .id("appearance-settings-scroll")
@@ -1161,7 +1153,7 @@ fn open_license_notice(project: &'static str, text: &'static str, window: &mut W
     });
 }
 
-fn preference_row(label: impl Into<SharedString>, control: impl IntoElement) -> impl IntoElement {
+fn preference_row(label: impl Into<SharedString>, control: impl IntoElement) -> Div {
     h_flex()
         .items_center()
         .gap_3()

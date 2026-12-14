@@ -3236,9 +3236,13 @@ _version: 2
   en: "CPU uses recent samples when available, otherwise the remote ps value."
   zh-CN: "CPU 优先显示近期采样值，缺少采样时显示远端 ps 的数值。"
 
-"Host icon style":
-  en: "Host icon style"
-  zh-CN: "主机图标样式"
+"Host icons":
+  en: "Host icons"
+  zh-CN: "主机图标"
+
+"Generic":
+  en: "Generic"
+  zh-CN: "通用"
 
 "Brand colors":
   en: "Brand colors"
@@ -3247,10 +3251,6 @@ _version: 2
 "Theme color":
   en: "Theme color"
   zh-CN: "主题色"
-
-"Host system icons":
-  en: "Host system icons"
-  zh-CN: "主机系统图标"
 
 "Interface font size":
   en: "Interface font size"
