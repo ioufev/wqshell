@@ -59,9 +59,10 @@ cargo +stable-x86_64-pc-windows-msvc build --release --locked --bin wqshell
 
 ```powershell
 New-Item -ItemType Directory -Force dist | Out-Null
-Copy-Item .\vendor\gpui-pre\LICENSE-APACHE .\dist\GPUI-LICENSE-APACHE
-Compress-Archive -Path .\target\release\wqshell.exe, .\assets\fonts\licenses, .\LICENSE, .\ACKNOWLEDGMENTS.md, .\dist\GPUI-LICENSE-APACHE -DestinationPath .\dist\wqshell-windows-x64.zip -Force
+Compress-Archive -Path .\target\release\wqshell.exe -DestinationPath .\dist\wqshell-windows-x64.zip -Force
 ```
+
+在 macOS 上已配置 `cargo-xwin` 时，可运行 `bash scripts/package-windows.sh` 交叉构建同名 ZIP。
 
 分发前在干净 Windows 环境中解压并启动，检查 VC++ 运行库等系统依赖。使用 SSH Agent 时需要运行 Windows OpenSSH Authentication Agent 服务。打包上传和打包下载需要 `Get-Command tar.exe` 能找到本机的 `tar.exe`。
 
@@ -83,12 +84,13 @@ cargo build --release --locked --bin wqshell
 ```sh
 arch=$(uname -m)
 package="wqshell-linux-${arch}"
-install -Dm755 target/release/wqshell "dist/${package}/wqshell"
-cp -R assets/fonts/licenses "dist/${package}/licenses"
-cp LICENSE ACKNOWLEDGMENTS.md "dist/${package}/"
-cp vendor/gpui-pre/LICENSE-APACHE "dist/${package}/GPUI-LICENSE-APACHE"
-(cd dist && tar -czf "${package}.tar.gz" "${package}")
-ldd "dist/${package}/wqshell"
+stage=$(mktemp -d)
+install -Dm755 target/release/wqshell "${stage}/wqshell"
+mkdir -p dist
+tar -C "$stage" -czf "dist/${package}.tar.gz" wqshell
+ldd "${stage}/wqshell"
+rm "${stage}/wqshell"
+rmdir "$stage"
 ```
 
 请在计划支持的发行版上检查动态库和 GUI。Linux 包仍依赖目标系统的 glibc、桌面库及 GPU 驱动，选择构建系统时应考虑目标发行版的库版本。
@@ -101,16 +103,15 @@ ldd "dist/${package}/wqshell"
 - 按目标系统和架构分别保存产物。主机数据和本地凭据由 wqshell 在用户数据目录管理。
 
 
-## 随包字体
+## 内置许可证与致谢
 
-程序内置 DejaVu Sans Mono、DejaVuSansM Nerd Font Mono、Cascadia Mono、
-IBM Plex Mono 和 JetBrains Mono NL。发布二进制时，
-随包保留 `assets/fonts/licenses/` 的全部文件。macOS 打包脚本会自动复制到
-应用的 `Contents/Resources/font-licenses/`。Windows 和 Linux 压缩包步骤会
-将授权文件放在 `licenses/` 下。
+Windows ZIP 解压后只有 `wqshell.exe`，macOS ZIP 解压后只有 `wqshell.app`。
+「设置 → 关于 → 开源许可证」可以离线查看并复制项目、字体和图标的相关声明。
+发布版的 Rust 依赖声明根据 `Cargo.lock` 生成并内置。更新依赖后运行
+`python3 scripts/update-dependency-notices.py` 刷新清单，核对脚本报告的缺项和上游补充声明。
 
-发布包同时包含项目的 `LICENSE` 和致谢文件 `ACKNOWLEDGMENTS.md`。
-公开提供二进制下载时，在下载页标明如何免费获取该版本的对应源码及构建脚本。
+在下载页同时提供该版本的对应源码（含依赖所需的源码和修改）与构建脚本，
+并遵守所用许可证关于二进制分发的其他条款。
 
 ## CLI 与 MCP
 

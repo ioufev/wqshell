@@ -1024,6 +1024,12 @@ macro_rules! license_text {
 
 const LICENSE_NOTICES: &[(&str, &str)] = &[
     ("wqshell", license_text!("LICENSE")),
+    ("Rust dependencies", license_text!("assets/licenses/rust-dependencies.txt")),
+    ("Host system icons", concat!(
+        license_text!("ACKNOWLEDGMENTS.md"), "\n\n",
+        license_text!("assets/licenses/CC-BY-SA-3.0.txt"), "\n\n",
+        license_text!("assets/licenses/CC0-1.0.txt"),
+    )),
     ("wqshell-hosts", license_text!("crates/wqshell-hosts/LICENSE")),
     ("wqshell-ssh", license_text!("crates/wqshell-ssh/LICENSE")),
     ("wqshell-sftp", license_text!("crates/wqshell-sftp/LICENSE")),
@@ -1032,6 +1038,7 @@ const LICENSE_NOTICES: &[(&str, &str)] = &[
     ("libgit2", license_text!("assets/licenses/libgit2-GPL2-linking-exception.txt")),
     ("OpenSSL", license_text!("assets/licenses/openssl-Apache-2.0.txt")),
     ("Tree-sitter Nginx", license_text!("assets/licenses/tree-sitter-nginx-MIT.txt")),
+    ("Bundled fonts", license_text!("assets/fonts/licenses/README.md")),
     ("Cascadia Mono", license_text!("assets/fonts/licenses/CascadiaMono-OFL.txt")),
     ("DejaVu Sans Mono", license_text!("assets/fonts/licenses/DejaVu-LICENSE.txt")),
     ("IBM Plex Mono", license_text!("assets/fonts/licenses/IBMPlexMono-OFL.txt")),

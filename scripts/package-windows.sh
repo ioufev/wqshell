@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT"
+export PATH="$HOME/.cargo/bin:$PATH"
+
+TARGET=x86_64-pc-windows-msvc
+cargo xwin build --release --locked --target-dir "$ROOT/target" --target "$TARGET" --bin wqshell
+
+mkdir -p dist
+python3 - "target/$TARGET/release/wqshell.exe" <<'PY'
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from zipfile import ZIP_DEFLATED, ZipFile
+import subprocess
+import sys
+
+binary = Path(sys.argv[1])
+kind = subprocess.check_output(["file", str(binary)], text=True)
+if not all(marker in kind for marker in ("PE32+", "GUI", "x86-64")):
+    raise SystemExit(f"Unexpected Windows executable: {kind}")
+
+destination = Path("dist/wqshell-windows-x64.zip")
+with TemporaryDirectory(dir=destination.parent) as directory:
+    archive = Path(directory) / destination.name
+    with ZipFile(archive, "w", ZIP_DEFLATED) as package:
+        package.write(binary, "wqshell.exe")
+    with ZipFile(archive) as package:
+        if package.namelist() != ["wqshell.exe"] or package.testzip() is not None:
+            raise SystemExit("Expected a valid ZIP containing only wqshell.exe")
+    archive.replace(destination)
+print(f"Created {destination.resolve()}")
+PY

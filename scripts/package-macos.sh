@@ -63,9 +63,6 @@ fi
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BINARY" "$APP/Contents/MacOS/wqshell"
 cp "$ROOT/assets/icon.icns" "$APP/Contents/Resources/icon.icns"
-cp "$ROOT/LICENSE" "$ROOT/ACKNOWLEDGMENTS.md" "$APP/Contents/Resources/"
-cp "$ROOT/vendor/gpui-pre/LICENSE-APACHE" "$APP/Contents/Resources/GPUI-LICENSE-APACHE"
-cp -R "$ROOT/assets/fonts/licenses" "$APP/Contents/Resources/font-licenses"
 cp "$PLIST" "$APP/Contents/Info.plist"
 
 /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $BUNDLE_ID" "$APP/Contents/Info.plist"
