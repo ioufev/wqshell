@@ -197,6 +197,28 @@ fn gist_git_transport_rejects_a_concurrent_publish() {
     let error = two.publish(git2::Oid::zero(), b"second").unwrap_err();
     assert!(error.is::<super::backend::ConcurrentPublish>(), "{error}");
     assert_eq!(two.fetch().unwrap(), vec![b"first".to_vec()]);
+    let commit = repo.head().unwrap().peel_to_commit().unwrap();
+    let tree = commit.tree().unwrap();
+    assert_eq!(tree.len(), 1);
+    let entry = tree.get_name("wqshell-sync.json").unwrap();
+    let blob = repo.find_blob(entry.id()).unwrap();
+    let document: serde_json::Value = serde_json::from_slice(blob.content()).unwrap();
+    assert_eq!(document["format"], "wqshell-sync");
+    assert_eq!(document["version"], 1);
+    assert_eq!(document["revision"], 1);
+    assert!(document["updated_at"].is_string());
+    assert_eq!(document["encryption"]["cipher"], "aes-256-gcm");
+    assert_eq!(document["payload"], "Zmlyc3Q=");
+
+    two.publish(git2::Oid::zero(), b"next").unwrap();
+    assert_eq!(one.fetch().unwrap(), vec![b"next".to_vec()]);
+    let commit = repo.head().unwrap().peel_to_commit().unwrap();
+    let tree = commit.tree().unwrap();
+    let entry = tree.get_name("wqshell-sync.json").unwrap();
+    let blob = repo.find_blob(entry.id()).unwrap();
+    let document: serde_json::Value = serde_json::from_slice(blob.content()).unwrap();
+    assert_eq!(document["revision"], 2);
+
 }
 
 #[test]

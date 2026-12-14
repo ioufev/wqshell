@@ -6,12 +6,19 @@ use std::{
 };
 
 use anyhow::{Context, Result, anyhow, ensure};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use git2::{Cred, Direction, FetchOptions, PushOptions, RemoteCallbacks, Repository};
 use serde::{Deserialize, Serialize};
 
 use super::crypto::MAX_ENVELOPE;
 
-const PAYLOAD: &str = "wqshell-sync-v1.bin";
+const GIST_FILE: &str = "wqshell-sync.json";
+const LEGACY_MARKER: &str = "wqshell-sync.txt";
+const LEGACY_PAYLOAD: &str = "wqshell-sync-v1.bin";
+const GIST_FORMAT: &str = "wqshell-sync";
+const GIST_VERSION: u32 = 1;
+const MAX_BASE64_PAYLOAD: usize = MAX_ENVELOPE.div_ceil(3) * 4;
+const MAX_GIST_DOCUMENT: usize = MAX_BASE64_PAYLOAD + 4096;
 const BRANCH: &str = "refs/heads/sync";
 const MAX_FILES: usize = 800;
 
@@ -95,12 +102,80 @@ impl Backend for Folder {
     }
 }
 
+#[derive(Deserialize, Serialize, PartialEq, Eq)]
+struct GistEncryption {
+    kdf: String,
+    cipher: String,
+    encoding: String,
+}
+
+impl Default for GistEncryption {
+    fn default() -> Self {
+        Self {
+            kdf: "argon2id".into(),
+            cipher: "aes-256-gcm".into(),
+            encoding: "base64".into(),
+        }
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+struct GistDocument {
+    format: String,
+    version: u32,
+    #[serde(default)]
+    revision: u64,
+    updated_at: Option<String>,
+    #[serde(default)]
+    encryption: GistEncryption,
+    payload: Option<String>,
+}
+
+impl GistDocument {
+    fn new(revision: u64, bytes: Option<&[u8]>) -> Self {
+        Self {
+            format: GIST_FORMAT.into(),
+            version: GIST_VERSION,
+            revision,
+            updated_at: bytes.map(|_| chrono::Utc::now().to_rfc3339()),
+            encryption: GistEncryption::default(),
+            payload: bytes.map(|bytes| STANDARD.encode(bytes)),
+        }
+    }
+
+    fn read(bytes: &[u8]) -> Result<(u64, Option<Vec<u8>>)> {
+        ensure!(bytes.len() <= MAX_GIST_DOCUMENT, "Gist sync document is too large");
+        let document: Self = serde_json::from_slice(bytes).context("invalid wqshell Gist JSON")?;
+        ensure!(
+            document.format == GIST_FORMAT
+                && document.version == GIST_VERSION
+                && document.encryption == GistEncryption::default(),
+            "unsupported wqshell Gist format or encryption"
+        );
+        ensure!(
+            (document.revision > 0) == document.payload.is_some(),
+            "invalid Gist sync revision or missing encrypted payload"
+        );
+        let payload = document.payload.map(|encoded| {
+            ensure!(
+                !encoded.is_empty() && encoded.len() <= MAX_BASE64_PAYLOAD,
+                "invalid encrypted Gist payload size"
+            );
+            let bytes = STANDARD.decode(encoded).context("invalid encrypted Gist Base64 payload")?;
+            ensure!(bytes.len() <= MAX_ENVELOPE, "encrypted Gist history is too large");
+            Ok(bytes)
+        }).transpose()?;
+        Ok((document.revision, payload))
+    }
+}
+
 pub struct Gist<'a> {
     repo: Repository,
     _directory: tempfile::TempDir,
     url: String,
     token: &'a str,
     branch: Option<String>,
+    revision: u64,
 }
 
 impl<'a> Gist<'a> {
@@ -121,6 +196,7 @@ impl<'a> Gist<'a> {
             url: format!("https://gist.github.com/{id}.git"),
             token,
             branch: None,
+            revision: 0,
         })
     }
 
@@ -162,8 +238,9 @@ impl<'a> Gist<'a> {
             let last = items.len() < 100;
             for item in items {
                 if !item.public
-                    && item.files.contains_key("wqshell-sync.txt")
-                    && (item.files.len() == 1 || item.files.contains_key(PAYLOAD))
+                    && (item.files.contains_key(GIST_FILE)
+                        || (item.files.contains_key(LEGACY_MARKER)
+                            && (item.files.len() == 1 || item.files.contains_key(LEGACY_PAYLOAD))))
                 {
                     ensure!(
                         found.is_none(),
@@ -195,6 +272,7 @@ impl<'a> Gist<'a> {
             .timeout_global(Some(Duration::from_secs(20)))
             .build()
             .into();
+        let content = serde_json::to_string_pretty(&GistDocument::new(0, None))?;
         let result: Created = agent
             .post("https://api.github.com/gists")
             .header("User-Agent", "wqshell")
@@ -203,7 +281,7 @@ impl<'a> Gist<'a> {
             .send_json(serde_json::json!({
                 "description": "wqshell encrypted configuration",
                 "public": false,
-                "files": {"wqshell-sync.txt": {"content": "wqshell encrypted configuration history\n"}}
+                "files": {(GIST_FILE): {"content": content}}
             }))
             .map_err(|error| match error {
                 ureq::Error::StatusCode(status) => {
@@ -235,6 +313,8 @@ fn credentials(token: &str) -> RemoteCallbacks<'_> {
 
 impl Backend for Gist<'_> {
     fn fetch(&mut self) -> Result<Vec<Vec<u8>>> {
+        self.branch = None;
+        self.revision = 0;
         let mut remote = self.repo.remote_anonymous(&self.url)?;
         let connection =
             remote.connect_auth(Direction::Fetch, Some(credentials(self.token)), None)?;
@@ -248,22 +328,25 @@ impl Backend for Gist<'_> {
         let mut options = FetchOptions::new();
         options.remote_callbacks(credentials(self.token));
         remote.fetch(&[format!("+{branch}:{BRANCH}")], Some(&mut options), None)?;
-        self.branch = Some(branch);
         let commit = self.repo.find_reference(BRANCH)?.peel_to_commit()?;
         let tree = commit.tree()?;
-        let Some(entry) = tree.get_name(PAYLOAD) else {
+        let (revision, payload) = if let Some(entry) = tree.get_name(GIST_FILE) {
+            let blob = self.repo.find_blob(entry.id())?;
+            GistDocument::read(blob.content())?
+        } else if let Some(entry) = tree.get_name(LEGACY_PAYLOAD) {
+            let blob = self.repo.find_blob(entry.id())?;
+            ensure!(blob.size() <= MAX_ENVELOPE, "encrypted Gist history is too large");
+            (0, Some(blob.content().to_vec()))
+        } else {
             ensure!(
-                tree.len() == 1 && tree.get_name("wqshell-sync.txt").is_some(),
+                tree.len() == 1 && tree.get_name(LEGACY_MARKER).is_some(),
                 "Gist is not a wqshell synchronization location"
             );
-            return Ok(Vec::new());
+            (0, None)
         };
-        let blob = self.repo.find_blob(entry.id())?;
-        ensure!(
-            blob.size() <= MAX_ENVELOPE,
-            "encrypted Gist history is too large"
-        );
-        Ok(vec![blob.content().to_vec()])
+        self.branch = Some(branch);
+        self.revision = revision;
+        Ok(payload.into_iter().collect())
     }
 
     fn publish(&mut self, _: git2::Oid, payload: &[u8]) -> Result<()> {
@@ -272,8 +355,21 @@ impl Backend for Gist<'_> {
             .as_deref()
             .context("fetch the Gist before publishing")?;
         let parent = self.repo.find_reference(BRANCH)?.peel_to_commit()?;
-        let mut builder = self.repo.treebuilder(Some(&parent.tree()?))?;
-        builder.insert(PAYLOAD, self.repo.blob(payload)?, 0o100644)?;
+        ensure!(!payload.is_empty() && payload.len() <= MAX_ENVELOPE, "invalid encrypted Gist payload size");
+        let revision = self.revision.checked_add(1).context("Gist sync revision is too large")?;
+        let document = GistDocument::new(revision, Some(payload));
+        let content = serde_json::to_vec_pretty(&document)?;
+        let parent_tree = parent.tree()?;
+        let mut builder = self.repo.treebuilder(Some(&parent_tree))?;
+        builder.insert(GIST_FILE, self.repo.blob(&content)?, 0o100644)?;
+        // Migrate only the old wqshell entries and preserve unrelated files.
+        if parent_tree.get_name(GIST_FILE).is_none() {
+            for name in [LEGACY_MARKER, LEGACY_PAYLOAD] {
+                if parent_tree.get_name(name).is_some() {
+                    builder.remove(name)?;
+                }
+            }
+        }
         let tree = self.repo.find_tree(builder.write()?)?;
         let signature = git2::Signature::now("wqshell", "sync@wqshell.invalid")?;
         self.repo.commit(
@@ -309,6 +405,33 @@ impl Backend for Gist<'_> {
             }
             return Err(error).context("could not push synchronization history to Gist");
         }
+        self.revision = revision;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod gist_document_tests {
+    use super::*;
+
+    #[test]
+    fn validates_the_gist_format_and_encrypted_payload() {
+        let empty = br#"{"format":"wqshell-sync","version":1}"#;
+        assert_eq!(GistDocument::read(empty).unwrap(), (0, None));
+
+        let document = GistDocument::new(7, Some(b"ciphertext"));
+        let json = serde_json::to_vec(&document).unwrap();
+        assert_eq!(GistDocument::read(&json).unwrap(), (7, Some(b"ciphertext".to_vec())));
+
+        for (key, value) in [
+            ("version", serde_json::json!(2)),
+            ("revision", serde_json::json!(0)),
+            ("payload", serde_json::json!("bad*base64")),
+            ("payload", serde_json::Value::Null),
+        ] {
+            let mut json: serde_json::Value = serde_json::from_slice(&json).unwrap();
+            json[key] = value;
+            assert!(GistDocument::read(&serde_json::to_vec(&json).unwrap()).is_err(), "{key}");
+        }
     }
 }
