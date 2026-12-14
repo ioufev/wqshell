@@ -1040,7 +1040,7 @@ fn connected_workspace_has_monitoring_connections_and_split_tools(cx: &mut TestA
             "CPU: Intel Xeon\n",
             "Logical CPUs: 16\n",
             "Total memory: 4.0 GiB\n",
-            "Model: PowerEdge R650\n\n",
+            "Machine model: PowerEdge R650\n\n",
             "Runtime\n",
             "Uptime: 1d 1h\n",
             "Load average: 0.10, 0.20, 0.30\n",

@@ -3796,3 +3796,7 @@ _version: 2
 "Total memory":
   en: "Total memory"
   zh-CN: "内存总量"
+
+"Machine model":
+  en: "Machine model"
+  zh-CN: "机器型号"

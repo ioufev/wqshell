@@ -1009,7 +1009,7 @@ impl MonitorPanel {
                                                 Button::new("copy-system-info")
                                                     .icon(IconName::Copy)
                                                     .label(t!("Copy all"))
-                                                    .primary()
+                                                    .outline()
                                                     .on_click(move |_, window, cx| {
                                                         cx.write_to_clipboard(
                                                             ClipboardItem::new_string(
@@ -2037,7 +2037,7 @@ impl SystemInfo {
             hardware.rows.push((t!("Total memory", locale = locale), format_bytes(total)));
         }
         if let Some(model) = &metrics.model {
-            hardware.rows.push((t!("Model", locale = locale), model.clone()));
+            hardware.rows.push((t!("Machine model", locale = locale), model.clone()));
         }
         let mut runtime = InfoGroup {
             title: Some(t!("Runtime", locale = locale)),
@@ -2077,10 +2077,10 @@ impl SystemInfo {
             .test_support()
             .max_h((height - px(176.)).clamp(px(80.), px(520.)))
             .overflow_y_scroll()
-            .child(v_flex().gap_4().pr_2().children(self.groups.iter().enumerate().map(
+            .child(v_flex().gap(px(18.)).pr_2().children(self.groups.iter().enumerate().map(
                 |(group_index, group)| {
                     v_flex()
-                        .gap_1()
+                        .gap(px(2.))
                         .children(group.title.as_ref().map(|title| {
                             div()
                                 .pb_1()
@@ -2096,7 +2096,8 @@ impl SystemInfo {
                                 .test_support()
                                 .items_start()
                                 .gap_3()
-                                .py_1()
+                                .min_h(px(if lead { 36. } else { 28. }))
+                                .py(px(if lead { 4. } else { 2. }))
                                 .child(div().w(px(128.)).flex_none().text_sm()
                                     .text_color(cx.theme().muted_foreground).child(label.clone()))
                                 .child(crate::dialog_input::selectable_text(
@@ -2204,6 +2205,8 @@ mod tests {
             assert!(os.top() < kernel.top() && kernel.top() < address.top());
             assert!(address.top() < host.top());
             assert_eq!(os.left(), host.left());
+            assert!(kernel.size.height >= px(28.) && kernel.size.height <= px(30.));
+            assert!(os.size.height > kernel.size.height);
         })
         .unwrap();
     }
