@@ -147,6 +147,20 @@ pub(super) fn run_for_setup(
         // Persist a rotated refresh token even if the storage request later fails.
         config::save_credentials(vault, location, password, stored_token)?;
     }
+    for credential in store.credentials()? {
+        let wqshell_hosts::CredentialKind::Key { path } = &credential.kind else { continue };
+        if path.is_empty() || store.credential_sync_key_id(&credential.id)?.is_some() {
+            continue;
+        }
+        let passphrase = Zeroizing::new(vault.and_then(|vault| {
+            wqshell_hosts::saved_key_passphrase(
+                vault, path, Some(&wqshell_hosts::credential_passphrase_key(&credential.id)),
+            ).ok().flatten()
+        }));
+        if let Ok(key_id) = wqshell_ssh::generated_key::shared_key_id(Path::new(path), passphrase.as_deref()) {
+            store.register_credential_key_id(&credential, &key_id)?;
+        }
+    }
     let (current, local) = capture_pending(store, &history, &device)?;
     let mut backend: Box<dyn Backend> = match location {
         Location::Folder(path) => Box::new(backend::Folder(
@@ -338,6 +352,7 @@ fn object_name(snapshot: &wqshell_hosts::sync::Snapshot, path: &[String]) -> Opt
     let id = path.get(1)?;
     match path.first()?.as_str() {
         "hosts" => snapshot.hosts.get(id).map(|host| host.name.clone()),
+        "shared_keys" => snapshot.shared_keys.get(id).map(|key| key.name.clone()),
         "groups" => snapshot.groups.get(id).map(|group| group.name.clone()),
         "forwards" => {
             let rule = snapshot.forwards.get(id)?;

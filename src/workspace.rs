@@ -2254,6 +2254,9 @@ impl Workspace {
                     passphrase,
                 })
             }
+            AuthMethod::PendingSyncedKey { .. } => Err(anyhow::anyhow!(
+                t!("This connection changed. Select its shared key in Edit Host.")
+            )),
             AuthMethod::PendingSharedKey { name, allow_auto_bind } => Err(anyhow::anyhow!(
                 if *allow_auto_bind {
                     t!("Add a unique shared key named {name} in Credentials.", name = name)
@@ -2277,11 +2280,22 @@ impl Workspace {
                         Ok(Auth::Password(password))
                     }
                     CredentialKind::Key { path } => {
+                        if path.is_empty() {
+                            anyhow::bail!("{}", t!("Select the local private key for {name} in Credentials.", name = credential.name));
+                        }
                         let passphrase = saved_key_passphrase(
                             secrets,
                             &path,
                             Some(&credential_passphrase_key(&credential.id)),
                         )?;
+                        if let Some(key_id) = store.credential_sync_key_id(&credential.id)? {
+                            let actual = wqshell_ssh::generated_key::shared_key_id(
+                                std::path::Path::new(&path), passphrase.as_deref(),
+                            ).map_err(|_| anyhow::anyhow!(t!("Could not read the key fingerprint. Check the private key and its passphrase.")))?;
+                            if actual != key_id {
+                                anyhow::bail!("{}", t!("This file does not match the shared key fingerprint."));
+                            }
+                        }
                         Ok(Auth::Key {
                             path: path.into(),
                             passphrase,
@@ -2563,7 +2577,7 @@ impl Workspace {
         host: &Host,
     ) -> anyhow::Result<(Auth, Vec<wqshell_ssh::JumpHop>)> {
         // A disconnected tab may still hold the host from before its key was linked.
-        let refreshed = if matches!(host.auth, AuthMethod::PendingSharedKey { .. }) {
+        let refreshed = if matches!(host.auth, AuthMethod::PendingSharedKey { .. } | AuthMethod::PendingSyncedKey { .. }) {
             store.host(&host.id)?.filter(|saved| {
                 saved.address == host.address && saved.port == host.port
                     && saved.username == host.username && saved.jump_host_id == host.jump_host_id
@@ -6423,6 +6437,7 @@ impl Workspace {
             AuthMethod::Key { .. } => t!("Private key configured").into_owned(),
             AuthMethod::Credential { id } => t!("Credential: {id}", id = id).into_owned(),
             AuthMethod::PendingSharedKey { name, .. } => t!("Shared key: {name}", name = name).into_owned(),
+            AuthMethod::PendingSyncedKey { .. } => t!("Shared key").into_owned(),
         };
         let group = host
             .group_id

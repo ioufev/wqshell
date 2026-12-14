@@ -95,6 +95,20 @@ impl GeneratedKey {
     }
 }
 
+/// Identify the private key itself, including encrypted OpenSSH keys with an embedded public key.
+pub fn shared_key_id(path: &Path, passphrase: Option<&str>) -> anyhow::Result<String> {
+    let contents = Zeroizing::new(fs::read_to_string(path).context("cannot read private key")?);
+    let key = match PrivateKey::from_openssh(contents.as_str()) {
+        Ok(key) => key,
+        Err(_) => decode_secret_key(&contents, passphrase)?,
+    };
+    let fingerprint = key.fingerprint(HashAlg::Sha256).to_string();
+    let hash = fingerprint
+        .strip_prefix("SHA256:")
+        .context("invalid public key fingerprint")?;
+    Ok(hash.replace('+', "-").replace('/', "_"))
+}
+
 /// Read public data without unlocking the private key.
 pub fn read_public_key(private_path: &Path) -> anyhow::Result<String> {
     let mut public_path = private_path.as_os_str().to_owned();

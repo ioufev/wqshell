@@ -10,7 +10,7 @@ use crate::model::{
     ForwardRule, Group, Host,
 };
 
-const SCHEMA_VERSION: i64 = 7;
+const SCHEMA_VERSION: i64 = 8;
 pub const DIRECTORY_BOOKMARK_LIMIT: usize = 5;
 
 pub struct Store {
@@ -107,7 +107,7 @@ impl Store {
                 "ALTER TABLE forward_rules ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1;",
             )?;
             conn.pragma_update(None, "user_version", 3)?;
-        } else if version != 3 && version != 4 && version != 5 && version != 6 && version != SCHEMA_VERSION {
+        } else if version != 3 && version != 4 && version != 5 && version != 6 && version != 7 && version != SCHEMA_VERSION {
             anyhow::bail!("unsupported database schema version {version}");
         }
         if version < 4 {
@@ -145,6 +145,16 @@ impl Store {
         if version < 7 {
             let migration = conn.unchecked_transaction()?;
             migration.execute_batch("ALTER TABLE hosts ADD COLUMN http_alias TEXT;")?;
+            migration.pragma_update(None, "user_version", 7)?;
+            migration.commit()?;
+        }
+        if version < 8 {
+            let migration = conn.unchecked_transaction()?;
+            migration.execute_batch(
+                "ALTER TABLE credentials ADD COLUMN sync_key_id TEXT;
+                 CREATE INDEX credentials_sync_key ON credentials(sync_key_id);
+                 CREATE TABLE sync_shared_keys (id TEXT PRIMARY KEY, name TEXT NOT NULL);",
+            )?;
             migration.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             migration.commit()?;
         }
@@ -581,6 +591,20 @@ impl Store {
         for group in Self::read_groups(conn)? {
             snapshot.groups.insert(group.id.clone(), group);
         }
+        {
+            let mut query = conn.prepare("SELECT id, name FROM sync_shared_keys")?;
+            snapshot.shared_keys = query.query_map([], |row| {
+                Ok((row.get(0)?, sync::SharedKey { name: row.get(1)? }))
+            })?.collect::<rusqlite::Result<_>>()?;
+        }
+        let mut query = conn.prepare(
+            "SELECT credentials.id, sync_key_id FROM credentials
+             JOIN sync_shared_keys ON sync_shared_keys.id = credentials.sync_key_id
+             WHERE kind = 'key'",
+        )?;
+        let key_ids: HashMap<String, String> =
+            query.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+                .collect::<rusqlite::Result<_>>()?;
         let shared_keys: HashMap<_, _> = Self::read_credentials(conn)?
             .into_iter()
             .filter(|credential| matches!(&credential.kind, CredentialKind::Key { .. }))
@@ -614,7 +638,13 @@ impl Store {
                         port: host.port,
                         username: host.username,
                         jump_host_id: host.jump_host_id,
+                        shared_key_id: match &host.auth {
+                            AuthMethod::Credential { id } => key_ids.get(id).cloned(),
+                            AuthMethod::PendingSyncedKey { id } => Some(id.clone()),
+                            _ => None,
+                        },
                         shared_key_name: match host.auth {
+                            AuthMethod::Credential { id } if key_ids.contains_key(&id) => None,
                             AuthMethod::Credential { id } => shared_keys.get(&id).cloned(),
                             AuthMethod::PendingSharedKey { name, .. } => Some(name),
                             _ => None,
@@ -668,6 +698,7 @@ impl Store {
                 rusqlite::params![group.parent_id, group.id],
             )?;
         }
+        let key_bindings = Self::apply_shared_keys(&tx, &next.shared_keys)?;
         let mut written = Vec::new();
         for (id, host) in &next.hosts {
             let old = expected.hosts.get(id);
@@ -675,9 +706,21 @@ impl Store {
                 old.is_some_and(|old| old.connection.same_endpoint(&host.connection));
             let same_shared_key = old.is_some_and(|old| {
                 old.connection.shared_key_name == host.connection.shared_key_name
+                    && old.connection.shared_key_id == host.connection.shared_key_id
             });
             let auth = if same_endpoint && same_shared_key {
-                bindings[id].clone()
+                match (bindings[id], &host.connection.shared_key_id) {
+                    (AuthMethod::Credential { .. }, Some(key)) => AuthMethod::Credential {
+                        id: key_bindings[key].clone(),
+                    },
+                    (binding, _) => binding.clone(),
+                }
+            } else if let Some(key) = &host.connection.shared_key_id {
+                if old.is_none() || same_endpoint {
+                    AuthMethod::Credential { id: key_bindings[key].clone() }
+                } else {
+                    AuthMethod::PendingSyncedKey { id: key.clone() }
+                }
             } else if let Some(name) = &host.connection.shared_key_name {
                 AuthMethod::PendingSharedKey {
                     name: name.clone(),
@@ -756,9 +799,52 @@ impl Store {
         {
             tx.execute("DELETE FROM groups WHERE id=?1", [id])?;
         }
+        tx.execute(
+            "DELETE FROM credentials WHERE kind = 'key' AND key_path = ''
+             AND sync_key_id IS NOT NULL AND sync_key_id NOT IN (SELECT id FROM sync_shared_keys)
+             AND id NOT IN (SELECT auth_ref FROM hosts WHERE auth_kind = 'credential')",
+            [],
+        )?;
+        tx.execute(
+            "DELETE FROM credentials WHERE kind='key' AND key_path='' AND sync_key_id IS NOT NULL
+             AND id NOT IN (SELECT auth_ref FROM hosts WHERE auth_kind='credential')
+             AND EXISTS (SELECT 1 FROM credentials AS configured
+                WHERE configured.sync_key_id=credentials.sync_key_id AND configured.key_path<>'')",
+            [],
+        )?;
         Self::bind_available_shared_keys(&tx)?;
         tx.commit()?;
         Ok(true)
+    }
+
+    fn apply_shared_keys(
+        conn: &Connection,
+        keys: &std::collections::BTreeMap<String, crate::sync::SharedKey>,
+    ) -> Result<HashMap<String, String>> {
+        conn.execute("DELETE FROM sync_shared_keys", [])?;
+        let mut bindings = HashMap::new();
+        for (key, record) in keys {
+            conn.execute("INSERT INTO sync_shared_keys VALUES (?1, ?2)", [key, &record.name])?;
+            let local = Self::key_binding(conn, key, &record.name)?
+                .unwrap_or_else(|| format!("sync-key-{key}"));
+            conn.execute(
+                "INSERT INTO credentials(id,name,kind,key_path,sync_key_id) VALUES (?1,?2,'key','',?3)
+                 ON CONFLICT(id) DO UPDATE SET name=excluded.name",
+                [&local, &record.name, key],
+            )?;
+            bindings.insert(key.clone(), local);
+        }
+        Ok(bindings)
+    }
+
+    fn key_binding(conn: &Connection, key: &str, name: &str) -> Result<Option<String>> {
+        use rusqlite::OptionalExtension as _;
+        Ok(conn.query_row(
+            "SELECT id FROM credentials WHERE kind='key' AND sync_key_id=?1
+             ORDER BY (key_path <> '') DESC, (name = ?2) DESC, id LIMIT 1",
+            [key, name],
+            |row| row.get(0),
+        ).optional()?)
     }
 
     pub fn connection_backup(&self) -> Result<ConnectionBackup> {
@@ -1084,7 +1170,37 @@ impl Store {
         Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
     }
 
+    pub fn credential_sync_key_id(&self, id: &str) -> Result<Option<String>> {
+        use rusqlite::OptionalExtension as _;
+        Ok(self.conn().query_row(
+            "SELECT sync_key_id FROM credentials WHERE id=?1", [id], |row| row.get(0)
+        ).optional()?.flatten())
+    }
+
+    pub fn register_credential_key_id(&self, credential: &Credential, key_id: &str) -> Result<()> {
+        let CredentialKind::Key { path } = &credential.kind else { return Ok(()) };
+        anyhow::ensure!(crate::sync::valid_key_id(key_id), "invalid shared key ID");
+        self.syncable_change(|conn| {
+            let changed = conn.execute(
+                "UPDATE credentials SET sync_key_id=?1 WHERE id=?2 AND name=?3
+                 AND kind='key' AND key_path=?4 AND sync_key_id IS NULL",
+                [key_id, &credential.id, &credential.name, path],
+            )?;
+            if changed != 0 {
+                conn.execute("INSERT OR IGNORE INTO sync_shared_keys VALUES (?1,?2)",
+                    [key_id, &credential.name])?;
+            }
+            Ok(())
+        })
+    }
+
     pub fn save_credential(&self, credential: &Credential) -> Result<()> {
+        self.save_credential_with_key_id(credential, None)
+    }
+
+    pub fn save_credential_with_key_id(
+        &self, credential: &Credential, key_id: Option<&str>,
+    ) -> Result<()> {
         anyhow::ensure!(
             !credential.name.trim().is_empty(),
             "credential name must not be empty"
@@ -1095,11 +1211,37 @@ impl Store {
             CredentialKind::Agent => ("agent", String::new()),
         };
         self.syncable_change(|conn| {
+            use rusqlite::OptionalExtension as _;
+            let previous: Option<String> = conn.query_row(
+                "SELECT sync_key_id FROM credentials WHERE id=?1", [&credential.id], |row| row.get(0)
+            ).optional()?.flatten();
+            if let Some(previous) = &previous {
+                anyhow::ensure!(key_id == Some(previous), "shared key fingerprint does not match");
+            }
+            if let Some(key_id) = key_id {
+                anyhow::ensure!(crate::sync::valid_key_id(key_id) && kind == "key", "invalid shared key");
+                conn.execute(
+                    "INSERT INTO sync_shared_keys VALUES (?1,?2)
+                     ON CONFLICT(id) DO UPDATE SET name=excluded.name",
+                    [key_id, &credential.name],
+                )?;
+            }
             conn.execute(
-                "INSERT INTO credentials (id, name, kind, key_path) VALUES (?1, ?2, ?3, ?4)
-                 ON CONFLICT(id) DO UPDATE SET name = excluded.name, kind = excluded.kind, key_path = excluded.key_path",
-                rusqlite::params![credential.id, credential.name, kind, key_path],
+                "INSERT INTO credentials (id, name, kind, key_path, sync_key_id) VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT(id) DO UPDATE SET name = excluded.name, kind = excluded.kind, key_path = excluded.key_path, sync_key_id = excluded.sync_key_id",
+                rusqlite::params![credential.id, credential.name, kind, key_path, key_id],
             )?;
+            if let Some(key_id) = key_id {
+                let placeholder = format!("sync-key-{key_id}");
+                if placeholder != credential.id {
+                    conn.execute(
+                        "UPDATE hosts SET auth_ref=?1 WHERE auth_kind='credential' AND auth_ref=?2
+                         AND EXISTS (SELECT 1 FROM credentials WHERE id=?2 AND key_path='')",
+                        [&credential.id, &placeholder],
+                    )?;
+                    conn.execute("DELETE FROM credentials WHERE id=?1 AND key_path=''", [&placeholder])?;
+                }
+            }
             Self::bind_available_shared_keys(conn)
         })
     }
@@ -1124,12 +1266,24 @@ impl Store {
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let in_use: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM hosts WHERE auth_kind = 'credential' AND auth_ref = ?1)",
+            "SELECT EXISTS(SELECT 1 FROM hosts WHERE
+                (auth_kind = 'credential' AND auth_ref = ?1) OR
+                (auth_kind = 'sync_key_id_review' AND auth_ref =
+                    (SELECT sync_key_id FROM credentials WHERE id=?1)))",
             [id],
             |row| row.get(0),
         )?;
         anyhow::ensure!(!in_use, "credential is in use");
+        tx.execute(
+            "DELETE FROM sync_shared_keys WHERE id=(SELECT sync_key_id FROM credentials WHERE id=?1)
+             AND NOT EXISTS (SELECT 1 FROM credentials AS other JOIN credentials AS chosen
+                 ON chosen.sync_key_id=other.sync_key_id WHERE chosen.id=?1 AND other.id<>?1)
+             AND NOT EXISTS (SELECT 1 FROM hosts WHERE auth_kind='sync_key_id_review'
+                 AND auth_ref=(SELECT sync_key_id FROM credentials WHERE id=?1))",
+            [id],
+        )?;
         tx.execute("DELETE FROM credentials WHERE id = ?1", [id])?;
+        Self::record_sync_change(&tx)?;
         Self::bind_available_shared_keys(&tx)?;
         tx.commit()?;
         Ok(())
@@ -1184,6 +1338,7 @@ fn remap_links<'a>(
 
 fn encode_auth(auth: &AuthMethod) -> (&'static str, String) {
     match auth {
+        AuthMethod::PendingSyncedKey { id } => ("sync_key_id_review", id.clone()),
         AuthMethod::Password => ("password", String::new()),
         AuthMethod::None => ("none", String::new()),
         AuthMethod::Key { path } => ("key", path.clone()),
@@ -1197,6 +1352,7 @@ fn encode_auth(auth: &AuthMethod) -> (&'static str, String) {
 
 fn decode_auth(kind: &str, reference: &str) -> AuthMethod {
     match kind {
+        "sync_key_id_review" => AuthMethod::PendingSyncedKey { id: reference.to_owned() },
         "password" => AuthMethod::Password,
         "none" => AuthMethod::None,
         "key" => AuthMethod::Key {

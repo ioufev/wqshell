@@ -16,6 +16,8 @@ pub struct Connection {
     pub jump_host_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shared_key_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shared_key_id: Option<String>,
 }
 
 impl Connection {
@@ -58,10 +60,31 @@ pub struct Snapshot {
     pub groups: BTreeMap<String, Group>,
     pub hosts: BTreeMap<String, Host>,
     pub forwards: BTreeMap<String, Forward>,
+    #[serde(default)]
+    pub shared_keys: BTreeMap<String, SharedKey>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SharedKey {
+    pub name: String,
+}
+
+pub(crate) fn valid_key_id(id: &str) -> bool {
+    id.len() == 43
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
 impl Snapshot {
     pub fn validate(&self) -> Result<()> {
+        for (id, key) in &self.shared_keys {
+            ensure!(
+                valid_key_id(id) && !key.name.trim().is_empty(),
+                "invalid shared key"
+            );
+        }
         for (id, group) in &self.groups {
             ensure!(!id.is_empty() && group.id == *id, "invalid group ID");
             ensure!(!group.name.trim().is_empty(), "empty group name");
@@ -83,6 +106,12 @@ impl Snapshot {
                     .is_none_or(|name| !name.trim().is_empty()),
                 "empty shared key name for host {id}"
             );
+            if let Some(key) = &host.connection.shared_key_id {
+                ensure!(
+                    self.shared_keys.contains_key(key),
+                    "host {id} references missing shared key"
+                );
+            }
             if let Some(group) = &host.group_id {
                 ensure!(
                     self.groups.contains_key(group),
@@ -275,6 +304,15 @@ fn merge_value(
         return local.cloned();
     }
     if local == base {
+        return remote.cloned();
+    }
+    // Two devices can independently register the same key with different labels.
+    // The remote label wins on first contact, while subsequent renames merge normally.
+    if matches!(path.as_slice(), [kind, _] if kind == "shared_keys")
+        && base.is_none()
+        && local.is_some()
+        && remote.is_some()
+    {
         return remote.cloned();
     }
     let atomic = matches!(path.as_slice(), [kind, _] if kind == "forwards")

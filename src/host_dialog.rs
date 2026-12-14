@@ -149,7 +149,7 @@ fn auth_index(auth: &AuthMethod) -> usize {
         AuthMethod::Password => 0,
         AuthMethod::None => 1,
         AuthMethod::Key { .. } => 2,
-        AuthMethod::Credential { .. } | AuthMethod::PendingSharedKey { .. } => 3,
+        AuthMethod::Credential { .. } | AuthMethod::PendingSharedKey { .. } | AuthMethod::PendingSyncedKey { .. } => 3,
     }
 }
 

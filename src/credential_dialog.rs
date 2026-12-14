@@ -462,7 +462,28 @@ fn open_impl(
                                 name: name_value,
                                 kind,
                             };
-                            if let Err(err) = save_store.save_credential(&credential) {
+                            let saved = (|| -> anyhow::Result<()> {
+                                let key_id = if let CredentialKind::Key { path } = &credential.kind {
+                                    let saved = zeroize::Zeroizing::new(saved_key_passphrase(
+                                        &*save_secrets, path, Some(&credential_passphrase_key(&credential.id)),
+                                    )?);
+                                    let passphrase = if secret_value.is_empty() {
+                                        saved.as_deref()
+                                    } else {
+                                        Some(secret_value.as_ref())
+                                    };
+                                    let key_id = wqshell_ssh::generated_key::shared_key_id(Path::new(path), passphrase)
+                                        .map_err(|_| anyhow::anyhow!(t!("Could not read the key fingerprint. Check the private key and its passphrase.")))?;
+                                    if save_store.credential_sync_key_id(&credential.id)?.is_some_and(|expected| expected != key_id) {
+                                        anyhow::bail!("{}", t!("This file does not match the shared key fingerprint."));
+                                    }
+                                    Some(key_id)
+                                } else {
+                                    None
+                                };
+                                save_store.save_credential_with_key_id(&credential, key_id.as_deref())
+                            })();
+                            if let Err(err) = saved {
                                 window.push_notification(format!("{err:#}"), cx);
                                 return;
                             }

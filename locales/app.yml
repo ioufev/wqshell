@@ -3884,3 +3884,31 @@ _version: 2
 "Select shared key {name}":
   en: "Select shared key %{name}"
   zh-CN: "请选择共享密钥「%{name}」"
+
+"Select a local private key file":
+  en: "Select a local private key file"
+  zh-CN: "待配置本机私钥"
+
+"This connection changed. Select its shared key in Edit Host.":
+  en: "This connection changed. Select its shared key in Edit Host."
+  zh-CN: "连接目标已变更，请在「编辑主机」中重新选择共享密钥。"
+
+"Select the local private key for {name} in Credentials.":
+  en: "Select the local private key for %{name} in Credentials."
+  zh-CN: "请在「密钥」中为「%{name}」选择本机私钥文件。"
+
+"Could not read the key fingerprint. Check the private key and its passphrase.":
+  en: "Could not read the key fingerprint. Check the private key and its passphrase."
+  zh-CN: "无法读取公钥指纹，请检查私钥文件及保护密码。"
+
+"This file does not match the shared key fingerprint.":
+  en: "This file does not match the shared key fingerprint."
+  zh-CN: "此文件的公钥指纹与共享密钥不匹配。"
+
+"Shared key":
+  en: "Shared key"
+  zh-CN: "共享密钥"
+
+"Configure":
+  en: Configure
+  zh-CN: 配置

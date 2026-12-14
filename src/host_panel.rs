@@ -1134,8 +1134,10 @@ impl HostPanel {
         let store = self.store.clone();
         let secrets = self.secrets.clone();
         let panel = cx.entity().clone();
+        let pending_key = matches!(&credential.kind, CredentialKind::Key { path } if path.is_empty());
         let subtitle = match &credential.kind {
             CredentialKind::Password => t!("Password").into_owned(),
+            CredentialKind::Key { path } if path.is_empty() => t!("Select a local private key file").into_owned(),
             CredentialKind::Key { .. } => t!("Private key configured").into_owned(),
             CredentialKind::Agent => t!("SSH agent").into_owned(),
         };
@@ -1212,8 +1214,13 @@ impl HostPanel {
                 ))
                 .ghost()
                 .xsmall()
-                .icon(IconName::Pencil)
-                .tooltip(t!("Edit…"))
+                .map(|button| {
+                    if pending_key {
+                        button.label(t!("Configure"))
+                    } else {
+                        button.icon(IconName::Pencil).tooltip(t!("Edit…"))
+                    }
+                })
                 .on_click(move |_, window, cx| {
                     panel.update(cx, |panel, cx| {
                         panel.open_credential_dialog(&edit_credential, window, cx)

@@ -65,6 +65,7 @@ impl History {
             ("groups", self.records(&snapshot.groups)?),
             ("hosts", self.records(&snapshot.hosts)?),
             ("forwards", self.records(&snapshot.forwards)?),
+            ("shared_keys", self.records(&snapshot.shared_keys)?),
         ] {
             root.insert(name, tree, 0o040000)?;
         }
@@ -159,6 +160,11 @@ impl History {
             groups: self.read_records(&tree, "groups")?,
             hosts: self.read_records(&tree, "hosts")?,
             forwards: self.read_records(&tree, "forwards")?,
+            shared_keys: if tree.get_name("shared_keys").is_some() {
+                self.read_records(&tree, "shared_keys")?
+            } else {
+                BTreeMap::new()
+            },
         };
         snapshot.validate()?;
         Ok(snapshot)

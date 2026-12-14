@@ -218,7 +218,6 @@ fn gist_git_transport_rejects_a_concurrent_publish() {
     let blob = repo.find_blob(entry.id()).unwrap();
     let document: serde_json::Value = serde_json::from_slice(blob.content()).unwrap();
     assert_eq!(document["revision"], 2);
-
 }
 
 #[test]
@@ -383,4 +382,144 @@ fn shared_keys_link_existing_synced_hosts_and_wait_for_a_unique_local_match() {
             ..
         }
     ));
+}
+
+#[test]
+fn shared_key_catalog_reuses_verified_keys_and_configures_missing_files_once() {
+    use wqshell_hosts::{Credential, CredentialKind};
+    use wqshell_ssh::generated_key::{GeneratedKey, shared_key_id};
+
+    let shared = tempfile::tempdir().unwrap();
+    let source_state = tempfile::tempdir().unwrap();
+    let configured_state = tempfile::tempdir().unwrap();
+    let missing_state = tempfile::tempdir().unwrap();
+    let location = Location::Folder(shared.path().to_owned());
+    let source = Store::open_in_memory().unwrap();
+    let configured = Store::open_in_memory().unwrap();
+    let missing = Store::open_in_memory().unwrap();
+    let material = GeneratedKey::generate().unwrap();
+    let source_path = source_state.path().join("source-private");
+    let local_path = configured_state.path().join("existing-private");
+    material
+        .write_private_key(std::fs::File::create(&source_path).unwrap(), "")
+        .unwrap();
+    material
+        .write_private_key(
+            std::fs::File::create(&local_path).unwrap(),
+            "local-passphrase",
+        )
+        .unwrap();
+    let id = shared_key_id(&source_path, None).unwrap();
+    assert_eq!(id, shared_key_id(&local_path, None).unwrap());
+
+    let mut origin = Credential {
+        id: "source-credential".into(),
+        name: "Deploy".into(),
+        kind: CredentialKind::Key {
+            path: source_path.to_string_lossy().into_owned(),
+        },
+    };
+    source.save_credential(&origin).unwrap(); // An existing key is indexed on sync.
+    for name in ["web", "worker"] {
+        let mut host = Host::new(name, format!("{name}.example.test"), "ops");
+        host.auth = AuthMethod::Credential {
+            id: origin.id.clone(),
+        };
+        source.save_host(&host).unwrap();
+    }
+    let standalone = Credential {
+        id: "standalone".into(),
+        name: "Standalone".into(),
+        kind: CredentialKind::Key {
+            path: "/not-published".into(),
+        },
+    };
+    let other_id = "b".repeat(43);
+    source
+        .save_credential_with_key_id(&standalone, Some(&other_id))
+        .unwrap();
+
+    let existing = Credential {
+        id: "existing-local-id".into(),
+        name: "My local label".into(),
+        kind: CredentialKind::Key {
+            path: local_path.to_string_lossy().into_owned(),
+        },
+    };
+    configured.save_credential(&existing).unwrap();
+    missing
+        .save_credential_with_key_id(
+            &Credential {
+                id: "different-local-key".into(),
+                name: "Deploy".into(),
+                kind: standalone.kind.clone(),
+            },
+            Some(&"c".repeat(43)),
+        )
+        .unwrap();
+    synchronize(&source, source_state.path(), &location, None);
+    synchronize(&configured, configured_state.path(), &location, None);
+    synchronize(&missing, missing_state.path(), &location, None);
+    let assert_hosts = |store: &Store, credential_id: &str| {
+        let hosts = store.hosts().unwrap();
+        assert_eq!(hosts.len(), 2);
+        assert!(hosts.iter().all(|host| matches!(&host.auth,
+            AuthMethod::Credential { id } if id == credential_id)));
+    };
+    assert_hosts(&configured, &existing.id);
+    assert_eq!(
+        configured
+            .credentials()
+            .unwrap()
+            .iter()
+            .find(|entry| entry.id == existing.id)
+            .unwrap()
+            .kind,
+        existing.kind
+    );
+    let mut pending = missing
+        .credentials()
+        .unwrap()
+        .into_iter()
+        .find(|entry| {
+            entry.name == "Deploy"
+                && matches!(&entry.kind, CredentialKind::Key { path } if path.is_empty())
+        })
+        .unwrap();
+    assert_hosts(&missing, &pending.id);
+    pending.kind = existing.kind.clone();
+    assert!(
+        missing
+            .save_credential_with_key_id(&pending, Some(&other_id))
+            .is_err()
+    );
+    missing
+        .save_credential_with_key_id(&pending, Some(&id))
+        .unwrap();
+    assert_hosts(&missing, &pending.id);
+
+    synchronize(&source, source_state.path(), &location, None);
+    origin.name = "Production deploy".into();
+    source
+        .save_credential_with_key_id(&origin, Some(&id))
+        .unwrap();
+    synchronize(&source, source_state.path(), &location, None);
+    synchronize(&configured, configured_state.path(), &location, None);
+    assert_hosts(&configured, &existing.id);
+    let renamed = configured
+        .credentials()
+        .unwrap()
+        .into_iter()
+        .find(|entry| entry.id == existing.id)
+        .unwrap();
+    assert_eq!(renamed.name, origin.name);
+    assert_eq!(renamed.kind, existing.kind);
+    let snapshot = serde_json::to_string(&configured.sync_snapshot().unwrap()).unwrap();
+    assert!(snapshot.contains("Standalone"));
+    assert!(
+        !snapshot.contains("source-private")
+            && !snapshot.contains("existing-private")
+            && !snapshot.contains("local-passphrase")
+            && !snapshot.contains("existing-local-id")
+    );
 }
