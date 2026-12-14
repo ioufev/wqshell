@@ -103,7 +103,16 @@ fn host_system_icon(family: &str) -> Option<Arc<RenderImage>> {
     }).clone())
 }
 
-fn host_system_mark(family: &str, style: HostIconStyle, cx: &App) -> Option<Icon> {
+fn host_mark_size(family: &str, interface_size: f32) -> Pixels {
+    let base = match family {
+        "ubuntu" => 16.,
+        "debian" => 18.,
+        _ => 17.,
+    };
+    px(base + (interface_size.round().clamp(13., 16.) - 14.) * 0.5)
+}
+
+fn host_system_mark(family: &str, style: HostIconStyle, size: Pixels, cx: &App) -> Option<Icon> {
     let (file, color): (&[u8], Option<u32>) = match family {
         "ubuntu" => (include_bytes!("../assets/host-icons/ubuntu-mono.svg"), None),
         "debian" => (include_bytes!("../assets/host-icons/debian-mono.svg"), None),
@@ -131,7 +140,7 @@ fn host_system_mark(family: &str, style: HostIconStyle, cx: &App) -> Option<Icon
         HostIconStyle::Brand => color.map_or(cx.theme().foreground, |color| rgb(color).into()),
         HostIconStyle::Theme => visual::icon(cx),
     };
-    Some(Icon::default().data(file).size(px(18.)).text_color(color))
+    Some(Icon::default().data(file).size(size).text_color(color))
 }
 
 enum BackupScope {
@@ -232,7 +241,12 @@ impl HostPanel {
     }
 
     fn host_icon(&self, host: &Host, cx: &App) -> AnyElement {
-        let fallback = || Icon::new(IconName::Server).size(px(18.)).text_color(visual::icon(cx));
+        let interface_size = cx.theme().font_size.as_f32() * 0.875;
+        let fallback = || {
+            Icon::new(IconName::Server)
+                .size(host_mark_size("", interface_size))
+                .text_color(visual::icon(cx))
+        };
         let Some((family, label)) = self
             .host_systems
             .get(&host.id)
@@ -245,20 +259,23 @@ impl HostPanel {
                 .child(fallback())
                 .into_any_element();
         };
+        let size = host_mark_size(family, interface_size);
         let content = if self.host_icon_style == HostIconStyle::Brand
             && let Some(image) = host_system_icon(family)
         {
             h_flex()
                 .justify_center()
-                .size_full()
-                .when(family == "ubuntu", |badge| badge.rounded_full().bg(rgb(0xffffff)))
-                .child(img(image).size(px(18.)).object_fit(ObjectFit::Contain))
+                .size(size)
+                .when(family == "ubuntu", |badge| {
+                    badge.size(size + px(2.)).rounded_full().bg(rgb(0xffffff))
+                })
+                .child(img(image).size(size).object_fit(ObjectFit::Contain))
                 .into_any_element()
-        } else if let Some(mark) = host_system_mark(family, self.host_icon_style, cx) {
+        } else if let Some(mark) = host_system_mark(family, self.host_icon_style, size, cx) {
             mark.into_any_element()
         } else if family == "bsd" {
             div()
-                .text_size(px(18.))
+                .text_size(size)
                 .font_family("DejaVuSansM Nerd Font Mono")
                 .text_color(visual::icon(cx))
                 .child("\u{f30c}")
@@ -1639,6 +1656,16 @@ impl Render for HostPanel {
 #[cfg(test)]
 mod tests {
     use wqshell_hosts::{AuthMethod, Credential, CredentialKind, Host, Store};
+
+    #[test]
+    fn host_marks_balance_round_and_narrow_shapes_with_interface_size() {
+        use super::{host_mark_size, px};
+
+        assert_eq!(host_mark_size("ubuntu", 14.), px(16.));
+        assert_eq!(host_mark_size("debian", 14.), px(18.));
+        assert_eq!(host_mark_size("ubuntu", 16.), px(17.));
+        assert_eq!(host_mark_size("debian", 16.), px(19.));
+    }
 
     #[gpui_kit::test]
     fn detected_hosts_render_embedded_icons_at_a_consistent_size(
