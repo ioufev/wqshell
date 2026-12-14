@@ -7,7 +7,7 @@ use std::{
 
 use anyhow::{Context, Result, anyhow, ensure};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use git2::{Cred, Direction, FetchOptions, ProxyOptions, PushOptions, RemoteCallbacks, Repository};
+use git2::{Cred, Direction, FetchOptions, PushOptions, RemoteCallbacks, Repository};
 use serde::{Deserialize, Serialize};
 
 use super::crypto::MAX_ENVELOPE;
@@ -18,7 +18,7 @@ const LEGACY_PAYLOAD: &str = "wqshell-sync-v1.bin";
 const GIST_FORMAT: &str = "wqshell-sync";
 const GIST_VERSION: u32 = 1;
 const MAX_BASE64_PAYLOAD: usize = MAX_ENVELOPE.div_ceil(3) * 4;
-const MAX_GIST_DOCUMENT: usize = MAX_BASE64_PAYLOAD + 4096;
+pub(super) const MAX_GIST_DOCUMENT: usize = MAX_BASE64_PAYLOAD + 4096;
 const BRANCH: &str = "refs/heads/sync";
 const MAX_FILES: usize = 800;
 
@@ -174,12 +174,14 @@ pub struct Gist<'a> {
     _directory: tempfile::TempDir,
     url: String,
     token: &'a str,
+    proxy: super::proxy::Settings,
     branch: Option<String>,
     revision: u64,
 }
 
 impl<'a> Gist<'a> {
-    pub fn open(id: &str, token: &'a str) -> Result<Self> {
+    pub fn with_proxy(id: &str, token: &'a str, proxy: super::proxy::Settings) -> Result<Self> {
+        proxy.validate()?;
         ensure!(
             !id.is_empty() && id.len() <= 64 && id.bytes().all(|byte| byte.is_ascii_hexdigit()),
             "invalid GitHub Gist ID"
@@ -190,11 +192,28 @@ impl<'a> Gist<'a> {
         );
         let directory = tempfile::tempdir()?;
         let repo = Repository::init_bare(directory.path())?;
+        let url = format!("https://gist.github.com/{id}.git");
+        #[cfg(windows)]
+        if proxy.mode == super::proxy::Mode::Auto
+            && !["https_proxy", "HTTPS_PROXY"]
+                .iter()
+                .any(|key| std::env::var_os(key).is_some())
+            && let Some(detected) = ureq::Proxy::try_from_env()
+            && detected.protocol() == ureq::ProxyProtocol::Http
+            && !detected.is_no_proxy(&url.parse()?)
+        {
+            let mut config = repo.config()?;
+            if config.get_entry("http.proxy").is_err() {
+                // libgit2 checks URL-specific settings before this fallback.
+                config.set_str("http.proxy", &detected.uri().to_string())?;
+            }
+        }
         Ok(Self {
             repo,
             _directory: directory,
-            url: format!("https://gist.github.com/{id}.git"),
+            url,
             token,
+            proxy,
             branch: None,
             revision: 0,
         })
@@ -202,23 +221,60 @@ impl<'a> Gist<'a> {
 
     #[cfg(test)]
     pub fn test_remote(path: &std::path::Path) -> Self {
-        let mut gist = Self::open("1234", "test").unwrap();
+        let mut gist = Self::with_proxy("1234", "test", Default::default()).unwrap();
         gist.url = url::Url::from_file_path(path).unwrap().to_string();
         gist
     }
 
-    pub fn find_or_create(token: &str) -> Result<String> {
-        Self::find(token)?.map_or_else(|| Self::create(token), Ok)
+    fn remote(&self, url: &str) -> Result<git2::Remote<'_>> {
+        #[cfg(any(windows, test))]
+        super::gist_direct::initialize()?;
+        Ok(self.repo.remote_anonymous(url)?)
     }
 
-    pub fn find(token: &str) -> Result<Option<String>> {
+    fn with_remote<T>(&self, operation: impl FnOnce(git2::Remote<'_>) -> Result<T>) -> Result<T> {
+        #[cfg(any(windows, test))]
+        if self.proxy.mode == super::proxy::Mode::Direct
+            && self.url.starts_with("https://gist.github.com/")
+        {
+            return super::gist_direct::with(&self.url, self.token, |url| {
+                operation(self.remote(url)?)
+            });
+        }
+        operation(self.remote(&self.url)?)
+    }
+
+    pub fn test_connection(&self) -> Result<()> {
+        self.with_remote(|mut remote| {
+            let _connection = remote
+                .connect_auth(
+                    Direction::Fetch,
+                    Some(credentials(self.token)),
+                    Some(self.proxy.git()),
+                )
+                .map_err(|error| {
+                    gist_transport_error(
+                        &crate::i18n::t!("Could not connect to GitHub Gist"),
+                        error,
+                    )
+                })?;
+            Ok(())
+        })
+    }
+
+    pub fn find_or_create(token: &str, proxy: &super::proxy::Settings) -> Result<String> {
+        Self::find(token, proxy)?.map_or_else(|| Self::create(token, proxy), Ok)
+    }
+
+    pub fn find(token: &str, proxy: &super::proxy::Settings) -> Result<Option<String>> {
         #[derive(Deserialize)]
         struct Listed {
             id: String,
             public: bool,
             files: std::collections::BTreeMap<String, serde::de::IgnoredAny>,
         }
-        let agent: ureq::Agent = ureq::Agent::config_builder()
+        let agent: ureq::Agent = proxy
+            .http()?
             .max_redirects(0)
             .timeout_global(Some(Duration::from_secs(20)))
             .build()
@@ -258,7 +314,7 @@ impl<'a> Gist<'a> {
             .context("Gist list is too large. Enter the existing Gist under Advanced.")
     }
 
-    pub fn create(token: &str) -> Result<String> {
+    pub fn create(token: &str, proxy: &super::proxy::Settings) -> Result<String> {
         ensure!(
             !token.trim().is_empty(),
             "enter a GitHub token with Gist permission"
@@ -267,7 +323,8 @@ impl<'a> Gist<'a> {
         struct Created {
             id: String,
         }
-        let agent: ureq::Agent = ureq::Agent::config_builder()
+        let agent: ureq::Agent = proxy
+            .http()?
             .max_redirects(0)
             .timeout_global(Some(Duration::from_secs(20)))
             .build()
@@ -311,48 +368,58 @@ fn credentials(token: &str) -> RemoteCallbacks<'_> {
     callbacks
 }
 
-fn gist_proxy_options() -> ProxyOptions<'static> {
-    let mut proxy = ProxyOptions::new();
-    proxy.auto();
-    proxy
-}
-
 fn gist_transport_error(stage: &str, error: git2::Error) -> anyhow::Error {
     let advice = match error.class() {
         git2::ErrorClass::Os | git2::ErrorClass::Net => {
-            crate::i18n::t!("Check access to gist.github.com from this computer. If your network requires a proxy, configure HTTPS_PROXY or Git http.proxy and retry.")
+            crate::i18n::t!("Check access to gist.github.com and the local proxy in Sync settings.")
         }
         _ => std::borrow::Cow::Borrowed(""),
     };
-    anyhow!("{stage}: {}{advice}", error.message(), advice = if advice.is_empty() {
-        String::new()
-    } else {
-        format!("\n{advice}")
-    })
+    anyhow!(
+        "{stage}: {}{advice}",
+        error.message(),
+        advice = if advice.is_empty() {
+            String::new()
+        } else {
+            format!("\n{advice}")
+        }
+    )
 }
 
 impl Backend for Gist<'_> {
     fn fetch(&mut self) -> Result<Vec<Vec<u8>>> {
         self.branch = None;
         self.revision = 0;
-        let mut remote = self.repo.remote_anonymous(&self.url)?;
-        let mut connection = remote.connect_auth(
-            Direction::Fetch,
-            Some(credentials(self.token)),
-            Some(gist_proxy_options()),
-        ).map_err(|error| gist_transport_error(&crate::i18n::t!("Could not connect to GitHub Gist"), error))?;
-        let branch = connection.default_branch()?;
-        let branch = branch.as_str().context("invalid Gist branch")?.to_owned();
-        ensure!(
-            branch.starts_with("refs/heads/"),
-            "invalid Gist default branch"
-        );
-        let mut options = FetchOptions::new();
-        options.remote_callbacks(credentials(self.token));
-        options.proxy_options(gist_proxy_options());
-        connection.remote().fetch(&[format!("+{branch}:{BRANCH}")], Some(&mut options), None)
-            .map_err(|error| gist_transport_error(&crate::i18n::t!("Could not download GitHub Gist"), error))?;
-        drop(connection);
+        let branch = self.with_remote(|mut remote| {
+            let mut connection = remote
+                .connect_auth(
+                    Direction::Fetch,
+                    Some(credentials(self.token)),
+                    Some(self.proxy.git()),
+                )
+                .map_err(|error| {
+                    gist_transport_error(
+                        &crate::i18n::t!("Could not connect to GitHub Gist"),
+                        error,
+                    )
+                })?;
+            let branch = connection.default_branch()?;
+            let branch = branch.as_str().context("invalid Gist branch")?.to_owned();
+            ensure!(
+                branch.starts_with("refs/heads/"),
+                "invalid Gist default branch"
+            );
+            let mut options = FetchOptions::new();
+            options.remote_callbacks(credentials(self.token));
+            options.proxy_options(self.proxy.git());
+            connection
+                .remote()
+                .fetch(&[format!("+{branch}:{BRANCH}")], Some(&mut options), None)
+                .map_err(|error| {
+                    gist_transport_error(&crate::i18n::t!("Could not download GitHub Gist"), error)
+                })?;
+            Ok(branch)
+        })?;
         let commit = self.repo.find_reference(BRANCH)?.peel_to_commit()?;
         let tree = commit.tree()?;
         let (revision, payload) = if let Some(entry) = tree.get_name(GIST_FILE) {
@@ -360,7 +427,10 @@ impl Backend for Gist<'_> {
             GistDocument::read(blob.content())?
         } else if let Some(entry) = tree.get_name(LEGACY_PAYLOAD) {
             let blob = self.repo.find_blob(entry.id())?;
-            ensure!(blob.size() <= MAX_ENVELOPE, "encrypted Gist history is too large");
+            ensure!(
+                blob.size() <= MAX_ENVELOPE,
+                "encrypted Gist history is too large"
+            );
             (0, Some(blob.content().to_vec()))
         } else {
             ensure!(
@@ -380,8 +450,14 @@ impl Backend for Gist<'_> {
             .as_deref()
             .context("fetch the Gist before publishing")?;
         let parent = self.repo.find_reference(BRANCH)?.peel_to_commit()?;
-        ensure!(!payload.is_empty() && payload.len() <= MAX_ENVELOPE, "invalid encrypted Gist payload size");
-        let revision = self.revision.checked_add(1).context("Gist sync revision is too large")?;
+        ensure!(
+            !payload.is_empty() && payload.len() <= MAX_ENVELOPE,
+            "invalid encrypted Gist payload size"
+        );
+        let revision = self
+            .revision
+            .checked_add(1)
+            .context("Gist sync revision is too large")?;
         let document = GistDocument::new(revision, Some(payload));
         let content = serde_json::to_vec_pretty(&document)?;
         let parent_tree = parent.tree()?;
@@ -422,14 +498,19 @@ impl Backend for Gist<'_> {
         });
         let mut options = PushOptions::new();
         options.remote_callbacks(callbacks);
-        options.proxy_options(gist_proxy_options());
-        let mut remote = self.repo.remote_anonymous(&self.url)?;
-        if let Err(error) = remote.push(&[format!("{BRANCH}:{branch}")], Some(&mut options)) {
+        options.proxy_options(self.proxy.git());
+        let push = self.with_remote(|mut remote| {
+            Ok(remote.push(&[format!("{BRANCH}:{branch}")], Some(&mut options)))
+        })?;
+        if let Err(error) = push {
             // No force refspec: a concurrent push keeps its history on GitHub.
             if rejected.get() || error.code() == git2::ErrorCode::NotFastForward {
                 return Err(ConcurrentPublish.into());
             }
-            return Err(gist_transport_error(&crate::i18n::t!("Could not upload GitHub Gist"), error));
+            return Err(gist_transport_error(
+                &crate::i18n::t!("Could not upload GitHub Gist"),
+                error,
+            ));
         }
         self.revision = revision;
         Ok(())
@@ -442,6 +523,15 @@ mod gist_document_tests {
 
     #[test]
     fn gist_fetch_honors_an_http_proxy_in_git_config() {
+        assert_gist_uses_proxy(super::super::proxy::Mode::Auto);
+    }
+
+    #[test]
+    fn gist_fetch_honors_the_manual_proxy() {
+        assert_gist_uses_proxy(super::super::proxy::Mode::Manual);
+    }
+
+    fn assert_gist_uses_proxy(mode: super::super::proxy::Mode) {
         use std::io::{BufRead, BufReader};
         use std::net::TcpListener;
         use std::time::Instant;
@@ -461,20 +551,44 @@ mod gist_document_tests {
                     Err(error) => panic!("proxy listener failed: {error}"),
                 }
             };
-            stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
             let mut first_line = String::new();
-            BufReader::new(&mut stream).read_line(&mut first_line).unwrap();
-            stream.write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+            BufReader::new(&mut stream)
+                .read_line(&mut first_line)
+                .unwrap();
+            stream
+                .write_all(
+                    b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                )
+                .unwrap();
             first_line
         });
 
-        let mut gist = Gist::open("1234", "test").unwrap();
+        let settings = super::super::proxy::Settings {
+            mode,
+            address: proxy_url.clone(),
+        };
+        let mut gist = Gist::with_proxy("1234", "test", settings).unwrap();
         // The test never contacts GitHub. With the proxy disabled this port refuses the connection.
         gist.url = "https://127.0.0.1:1/1234.git".into();
-        gist.repo.config().unwrap().set_str("http.proxy", &proxy_url).unwrap();
+        let git_proxy = if mode == super::super::proxy::Mode::Auto {
+            proxy_url.as_str()
+        } else {
+            "http://127.0.0.1:1"
+        };
+        gist.repo
+            .config()
+            .unwrap()
+            .set_str("http.proxy", git_proxy)
+            .unwrap();
         assert!(gist.fetch().is_err());
         let request = proxy.join().unwrap();
-        assert!(request.starts_with("CONNECT 127.0.0.1:1 HTTP/"), "{request}");
+        assert!(
+            request.starts_with("CONNECT 127.0.0.1:1 HTTP/"),
+            "{request}"
+        );
     }
 
     #[test]

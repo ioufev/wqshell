@@ -5,7 +5,7 @@ use gpui_kit::{
     component::{
         ActiveTheme, Disableable, Sizable, WindowExt,
         button::{Button, ButtonVariants as _},
-        input::{InputContentType, InputState},
+        input::{InputContentType, InputEvent, InputState},
         switch::Switch,
     },
     prelude::FluentBuilder as _,
@@ -17,7 +17,10 @@ use wqshell_hosts::{
 };
 use zeroize::Zeroizing;
 
-use super::{Location, Outcome, Report, Resolution};
+use super::{
+    Location, Outcome, Report, Resolution,
+    proxy::{Mode, Settings as ProxySettings},
+};
 use crate::i18n::t;
 
 type Reload = Rc<dyn Fn(&mut App)>;
@@ -182,7 +185,30 @@ fn build_form(
         cx.observe(&account, |_, _, cx| cx.notify()).detach();
         cx.observe(&password, |_, _, cx| cx.notify()).detach();
         cx.observe(&token, |_, _, cx| cx.notify()).detach();
+        let (proxy, proxy_status) = match ProxySettings::load(&root) {
+            Ok(proxy) => (proxy, None),
+            Err(error) => (ProxySettings::default(), Some((error.to_string(), true))),
+        };
+        let proxy_address = cx.new(|cx| {
+            InputState::new(window, cx)
+                .default_value(proxy.address.clone())
+                .placeholder("http://127.0.0.1:7890")
+        });
+        cx.subscribe(
+            &proxy_address,
+            |this: &mut SyncForm, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.proxy_status = None;
+                    cx.notify();
+                }
+            },
+        )
+        .detach();
         SyncForm {
+            proxy_mode: proxy.mode,
+            proxy_address,
+            proxy_status,
+            testing_proxy: false,
             store,
             secrets,
             root: root.clone(),
@@ -216,6 +242,10 @@ fn build_form(
 }
 
 struct SyncForm {
+    proxy_mode: Mode,
+    proxy_address: Entity<InputState>,
+    proxy_status: Option<(String, bool)>,
+    testing_proxy: bool,
     store: Store,
     secrets: Arc<dyn SecretStore>,
     root: PathBuf,
@@ -282,6 +312,14 @@ impl SyncForm {
             cx.notify();
             return;
         };
+        let proxy = match ProxySettings::load(&self.root) {
+            Ok(proxy) => proxy,
+            Err(error) => {
+                self.status = Some((error.to_string(), true));
+                cx.notify();
+                return;
+            }
+        };
         self.github_attempt = self.github_attempt.wrapping_add(1);
         let attempt = self.github_attempt;
         self.running = true;
@@ -289,8 +327,9 @@ impl SyncForm {
         let executor = cx.background_executor().clone();
         cx.spawn_in(window, async move |view, cx| {
             let client = client_id.clone();
+            let begin_proxy = proxy.clone();
             let device = executor
-                .spawn(async move { github_auth::begin(&client) })
+                .spawn(async move { github_auth::begin(&client, &begin_proxy) })
                 .await;
             let outcome = match device {
                 Ok(device) => {
@@ -324,8 +363,9 @@ impl SyncForm {
                         }
                         let client = client_id.clone();
                         let device = device.clone();
+                        let proxy = proxy.clone();
                         match executor
-                            .spawn(async move { github_auth::poll(&client, &device) })
+                            .spawn(async move { github_auth::poll(&client, &device, &proxy) })
                             .await
                         {
                             Ok(Poll::Pending) => {}
@@ -378,6 +418,7 @@ impl SyncForm {
                 return;
             }
         };
+        let proxy_root = self.root.clone();
         let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
         self.cloud_cancel = Some(cancel.clone());
         self.running = true;
@@ -386,7 +427,9 @@ impl SyncForm {
         let executor = cx.background_executor().clone();
         cx.spawn_in(window, async move |view, cx| {
             let signal = cancel.clone();
-            let result = executor.spawn(async move { flow.finish(&signal) }).await;
+            let result = executor
+                .spawn(async move { flow.finish(&signal, &ProxySettings::load(&proxy_root)?) })
+                .await;
             let _ = view.update_in(cx, |this, window, cx| {
                 if !this
                     .cloud_cancel
@@ -463,18 +506,26 @@ impl SyncForm {
         cx.spawn_in(window, async move |view, cx| {
             let (destination, mut token, result) = executor
                 .spawn(async move {
+                    let proxy = if provider == Provider::Gist {
+                        match ProxySettings::load(&root) {
+                            Ok(proxy) => proxy,
+                            Err(error) => return (destination, token, Err(error)),
+                        }
+                    } else {
+                        ProxySettings::default()
+                    };
                     let created = if joining && provider == Provider::Gist && destination.is_empty()
                     {
-                        super::backend::Gist::find(&token).and_then(|id| {
+                        super::backend::Gist::find(&token, &proxy).and_then(|id| {
                             id.context(
                                 t!("No existing sync data was found at this location.")
                                     .into_owned(),
                             )
                         })
                     } else if create && creating {
-                        super::backend::Gist::create(&token)
+                        super::backend::Gist::create(&token, &proxy)
                     } else if create {
-                        super::create_gist(&token)
+                        super::backend::Gist::find_or_create(&token, &proxy)
                     } else {
                         Ok(destination.clone())
                     };
@@ -746,6 +797,154 @@ impl SyncForm {
         cx.notify();
     }
 
+    fn proxy_settings(&self, cx: &App) -> ProxySettings {
+        ProxySettings {
+            mode: self.proxy_mode,
+            address: self.proxy_address.read(cx).value().trim().to_owned(),
+        }
+    }
+
+    fn test_proxy(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let settings = self.proxy_settings(cx);
+        let root = self.root.clone();
+        let secrets = self.secrets.clone();
+        self.testing_proxy = true;
+        self.proxy_status = None;
+        let executor = cx.background_executor().clone();
+        cx.spawn_in(window, async move |view, cx| {
+            let result = executor
+                .spawn(async move {
+                    let location = super::config::load(&root)?.map(|saved| saved.location);
+                    let token = if let Some(location @ Location::Gist(_)) = &location {
+                        super::config::token(&*secrets, location)?.unwrap_or_default()
+                    } else {
+                        Zeroizing::default()
+                    };
+                    settings.test(location.as_ref(), &token)
+                })
+                .await;
+            let _ = view.update(cx, |this, cx| {
+                this.testing_proxy = false;
+                this.proxy_status = Some(match result {
+                    Ok(()) => (t!("Sync endpoint is reachable.").into_owned(), false),
+                    Err(error) => (
+                        t!("Connection test failed: {error}", error = error.to_string())
+                            .into_owned(),
+                        true,
+                    ),
+                });
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn render_proxy(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        use gpui_kit::component::{h_flex, v_flex};
+
+        v_flex()
+            .border_t_1()
+            .border_color(cx.theme().border)
+            .pt_3()
+            .gap_2()
+            .child(
+                div()
+                    .text_sm()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(t!("Local proxy")),
+            )
+            .child(
+                h_flex().gap_2().children(
+                    [
+                        ("sync-proxy-auto", Mode::Auto, t!("Automatic")),
+                        ("sync-proxy-direct", Mode::Direct, t!("Direct connection")),
+                        ("sync-proxy-manual", Mode::Manual, t!("Manual proxy")),
+                    ]
+                    .into_iter()
+                    .map(|(id, mode, label)| {
+                        let button = Button::new(id)
+                            .small()
+                            .label(label)
+                            .disabled(self.testing_proxy);
+                        let button = if self.proxy_mode == mode {
+                            button.primary()
+                        } else {
+                            button.outline()
+                        };
+                        button.on_click(cx.listener(move |this, _, _, cx| {
+                            this.proxy_mode = mode;
+                            this.proxy_status = None;
+                            cx.notify();
+                        }))
+                    }),
+                ),
+            )
+            .when(self.proxy_mode == Mode::Manual, |body| {
+                body.child(div().text_sm().child(t!("HTTP proxy address")))
+                    .child(crate::dialog_input::form_input(
+                        &self.proxy_address,
+                        window,
+                        cx,
+                        |input| input.disabled(self.testing_proxy),
+                    ))
+            })
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(t!(
+                        "Applies to cloud sync on this device. The test uses the current entries."
+                    )),
+            )
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        Button::new("test-sync-proxy")
+                            .small()
+                            .outline()
+                            .label(if self.testing_proxy {
+                                t!("Testing connection…")
+                            } else {
+                                t!("Test connection")
+                            })
+                            .disabled(self.testing_proxy)
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.test_proxy(window, cx)),
+                            ),
+                    )
+                    .child(
+                        Button::new("save-sync-proxy")
+                            .small()
+                            .primary()
+                            .label(t!("Save"))
+                            .disabled(self.testing_proxy)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.proxy_status =
+                                    Some(match this.proxy_settings(cx).save(&this.root) {
+                                        Ok(()) => (t!("Saved.").into_owned(), false),
+                                        Err(error) => (error.to_string(), true),
+                                    });
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .when_some(self.proxy_status.as_ref(), |body, (text, failed)| {
+                body.child(
+                    div()
+                        .text_sm()
+                        .text_color(if *failed {
+                            cx.theme().danger
+                        } else {
+                            cx.theme().muted_foreground
+                        })
+                        .child(text.clone()),
+                )
+            })
+            .into_any_element()
+    }
+
     fn render_content(
         &mut self,
         in_dialog: bool,
@@ -764,6 +963,7 @@ impl SyncForm {
         let ready = self.saved_password.is_some()
             && (dashboard || (in_dialog && (!joining || self.join_password_step)));
 
+        let proxy_controls = (!in_dialog).then(|| self.render_proxy(window, cx));
         div().id(if in_dialog { "sync-wizard" } else { "sync-form" }).test_support().child(
             gpui_kit::component::v_flex()
                 .gap_3()
@@ -1301,7 +1501,7 @@ impl SyncForm {
                             }),
                         )
                 }))
-
+                .when_some(proxy_controls, |body, controls| body.child(controls))
         ).into_any_element()
     }
 }

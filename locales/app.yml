@@ -3824,3 +3824,47 @@ _version: 2
 "Check access to gist.github.com from this computer. If your network requires a proxy, configure HTTPS_PROXY or Git http.proxy and retry.":
   en: "Check access to gist.github.com from this computer. If your network requires a proxy, configure HTTPS_PROXY or Git http.proxy and retry."
   zh-CN: "请检查此电脑能否访问 gist.github.com。如果网络需要代理，可配置 HTTPS_PROXY 或 Git 的 http.proxy 后重试。"
+
+"Local proxy":
+  en: "Local proxy"
+  zh-CN: "本地代理"
+
+"Direct connection":
+  en: "Direct connection"
+  zh-CN: "直连"
+
+"Manual proxy":
+  en: "Manual proxy"
+  zh-CN: "手动代理"
+
+"HTTP proxy address":
+  en: "HTTP proxy address"
+  zh-CN: "HTTP 代理地址"
+
+"Applies to cloud sync on this device. The test uses the current entries.":
+  en: "Applies to cloud sync on this device. The test uses the current entries."
+  zh-CN: "仅用于本设备的云同步。测试使用当前填写的设置。"
+
+"Testing connection…":
+  en: "Testing connection…"
+  zh-CN: "正在测试连接…"
+
+"Test connection":
+  en: "Test connection"
+  zh-CN: "测试连接"
+
+"Sync endpoint is reachable.":
+  en: "Sync endpoint is reachable."
+  zh-CN: "可连接到同步服务。"
+
+"Connection test failed: {error}":
+  en: "Connection test failed: %{error}"
+  zh-CN: "连接测试失败：%{error}"
+
+"Enter an HTTP proxy address such as http://127.0.0.1:7890.":
+  en: "Enter an HTTP proxy address such as http://127.0.0.1:7890."
+  zh-CN: "请输入 HTTP 代理地址，例如 http://127.0.0.1:7890。"
+
+"Check access to gist.github.com and the local proxy in Sync settings.":
+  en: "Check access to gist.github.com and the local proxy in Sync settings."
+  zh-CN: "请检查能否访问 gist.github.com，以及同步设置中的本地代理。"

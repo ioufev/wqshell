@@ -66,7 +66,11 @@ impl CloudAuth {
         }
     }
 
-    fn exchange(self, fields: Vec<(&str, &str)>) -> Result<TokenResponse> {
+    fn exchange(
+        self,
+        proxy: &super::proxy::Settings,
+        fields: Vec<(&str, &str)>,
+    ) -> Result<TokenResponse> {
         let client_id = self.client_id()?;
         let google_desktop_secret = Zeroizing::new(match self {
             Self::Google => setting(
@@ -83,7 +87,8 @@ impl CloudAuth {
                 (!google_desktop_secret.is_empty())
                     .then_some(("client_secret", google_desktop_secret.as_str())),
             );
-        let agent: ureq::Agent = ureq::Agent::config_builder()
+        let agent: ureq::Agent = proxy
+            .http()?
             .max_redirects(0)
             .timeout_global(Some(Duration::from_secs(20)))
             .build()
@@ -160,7 +165,11 @@ impl BrowserFlow {
         })
     }
 
-    pub fn finish(self, cancelled: &AtomicBool) -> Result<Zeroizing<String>> {
+    pub fn finish(
+        self,
+        cancelled: &AtomicBool,
+        proxy: &super::proxy::Settings,
+    ) -> Result<Zeroizing<String>> {
         let deadline = Instant::now() + Duration::from_secs(180);
         while Instant::now() < deadline && !cancelled.load(Ordering::Relaxed) {
             match self.listener.accept() {
@@ -182,12 +191,15 @@ impl BrowserFlow {
                             return Err(error);
                         }
                     };
-                    let response = self.provider.exchange(vec![
-                        ("grant_type", "authorization_code"),
-                        ("code", &code),
-                        ("redirect_uri", &self.redirect),
-                        ("code_verifier", &self.verifier),
-                    ]);
+                    let response = self.provider.exchange(
+                        proxy,
+                        vec![
+                            ("grant_type", "authorization_code"),
+                            ("code", &code),
+                            ("redirect_uri", &self.redirect),
+                            ("code_verifier", &self.verifier),
+                        ],
+                    );
                     reply(&mut socket, response.is_ok());
                     return response?.into_credentials(None)?.encode();
                 }
@@ -315,7 +327,11 @@ impl Drop for Credentials {
 }
 
 /// Legacy bearer tokens remain usable until the user reconnects the account.
-pub fn access(location: &Location, stored: &mut Zeroizing<String>) -> Result<Zeroizing<String>> {
+pub fn access(
+    location: &Location,
+    stored: &mut Zeroizing<String>,
+    proxy: &super::proxy::Settings,
+) -> Result<Zeroizing<String>> {
     let Some(provider) = CloudAuth::for_location(location) else {
         return Ok(stored.clone());
     };
@@ -324,10 +340,13 @@ pub fn access(location: &Location, stored: &mut Zeroizing<String>) -> Result<Zer
     }
     let mut credentials: Credentials = serde_json::from_str(stored)?;
     if credentials.expires_at <= chrono::Utc::now().timestamp() + 120 {
-        let response = provider.exchange(vec![
-            ("grant_type", "refresh_token"),
-            ("refresh_token", &credentials.refresh_token),
-        ])?;
+        let response = provider.exchange(
+            proxy,
+            vec![
+                ("grant_type", "refresh_token"),
+                ("refresh_token", &credentials.refresh_token),
+            ],
+        )?;
         credentials =
             response.into_credentials(Some(std::mem::take(&mut credentials.refresh_token)))?;
         *stored = credentials.encode()?;

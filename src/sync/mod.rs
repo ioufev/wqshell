@@ -4,8 +4,11 @@ mod cloud_auth;
 mod config;
 mod crypto;
 pub mod dialog;
+#[cfg(any(windows, test))]
+mod gist_direct;
 mod github_auth;
 mod history;
+mod proxy;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -52,10 +55,6 @@ pub struct Resolution {
 pub struct Report {
     pub outcome: Outcome,
     pub versions: BTreeSet<git2::Oid>,
-}
-
-pub fn create_gist(token: &str) -> Result<String> {
-    backend::Gist::find_or_create(token)
 }
 
 fn open_history(path: &Path) -> Result<(fs::File, History, String)> {
@@ -135,7 +134,12 @@ pub(super) fn run_for_setup(
         .and_then(|vault| config::secrets(vault, location).ok())
         .map(|(_, token)| token);
     let previously_saved = saved_token.as_ref() == Some(stored_token);
-    let token = cloud_auth::access(location, stored_token)?;
+    let proxy = if matches!(location, Location::Folder(_)) {
+        proxy::Settings::default()
+    } else {
+        proxy::Settings::load(path)?
+    };
+    let token = cloud_auth::access(location, stored_token, &proxy)?;
     if previously_saved
         && saved_token.as_ref() != Some(stored_token)
         && let Some(vault) = vault
@@ -145,10 +149,11 @@ pub(super) fn run_for_setup(
     }
     let (current, local) = capture_pending(store, &history, &device)?;
     let mut backend: Box<dyn Backend> = match location {
-        Location::Folder(path) => {
-            Box::new(backend::Folder(path.join("wqshell-sync-v1"), device.clone()))
-        }
-        Location::Gist(id) => Box::new(backend::Gist::open(id, &token)?),
+        Location::Folder(path) => Box::new(backend::Folder(
+            path.join("wqshell-sync-v1"),
+            device.clone(),
+        )),
+        Location::Gist(id) => Box::new(backend::Gist::with_proxy(id, &token, proxy.clone())?),
         Location::WebDav { address, username } => Box::new(cloud::Cloud::new(
             cloud::Service::WebDav {
                 root: cloud::root(address)?,
@@ -156,7 +161,8 @@ pub(super) fn run_for_setup(
                 password: &token,
             },
             &device,
-        )),
+            &proxy,
+        )?),
         Location::S3 {
             address,
             region,
@@ -169,14 +175,18 @@ pub(super) fn run_for_setup(
                 secret: &token,
             },
             &device,
-        )),
+            &proxy,
+        )?),
         Location::GoogleDrive => Box::new(cloud::Cloud::new(
             cloud::Service::GoogleDrive(&token),
             &device,
-        )),
-        Location::OneDrive => {
-            Box::new(cloud::Cloud::new(cloud::Service::OneDrive(&token), &device))
-        }
+            &proxy,
+        )?),
+        Location::OneDrive => Box::new(cloud::Cloud::new(
+            cloud::Service::OneDrive(&token),
+            &device,
+            &proxy,
+        )?),
     };
     let report = synchronize(
         store,

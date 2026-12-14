@@ -24,15 +24,16 @@ pub enum Poll {
     Authorized(Zeroizing<String>),
 }
 
-fn agent() -> ureq::Agent {
-    ureq::Agent::config_builder()
+fn agent(proxy: &super::proxy::Settings) -> Result<ureq::Agent> {
+    Ok(proxy
+        .http()?
         .max_redirects(0)
         .timeout_global(Some(Duration::from_secs(15)))
         .build()
-        .into()
+        .into())
 }
 
-pub fn begin(client_id: &str) -> Result<Device> {
+pub fn begin(client_id: &str, proxy: &super::proxy::Settings) -> Result<Device> {
     #[derive(Deserialize)]
     struct Response {
         device_code: Option<String>,
@@ -41,7 +42,7 @@ pub fn begin(client_id: &str) -> Result<Device> {
         interval: Option<u64>,
         error: Option<String>,
     }
-    let response: Response = agent()
+    let response: Response = agent(proxy)?
         .post("https://github.com/login/device/code")
         .header("Accept", "application/json")
         .send_form([("client_id", client_id), ("scope", "gist")])?
@@ -64,14 +65,14 @@ pub fn begin(client_id: &str) -> Result<Device> {
     })
 }
 
-pub fn poll(client_id: &str, device: &Device) -> Result<Poll> {
+pub fn poll(client_id: &str, device: &Device, proxy: &super::proxy::Settings) -> Result<Poll> {
     #[derive(Deserialize)]
     struct Response {
         access_token: Option<String>,
         scope: Option<String>,
         error: Option<String>,
     }
-    let response: Response = agent()
+    let response: Response = agent(proxy)?
         .post("https://github.com/login/oauth/access_token")
         .header("Accept", "application/json")
         .send_form([

@@ -44,10 +44,11 @@ pub struct Cloud<'a> {
 }
 
 impl<'a> Cloud<'a> {
-    pub fn new(service: Service<'a>, device: &str) -> Self {
-        Self {
+    pub fn new(service: Service<'a>, device: &str, proxy: &super::proxy::Settings) -> Result<Self> {
+        Ok(Self {
             service,
-            agent: ureq::Agent::config_builder()
+            agent: proxy
+                .http()?
                 .allow_non_standard_methods(true)
                 .max_redirects(0)
                 .timeout_global(Some(Duration::from_secs(30)))
@@ -55,7 +56,7 @@ impl<'a> Cloud<'a> {
                 .into(),
             device: format!("wqshell-sync-v1-{device}.bin"),
             objects: Vec::new(),
-        }
+        })
     }
 
     fn list(&self) -> Result<Vec<Object>> {
@@ -654,7 +655,7 @@ mod tests {
                     password: "secret",
                 }
             };
-            let mut cloud = Cloud::new(service, device);
+            let mut cloud = Cloud::new(service, device, &Default::default()).unwrap();
             assert_eq!(cloud.fetch().unwrap(), vec![b"old ciphertext".to_vec()]);
             cloud.publish(git2::Oid::zero(), b"new ciphertext").unwrap();
             server.join().unwrap();
