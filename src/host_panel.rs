@@ -78,6 +78,30 @@ impl Render for ConnectionDrag {
     }
 }
 
+fn host_system_icon(family: &str) -> Option<Arc<RenderImage>> {
+    use std::sync::OnceLock;
+
+    static UBUNTU: OnceLock<Arc<RenderImage>> = OnceLock::new();
+    static DEBIAN: OnceLock<Arc<RenderImage>> = OnceLock::new();
+    static LINUX: OnceLock<Arc<RenderImage>> = OnceLock::new();
+
+    let (cached, bytes): (_, &[u8]) = match family {
+        "ubuntu" => (&UBUNTU, include_bytes!("../assets/host-icons/ubuntu.png")),
+        "debian" => (&DEBIAN, include_bytes!("../assets/host-icons/debian.png")),
+        "linux" => (&LINUX, include_bytes!("../assets/host-icons/linux.png")),
+        _ => return None,
+    };
+    Some(cached.get_or_init(|| {
+        let mut pixels = image::load_from_memory_with_format(bytes, image::ImageFormat::Png)
+            .expect("valid embedded host system icon")
+            .into_rgba8();
+        for pixel in pixels.pixels_mut() {
+            pixel.0.swap(0, 2);
+        }
+        Arc::new(RenderImage::new([image::Frame::new(pixels)]))
+    }).clone())
+}
+
 enum BackupScope {
     All,
     Group(String),
@@ -172,23 +196,36 @@ impl HostPanel {
     }
 
     fn host_icon(&self, host: &Host, cx: &App) -> AnyElement {
-        let fallback = || {
-            Icon::new(IconName::Server)
-                .small()
-                .text_color(visual::icon(cx))
-                .into_any_element()
-        };
+        let fallback = || Icon::new(IconName::Server).size(px(18.)).text_color(visual::icon(cx));
         let Some((family, label)) = self.host_systems.get(&host.id) else {
-            return fallback();
+            return h_flex()
+                .justify_center()
+                .size(px(20.))
+                .flex_none()
+                .child(fallback())
+                .into_any_element();
         };
-        let glyph = match family.as_str() {
-            "ubuntu" => "\u{f31b}",
-            "debian" => "\u{f306}",
-            "linux" => "\u{f31a}",
-            "macos" => "\u{f179}",
-            "windows" => "\u{f17a}",
-            "bsd" => "\u{f30c}",
-            _ => return fallback(),
+        let content = if let Some(image) = host_system_icon(family) {
+            h_flex()
+                .justify_center()
+                .size_full()
+                .when(family == "ubuntu", |badge| badge.rounded_full().bg(rgb(0xffffff)))
+                .child(img(image).size(px(18.)).object_fit(ObjectFit::Contain))
+                .into_any_element()
+        } else if let Some(glyph) = match family.as_str() {
+            "macos" => Some("\u{f179}"),
+            "windows" => Some("\u{f17a}"),
+            "bsd" => Some("\u{f30c}"),
+            _ => None,
+        } {
+            div()
+                .text_size(px(18.))
+                .font_family("DejaVuSansM Nerd Font Mono")
+                .text_color(visual::icon(cx))
+                .child(glyph)
+                .into_any_element()
+        } else {
+            fallback().into_any_element()
         };
         let label = label.clone();
         h_flex()
@@ -196,13 +233,10 @@ impl HostPanel {
             .test_support()
             .aria_label(label.clone())
             .justify_center()
-            .size(px(16.))
+            .size(px(20.))
             .flex_none()
-            .text_sm()
-            .font_family("DejaVuSansM Nerd Font Mono")
-            .text_color(visual::icon(cx))
             .tooltip(move |_, cx| cx.new(|_| Tooltip::new(label.clone())).into())
-            .child(glyph)
+            .child(content)
             .into_any_element()
     }
 
@@ -1566,6 +1600,46 @@ impl Render for HostPanel {
 #[cfg(test)]
 mod tests {
     use wqshell_hosts::{AuthMethod, Credential, CredentialKind, Host, Store};
+
+    #[gpui_kit::test]
+    fn detected_hosts_render_embedded_icons_at_a_consistent_size(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::component::Root;
+        use gpui_kit::test::TestWindowExt as _;
+        use gpui_kit::{AppContext as _, ElementId, px, size};
+        use std::sync::Arc;
+        use wqshell_hosts::MemorySecretStore;
+
+        cx.update(gpui_kit::init);
+        let store = Store::open_in_memory().unwrap();
+        let hosts: Vec<_> = [("ubuntu", "Ubuntu"), ("debian", "Debian"), ("linux", "Linux")]
+            .into_iter()
+            .map(|(family, label)| {
+                let host = Host::new(label, format!("{family}.test"), "user");
+                store.save_host(&host).unwrap();
+                assert!(store.remember_host_system(&host, family, label).unwrap());
+                assert!(super::host_system_icon(family).is_some());
+                (host, label)
+            })
+            .collect();
+
+        let handle = cx.open_window(size(px(420.), px(540.)), |window, cx| {
+            let panel = cx.new(|cx| {
+                super::HostPanel::new(store, Arc::new(MemorySecretStore::default()), window, cx)
+            });
+            Root::new(panel, window, cx)
+        });
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            for (host, label) in hosts {
+                let icon = window.find(ElementId::Name(format!("host-os-{}", host.id).into()));
+                assert_eq!(icon.label(), Some(label));
+                assert_eq!(icon.bounds().size, size(px(20.), px(20.)));
+            }
+        })
+        .unwrap();
+    }
 
     #[gpui_kit::test]
     fn drag_moves_connections_and_groups_between_tree_levels(cx: &mut gpui_kit::TestAppContext) {

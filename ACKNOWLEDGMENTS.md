@@ -24,3 +24,12 @@ wqshell drew on the following projects when designing its SSH, terminal, and SFT
 
 - **libgit2** — [GPL-2.0 with linking exception](assets/licenses/libgit2-GPL2-linking-exception.txt). Upstream source: [libgit2](https://github.com/libgit2/libgit2).
 - **OpenSSL** — [Apache-2.0](assets/licenses/openssl-Apache-2.0.txt). Upstream source: [OpenSSL](https://github.com/openssl/openssl).
+
+
+## Host operating system icons
+
+The icons identify detected remote operating systems. Their respective owners retain their trademarks.
+
+- **Ubuntu Circle of Friends** — © Canonical Ltd. GPL-3.0-or-later. Ubuntu is a registered trademark of Canonical Ltd. The bundled PNG is a rasterized copy of the [Canonical artwork](https://assets.ubuntu.com/v1/ce518a18-CoF-2022_solid+O.svg). [Artwork licensing and provenance](https://commons.wikimedia.org/wiki/File:Ubuntu-logo-no-wordmark-solid-o-2022.svg) · [Canonical trademark policy](https://canonical.com/legal/intellectual-property-policy).
+- **Debian Open Use Logo** — © 1999 Software in the Public Interest, Inc. Used under [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/). The SVG whitespace was normalized and the PNG was rasterized and scaled from the [official label-free logo](https://www.debian.org/logos/).
+- **Tux** — Artwork by Larry Ewing (lewing@isc.tamu.edu) and The GIMP. [Original artwork](https://commons.wikimedia.org/wiki/File:Tux.png) · [Linux kernel FAQ and usage terms](https://kernel.org/faq.html#can-i-use-the-word-linux-or-the-tux-logo).
