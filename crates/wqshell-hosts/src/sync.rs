@@ -14,6 +14,17 @@ pub struct Connection {
     pub port: u16,
     pub username: String,
     pub jump_host_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shared_key_name: Option<String>,
+}
+
+impl Connection {
+    pub(crate) fn same_endpoint(&self, other: &Self) -> bool {
+        self.address == other.address
+            && self.port == other.port
+            && self.username == other.username
+            && self.jump_host_id == other.jump_host_id
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -64,6 +75,13 @@ impl Snapshot {
             ensure!(
                 !host.connection.address.trim().is_empty() && host.connection.port != 0,
                 "invalid host endpoint"
+            );
+            ensure!(
+                host.connection
+                    .shared_key_name
+                    .as_ref()
+                    .is_none_or(|name| !name.trim().is_empty()),
+                "empty shared key name for host {id}"
             );
             if let Some(group) = &host.group_id {
                 ensure!(

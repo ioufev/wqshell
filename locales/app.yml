@@ -3868,3 +3868,19 @@ _version: 2
 "Check access to gist.github.com and the local proxy in Sync settings.":
   en: "Check access to gist.github.com and the local proxy in Sync settings."
   zh-CN: "请检查能否访问 gist.github.com，以及同步设置中的本地代理。"
+
+"Add a unique shared key named {name} in Credentials.":
+  en: "Add a unique shared key named %{name} in Credentials."
+  zh-CN: "请在「密钥」中创建唯一一个名为「%{name}」的共享密钥。"
+
+"This connection changed. Select the shared key {name} in Edit Host.":
+  en: "This connection changed. Select the shared key %{name} in Edit Host."
+  zh-CN: "连接目标已变更。请在「编辑主机」中选择共享密钥「%{name}」。"
+
+"Shared key: {name}":
+  en: "Shared key: %{name}"
+  zh-CN: "共享密钥：%{name}"
+
+"Select shared key {name}":
+  en: "Select shared key %{name}"
+  zh-CN: "请选择共享密钥「%{name}」"

@@ -18,6 +18,8 @@ pub enum AuthMethod {
     Key { path: String },
     /// A shared credential.
     Credential { id: String },
+    /// A synced reference awaiting a matching local shared key.
+    PendingSharedKey { name: String, allow_auto_bind: bool },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

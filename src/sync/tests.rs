@@ -278,3 +278,109 @@ fn an_upload_with_a_lost_acknowledgement_is_not_repeated() {
     assert_eq!(entries.len(), 1);
     assert_eq!(std::fs::read_dir(storage.path()).unwrap().count(), 1);
 }
+
+#[test]
+fn shared_keys_link_existing_synced_hosts_and_wait_for_a_unique_local_match() {
+    use wqshell_hosts::{Credential, CredentialKind};
+
+    let shared = tempfile::tempdir().unwrap();
+    let state_a = tempfile::tempdir().unwrap();
+    let state_b = tempfile::tempdir().unwrap();
+    let location = Location::Folder(shared.path().to_owned());
+    let source = Store::open_in_memory().unwrap();
+    let target = Store::open_in_memory().unwrap();
+    let mut host = Host::new("prod", "prod.example.test", "ops");
+    let mut worker = Host::new("worker", "worker.example.test", "ops");
+    source.save_host(&host).unwrap();
+    source.save_host(&worker).unwrap();
+    synchronize(&source, state_a.path(), &location, None);
+    synchronize(&target, state_b.path(), &location, None);
+
+    let key = |id: &str, name: &str| Credential {
+        id: id.into(),
+        name: name.into(),
+        kind: CredentialKind::Key {
+            path: format!("/local/{id}"),
+        },
+    };
+    let source_key = key("source-id", "Deploy");
+    let source_worker_key = key("source-worker-id", "Worker");
+    let local_key = key("destination-id", "Deploy");
+    let worker_key = key("destination-worker-id", "Worker");
+    let duplicate = key("duplicate", "Worker");
+    source.save_credential(&source_key).unwrap();
+    source.save_credential(&source_worker_key).unwrap();
+    target.save_credential(&local_key).unwrap();
+    target.save_credential(&worker_key).unwrap();
+    target.save_credential(&duplicate).unwrap();
+    host.auth = AuthMethod::Credential { id: source_key.id };
+    worker.auth = AuthMethod::Credential {
+        id: source_worker_key.id,
+    };
+    source.save_host(&host).unwrap();
+    source.save_host(&worker).unwrap();
+    synchronize(&source, state_a.path(), &location, None);
+    synchronize(&target, state_b.path(), &location, None);
+    let auth = |id: &str| target.host(id).unwrap().unwrap().auth;
+    assert_eq!(
+        auth(&host.id),
+        AuthMethod::Credential {
+            id: local_key.id.clone()
+        }
+    );
+    assert!(matches!(
+        auth(&worker.id),
+        AuthMethod::PendingSharedKey { .. }
+    ));
+    let snapshot = target.sync_snapshot().unwrap();
+    assert_eq!(snapshot, source.sync_snapshot().unwrap());
+    let json = serde_json::to_string(&snapshot).unwrap();
+    assert!(
+        !json.contains("/local/")
+            && !json.contains("source-id")
+            && !json.contains("destination-id")
+    );
+    target.delete_credential(&duplicate.id).unwrap();
+    assert_eq!(
+        auth(&worker.id),
+        AuthMethod::Credential {
+            id: worker_key.id.clone()
+        }
+    );
+    assert!(target.delete_credential(&worker_key.id).is_err());
+
+    let mut new_host = Host::new("dev", "dev.example.test", "ops");
+    source.save_credential(&key("dev-source", "Dev")).unwrap();
+    new_host.auth = AuthMethod::Credential {
+        id: "dev-source".into(),
+    };
+    source.save_host(&new_host).unwrap();
+    synchronize(&source, state_a.path(), &location, None);
+    synchronize(&target, state_b.path(), &location, None);
+    assert!(matches!(
+        auth(&new_host.id),
+        AuthMethod::PendingSharedKey {
+            allow_auto_bind: true,
+            ..
+        }
+    ));
+    let dev_local = key("dev-local", "Dev");
+    target.save_credential(&dev_local).unwrap();
+    assert_eq!(
+        auth(&new_host.id),
+        AuthMethod::Credential { id: dev_local.id }
+    );
+
+    host.address = "new.example.test".into();
+    source.save_host(&host).unwrap();
+    synchronize(&source, state_a.path(), &location, None);
+    synchronize(&target, state_b.path(), &location, None);
+    target.save_credential(&local_key).unwrap();
+    assert!(matches!(
+        auth(&host.id),
+        AuthMethod::PendingSharedKey {
+            allow_auto_bind: false,
+            ..
+        }
+    ));
+}

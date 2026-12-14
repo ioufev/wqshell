@@ -581,6 +581,11 @@ impl Store {
         for group in Self::read_groups(conn)? {
             snapshot.groups.insert(group.id.clone(), group);
         }
+        let shared_keys: HashMap<_, _> = Self::read_credentials(conn)?
+            .into_iter()
+            .filter(|credential| matches!(&credential.kind, CredentialKind::Key { .. }))
+            .map(|credential| (credential.id, credential.name))
+            .collect();
         for host in Self::read_hosts(conn)? {
             let bookmarks = Self::read_directory_bookmarks(conn, &host.id)?;
             for rule in Self::read_forward_rules(conn, &host.id)? {
@@ -609,6 +614,11 @@ impl Store {
                         port: host.port,
                         username: host.username,
                         jump_host_id: host.jump_host_id,
+                        shared_key_name: match host.auth {
+                            AuthMethod::Credential { id } => shared_keys.get(&id).cloned(),
+                            AuthMethod::PendingSharedKey { name, .. } => Some(name),
+                            _ => None,
+                        },
                     },
                     bookmarks,
                 },
@@ -661,14 +671,21 @@ impl Store {
         let mut written = Vec::new();
         for (id, host) in &next.hosts {
             let old = expected.hosts.get(id);
-            let auth = if old.is_some_and(|old| old.connection == host.connection) {
+            let same_endpoint =
+                old.is_some_and(|old| old.connection.same_endpoint(&host.connection));
+            let same_shared_key = old.is_some_and(|old| {
+                old.connection.shared_key_name == host.connection.shared_key_name
+            });
+            let auth = if same_endpoint && same_shared_key {
                 bindings[id].clone()
-            } else {
-                // Stable IDs can retain locally stored passwords even after deletion.
-                // Require a fresh binding for any new or retargeted connection.
-                AuthMethod::Key {
-                    path: String::new(),
+            } else if let Some(name) = &host.connection.shared_key_name {
+                AuthMethod::PendingSharedKey {
+                    name: name.clone(),
+                    // Retargeting an existing connection requires explicit local selection.
+                    allow_auto_bind: old.is_none() || same_endpoint,
                 }
+            } else {
+                AuthMethod::Key { path: String::new() }
             };
             let mut entry = Host {
                 id: id.clone(),
@@ -682,7 +699,7 @@ impl Store {
                 sort_order: host.sort_order,
                 jump_host_id: host.connection.jump_host_id.clone(),
             };
-            if old.is_some_and(|old| old.connection == host.connection) {
+            if same_endpoint {
                 Self::write_host(&tx, &entry)?;
             } else {
                 let jump = entry.jump_host_id.take();
@@ -739,6 +756,7 @@ impl Store {
         {
             tx.execute("DELETE FROM groups WHERE id=?1", [id])?;
         }
+        Self::bind_available_shared_keys(&tx)?;
         tx.commit()?;
         Ok(true)
     }
@@ -1043,7 +1061,10 @@ impl Store {
     // Credentials
 
     pub fn credentials(&self) -> Result<Vec<Credential>> {
-        let conn = self.conn();
+        Self::read_credentials(&self.conn())
+    }
+
+    fn read_credentials(conn: &Connection) -> Result<Vec<Credential>> {
         let mut stmt =
             conn.prepare("SELECT id, name, kind, key_path FROM credentials ORDER BY name")?;
         let rows = stmt.query_map([], |row| {
@@ -1073,11 +1094,27 @@ impl Store {
             CredentialKind::Key { path } => ("key", path.clone()),
             CredentialKind::Agent => ("agent", String::new()),
         };
-        let conn = self.conn();
+        self.syncable_change(|conn| {
+            conn.execute(
+                "INSERT INTO credentials (id, name, kind, key_path) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(id) DO UPDATE SET name = excluded.name, kind = excluded.kind, key_path = excluded.key_path",
+                rusqlite::params![credential.id, credential.name, kind, key_path],
+            )?;
+            Self::bind_available_shared_keys(conn)
+        })
+    }
+
+    fn bind_available_shared_keys(conn: &Connection) -> Result<()> {
         conn.execute(
-            "INSERT INTO credentials (id, name, kind, key_path) VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT(id) DO UPDATE SET name = excluded.name, kind = excluded.kind, key_path = excluded.key_path",
-            rusqlite::params![credential.id, credential.name, kind, key_path],
+            "WITH unique_keys AS (
+                 SELECT name, MIN(id) AS id FROM credentials WHERE kind = 'key'
+                 GROUP BY name HAVING COUNT(*) = 1 AND MIN(length(trim(key_path))) > 0
+             )
+             UPDATE hosts SET auth_kind = 'credential',
+                 auth_ref = (SELECT id FROM unique_keys WHERE name = hosts.auth_ref)
+             WHERE auth_kind = 'sync_key'
+                 AND EXISTS (SELECT 1 FROM unique_keys WHERE name = hosts.auth_ref)",
+            [],
         )?;
         Ok(())
     }
@@ -1093,6 +1130,7 @@ impl Store {
         )?;
         anyhow::ensure!(!in_use, "credential is in use");
         tx.execute("DELETE FROM credentials WHERE id = ?1", [id])?;
+        Self::bind_available_shared_keys(&tx)?;
         tx.commit()?;
         Ok(())
     }
@@ -1150,6 +1188,10 @@ fn encode_auth(auth: &AuthMethod) -> (&'static str, String) {
         AuthMethod::None => ("none", String::new()),
         AuthMethod::Key { path } => ("key", path.clone()),
         AuthMethod::Credential { id } => ("credential", id.clone()),
+        AuthMethod::PendingSharedKey { name, allow_auto_bind } => (
+            if *allow_auto_bind { "sync_key" } else { "sync_key_review" },
+            name.clone(),
+        ),
     }
 }
 
@@ -1162,6 +1204,10 @@ fn decode_auth(kind: &str, reference: &str) -> AuthMethod {
         },
         "credential" => AuthMethod::Credential {
             id: reference.to_string(),
+        },
+        "sync_key" | "sync_key_review" => AuthMethod::PendingSharedKey {
+            name: reference.to_owned(),
+            allow_auto_bind: kind == "sync_key",
         },
         other => panic!("unknown auth kind {other}"),
     }

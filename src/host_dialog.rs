@@ -149,7 +149,7 @@ fn auth_index(auth: &AuthMethod) -> usize {
         AuthMethod::Password => 0,
         AuthMethod::None => 1,
         AuthMethod::Key { .. } => 2,
-        AuthMethod::Credential { .. } => 3,
+        AuthMethod::Credential { .. } | AuthMethod::PendingSharedKey { .. } => 3,
     }
 }
 
@@ -571,7 +571,13 @@ fn open(
     let jump =
         cx.new(|cx| SelectState::new(jump_items, Some(IndexPath::new(jump_index)), window, cx));
 
-    let mut credential_items = vec![t!("(select a credential)").into_owned()];
+    let credential_placeholder = match existing.as_ref().map(|host| &host.auth) {
+        Some(AuthMethod::PendingSharedKey { name, .. }) => {
+            t!("Select shared key {name}", name = name)
+        }
+        _ => t!("(select a credential)"),
+    };
+    let mut credential_items = vec![credential_placeholder.into_owned()];
     credential_items.extend(credentials.iter().map(|c| c.name.clone()));
     let credential_index = existing
         .as_ref()

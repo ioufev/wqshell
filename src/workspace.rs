@@ -2254,6 +2254,13 @@ impl Workspace {
                     passphrase,
                 })
             }
+            AuthMethod::PendingSharedKey { name, allow_auto_bind } => Err(anyhow::anyhow!(
+                if *allow_auto_bind {
+                    t!("Add a unique shared key named {name} in Credentials.", name = name)
+                } else {
+                    t!("This connection changed. Select the shared key {name} in Edit Host.", name = name)
+                }
+            )),
             AuthMethod::Credential { id } => {
                 let credential = store
                     .credentials()?
@@ -2555,7 +2562,16 @@ impl Workspace {
         secrets: &dyn SecretStore,
         host: &Host,
     ) -> anyhow::Result<(Auth, Vec<wqshell_ssh::JumpHop>)> {
-        let auth = Self::resolve_auth(store, secrets, host)?;
+        // A disconnected tab may still hold the host from before its key was linked.
+        let refreshed = if matches!(host.auth, AuthMethod::PendingSharedKey { .. }) {
+            store.host(&host.id)?.filter(|saved| {
+                saved.address == host.address && saved.port == host.port
+                    && saved.username == host.username && saved.jump_host_id == host.jump_host_id
+            })
+        } else {
+            None
+        };
+        let auth = Self::resolve_auth(store, secrets, refreshed.as_ref().unwrap_or(host))?;
         let chain = Self::read_jump_chain(store, host).with_context(|| {
             ConnectionFailure::new(ConnectionStage::Configuration, &host.address, host.port)
         })?;
@@ -6406,6 +6422,7 @@ impl Workspace {
             AuthMethod::None => t!("No password: agent / default keys").into_owned(),
             AuthMethod::Key { .. } => t!("Private key configured").into_owned(),
             AuthMethod::Credential { id } => t!("Credential: {id}", id = id).into_owned(),
+            AuthMethod::PendingSharedKey { name, .. } => t!("Shared key: {name}", name = name).into_owned(),
         };
         let group = host
             .group_id
