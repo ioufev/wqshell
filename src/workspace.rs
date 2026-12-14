@@ -2458,6 +2458,16 @@ impl Workspace {
             fingerprint = fingerprint
         )
         .into_owned();
+        let render_details = move || {
+            div()
+                .id("ssh-host-key-details")
+                .w_full()
+                .min_w_0()
+                .overflow_x_scroll()
+                .child(v_flex().items_start().children(
+                    details.lines().map(|line| div().whitespace_nowrap().child(line.to_owned())),
+                ))
+        };
         if changed {
             self.finish_connect(
                 tab_id,
@@ -2473,12 +2483,13 @@ impl Workspace {
                 }) {
                     return;
                 }
+                let width = px(620.).min(window.viewport_size().width - px(32.));
                 if changed {
                     window.open_alert_dialog(cx, move |alert, _, _| {
-                        alert.title(t!("SSH host key changed"))
+                        alert.width(width).title(t!("SSH host key changed"))
                             .description(v_flex().gap_3()
                                 .child(t!("Connection blocked. Verify the new key with the server administrator before updating known_hosts."))
-                                .child(details.clone())
+                                .child(render_details())
                                 .child(t!("Previously trusted fingerprints:\n{fingerprints}", fingerprints = previous)))
                             .button_props(DialogButtonProps::default().show_cancel(false).ok_text(t!("Close")))
                     });
@@ -2492,10 +2503,10 @@ impl Workspace {
                     let accepted_for_close = accepted.clone();
                     let rejected_key = key.clone();
                     let key = key.clone();
-                    alert.title(t!("Verify SSH host fingerprint"))
+                    alert.width(width).title(t!("Verify SSH host fingerprint"))
                         .description(v_flex().gap_3()
                             .child(t!("Compare this fingerprint with a trusted source before connecting."))
-                            .child(details.clone()))
+                            .child(render_details()))
                         .button_props(DialogButtonProps::default()
                             .show_cancel(true)
                             .ok_text(t!("Trust and connect"))
