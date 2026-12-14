@@ -89,6 +89,12 @@ pub(crate) fn focus_name_on_open(
 }
 
 pub(crate) fn selectable_detail(id: impl Into<ElementId>, value: &str, cx: &App) -> Div {
+    selectable_text(id, value)
+        .text_sm()
+        .font(gpui_kit::font(cx.theme().mono_font_family.clone()))
+}
+
+pub(crate) fn selectable_text(id: impl Into<ElementId>, value: &str) -> Div {
     use gpui_kit::component::text::TextView;
 
     // Render remote values as literal text, including markup characters.
@@ -99,7 +105,5 @@ pub(crate) fn selectable_detail(id: impl Into<ElementId>, value: &str, cx: &App)
     let html = format!("<p>{}</p>", escaped.replace('\n', "<br>"));
     div()
         .min_w_0()
-        .text_sm()
-        .font(gpui_kit::font(cx.theme().mono_font_family.clone()))
         .child(TextView::html(id, html).selectable(true).w_full().min_w_0())
 }

@@ -1030,17 +1030,21 @@ fn connected_workspace_has_monitoring_connections_and_split_tools(cx: &mut TestA
 
         window.click("copy-system-info", cx);
         let system_info = concat!(
-            "Hostname: web-1\n",
-            "Host address: 203.0.113.10\n",
             "OS: Ubuntu 24.04\n",
             "Kernel: Linux 6.8.0\n",
-            "Architecture: x86_64\n",
-            "Model: PowerEdge R650\n",
+            "Architecture: x86_64\n\n",
+            "Host\n",
+            "IP: 203.0.113.10\n",
+            "Hostname: web-1\n\n",
+            "Hardware\n",
             "CPU: Intel Xeon\n",
             "Logical CPUs: 16\n",
-            "Memory: 1.0 GiB / 4.0 GiB\n",
+            "Total memory: 4.0 GiB\n",
+            "Model: PowerEdge R650\n\n",
+            "Runtime\n",
             "Uptime: 1d 1h\n",
-            "Load average: 0.10, 0.20, 0.30"
+            "Load average: 0.10, 0.20, 0.30\n",
+            "Memory: 1.0 GiB / 4.0 GiB"
         );
         assert_eq!(
             cx.read_from_clipboard()

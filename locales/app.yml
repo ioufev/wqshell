@@ -3780,3 +3780,19 @@ _version: 2
 "Use sudo":
   en: "Use sudo"
   zh-CN: "使用 sudo"
+
+"Copy all":
+  en: "Copy all"
+  zh-CN: "复制全部"
+
+"Host overview":
+  en: "Host"
+  zh-CN: "主机"
+
+"Hardware":
+  en: "Hardware"
+  zh-CN: "硬件"
+
+"Total memory":
+  en: "Total memory"
+  zh-CN: "内存总量"

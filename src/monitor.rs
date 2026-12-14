@@ -913,7 +913,7 @@ impl MonitorPanel {
         let system_info = self
             .metrics
             .as_ref()
-            .map(|metrics| format_system_info(metrics, &address, &rust_i18n::locale()));
+            .map(|metrics| SystemInfo::new(metrics, &address, &rust_i18n::locale()));
         let show_system_info = system_info.clone();
         v_flex()
             .id("system-monitor")
@@ -993,35 +993,22 @@ impl MonitorPanel {
                                 let Some(info) = show_system_info.clone() else {
                                     return;
                                 };
-                                let copy_info = info.clone();
-                                window.open_dialog(cx, move |dialog, _, _| {
+                                let copy_info = info.copy_text();
+                                window.open_dialog(cx, move |dialog, window, _| {
                                     let preview = info.clone();
+                                    let viewport = window.viewport_size();
                                     let copy_info = copy_info.clone();
                                     dialog
                                         .title(t!("System information"))
-                                        .width(px(560.))
+                                        .width((viewport.width - px(48.)).min(px(600.)))
                                         .content(move |content, _, cx| {
-                                            content.child(
-                                                div()
-                                                    .id("system-info-preview")
-                                                    .test_support()
-                                                    .max_h(px(360.))
-                                                    .overflow_y_scroll()
-                                                    .p_3()
-                                                    .border_1()
-                                                    .border_color(visual::divider(cx))
-                                                    .rounded(cx.theme().radius)
-                                                    .bg(visual::chrome(cx))
-                                                    .font(font(cx.theme().mono_font_family.clone()))
-                                                    .text_xs()
-                                                    .child(preview.clone()),
-                                            )
+                                            content.child(preview.render(viewport.height, cx))
                                         })
                                         .footer(
                                             DialogFooter::new().child(
                                                 Button::new("copy-system-info")
                                                     .icon(IconName::Copy)
-                                                    .label(t!("Copy"))
+                                                    .label(t!("Copy all"))
                                                     .primary()
                                                     .on_click(move |_, window, cx| {
                                                         cx.write_to_clipboard(
@@ -2001,52 +1988,127 @@ fn percentage(used: u64, total: u64) -> f32 {
     }
 }
 
-fn format_system_info(metrics: &SystemMetrics, host_address: &str, locale: &str) -> String {
-    let mut lines = Vec::new();
-    let mut line = |label: &str, value: &str| {
-        lines.push(if locale == "zh-CN" {
-            format!("{label}：{value}")
-        } else {
-            format!("{label}: {value}")
-        });
-    };
-    line(&t!("Hostname", locale = locale), &metrics.hostname);
-    line(&t!("Host address", locale = locale), host_address);
-    line(
-        &t!("OS", locale = locale),
-        metrics.os_name.as_deref().unwrap_or(&metrics.os),
-    );
-    line(&t!("Kernel", locale = locale), &metrics.os);
-    let unknown = t!("Unknown", locale = locale);
-    line(
-        &t!("Architecture", locale = locale),
-        metrics.arch.as_deref().unwrap_or(&unknown),
-    );
-    if let Some(model) = &metrics.model {
-        line(&t!("Model", locale = locale), model);
+#[derive(Clone)]
+struct SystemInfo {
+    chinese: bool,
+    groups: Vec<InfoGroup>,
+}
+
+#[derive(Clone)]
+struct InfoGroup {
+    title: Option<std::borrow::Cow<'static, str>>,
+    rows: Vec<(std::borrow::Cow<'static, str>, String)>,
+}
+
+impl SystemInfo {
+    fn new(metrics: &SystemMetrics, host_address: &str, locale: &str) -> Self {
+        let system = InfoGroup {
+            title: None,
+            rows: vec![
+                (
+                    t!("OS", locale = locale),
+                    metrics.os_name.as_deref().unwrap_or(&metrics.os).to_owned(),
+                ),
+                (t!("Kernel", locale = locale), metrics.os.clone()),
+                (
+                    t!("Architecture", locale = locale),
+                    metrics.arch.clone().unwrap_or_else(|| t!("Unknown", locale = locale).into_owned()),
+                ),
+            ],
+        };
+        let host = InfoGroup {
+            title: Some(t!("Host overview", locale = locale)),
+            rows: vec![
+                ("IP".into(), host_address.to_owned()),
+                (t!("Hostname", locale = locale), metrics.hostname.clone()),
+            ],
+        };
+        let mut hardware = InfoGroup {
+            title: Some(t!("Hardware", locale = locale)),
+            rows: Vec::new(),
+        };
+        if let Some(cpu) = &metrics.cpu_model {
+            hardware.rows.push((t!("CPU", locale = locale), cpu.clone()));
+        }
+        if let Some(cores) = metrics.cores {
+            hardware.rows.push((t!("Logical CPUs", locale = locale), cores.to_string()));
+        }
+        if let Some((_, total)) = metrics.memory {
+            hardware.rows.push((t!("Total memory", locale = locale), format_bytes(total)));
+        }
+        if let Some(model) = &metrics.model {
+            hardware.rows.push((t!("Model", locale = locale), model.clone()));
+        }
+        let mut runtime = InfoGroup {
+            title: Some(t!("Runtime", locale = locale)),
+            rows: vec![
+                (t!("Uptime", locale = locale), format_uptime(metrics.uptime, locale)),
+                (t!("Load average", locale = locale), format!(
+                    "{:.2}, {:.2}, {:.2}", metrics.load[0], metrics.load[1], metrics.load[2]
+                )),
+            ],
+        };
+        if let Some((used, total)) = metrics.memory {
+            runtime.rows.push((t!("Memory", locale = locale), format!(
+                "{} / {}", format_bytes(used), format_bytes(total)
+            )));
+        }
+        Self {
+            chinese: locale == "zh-CN",
+            groups: [system, host, hardware, runtime]
+                .into_iter()
+                .filter(|group| !group.rows.is_empty())
+                .collect(),
+        }
     }
-    if let Some(cpu) = &metrics.cpu_model {
-        line(&t!("CPU", locale = locale), cpu);
+
+    fn copy_text(&self) -> String {
+        let separator = if self.chinese { "：" } else { ": " };
+        self.groups.iter().map(|group| {
+            group.title.iter().map(|title| title.to_string())
+                .chain(group.rows.iter().map(|(label, value)| format!("{label}{separator}{value}")))
+                .collect::<Vec<_>>().join("\n")
+        }).collect::<Vec<_>>().join("\n\n")
     }
-    if let Some(cores) = metrics.cores {
-        line(&t!("Logical CPUs", locale = locale), &cores.to_string());
+
+    fn render(&self, height: gpui_kit::Pixels, cx: &App) -> impl IntoElement {
+        div()
+            .id("system-info-preview")
+            .test_support()
+            .max_h((height - px(176.)).clamp(px(80.), px(520.)))
+            .overflow_y_scroll()
+            .child(v_flex().gap_4().pr_2().children(self.groups.iter().enumerate().map(
+                |(group_index, group)| {
+                    v_flex()
+                        .gap_1()
+                        .children(group.title.as_ref().map(|title| {
+                            div()
+                                .pb_1()
+                                .text_sm()
+                                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                                .child(title.clone())
+                        }))
+                        .children(group.rows.iter().enumerate().map(|(row, (label, value))| {
+                            let lead = group_index == 0 && row == 0;
+                            let technical = (group_index == 0 && row > 0) || (group_index == 1 && row == 0);
+                            h_flex()
+                                .id(ElementId::Name(format!("system-info-row-{group_index}-{row}").into()))
+                                .test_support()
+                                .items_start()
+                                .gap_3()
+                                .py_1()
+                                .child(div().w(px(128.)).flex_none().text_sm()
+                                    .text_color(cx.theme().muted_foreground).child(label.clone()))
+                                .child(crate::dialog_input::selectable_text(
+                                    ElementId::Name(format!("system-info-value-{group_index}-{row}").into()),
+                                    value,
+                                ).flex_1().text_sm()
+                                    .when(lead, |value| value.text_lg().font_weight(gpui_kit::FontWeight::SEMIBOLD))
+                                    .when(technical, |value| value.font(font(cx.theme().mono_font_family.clone()))))
+                        }))
+                },
+            )))
     }
-    if let Some((used, total)) = metrics.memory {
-        line(
-            &t!("Memory", locale = locale),
-            &format!("{} / {}", format_bytes(used), format_bytes(total)),
-        );
-    }
-    let uptime = format_uptime(metrics.uptime, locale);
-    line(&t!("Uptime", locale = locale), &uptime);
-    line(
-        &t!("Load average", locale = locale),
-        &format!(
-            "{:.2}, {:.2}, {:.2}",
-            metrics.load[0], metrics.load[1], metrics.load[2]
-        ),
-    );
-    lines.join("\n")
 }
 
 fn format_uptime(seconds: u64, locale: &str) -> String {
@@ -2109,6 +2171,42 @@ fn format_bytes_compact(bytes: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui_kit::test]
+    fn system_information_places_the_os_above_the_host_rows(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::component::Root;
+        use gpui_kit::test::TestWindowExt as _;
+        use gpui_kit::size;
+
+        struct Preview(SystemInfo);
+        impl Render for Preview {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                self.0.render(window.viewport_size().height, cx)
+            }
+        }
+
+        cx.update(gpui_kit::init);
+        let metrics = parse_metrics(
+            "hostname=web-1\nos=Linux 6.8.0\nos_name=Ubuntu 24.04\narch=x86_64\nuptime=0\nload=0 0 0\n",
+        )
+        .unwrap();
+        let info = SystemInfo::new(&metrics, "203.0.113.10", "en");
+        let window = cx.open_window(size(px(560.), px(480.)), |window, cx| {
+            let preview = cx.new(|_| Preview(info));
+            Root::new(preview, window, cx)
+        });
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            let os = window.find("system-info-row-0-0").bounds();
+            let kernel = window.find("system-info-row-0-1").bounds();
+            let address = window.find("system-info-row-1-0").bounds();
+            let host = window.find("system-info-row-1-1").bounds();
+            assert!(os.top() < kernel.top() && kernel.top() < address.top());
+            assert!(address.top() < host.top());
+            assert_eq!(os.left(), host.left());
+        })
+        .unwrap();
+    }
 
     #[test]
     fn monitor_usage_palettes_distinguish_resources_in_both_themes() {
@@ -2186,13 +2284,15 @@ mod tests {
         assert_eq!(metrics.mounts[0].available, 1000);
         assert_eq!(metrics.processes[0].memory, 2_097_152);
         assert_eq!(metrics.processes[0].name, "java -jar app.jar");
-        let info = format_system_info(&metrics, "203.0.113.10", "en");
-        assert!(info.contains("Host address: 203.0.113.10"));
+        let info = SystemInfo::new(&metrics, "203.0.113.10", "en").copy_text();
+        assert!(info.starts_with("OS: Ubuntu 24.04\nKernel:"));
+        assert!(info.contains("IP: 203.0.113.10\nHostname: web-1"));
         assert!(!info.contains("10.0.0.8"));
         assert!(info.contains("CPU: Intel Xeon"));
         assert!(info.contains("Logical CPUs: 16"));
-        let localized = format_system_info(&metrics, "203.0.113.10", "zh-CN");
-        assert!(localized.contains("主机地址：203.0.113.10"));
+        let localized = SystemInfo::new(&metrics, "203.0.113.10", "zh-CN").copy_text();
+        assert!(localized.starts_with("操作系统：Ubuntu 24.04"));
+        assert!(localized.contains("IP：203.0.113.10"));
         assert!(localized.contains("逻辑处理器：16"));
         assert!(localized.contains("运行时间：1天 1小时"));
     }
@@ -2325,6 +2425,6 @@ mod tests {
         assert!(metrics.mounts.iter().all(|mount| mount.total > 0));
         assert!(!metrics.processes.is_empty());
         assert!(metrics.load.iter().all(|value| value.is_finite()));
-        assert!(format_system_info(&metrics, "127.0.0.1", "en").contains(&metrics.hostname));
+        assert!(SystemInfo::new(&metrics, "127.0.0.1", "en").copy_text().contains(&metrics.hostname));
     }
 }
