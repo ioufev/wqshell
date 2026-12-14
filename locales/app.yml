@@ -3808,3 +3808,19 @@ _version: 2
 "Files, Transfers and Processes are always shown.":
   en: "Files, Transfers and Processes are always shown."
   zh-CN: "文件、传输和进程始终显示。"
+
+"Could not connect to GitHub Gist":
+  en: "Could not connect to GitHub Gist"
+  zh-CN: "无法连接 GitHub Gist"
+
+"Could not download GitHub Gist":
+  en: "Could not download GitHub Gist"
+  zh-CN: "无法下载 GitHub Gist 数据"
+
+"Could not upload GitHub Gist":
+  en: "Could not upload GitHub Gist"
+  zh-CN: "无法上传 GitHub Gist 数据"
+
+"Check access to gist.github.com from this computer. If your network requires a proxy, configure HTTPS_PROXY or Git http.proxy and retry.":
+  en: "Check access to gist.github.com from this computer. If your network requires a proxy, configure HTTPS_PROXY or Git http.proxy and retry."
+  zh-CN: "请检查此电脑能否访问 gist.github.com。如果网络需要代理，可配置 HTTPS_PROXY 或 Git 的 http.proxy 后重试。"
