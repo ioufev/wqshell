@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -322,6 +322,8 @@ pub struct SettingsExtras {
     pub show_host_system_icons: Option<bool>,
     #[serde(default)]
     pub host_icon_style: HostIconStyle,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub hidden_tool_tabs: BTreeSet<String>,
     #[serde(default)]
     pub cursor_style: CursorStyle,
     #[serde(default = "default_true")]
@@ -349,6 +351,7 @@ pub struct Settings {
     pub interface_font_size: u32,
     pub show_host_system_icons: bool,
     pub host_icon_style: HostIconStyle,
+    pub hidden_tool_tabs: BTreeSet<String>,
     pub terminal_scheme: TerminalScheme,
     pub terminal_font: String,
     pub terminal_cjk_font: Option<String>,
@@ -374,6 +377,7 @@ impl Default for Settings {
             interface_font_size: 14,
             show_host_system_icons: true,
             host_icon_style: HostIconStyle::default(),
+            hidden_tool_tabs: BTreeSet::new(),
             terminal_scheme: TerminalScheme::default(),
             terminal_font: default_terminal_font().to_string(),
             terminal_cjk_font: cfg!(target_os = "windows").then(|| "Microsoft YaHei UI".into()),
@@ -462,6 +466,7 @@ impl Settings {
         settings.file_icon_theme = extras.file_icon_theme;
         settings.show_host_system_icons = extras.show_host_system_icons.unwrap_or(true);
         settings.host_icon_style = extras.host_icon_style;
+        settings.hidden_tool_tabs = extras.hidden_tool_tabs;
         settings.cursor_style = extras.cursor_style;
         settings.cursor_blinking = extras.cursor_blinking;
         let mut rules = extras.highlight_rules;
@@ -552,6 +557,7 @@ impl Settings {
             file_icon_theme: self.file_icon_theme,
             show_host_system_icons: Some(self.show_host_system_icons),
             host_icon_style: self.host_icon_style,
+            hidden_tool_tabs: self.hidden_tool_tabs,
             cursor_style: self.cursor_style,
             cursor_blinking: self.cursor_blinking,
             highlight_enabled: Some(self.highlights.enabled),
@@ -851,6 +857,7 @@ mod tests {
             file_icon_theme: crate::file_icons::FileIconTheme::Monochrome,
             show_host_system_icons: false,
             host_icon_style: HostIconStyle::Theme,
+            hidden_tool_tabs: BTreeSet::from(["network".into(), "docker".into()]),
             cursor_style: CursorStyle::Beam,
             cursor_blinking: false,
             highlights: HighlightSettings {

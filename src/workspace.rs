@@ -149,6 +149,7 @@ pub struct Workspace {
     download_directory: std::path::PathBuf,
     ask_download_destination: bool,
     file_icon_theme: crate::file_icons::FileIconTheme,
+    hidden_tool_tabs: BTreeSet<String>,
     cursor_style: CursorStyle,
     cursor_blinking: bool,
     highlights: HighlightSettings,
@@ -162,6 +163,9 @@ pub struct Workspace {
 struct HttpMappingPort(u16);
 
 impl Global for HttpMappingPort {}
+
+struct HiddenToolTabs(BTreeSet<String>);
+impl gpui_kit::Global for HiddenToolTabs {}
 
 pub(crate) fn http_mapping_port(cx: &App) -> u16 {
     cx.try_global::<HttpMappingPort>()
@@ -291,7 +295,7 @@ enum ConnectOutcome {
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-enum ToolKind {
+pub(crate) enum ToolKind {
     #[default]
     Files,
     Transfers,
@@ -305,7 +309,7 @@ enum ToolKind {
 }
 
 impl ToolKind {
-    const ALL: [Self; 9] = [
+    pub(crate) const ALL: [Self; 9] = [
         Self::Files,
         Self::Transfers,
         Self::Forwarding,
@@ -317,7 +321,15 @@ impl ToolKind {
         Self::ContainerFiles,
     ];
 
-    fn id(self) -> &'static str {
+    pub(crate) fn optional(self) -> bool {
+        !matches!(self, Self::Files | Self::Transfers | Self::Processes)
+    }
+
+    fn hidden(self, preferences: &BTreeSet<String>) -> bool {
+        self.optional() && preferences.contains(self.id())
+    }
+
+    pub(crate) fn id(self) -> &'static str {
         match self {
             Self::Files => "files",
             Self::ContainerFiles => "container-files",
@@ -345,7 +357,7 @@ impl ToolKind {
         }
     }
 
-    fn label(self) -> std::borrow::Cow<'static, str> {
+    pub(crate) fn label(self) -> std::borrow::Cow<'static, str> {
         match self {
             Self::Files => t!("Files"),
             Self::ContainerFiles => t!("Container files"),
@@ -748,6 +760,10 @@ impl Workspace {
         if cx.try_global::<HttpMappingPort>().is_none() {
             cx.set_global(HttpMappingPort(settings.http_forward_port));
         }
+        if cx.try_global::<HiddenToolTabs>().is_none() {
+            cx.set_global(HiddenToolTabs(settings.hidden_tool_tabs.clone()));
+        }
+        let hidden_tool_tabs = cx.global::<HiddenToolTabs>().0.clone();
         crate::shortcuts::apply(&settings.shortcut_overrides, cx);
         settings.appearance.apply(window, cx);
         gpui_kit::component::theme::Theme::global_mut(cx).font_size = px(settings.interface_font_size as f32 / 0.875);
@@ -844,6 +860,24 @@ impl Workspace {
             this.monitor.update(cx, |_, cx| cx.notify());
             this.host_panel.update(cx, |_, cx| cx.notify());
         }));
+        subscriptions.push(cx.observe_global::<HiddenToolTabs>(|this, cx| {
+            let next = cx.global::<HiddenToolTabs>().0.clone();
+            let previous = std::mem::replace(&mut this.hidden_tool_tabs, next);
+            let mut open_files = None;
+            let active_terminal = this.active_terminal_id();
+            for (&tab_id, state) in &mut this.tool_states {
+                if state.active.hidden(&this.hidden_tool_tabs) && !state.active.hidden(&previous) {
+                    state.active = ToolKind::Files;
+                    if active_terminal == Some(tab_id) && !state.tools_hidden {
+                        open_files = Some(tab_id);
+                    }
+                }
+            }
+            if let Some(tab_id) = open_files {
+                this.ensure_files_tab(tab_id, cx);
+            }
+            cx.notify();
+        }));
         subscriptions.push(cx.observe_global::<crate::sync::ConnectionsChanged>(|this, cx| {
             this.host_panel.update(cx, |panel, cx| panel.reload(cx));
             if let Some(host) = &this.selected_host {
@@ -918,6 +952,7 @@ impl Workspace {
             download_directory,
             ask_download_destination: settings.ask_download_destination,
             file_icon_theme: settings.file_icon_theme,
+            hidden_tool_tabs,
             cursor_style: settings.cursor_style,
             cursor_blinking: settings.cursor_blinking,
             terminal_highlights: Rc::new(HighlightSet::from_settings(
@@ -953,6 +988,7 @@ impl Workspace {
             ask_download_destination: self.ask_download_destination,
             http_forward_port: cx.global::<HttpMappingPort>().0,
             file_icon_theme: self.file_icon_theme,
+            hidden_tool_tabs: cx.global::<HiddenToolTabs>().0.clone(),
             cursor_style: self.cursor_style,
             cursor_blinking: self.cursor_blinking,
             highlights: self.highlights.clone(),
@@ -1128,6 +1164,9 @@ impl Workspace {
                 cx.notify();
             }
         });
+        if cx.global::<HiddenToolTabs>().0 != next.hidden_tool_tabs {
+            cx.set_global(HiddenToolTabs(next.hidden_tool_tabs.clone()));
+        }
         if self.terminal_cjk_font != next.terminal_cjk_font {
             self.terminal_cjk_font = next.terminal_cjk_font;
             self.refresh_terminal_fonts(cx);
@@ -4303,7 +4342,9 @@ impl Workspace {
             .gap_1()
             .overflow_x_scroll()
             .bg(visual::canvas(cx))
-            .children(ToolKind::ALL.into_iter().map(|kind| {
+            .children(ToolKind::ALL.into_iter().filter(|kind| {
+                *kind == active || !kind.hidden(&self.hidden_tool_tabs)
+            }).map(|kind| {
                 let selected = active == kind;
                 visual::work_tab(selected, cx)
                     .id(ElementId::Name(format!("tool-{}", kind.id()).into()))
@@ -7834,6 +7875,59 @@ mod tests {
                 .expect("the moved session is visible in the new window");
             assert_eq!(moved.read(cx).tabs.len(), 1);
         });
+    }
+
+    #[gpui_kit::test]
+    fn hidden_bottom_tabs_can_open_temporarily(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::component::Root;
+        use gpui_kit::test::TestWindowExt as _;
+        use gpui_kit::{AppContext as _, px, size};
+        use std::{collections::BTreeSet, sync::Arc};
+        use wqshell_hosts::{Host, MemorySecretStore, Store};
+
+        cx.update(gpui_kit::init);
+        let mut workspace_handle = None;
+        let handle = cx.open_window(size(px(1100.), px(820.)), |window, cx| {
+            let workspace = cx.new(|cx| {
+                let mut workspace = super::Workspace::new(
+                    Store::open_in_memory().unwrap(),
+                    Arc::new(MemorySecretStore::default()),
+                    window,
+                    cx,
+                );
+                let host = Host::new("demo", "localhost", "user");
+                let terminal = cx.new(|_| crate::terminal::Terminal::new(80, 24));
+                let view = cx.new(|cx| crate::terminal::TerminalView::new(host.clone(), terminal, cx));
+                workspace.insert_terminal_for_layout_test(host.clone(), view, cx);
+                workspace.push_connecting_tab(host, super::TabKind::Sftp { terminal_id: 0 });
+                workspace
+            });
+            workspace_handle = Some(workspace.clone());
+            Root::new(workspace, window, cx)
+        });
+        let workspace = workspace_handle.unwrap();
+
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.click("tool-command", cx);
+            cx.set_global(super::HiddenToolTabs(BTreeSet::from([
+                "command".into(), "files".into(), "transfers".into(), "processes".into(),
+            ])));
+        }).unwrap();
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(workspace.read(cx).tool_states[&0].active, ToolKind::Files);
+            assert!(window.try_find("tool-command").is_none());
+            for id in ["tool-files", "tool-transfers", "tool-processes"] {
+                assert!(window.find(id).visible());
+            }
+            workspace.update(cx, |workspace, cx| workspace.show_command_history(window, cx));
+            window.render_frame(cx);
+            assert!(window.find("tool-command").visible());
+            assert!(window.find("command-panel").visible());
+            window.click("tool-transfers", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("tool-command").is_none());
+        }).unwrap();
     }
 
     #[gpui_kit::test]

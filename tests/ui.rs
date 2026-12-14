@@ -1223,6 +1223,12 @@ fn settings_offer_system_light_and_dark_appearance(cx: &mut TestAppContext) {
         assert!(window.try_find("interface-font-size-13").is_some());
         assert!(window.try_find("interface-font-size-16").is_some());
         assert!(window.try_find("interface-font-size-18").is_none());
+        for id in ["forwarding", "network", "route-trace", "command", "docker", "container-files"] {
+            assert!(window.try_find(ElementId::Name(format!("show-bottom-tab-{id}").into())).is_some());
+        }
+        for id in ["files", "transfers", "processes"] {
+            assert!(window.try_find(ElementId::Name(format!("show-bottom-tab-{id}").into())).is_none());
+        }
 
         window.click("settings-sync", cx);
         window.render_frame(cx);

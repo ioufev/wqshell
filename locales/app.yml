@@ -3800,3 +3800,11 @@ _version: 2
 "Machine model":
   en: "Machine model"
   zh-CN: "机器型号"
+
+"Bottom tabs":
+  en: "Bottom tabs"
+  zh-CN: "底部标签"
+
+"Files, Transfers and Processes are always shown.":
+  en: "Files, Transfers and Processes are always shown."
+  zh-CN: "文件、传输和进程始终显示。"

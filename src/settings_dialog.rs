@@ -521,6 +521,35 @@ fn build_settings(
                                         .when(show_host_system_icons, |page| {
                                             page.child(preference_row(t!("Host icon style"), icon_styles))
                                         })
+                                        .child(
+                                            v_flex()
+                                                .gap_1()
+                                                .pt_3()
+                                                .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(t!("Bottom tabs")))
+                                                .child(div().text_sm().text_color(cx.theme().muted_foreground)
+                                                    .child(t!("Files, Transfers and Processes are always shown.")))
+                                                .children(crate::workspace::ToolKind::ALL.into_iter().filter(|kind| kind.optional()).map(|kind| {
+                                                    let settings = extended_settings.clone();
+                                                    let change = on_extended_change.clone();
+                                                    let checked = !settings.borrow().hidden_tool_tabs.contains(kind.id());
+                                                    preference_row(kind.label(), Switch::new(ElementId::Name(format!("show-bottom-tab-{}", kind.id()).into()))
+                                                        .small()
+                                                        .checked(checked)
+                                                        .accessibility_label(kind.label())
+                                                        .on_click(move |show, window, cx| {
+                                                            let mut next = settings.borrow().clone();
+                                                            if *show {
+                                                                next.hidden_tool_tabs.remove(kind.id());
+                                                            } else {
+                                                                next.hidden_tool_tabs.insert(kind.id().into());
+                                                            }
+                                                            change(next, window, cx);
+                                                        }))
+                                                })),
+                                        )
+                                        .id("appearance-settings-scroll")
+                                        .min_h_0()
+                                        .overflow_y_scroll()
                                         .into_any_element()
                                 }
                                 SettingsSection::Sync => v_flex()
