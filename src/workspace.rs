@@ -615,6 +615,7 @@ struct ToolState {
     route_trace: Option<Entity<RouteTraceView>>,
     container_files: Option<Entity<crate::container_files::ContainerFiles>>,
     docker: Option<Entity<crate::docker_overview::DockerOverview>>,
+    docker_access: Option<Entity<crate::docker::DockerAccess>>,
     tunnels: HashMap<String, TunnelState>,
     reconnect_tunnels: Option<BTreeSet<String>>,
     reconnect_files_path: Option<String>,
@@ -1631,9 +1632,17 @@ impl Workspace {
         let refresh = {
             let state = self.tool_states.entry(tab_id).or_default();
             state.active = kind;
+            if matches!(kind, ToolKind::ContainerFiles | ToolKind::Docker)
+                && let Some(terminal) = terminal.clone()
+            {
+                state.docker_access.get_or_insert_with(|| cx.new(|cx| {
+                    crate::docker::DockerAccess::new(terminal, cx)
+                }));
+            }
             if kind == ToolKind::ContainerFiles
                 && state.container_files.is_none()
                 && let Some(terminal) = terminal.clone()
+                && let Some(access) = state.docker_access.clone()
             {
                 let workspace = cx.entity().downgrade();
                 let open_host_directory = Rc::new(move |path: String, window: &mut Window, cx: &mut App| {
@@ -1652,7 +1661,7 @@ impl Workspace {
                 });
                 state.container_files = Some(cx.new(|cx| {
                     crate::container_files::ContainerFiles::new(
-                        terminal, self.runtime.clone(), self.file_icon_theme, open_host_directory, window, cx,
+                        terminal, access, self.runtime.clone(), self.file_icon_theme, open_host_directory, window, cx,
                     )
                 }));
             }
@@ -1660,6 +1669,7 @@ impl Workspace {
                 && state.docker.is_none()
                 && let Some(host) = docker_host
                 && let Some(terminal) = terminal.clone()
+                && let Some(access) = state.docker_access.clone()
             {
                 let workspace = cx.entity().downgrade();
                 let open_files = Rc::new(move |engine, instance, container, window: &mut Window, cx: &mut App| {
@@ -1671,7 +1681,7 @@ impl Workspace {
                     });
                 });
                 state.docker = Some(cx.new(|cx| {
-                    crate::docker_overview::DockerOverview::new(terminal, host, open_files, window, cx)
+                    crate::docker_overview::DockerOverview::new(terminal, access, host, open_files, window, cx)
                 }));
             }
             if kind == ToolKind::Transfers {
@@ -2591,6 +2601,10 @@ impl Workspace {
                     docker: state.docker.take().map(|view| {
                         view.update(cx, |view, _| view.replace_terminal(terminal.clone()));
                         view
+                    }),
+                    docker_access: state.docker_access.take().map(|access| {
+                        access.update(cx, |access, cx| access.replace_terminal(terminal.clone(), cx));
+                        access
                     }),
                     reconnect_files_path: state.reconnect_files_path.take(),
                     ..ToolState::default()

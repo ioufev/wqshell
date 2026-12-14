@@ -20,7 +20,7 @@ use serde_json::Value;
 
 use crate::{
     dialog_input::selectable_detail,
-    docker::{Container, ENGINE_INFO_FIELDS, Engine, is_rootless, json_template},
+    docker::{self, Container, DockerAccess, ENGINE_INFO_FIELDS, Engine, SystemAccess, is_rootless, json_template},
     docker_compose::{Project, ProjectFiles},
     docker_session::{self, Target},
     i18n::t,
@@ -140,9 +140,9 @@ impl Instance {
     }
 }
 
-fn discover_command() -> String {
+fn discover_command(elevated: bool) -> String {
     let mut commands = Vec::new();
-    for (key, engine) in Engine::CANDIDATES {
+    for &(key, engine) in docker::discovery_engines(elevated) {
         let docker = engine.command();
         let template = shell_quote(&json_template(ENGINE_INFO_FIELDS));
         let endpoint = engine.endpoint_command();
@@ -172,12 +172,16 @@ fi
 "#
         ));
     }
+    if !elevated {
+        commands.push(docker::system_access_command());
+    }
     commands.join("\n")
 }
 
 fn parse_instances(output: &str) -> anyhow::Result<Vec<(Engine, Instance)>> {
     let mut instances = Vec::new();
     let mut seen = HashSet::new();
+    let (output, access) = docker::split_system_access(output);
     let mut fields = output.split_terminator('\0');
     while let Some(key) = fields.next() {
         let mut next = || {
@@ -202,7 +206,7 @@ fn parse_instances(output: &str) -> anyhow::Result<Vec<(Engine, Instance)>> {
     ensure!(
         !instances.is_empty(),
         "{}",
-        t!("No Docker instance is accessible to the SSH login user.")
+        access.unwrap_or(SystemAccess::Accessible).error()
     );
     Ok(instances)
 }
@@ -333,6 +337,10 @@ type OpenFiles = Rc<dyn Fn(Engine, String, String, &mut Window, &mut App)>;
 
 pub(crate) struct DockerOverview {
     terminal: Entity<Terminal>,
+    access: Entity<DockerAccess>,
+    _access_subscription: Subscription,
+    elevated: bool,
+    system_access: Option<SystemAccess>,
     host: wqshell_hosts::Host,
     instances: Vec<(Engine, Instance)>,
     active: usize,
@@ -360,6 +368,7 @@ pub(crate) struct DockerOverview {
 impl DockerOverview {
     pub(crate) fn new(
         terminal: Entity<Terminal>,
+        access: Entity<DockerAccess>,
         host: wqshell_hosts::Host,
         open_files: OpenFiles,
         window: &mut Window,
@@ -371,8 +380,28 @@ impl DockerOverview {
                 cx.notify();
             }
         });
+        let elevated = access.read(cx).elevated();
+        let access_subscription = cx.observe_in(&access, window, |this, access, window, cx| {
+            let elevated = access.read(cx).elevated();
+            if this.elevated != elevated {
+                this.instances.clear();
+                this.active = 0;
+                this.selected = None;
+                this.rows.clear();
+                this.rows_loaded = false;
+                this.images = None;
+                this.detail = None;
+                this.elevated = elevated;
+                this.refresh(window, cx);
+            }
+            cx.notify();
+        });
         let mut view = Self {
             terminal,
+            access,
+            _access_subscription: access_subscription,
+            elevated,
+            system_access: None,
             host,
             instances: Vec::new(),
             active: 0,
@@ -416,7 +445,7 @@ impl DockerOverview {
         let request = self.request;
         let command = format!("{{ {command}\n}} | head -c {}", RESULT_LIMIT + 1);
         let command = format!("bash -o pipefail -c {}", shell_quote(&command));
-        let Some(reply) = self.terminal.read(cx).exec(command) else {
+        let Some(reply) = self.access.read(cx).exec(command, self.elevated, cx) else {
             self.busy = false;
             self.error = Some(t!("Docker requires an active SSH session.").into_owned());
             cx.notify();
@@ -426,15 +455,16 @@ impl DockerOverview {
         self.busy = true;
         cx.notify();
         cx.spawn_in(window, async move |view, cx| {
-            let output = reply.await.ok().and_then(Result::ok);
+            let output = reply.await.map_err(anyhow::Error::from).and_then(|result| result);
             let _ = view.update_in(cx, |this, window, cx| {
                 if this.request != request {
                     return;
                 }
                 this.busy = false;
                 let result = match output {
-                    Some(output) if output.len() <= RESULT_LIMIT => apply(this, output, window, cx),
-                    _ => Err(anyhow::anyhow!(t!("Could not read Docker information."))),
+                    Ok(output) if output.len() <= RESULT_LIMIT => apply(this, output, window, cx),
+                    Ok(_) => Err(anyhow::anyhow!(t!("Could not read Docker information."))),
+                    Err(error) => Err(error),
                 };
                 if let Err(error) = result {
                     this.error = Some(error.to_string());
@@ -451,10 +481,11 @@ impl DockerOverview {
             .get(self.active)
             .map(|(_, info)| info.id.clone());
         self.run(
-            discover_command(),
+            discover_command(self.elevated),
             window,
             cx,
             move |this, output, window, cx| {
+                this.system_access = docker::split_system_access(&output).1;
                 let instances = parse_instances(&output)?;
                 let retained = previous
                     .as_ref()
@@ -1415,6 +1446,9 @@ impl DockerOverview {
     }
 
     fn target(&self, container: &Container) -> Option<Target> {
+        if self.elevated {
+            return None;
+        }
         let (engine, instance) = self.instances.get(self.active)?;
         Some(Target {
             host: self.host.clone(),
@@ -1501,7 +1535,7 @@ impl DockerOverview {
     }
 
     fn run_change(&mut self, command: String, window: &mut Window, cx: &mut Context<Self>) {
-        if self.busy {
+        if self.busy || self.access.read(cx).elevated() {
             return;
         }
         let stream = self
@@ -1573,7 +1607,9 @@ impl DockerOverview {
         let actions = Lifecycle::available(&container.state);
         let running = container.state == "running";
         let details_id = id.clone();
-        let files_target = target.clone();
+        let files_target = self.instances.get(self.active).map(|(engine, instance)| {
+            (*engine, instance.id.clone(), container.id.clone())
+        });
         let open_files = self.open_files.clone();
         let [name_width, status_width, image_width, port_width] = self.container_widths;
         h_flex()
@@ -1685,11 +1721,11 @@ impl DockerOverview {
                             .disabled(!running || files_target.is_none())
                             .on_click(move |_, window, cx| {
                                 cx.stop_propagation();
-                                if let Some(target) = &files_target {
+                                if let Some((engine, instance, container)) = &files_target {
                                     open_files(
-                                        target.engine,
-                                        target.instance.clone(),
-                                        target.container.id.clone(),
+                                        *engine,
+                                        instance.clone(),
+                                        container.clone(),
                                         window,
                                         cx,
                                     );
@@ -1702,7 +1738,7 @@ impl DockerOverview {
                             .small()
                             .ghost()
                             .label(t!("Enter container"))
-                            .disabled(!running)
+                            .disabled(!running || self.elevated)
                             .on_click(move |_, window, cx| {
                                 cx.stop_propagation();
                                 if let Some(target) = direct.clone() {
@@ -1716,7 +1752,7 @@ impl DockerOverview {
                             .ghost()
                             .icon(IconName::ChevronDown)
                             .tooltip(t!("Shell options"))
-                            .disabled(!running)
+                            .disabled(!running || self.elevated)
                             .on_click(move |_, window, cx| {
                                 cx.stop_propagation();
                                 if let Some(target) = target.clone() {
@@ -1730,7 +1766,7 @@ impl DockerOverview {
                             .ghost()
                             .label("⋯")
                             .tooltip(t!("More"))
-                            .disabled(actions.is_empty() || self.busy)
+                            .disabled(actions.is_empty() || self.busy || self.elevated)
                             .dropdown_menu(move |menu, _, _| {
                                 actions.iter().copied().fold(menu, |menu, action| {
                                     let target = menu_target.clone();
@@ -1868,7 +1904,7 @@ impl DockerOverview {
     }
 
     fn import_image(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.busy {
+        if self.busy || self.access.read(cx).elevated() {
             return;
         }
         let Some((engine, instance)) = self.instances.get(self.active) else {
@@ -1917,7 +1953,7 @@ impl DockerOverview {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.busy {
+        if self.busy || self.access.read(cx).elevated() {
             return;
         }
         let Some(save) = self.image_command("save", &reference) else {
@@ -2136,6 +2172,7 @@ impl DockerOverview {
                     format!("{}:{}", row.repository, row.tag)
                 };
                 let view = cx.entity().downgrade();
+                let elevated = self.elevated;
                 h_flex()
                     .h(px(30.))
                     .flex_none()
@@ -2164,7 +2201,7 @@ impl DockerOverview {
                                     let id = image_id.clone();
                                     let reference = reference.clone();
                                     let delete_id = image_id.clone();
-                                    menu.item(
+                                    let menu = menu.item(
                                         PopupMenuItem::new(t!("Image layer history")).on_click(
                                             move |_, window, cx| {
                                                 let view = history_view.clone();
@@ -2176,8 +2213,11 @@ impl DockerOverview {
                                                 });
                                             },
                                         ),
-                                    )
-                                    .item(PopupMenuItem::new(t!("Export image")).on_click(
+                                    );
+                                    if elevated {
+                                        return menu;
+                                    }
+                                    menu.item(PopupMenuItem::new(t!("Export image")).on_click(
                                         move |_, window, cx| {
                                             let view = export_view.clone();
                                             let reference = export_reference.clone();
@@ -2371,7 +2411,7 @@ impl Render for DockerOverview {
                 rows.push(self.summary_row(row, cx));
             }
         }
-        if rows.is_empty() {
+        if rows.is_empty() && (self.busy || (instance.is_some() && self.error.is_none())) {
             let message = if self.busy {
                 t!("Loading Docker information")
             } else if self.show_images {
@@ -2468,6 +2508,9 @@ impl Render for DockerOverview {
                                 )
                             }),
                     )
+                    .when(self.elevated || self.system_access.is_some_and(SystemAccess::needs_sudo), |row| {
+                        row.child(docker::sudo_button(&self.access, self.busy, cx))
+                    })
                     .child(
                         Button::new("docker-instance-details")
                             .small()
@@ -2499,7 +2542,13 @@ impl Render for DockerOverview {
                         .child(t!("Docker operation in progress")),
                 )
             })
-            .when_some(self.error.clone(), |view, error| {
+            .when(self.elevated, |view| {
+                view.child(div().px_2().py_1().text_xs().child(t!("System Docker · sudo inspection")))
+            })
+            .when_some(self.system_access.and_then(SystemAccess::group_hint).filter(|_| !self.elevated), |view, hint| {
+                view.child(div().px_2().py_1().text_xs().child(hint))
+            })
+            .when_some(self.access.read(cx).error.clone().or_else(|| self.error.clone()), |view, error| {
                 view.child(
                     div()
                         .px_2()
@@ -2543,7 +2592,7 @@ impl Render for DockerOverview {
                         .w(px(280.))
                         .min_w_0(),
                     )
-                    .when(self.show_images, |row| {
+                    .when(self.show_images && !self.elevated, |row| {
                         row.child(
                             Button::new("docker-pull-image")
                                 .small()
@@ -2697,7 +2746,7 @@ esac
 "#).unwrap();
         std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).unwrap();
         let result = Command::new("/bin/sh")
-            .args(["-c", &discover_command()])
+            .args(["-c", &discover_command(false)])
             .env("HOME", home.path())
             .env("PATH", "/usr/bin:/bin")
             .env("DOCKER_HOST", "unix:///unavailable/docker.sock")
@@ -2852,7 +2901,7 @@ esac
             );
             String::from_utf8(result.stdout).unwrap()
         };
-        let instances = parse_instances(&shell(&discover_command())).unwrap();
+        let instances = parse_instances(&shell(&discover_command(false))).unwrap();
         let instance = &instances[0].1;
         let summaries = parse_summaries(&shell(
             &Engine::Current.containers_command(SUMMARY_TEMPLATE),
@@ -2903,7 +2952,8 @@ esac
         let handle = cx.open_window(size(px(1000.), px(600.)), |window, cx| {
             let terminal = cx.new(|_| Terminal::new(80, 24));
             let view = cx.new(|cx| {
-                let mut view = DockerOverview::new(terminal, wqshell_hosts::Host::new("test", "127.0.0.1", "user"), Rc::new(move |_, instance, container, _, _| {
+                let access = cx.new(|cx| crate::docker::DockerAccess::new(terminal.clone(), cx));
+                let mut view = DockerOverview::new(terminal, access, wqshell_hosts::Host::new("test", "127.0.0.1", "user"), Rc::new(move |_, instance, container, _, _| {
                     assert_eq!(instance, "test");
                     assert_eq!(container, "container-id");
                     callback.set(true);

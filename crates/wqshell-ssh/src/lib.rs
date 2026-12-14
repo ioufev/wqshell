@@ -1085,7 +1085,7 @@ async fn exec_sudo<H: client::Handler<Error = anyhow::Error> + 'static>(
         while let Some(message) = channel.wait().await {
             match message {
                 ChannelMsg::Data { data } => {
-                    anyhow::ensure!(stdout.len() + data.len() <= 8 * 1024 * 1024, "network output is too large");
+                    anyhow::ensure!(stdout.len() + data.len() <= 8 * 1024 * 1024, "sudo command output is too large");
                     stdout.extend_from_slice(&data);
                 }
                 ChannelMsg::ExtendedData { data, ext: 1 } => {
@@ -1106,9 +1106,16 @@ async fn exec_sudo<H: client::Handler<Error = anyhow::Error> + 'static>(
                 _ => {}
             }
         }
-        anyhow::ensure!(status == Some(0), "sudo network query failed: {}", String::from_utf8_lossy(&stderr).trim());
+        if status != Some(0) {
+            let stderr = String::from_utf8_lossy(&stderr);
+            let detail = stderr.trim();
+            if !detail.is_empty() {
+                bail!("sudo command failed: {detail}");
+            }
+            bail!("sudo command failed with exit status {status:?}");
+        }
         Ok(String::from_utf8_lossy(&stdout).into_owned())
-    }).await.context("the sudo network query timed out").and_then(|result| result);
+    }).await.context("the sudo command timed out").and_then(|result| result);
     let _ = channel.close().await;
     result
 }

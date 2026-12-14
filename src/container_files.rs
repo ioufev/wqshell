@@ -22,7 +22,7 @@ use serde::Deserialize;
 
 use crate::{
     dialog_input::blur_input_on_outside_click,
-    docker::{Container, Engine, is_rootless},
+    docker::{self, Container, DockerAccess, Engine, SystemAccess, is_rootless},
     file_icons::{FileIconTheme, entry_icon},
     i18n::t,
     sftp::{
@@ -189,6 +189,11 @@ fi
 
 pub(crate) struct ContainerFiles {
     terminal: Entity<Terminal>,
+    access: Entity<DockerAccess>,
+    _access_subscription: Subscription,
+    elevated: bool,
+    system_access: Option<SystemAccess>,
+    request: u64,
     runtime: Arc<tokio::runtime::Runtime>,
     engines: Vec<(Engine, bool)>,
     engine: usize,
@@ -307,6 +312,7 @@ async fn validate_upload_sources(paths: &[PathBuf], statuses: &str) -> anyhow::R
 impl ContainerFiles {
     pub(crate) fn new(
         terminal: Entity<Terminal>,
+        access: Entity<DockerAccess>,
         runtime: Arc<tokio::runtime::Runtime>,
         icon_theme: FileIconTheme,
         open_host_directory: Rc<dyn Fn(String, &mut Window, &mut App)>,
@@ -319,8 +325,31 @@ impl ContainerFiles {
                 this.list(input.read(cx).value().to_string(), window, cx);
             }
         });
+        let elevated = access.read(cx).elevated();
+        let access_subscription = cx.observe_in(&access, window, |this, access, window, cx| {
+            let elevated = access.read(cx).elevated();
+            if this.elevated != elevated {
+                this.elevated = elevated;
+                this.request = this.request.wrapping_add(1);
+                this.busy = false;
+                this.engines.clear();
+                this.engine = 0;
+                this.containers.clear();
+                this.selected = None;
+                this.entries.clear();
+                this.pending_container = None;
+                this.reset_tree();
+                this.discover(window, cx);
+            }
+            cx.notify();
+        });
         let mut view = Self {
             terminal,
+            access,
+            _access_subscription: access_subscription,
+            elevated,
+            system_access: None,
+            request: 0,
             runtime,
             engines: Vec::new(),
             engine: 0,
@@ -365,6 +394,9 @@ impl ContainerFiles {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.elevated && engine != Engine::SystemSocket {
+            return;
+        }
         if self.uploading {
             window.push_notification(t!("Uploading to container"), cx);
             return;
@@ -440,22 +472,25 @@ impl ContainerFiles {
         if self.busy {
             return;
         }
-        let Some(reply) = self.terminal.read(cx).exec(command) else {
+        let Some(reply) = self.access.read(cx).exec(command, self.elevated, cx) else {
             self.error = Some(t!("Docker requires an active SSH session.").into_owned());
             cx.notify();
             return;
         };
+        self.request = self.request.wrapping_add(1);
+        let request = self.request;
         self.error = None;
         self.busy = true;
         cx.notify();
         cx.spawn_in(window, async move |view, cx| {
-            let result = reply.await.ok().and_then(Result::ok);
+            let result = reply.await.map_err(anyhow::Error::from).and_then(|result| result);
             let _ = view.update_in(cx, |this, window, cx| {
+                if this.request != request {
+                    return;
+                }
                 this.busy = false;
-                this.error = match result {
-                    Some(output) => apply(this, output, window, cx).err().map(|error| error.to_string()),
-                    None => Some(t!("Docker request failed. Check the SSH user's Docker permissions and the container's utilities.").into_owned()),
-                };
+                this.error = result.and_then(|output| apply(this, output, window, cx))
+                    .err().map(|error| error.to_string());
                 if !this.busy && let Some((engine, instance, container)) = this.pending_container.take() {
                     this.open_container(engine, instance, container, window, cx);
                 }
@@ -465,13 +500,18 @@ impl ContainerFiles {
     }
 
     fn discover(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let command = Engine::CANDIDATES.into_iter().map(|(key, engine)| {
+        let mut command = docker::discovery_engines(self.elevated).iter().map(|(key, engine)| {
             let docker = engine.command();
             format!(
                 "if info=$({docker} info --format '{{{{.ID}}}} {{{{json .SecurityOptions}}}}' 2>/dev/null); then printf '%s %s\\n' '{key}' \"$info\"; fi"
             )
         }).collect::<Vec<_>>().join("\n");
+        if !self.elevated {
+            command.push_str(&docker::system_access_command());
+        }
         self.run(command, window, cx, |this, output, window, cx| {
+            let (output, access) = docker::split_system_access(&output);
+            this.system_access = access;
             let mut engines = Vec::new();
             let mut ids = Vec::new();
             for line in output.lines() {
@@ -495,7 +535,7 @@ impl ContainerFiles {
             anyhow::ensure!(
                 !engines.is_empty(),
                 "{}",
-                t!("No Docker instance is accessible to the SSH login user.")
+                access.unwrap_or(SystemAccess::Accessible).error()
             );
             this.engines = engines;
             this.engine = 0;
@@ -656,6 +696,9 @@ impl ContainerFiles {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.access.read(cx).elevated() {
+            return;
+        }
         if name.contains(['/', '\0', '\u{fffd}']) || name == "." || name == ".." {
             return;
         }
@@ -692,6 +735,9 @@ impl ContainerFiles {
                             let plan = plan.clone();
                             let identity = identity.clone();
                             let _ = view.update(cx, |this, cx| {
+                                if this.access.read(cx).elevated() {
+                                    return;
+                                }
                                 this.run(plan.command(Some(&identity)), window, cx, move |this, output, window, cx| {
                                     anyhow::ensure!(output.trim() == "deleted", "{}", t!("The container file changed. Check it again before deleting."));
                                     this.list(plan.directory, window, cx);
@@ -706,6 +752,9 @@ impl ContainerFiles {
     }
 
     fn drop_upload(&mut self, paths: &ExternalPaths, window: &mut Window, cx: &mut Context<Self>) {
+        if self.access.read(cx).elevated() {
+            return;
+        }
         if self.busy || paths.paths().is_empty() {
             return;
         }
@@ -824,9 +873,13 @@ impl ContainerFiles {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.access.read(cx).elevated() {
+            return;
+        }
         if self.busy {
             return;
         }
+        let request = self.request;
         self.busy = true;
         self.uploading = true;
         self.error = None;
@@ -857,8 +910,12 @@ impl ContainerFiles {
             }
             .await;
             let _ = view.update_in(cx, |this, window, cx| {
-                this.busy = false;
                 this.uploading = false;
+                if this.request != request {
+                    cx.notify();
+                    return;
+                }
+                this.busy = false;
                 match result {
                     Ok(()) => {
                         window.push_notification(t!("Container upload complete"), cx);
@@ -1050,6 +1107,7 @@ impl ContainerFiles {
         let file = entry.kind == "f";
         let link = entry.kind == "l";
         let busy = self.busy;
+        let elevated = self.elevated;
         let view = cx.entity().downgrade();
         let clicked = path.clone();
         let opened = name.clone();
@@ -1179,7 +1237,7 @@ impl ContainerFiles {
                             .on_click(move |_, window, cx| open_host(path.clone(), window, cx)),
                     );
                 }
-                if (file || link) && !mounted {
+                if (file || link) && !mounted && !elevated {
                     let target = view.clone();
                     let name = menu_name.clone();
                     menu = menu.separator().item(
@@ -1256,6 +1314,9 @@ impl Render for ContainerFiles {
                     .disabled(self.busy)
                     .on_click(cx.listener(|this, _, window, cx| this.discover(window, cx))),
             );
+        if self.elevated || self.system_access.is_some_and(SystemAccess::needs_sudo) {
+            toolbar = toolbar.child(docker::sudo_button(&self.access, self.busy, cx));
+        }
         if let Some((_, rootless)) = self.engines.get(self.engine) {
             let label = engine_label(*rootless);
             if engines.len() > 1 {
@@ -1327,6 +1388,12 @@ impl Render for ContainerFiles {
             .size_full()
             .min_h_0()
             .child(toolbar);
+        if self.elevated {
+            view = view.child(div().px_2().py_1().text_xs().child(t!("System Docker · sudo inspection")));
+        }
+        if !self.elevated && let Some(hint) = self.system_access.and_then(SystemAccess::group_hint) {
+            view = view.child(div().px_2().py_1().text_xs().child(hint));
+        }
         if self.busy {
             view = view.child(div().text_sm().child(if self.uploading {
                 t!("Uploading to container")
@@ -1334,7 +1401,7 @@ impl Render for ContainerFiles {
                 t!("Loading container files")
             }));
         }
-        if let Some(error) = &self.error {
+        if let Some(error) = self.access.read(cx).error.as_ref().or(self.error.as_ref()) {
             view = view.child(div().text_sm().child(error.clone()));
         } else if selected.is_some() && !running {
             view = view.child(
@@ -1457,7 +1524,7 @@ impl Render for ContainerFiles {
                     .child(
                         v_flex()
                             .id("container-files-table")
-                            .when(!self.busy && mount.is_none(), |target| {
+                            .when(!self.busy && !self.elevated && mount.is_none(), |target| {
                                 target
                                     .drag_over::<ExternalPaths>(|style, _, _, cx| {
                                         style.bg(visual::selected(cx))
@@ -1729,9 +1796,11 @@ mod tests {
         cx.update(gpui_kit::init);
         let handle = cx.open_window(size(px(1100.), px(600.)), |window, cx| {
             let terminal = cx.new(|_| Terminal::new(80, 24));
+            let access = cx.new(|cx| crate::docker::DockerAccess::new(terminal.clone(), cx));
             let browser = cx.new(|cx| {
                 let mut browser = ContainerFiles::new(
                     terminal,
+                    access,
                     std::sync::Arc::new(
                         tokio::runtime::Builder::new_current_thread()
                             .enable_all()

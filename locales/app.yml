@@ -3744,3 +3744,39 @@ _version: 2
 "Highlighting is on, but no rules are active.":
   en: "Highlighting is on, but no rules are active."
   zh-CN: "关键字高亮已开启，但当前没有生效的规则。"
+
+"The SSH login user cannot access the system Docker socket.":
+  en: "The SSH login user cannot access the system Docker socket."
+  zh-CN: "当前 SSH 用户没有权限访问系统 Docker 套接字。"
+
+"Docker CLI was not found in the remote user's PATH.":
+  en: "Docker CLI was not found in the remote user's PATH."
+  zh-CN: "在远程用户的 PATH 中找不到 Docker 命令。"
+
+"The system Docker daemon is unavailable. Check whether it is running.":
+  en: "The system Docker daemon is unavailable. Check whether it is running."
+  zh-CN: "无法连接系统 Docker，请检查 Docker 服务是否已启动。"
+
+"System Docker · sudo inspection":
+  en: "System Docker · read-only sudo inspection"
+  zh-CN: "系统 Docker · sudo 只读查看"
+
+"Use sudo for system Docker":
+  en: "Use sudo for system Docker"
+  zh-CN: "使用 sudo 查看系统 Docker"
+
+"View with sudo":
+  en: "View with sudo"
+  zh-CN: "使用 sudo 查看"
+
+"Exit sudo mode":
+  en: "Exit sudo mode"
+  zh-CN: "退出 sudo 模式"
+
+"For permanent Docker access, ask an administrator about joining the docker group, then reconnect. The group grants root-level privileges.":
+  en: "For permanent Docker access, ask an administrator about joining the docker group, then reconnect. The group grants root-level privileges."
+  zh-CN: "如需长期访问 Docker，可请管理员将当前用户加入 docker 组，再重新连接。该组拥有相当于 root 的权限。"
+
+"Use sudo":
+  en: "Use sudo"
+  zh-CN: "使用 sudo"
