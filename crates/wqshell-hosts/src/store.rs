@@ -247,7 +247,7 @@ impl Store {
 
     fn read_groups(conn: &Connection) -> Result<Vec<Group>> {
         let mut stmt = conn.prepare(
-            "SELECT id, name, parent_id, sort_order FROM groups ORDER BY sort_order, name",
+            "SELECT id, name, parent_id, sort_order FROM groups ORDER BY sort_order, name, id",
         )?;
         let rows = stmt.query_map([], |row| {
             Ok(Group {
@@ -319,6 +319,31 @@ impl Store {
         })
     }
 
+    pub fn place_group(&self, id: &str, anchor: &str, after: bool) -> Result<()> {
+        self.syncable_change(|conn| {
+            let parent: Option<String> = conn.query_row(
+                "SELECT parent_id FROM groups WHERE id = ?1",
+                [anchor],
+                |row| row.get(0),
+            )?;
+            if let Some(parent) = &parent {
+                anyhow::ensure!(
+                    !self.is_descendant(conn, parent, id)?,
+                    "cannot move a group into itself or its descendant"
+                );
+            }
+            place_sibling(
+                conn,
+                "groups",
+                "parent_id",
+                parent.as_deref(),
+                id,
+                anchor,
+                after,
+            )
+        })
+    }
+
     /// Whether `candidate` sits below `ancestor` in the group tree.
     fn is_descendant(&self, conn: &Connection, candidate: &str, ancestor: &str) -> Result<bool> {
         let mut current = Some(candidate.to_string());
@@ -352,7 +377,7 @@ impl Store {
     fn read_hosts(conn: &Connection) -> Result<Vec<Host>> {
         let mut stmt = conn.prepare(
             "SELECT id, name, group_id, address, port, username, auth_kind, auth_ref, sort_order, jump_host_id, http_alias
-             FROM hosts ORDER BY sort_order, name",
+             FROM hosts ORDER BY sort_order, name, id",
         )?;
         let rows = stmt.query_map([], |row| {
             let auth_kind: String = row.get(6)?;
@@ -899,6 +924,25 @@ impl Store {
         })
     }
 
+    pub fn place_host(&self, id: &str, anchor: &str, after: bool) -> Result<()> {
+        self.syncable_change(|conn| {
+            let group: Option<String> = conn.query_row(
+                "SELECT group_id FROM hosts WHERE id = ?1",
+                [anchor],
+                |row| row.get(0),
+            )?;
+            place_sibling(
+                conn,
+                "hosts",
+                "group_id",
+                group.as_deref(),
+                id,
+                anchor,
+                after,
+            )
+        })
+    }
+
     pub fn delete_host(&self, id: &str) -> Result<()> {
         self.syncable_change(|conn| {
             conn.execute("DELETE FROM hosts WHERE id = ?1", [id])?;
@@ -1121,6 +1165,46 @@ fn decode_auth(kind: &str, reference: &str) -> AuthMethod {
         },
         other => panic!("unknown auth kind {other}"),
     }
+}
+
+fn place_sibling(
+    conn: &Connection,
+    table: &str,
+    scope_column: &str,
+    scope: Option<&str>,
+    id: &str,
+    anchor: &str,
+    after: bool,
+) -> Result<()> {
+    if id == anchor {
+        return Ok(());
+    }
+    let mut query = conn.prepare(&format!(
+        "SELECT id FROM {table} WHERE {scope_column} IS ?1 AND id != ?2
+         ORDER BY sort_order, name, id"
+    ))?;
+    let mut siblings = query
+        .query_map(rusqlite::params![scope, id], |row| row.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let index = siblings
+        .iter()
+        .position(|sibling| sibling == anchor)
+        .context("drop target no longer exists")?;
+    siblings.insert(index + usize::from(after), id.to_owned());
+    let mut update = conn.prepare(&format!(
+        "UPDATE {table} SET {scope_column} = ?1, sort_order = ?2
+         WHERE id = ?3 AND ({scope_column} IS NOT ?1 OR sort_order != ?2)"
+    ))?;
+    let exists: bool = conn.query_row(
+        &format!("SELECT EXISTS(SELECT 1 FROM {table} WHERE id = ?1)"),
+        [id],
+        |row| row.get(0),
+    )?;
+    anyhow::ensure!(exists, "dragged item no longer exists");
+    for (order, sibling) in siblings.iter().enumerate() {
+        update.execute(rusqlite::params![scope, order as i64, sibling])?;
+    }
+    Ok(())
 }
 
 fn next_sort_order(

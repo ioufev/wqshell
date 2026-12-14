@@ -455,6 +455,53 @@ fn host_dialog_saves_a_private_key_passphrase(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn dragging_hosts_and_groups_changes_their_saved_order(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let store = Store::open_in_memory().unwrap();
+    let first_group = store.create_group("A", None).unwrap();
+    let second_group = store.create_group("B", None).unwrap();
+    let mut first_host = Host::new("A", "first.test", "user");
+    let mut second_host = Host::new("B", "second.test", "user");
+    first_host.group_id = Some(first_group.id.clone());
+    second_host.group_id = Some(first_group.id.clone());
+    store.save_host(&first_host).unwrap();
+    store.save_host(&second_host).unwrap();
+
+    let panel_store = store.clone();
+    let handle = cx.open_window(size(px(420.), px(680.)), |window, cx| {
+        let panel = cx.new(|cx| {
+            HostPanel::new(panel_store, Arc::new(MemorySecretStore::default()), window, cx)
+        });
+        let harness = cx.new(|_| HostPanelHarness {
+            panel,
+            visible: Rc::new(Cell::new(true)),
+        });
+        Root::new(harness, window, cx)
+    });
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let first = window.find(ElementId::Name(format!("group-{}", first_group.id).into())).bounds();
+        let second = window.find(ElementId::Name(format!("group-{}", second_group.id).into())).bounds();
+        window.drag(second.center(), point(first.center().x, first.top() + px(2.)), cx);
+        window.render_frame(cx);
+        assert_eq!(store.groups().unwrap()[0].id, second_group.id);
+
+        let first = window.find(ElementId::Name(format!("host-{}", first_host.id).into())).bounds();
+        let second = window.find(ElementId::Name(format!("host-{}", second_host.id).into())).bounds();
+        window.drag(first.center(), point(second.center().x, second.bottom() - px(2.)), cx);
+        window.render_frame(cx);
+        assert_eq!(store.hosts().unwrap()[0].id, second_host.id);
+
+        let destination = window.find(ElementId::Name(format!("group-{}", second_group.id).into())).bounds();
+        let host = window.find(ElementId::Name(format!("host-{}", first_host.id).into())).bounds();
+        window.drag(host.center(), point(destination.center().x, destination.top() + px(2.)), cx);
+        window.render_frame(cx);
+        assert_eq!(store.host(&first_host.id).unwrap().unwrap().group_id, Some(second_group.id.clone()));
+    }).unwrap();
+}
+
+#[gpui_kit::test]
 fn creates_a_group_through_the_dialog(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let store = Store::open_in_memory().unwrap();

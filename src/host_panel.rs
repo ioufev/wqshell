@@ -464,6 +464,89 @@ impl HostPanel {
         }))
     }
 
+    fn reorder_zone(
+        anchor: ConnectionNode,
+        after: bool,
+        inset: Pixels,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let panel = cx.entity();
+        let allowed = move |source: &ConnectionNode, target: &ConnectionNode, cx: &App| match (
+            source, target,
+        ) {
+            (ConnectionNode::Host(id), ConnectionNode::Host(anchor)) => id != anchor,
+            (ConnectionNode::Group(id), ConnectionNode::Group(anchor)) if id != anchor => {
+                let panel = panel.read(cx);
+                let parent = panel
+                    .groups
+                    .iter()
+                    .find(|g| g.id == *anchor)
+                    .and_then(|g| g.parent_id.as_deref());
+                panel
+                    .groups
+                    .iter()
+                    .any(|group| group.id == *id && group.parent_id.as_deref() == parent)
+                    || panel.can_move(source, parent)
+            }
+            _ => false,
+        };
+        let hover_allowed = allowed.clone();
+        let hover_anchor = anchor.clone();
+        let drop_anchor = anchor.clone();
+        let height = if matches!(anchor, ConnectionNode::Group(_)) {
+            0.25
+        } else {
+            0.5
+        };
+        div()
+            .absolute()
+            .left(inset)
+            .right_2()
+            .h(relative(height))
+            .border_color(gpui_kit::transparent_black())
+            .when(after, |zone| zone.bottom_0().border_b_2())
+            .when(!after, |zone| zone.top_0().border_t_2())
+            .drag_over::<ConnectionDrag>(move |style, drag, _, cx| {
+                if hover_allowed(&drag.node, &hover_anchor, cx) {
+                    style.border_color(cx.theme().primary)
+                } else {
+                    style
+                }
+            })
+            .can_drop(move |value, _, cx| {
+                value
+                    .downcast_ref::<ConnectionDrag>()
+                    .is_some_and(|drag| allowed(&drag.node, &anchor, cx))
+            })
+            .on_drop(cx.listener(move |this, drag: &ConnectionDrag, window, cx| {
+                cx.stop_propagation();
+                let result = match (&drag.node, &drop_anchor) {
+                    (ConnectionNode::Host(id), ConnectionNode::Host(anchor)) => {
+                        this.store.place_host(id, anchor, after)
+                    }
+                    (ConnectionNode::Group(id), ConnectionNode::Group(anchor)) => {
+                        this.store.place_group(id, anchor, after)
+                    }
+                    _ => return,
+                };
+                match result {
+                    Ok(()) => {
+                        let expanded = this.expanded.clone();
+                        this.reload(cx);
+                        this.expanded = expanded;
+                    }
+                    Err(error) => window.push_notification(
+                        t!(
+                            "Could not move {name}: {error}",
+                            name = &drag.name,
+                            error = error
+                        ),
+                        cx,
+                    ),
+                }
+            }))
+    }
+
     fn toggle_group(&mut self, id: &str, cx: &mut Context<Self>) {
         if !self.expanded.remove(id) {
             self.expanded.insert(id.to_string());
@@ -594,8 +677,13 @@ impl HostPanel {
             )
             .when(has_session, |row| row.child(Self::session_marker(format!("session-host-{}", host.id), cx)))
             .when(draggable, |row| {
-                row.on_drag(ConnectionDrag {
-                    node: ConnectionNode::Host(host.id.clone()),
+                let node = ConnectionNode::Host(host.id.clone());
+                let inset = px(8. + tree_indent + grouped_host_inset);
+                row.relative()
+                    .child(Self::reorder_zone(node.clone(), false, inset, cx))
+                    .child(Self::reorder_zone(node.clone(), true, inset, cx))
+                    .on_drag(ConnectionDrag {
+                    node,
                     name: host.name.clone(),
                 }, |drag, _, _, cx| cx.new(|_| drag.clone()))
             })
@@ -764,6 +852,19 @@ impl HostPanel {
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.toggle_group(&group_toggle.id, cx);
                     }))
+                    .relative()
+                    .child(Self::reorder_zone(
+                        ConnectionNode::Group(group.id.clone()),
+                        false,
+                        px(8. + depth as f32 * 16.),
+                        cx,
+                    ))
+                    .child(Self::reorder_zone(
+                        ConnectionNode::Group(group.id.clone()),
+                        true,
+                        px(8. + depth as f32 * 16.),
+                        cx,
+                    ))
                     .map(|row| Self::connection_drop_target(row, Some(group.id.clone()), cx))
                     .context_menu(move |menu, _, cx| {
                         let subgroup = group_subgroup.clone();

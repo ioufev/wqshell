@@ -2905,21 +2905,18 @@ impl Interactivity {
                         let drag_state_type = drag.value.as_ref().type_id();
                         for (drop_state_type, listener) in &drop_listeners {
                             if *drop_state_type == drag_state_type {
-                                let drag = cx
-                                    .active_drag
-                                    .take()
-                                    .expect("checked for type drag state type above");
-
-                                let mut can_drop = true;
-                                if let Some(predicate) = &can_drop_predicate {
-                                    can_drop = predicate(drag.value.as_ref(), window, cx);
+                                let drag = cx.active_drag.take().expect("checked above");
+                                if can_drop_predicate.as_ref().is_some_and(|predicate| {
+                                    !predicate(drag.value.as_ref(), window, cx)
+                                }) {
+                                    // A parent may still accept a drag rejected by this child.
+                                    cx.active_drag = Some(drag);
+                                    break;
                                 }
-
-                                if can_drop {
-                                    listener(drag.value.as_ref(), window, cx);
-                                    window.refresh();
-                                    cx.stop_propagation();
-                                }
+                                listener(drag.value.as_ref(), window, cx);
+                                window.refresh();
+                                cx.stop_propagation();
+                                break;
                             }
                         }
                     }
