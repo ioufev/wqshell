@@ -4718,7 +4718,7 @@ impl Window {
             let content_mask = self.snapped_content_mask();
 
             let color = if outline {
-                Hsla::from(crate::rgb(0)).opacity(color.a * 0.55)
+                Hsla::from(crate::rgb(0)).opacity(color.a * 0.74)
             } else {
                 color
             };

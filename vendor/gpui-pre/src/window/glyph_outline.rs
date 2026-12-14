@@ -11,6 +11,16 @@ pub(super) fn expand(bytes: &[u8], width: usize, height: usize, channels: usize)
         for neighbor in [center - 1, center + 1, center - stride, center + stride] {
             outline[neighbor] = outline[neighbor].max(fringe);
         }
+        // Diagonal pixels are farther from the glyph and need less coverage.
+        let corner = coverage / 3;
+        for neighbor in [
+            center - stride - 1,
+            center - stride + 1,
+            center + stride - 1,
+            center + stride + 1,
+        ] {
+            outline[neighbor] = outline[neighbor].max(corner);
+        }
     }
     outline
 }
@@ -22,14 +32,14 @@ mod tests {
     #[test]
     fn overlapping_edges_use_maximum_coverage() {
         let mask = expand(&[100, 200], 2, 1, 1);
-        assert_eq!(mask, [0, 75, 150, 0, 75, 150, 200, 150, 0, 75, 150, 0]);
+        assert_eq!(mask, [33, 75, 150, 66, 75, 150, 200, 150, 33, 75, 150, 66]);
     }
 
     #[test]
     fn subpixel_coverage_produces_one_channel() {
         assert_eq!(
             expand(&[10, 20, 30, 0], 1, 1, 4),
-            [0, 22, 0, 22, 30, 22, 0, 22, 0]
+            [10, 22, 10, 22, 30, 22, 10, 22, 10]
         );
     }
 }
