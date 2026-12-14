@@ -1903,8 +1903,8 @@ _version: 2
   zh-CN: "日志"
 
 "Host: {host}:{port}\nAlgorithm: {algorithm}\nSHA-256 fingerprint: {fingerprint}":
-  en: "Host: {host}:{port}\nAlgorithm: {algorithm}\nSHA-256 fingerprint: {fingerprint}"
-  zh-CN: "主机：{host}:{port}\n算法：{algorithm}\nSHA-256 指纹：{fingerprint}"
+  en: "Host: %{host}:%{port}\nAlgorithm: %{algorithm}\nSHA-256 fingerprint: %{fingerprint}"
+  zh-CN: "主机：%{host}:%{port}\n算法：%{algorithm}\nSHA-256 指纹：%{fingerprint}"
 
 "SSH host key changed. Connection blocked.":
   en: "SSH host key changed. Connection blocked."
@@ -1919,8 +1919,8 @@ _version: 2
   zh-CN: "连接已阻止。请向服务器管理员核实新密钥，再更新 known_hosts。"
 
 "Previously trusted fingerprints:\n{fingerprints}":
-  en: "Previously trusted fingerprints:\n{fingerprints}"
-  zh-CN: "之前信任的指纹：\n{fingerprints}"
+  en: "Previously trusted fingerprints:\n%{fingerprints}"
+  zh-CN: "之前信任的指纹：\n%{fingerprints}"
 
 "Verify SSH host fingerprint":
   en: "Verify SSH host fingerprint"

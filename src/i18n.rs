@@ -111,6 +111,42 @@ mod tests {
     use super::{Language, normalize_locale, t};
 
     #[test]
+    fn ssh_host_key_dialog_interpolates_details_in_both_languages() {
+        for (locale, expected, previous) in [
+            (
+                "en",
+                "Host: example.net:2222\nAlgorithm: ssh-ed25519\nSHA-256 fingerprint: SHA256:new",
+                "Previously trusted fingerprints:\nSHA256:old",
+            ),
+            (
+                "zh-CN",
+                "主机：example.net:2222\n算法：ssh-ed25519\nSHA-256 指纹：SHA256:new",
+                "之前信任的指纹：\nSHA256:old",
+            ),
+        ] {
+            assert_eq!(
+                t!(
+                    "Host: {host}:{port}\nAlgorithm: {algorithm}\nSHA-256 fingerprint: {fingerprint}",
+                    locale = locale,
+                    host = "example.net",
+                    port = 2222,
+                    algorithm = "ssh-ed25519",
+                    fingerprint = "SHA256:new"
+                ),
+                expected
+            );
+            assert_eq!(
+                t!(
+                    "Previously trusted fingerprints:\n{fingerprints}",
+                    locale = locale,
+                    fingerprints = "SHA256:old"
+                ),
+                previous
+            );
+        }
+    }
+
+    #[test]
     fn forwarding_status_and_delete_confirmation_include_rule_values() {
         for (locale, status, description, confirm, cancel) in [
             (
