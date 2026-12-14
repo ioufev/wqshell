@@ -12,6 +12,7 @@ use gpui_kit::component::{
     input::{Input, InputEvent, InputState},
     link::Link,
     select::{Select, SelectEvent, SelectItem, SelectState},
+    switch::Switch,
     v_flex,
 };
 use gpui_kit::prelude::{FluentBuilder as _, Styled as _};
@@ -482,10 +483,23 @@ fn build_settings(
                                                 change(next, window, cx);
                                             })
                                         }));
+                                    let settings = extended_settings.clone();
+                                    let change = on_extended_change.clone();
+                                    let show_host_system_icons = settings.borrow().show_host_system_icons;
+                                    let system_icons = Switch::new("show-host-system-icons")
+                                        .small()
+                                        .checked(show_host_system_icons)
+                                        .accessibility_label(t!("Host system icons"))
+                                        .on_click(move |enabled, window, cx| {
+                                            let mut next = settings.borrow().clone();
+                                            next.show_host_system_icons = *enabled;
+                                            change(next, window, cx);
+                                        });
                                     v_flex()
                                         .gap_3()
                                         .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(t!("Appearance")))
                                         .child(preference_row(t!("Interface font size"), controls))
+                                        .child(preference_row(t!("Host system icons"), system_icons))
                                         .into_any_element()
                                 }
                                 SettingsSection::Sync => v_flex()

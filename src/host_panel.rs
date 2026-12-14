@@ -141,6 +141,7 @@ pub struct HostPanel {
     groups: Vec<Group>,
     hosts: Vec<Host>,
     host_systems: HashMap<String, (String, String)>,
+    pub(crate) show_host_system_icons: bool,
     credentials: Vec<Credential>,
     page: PanelPage,
     expanded: HashSet<String>,
@@ -177,6 +178,7 @@ impl HostPanel {
             groups,
             hosts,
             host_systems,
+            show_host_system_icons: true,
             credentials,
             page: PanelPage::Hosts,
             expanded,
@@ -223,7 +225,11 @@ impl HostPanel {
 
     fn host_icon(&self, host: &Host, cx: &App) -> AnyElement {
         let fallback = || Icon::new(IconName::Server).size(px(18.)).text_color(visual::icon(cx));
-        let Some((family, label)) = self.host_systems.get(&host.id) else {
+        let Some((family, label)) = self
+            .host_systems
+            .get(&host.id)
+            .filter(|_| self.show_host_system_icons)
+        else {
             return h_flex()
                 .justify_center()
                 .size(px(20.))
@@ -1649,18 +1655,32 @@ mod tests {
             })
             .collect();
 
+        let mut panel_check = None;
         let handle = cx.open_window(size(px(420.), px(540.)), |window, cx| {
             let panel = cx.new(|cx| {
                 super::HostPanel::new(store, Arc::new(MemorySecretStore::default()), window, cx)
             });
+            panel_check = Some(panel.clone());
             Root::new(panel, window, cx)
         });
+        let panel = panel_check.unwrap();
         cx.update_window(handle.into(), |_, window, cx| {
             window.render_frame(cx);
-            for (host, label) in hosts {
+            for (host, label) in &hosts {
                 let icon = window.find(ElementId::Name(format!("host-os-{}", host.id).into()));
-                assert_eq!(icon.label(), Some(label));
+                assert_eq!(icon.label(), Some(*label));
                 assert_eq!(icon.bounds().size, size(px(20.), px(20.)));
+            }
+            panel.update(cx, |panel, cx| {
+                panel.show_host_system_icons = false;
+                cx.notify();
+            });
+            window.render_frame(cx);
+            for (host, _) in &hosts {
+                let badge = ElementId::Name(format!("host-os-{}", host.id).into());
+                let row = ElementId::Name(format!("host-{}", host.id).into());
+                assert!(window.try_find(badge).is_none());
+                assert!(window.find(row).visible());
             }
         })
         .unwrap();

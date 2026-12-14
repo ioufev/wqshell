@@ -310,6 +310,8 @@ pub struct SettingsExtras {
     pub http_forward_port: Option<u16>,
     #[serde(default)]
     pub file_icon_theme: crate::file_icons::FileIconTheme,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub show_host_system_icons: Option<bool>,
     #[serde(default)]
     pub cursor_style: CursorStyle,
     #[serde(default = "default_true")]
@@ -335,6 +337,7 @@ pub struct Settings {
     pub language: Language,
     pub appearance: Appearance,
     pub interface_font_size: u32,
+    pub show_host_system_icons: bool,
     pub terminal_scheme: TerminalScheme,
     pub terminal_font: String,
     pub terminal_cjk_font: Option<String>,
@@ -358,6 +361,7 @@ impl Default for Settings {
             language: Language::default(),
             appearance: Appearance::default(),
             interface_font_size: 14,
+            show_host_system_icons: true,
             terminal_scheme: TerminalScheme::default(),
             terminal_font: default_terminal_font().to_string(),
             terminal_cjk_font: cfg!(target_os = "windows").then(|| "Microsoft YaHei UI".into()),
@@ -444,6 +448,7 @@ impl Settings {
             settings.http_forward_port = port;
         }
         settings.file_icon_theme = extras.file_icon_theme;
+        settings.show_host_system_icons = extras.show_host_system_icons.unwrap_or(true);
         settings.cursor_style = extras.cursor_style;
         settings.cursor_blinking = extras.cursor_blinking;
         let mut rules = extras.highlight_rules;
@@ -532,6 +537,7 @@ impl Settings {
             ask_download_destination: self.ask_download_destination,
             http_forward_port: Some(self.http_forward_port),
             file_icon_theme: self.file_icon_theme,
+            show_host_system_icons: Some(self.show_host_system_icons),
             cursor_style: self.cursor_style,
             cursor_blinking: self.cursor_blinking,
             highlight_enabled: Some(self.highlights.enabled),
@@ -829,6 +835,7 @@ mod tests {
             download_directory: "/tmp/wqshell-downloads".into(),
             ask_download_destination: true,
             file_icon_theme: crate::file_icons::FileIconTheme::Monochrome,
+            show_host_system_icons: false,
             cursor_style: CursorStyle::Beam,
             cursor_blinking: false,
             highlights: HighlightSettings {
@@ -858,6 +865,7 @@ mod tests {
     fn legacy_settings_keep_extended_defaults() {
         let settings = Settings::parse("appearance = \"dark\"\n");
         assert!(!settings.ask_download_destination);
+        assert!(settings.show_host_system_icons);
         assert_eq!(settings.cursor_style, CursorStyle::Block);
         assert!(settings.cursor_blinking);
         assert!(settings.highlights.enabled);
