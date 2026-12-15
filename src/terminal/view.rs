@@ -277,13 +277,19 @@ impl TerminalView {
         if command.is_empty() {
             return;
         }
+        self.send_paste(command, cx);
+    }
+
+    fn send_paste(&mut self, command: String, cx: &mut Context<Self>) {
         let (mode, cursor) = {
             let term = self.terminal.read(cx).term().lock();
             (*term.mode(), term.renderable_content().cursor.point)
         };
         let bytes = encode_paste(&command, mode);
         self.pasted_command = (mode.contains(TermMode::BRACKETED_PASTE)
-            && !mode.contains(TermMode::ALT_SCREEN))
+            && !mode.contains(TermMode::ALT_SCREEN)
+            && !command.is_empty()
+            && !command.chars().any(char::is_control))
         .then_some((cursor, command));
         self.terminal
             .update(cx, |terminal, _| terminal.send_input(bytes));
@@ -794,11 +800,8 @@ impl EntityInputHandler for TerminalView {
 
     fn paste(&mut self, item: ClipboardItem, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(text) = item.text() {
-            self.pasted_command = None;
             self.selection = None;
-            let bytes = encode_paste(&text, self.mode(cx));
-            self.terminal
-                .update(cx, |terminal, _| terminal.send_input(bytes));
+            self.send_paste(text, cx);
         }
     }
 
@@ -996,8 +999,8 @@ impl Element for TermElement {
             && display_offset == 0
             && let Some((start, text)) = &view.pasted_command
             && start.line.0 >= 0
-            && let Some(row) = grid.get_mut(start.line.0 as usize)
-            && let Some(cells) = row.get_mut(start.column.0..)
+            && let Some(lines) = grid.get_mut(start.line.0 as usize..)
+            && start.column.0 < columns
         {
             let foreground = resolve_color(
                 Color::Named(NamedColor::Foreground),
@@ -1009,7 +1012,7 @@ impl Element for TermElement {
                 content.colors,
                 &palette,
             );
-            soften_pasted_command(cells, text, foreground, background);
+            restore_paste_colors(lines, start.column.0, text, foreground, background);
         }
         let mut selection_ranges = Vec::new();
         if let Some((start, end)) =
@@ -1300,10 +1303,10 @@ struct RenderCell {
     flags: Flags,
 }
 
-fn soften_pasted_command(cells: &mut [RenderCell], text: &str, fg: Rgb, bg: Rgb) {
+fn restore_paste_colors(lines: &mut [Vec<RenderCell>], column: usize, text: &str, fg: Rgb, bg: Rgb) {
     let mut remaining = text;
     let mut count = 0;
-    for cell in cells.iter() {
+    for cell in lines.iter().flatten().skip(column) {
         let spacer = cell.flags.contains(Flags::WIDE_CHAR_SPACER);
         if remaining.is_empty() && !spacer {
             break;
@@ -1323,16 +1326,10 @@ fn soften_pasted_command(cells: &mut [RenderCell], text: &str, fg: Rgb, bg: Rgb)
         return;
     }
 
-    // Keep regular ink, with a tint about one fifth of the way toward it.
-    let blend = |base: u8, ink: u8| ((u16::from(base) * 4 + u16::from(ink)) / 5) as u8;
-    let tint = Rgb {
-        r: blend(bg.r, fg.r),
-        g: blend(bg.g, fg.g),
-        b: blend(bg.b, fg.b),
-    };
-    for cell in &mut cells[..count] {
+    for cell in lines.iter_mut().flatten().skip(column).take(count) {
         cell.fg = fg;
-        cell.bg = tint;
+        cell.bg = bg;
+        cell.flags.remove(Flags::INVERSE);
     }
 }
 
@@ -1619,22 +1616,26 @@ mod tests {
     }
 
     #[test]
-    fn command_paste_softens_only_the_matching_inverse_echo() {
+    fn paste_restores_only_matching_inverse_echo_across_wrapped_rows() {
         let palette = theme::TerminalScheme::default().palette();
         let fg = palette.foreground;
         let bg = palette.background;
-        let mut cells = ["p", "w", "d", "!"].map(|text| RenderCell {
+        let cells = ["$", "i", "p", " ", "a", "!"].map(|text| RenderCell {
             text: text.into(),
             fg: bg,
             bg: fg,
             flags: Flags::INVERSE,
         });
 
-        soften_pasted_command(&mut cells, "pwx", fg, bg);
-        assert!(cells.iter().all(|cell| cell.bg == fg));
-        soften_pasted_command(&mut cells, "pwd", fg, bg);
-        assert!(cells[..3].iter().all(|cell| cell.fg == fg && cell.bg != fg));
-        assert_eq!(cells[3].bg, fg);
+        let mut lines = [cells[..3].to_vec(), cells[3..].to_vec()];
+        restore_paste_colors(&mut lines, 1, "ip x", fg, bg);
+        assert!(lines.iter().flatten().all(|cell| cell.bg == fg));
+        restore_paste_colors(&mut lines, 1, "ip a", fg, bg);
+        assert!(lines.iter().flatten().skip(1).take(4).all(|cell| {
+            cell.fg == fg && cell.bg == bg && !cell.flags.contains(Flags::INVERSE)
+        }));
+        assert_eq!(lines[0][0].bg, fg);
+        assert_eq!(lines[1][2].bg, fg);
     }
 
     #[test]
