@@ -61,6 +61,10 @@ impl Provider {
         }
     }
 
+    fn is_webdav(self) -> bool {
+        matches!(self, Self::WebDav | Self::Jianguoyun)
+    }
+
     fn browser_auth(self) -> Option<super::cloud_auth::CloudAuth> {
         match self {
             Self::GoogleDrive => Some(super::cloud_auth::CloudAuth),
@@ -775,7 +779,8 @@ impl SyncForm {
 
     fn show_setup_dialog(&self, window: &mut Window, cx: &mut Context<Self>) {
         let title = if self.configuring_storage {
-            t!("Configure {provider}", provider = self.provider.label())
+            let provider = if self.provider.is_webdav() { Provider::WebDav } else { self.provider };
+            t!("Configure {provider}", provider = provider.label())
         } else {
             match self.setup {
                 Some(Setup::Create) => t!("Create sync"),
@@ -801,18 +806,27 @@ impl SyncForm {
     }
 
     fn configure_storage(&mut self, provider: Provider, window: &mut Window, cx: &mut Context<Self>) {
+        let opening = !self.configuring_storage;
+        if !opening && provider == self.provider {
+            return;
+        }
         let result = (|| {
-            let Some(saved) = super::config::load(&self.root)? else {
-                return Ok::<_, anyhow::Error>(Default::default());
+            let saved = super::config::load(&self.root)?;
+            let (current, address, account, region) =
+                location_fields(saved.as_ref().map(|saved| saved.location.clone()));
+            let provider = if opening && provider == Provider::WebDav {
+                if saved.is_some() && current.is_webdav() { current } else { Provider::Jianguoyun }
+            } else {
+                provider
             };
-            let (current, address, account, region) = location_fields(Some(saved.location.clone()));
-            if current != provider {
-                return Ok(Default::default());
+            if let Some(saved) = saved.filter(|_| current == provider) {
+                let token = super::config::token(&*self.secrets, &saved.location)?.unwrap_or_default();
+                Ok::<_, anyhow::Error>((provider, address, account, region, token))
+            } else {
+                Ok((provider, String::new(), String::new(), String::new(), Zeroizing::default()))
             }
-            let token = super::config::token(&*self.secrets, &saved.location)?.unwrap_or_default();
-            Ok((address, account, region, token))
         })();
-        let (address, account, region, mut token) = match result {
+        let (provider, address, account, region, mut token) = match result {
             Ok(values) => values,
             Err(error) => {
                 self.status = Some((error.to_string(), true));
@@ -838,8 +852,12 @@ impl SyncForm {
         self.github_advanced = false;
         self.status = None;
         self.clear_conflicts();
-        window.close_dialog(cx);
-        self.show_setup_dialog(window, cx);
+        if opening {
+            window.close_dialog(cx);
+            self.show_setup_dialog(window, cx);
+        } else {
+            cx.notify();
+        }
     }
 
     fn proxy_settings(&self, cx: &App) -> ProxySettings {
@@ -1056,7 +1074,7 @@ impl SyncForm {
                         .border_1().border_color(cx.theme().border).rounded_md()
                         .child(gpui_kit::component::h_flex().px_3().py_3().gap_3().items_center().flex_wrap()
                             .child(gpui_kit::component::v_flex().flex_1().min_w_0().gap_1()
-                                .child(div().font_weight(FontWeight::SEMIBOLD).child(display_provider.label()))
+                                .child(div().font_weight(FontWeight::SEMIBOLD).child(if display_provider == Provider::Jianguoyun { t!("WebDAV · Nutstore") } else { display_provider.label() }))
                                 .child(div().text_sm().text_color(cx.theme().muted_foreground).child(
                                     self.last_success.map_or_else(
                                         || t!("No recent sync result").into_owned(),
@@ -1200,8 +1218,7 @@ impl SyncForm {
                         .children([
                             (Provider::Gist, t!("Authorize with GitHub")),
                             (Provider::GoogleDrive, t!("Authorize with Google Drive")),
-                            (Provider::Jianguoyun, t!("Account email and app password")),
-                            (Provider::WebDav, t!("Server URL and credentials")),
+                            (Provider::WebDav, t!("Nutstore and other WebDAV servers")),
                             (Provider::S3, t!("Bucket URL and access key")),
                         ].into_iter().enumerate().map(|(index, (provider, detail))| {
                             gpui_kit::component::h_flex()
@@ -1229,6 +1246,22 @@ impl SyncForm {
                                 window.close_dialog(cx);
                                 this.show_setup_dialog(window, cx);
                             })))
+                            .when(self.provider.is_webdav(), |body| {
+                                body.child(gpui_kit::component::h_flex().gap_2().flex_wrap().children([
+                                    ("webdav-nutstore-preset", Provider::Jianguoyun, t!("Nutstore (recommended)")),
+                                    ("webdav-custom-preset", Provider::WebDav, t!("Other WebDAV server")),
+                                ].into_iter().map(|(id, provider, label)| {
+                                    Button::new(id).small().label(label).disabled(self.running)
+                                        .map(|button| if self.provider == provider {
+                                            button.secondary()
+                                        } else {
+                                            button.outline()
+                                        })
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.configure_storage(provider, window, cx);
+                                        }))
+                                })))
+                            })
                             .when_some(
                                 self.provider.address_label().filter(|_| {
                                     self.provider != Provider::Gist
@@ -1676,8 +1709,8 @@ mod tests {
             assert!(window.try_find("sync-join-continue").is_none());
             assert!(window.try_find("save-sync-password").is_none());
 
-            assert!(window.try_find(("sync-backend", 5usize)).is_none());
-            window.click(("sync-backend", 4usize), cx);
+            assert!(window.try_find(("sync-backend", 4usize)).is_none());
+            window.click(("sync-backend", 3usize), cx);
             window.render_frame(cx);
             assert!(window.try_find(("sync-backend", 0usize)).is_none());
             assert!(window.try_find("sync-join-continue").is_some());
@@ -1697,6 +1730,13 @@ mod tests {
             window.render_frame(cx);
             assert!(window.try_find("nutstore-app-password-help").is_some());
             assert!(window.try_find("authorize-github-gist").is_none());
+            window.click("webdav-custom-preset", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("nutstore-app-password-help").is_none());
+            window.click("webdav-nutstore-preset", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("nutstore-app-password-help").is_some());
+
 
         })
         .unwrap();

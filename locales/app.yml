@@ -3976,3 +3976,19 @@ _version: 2
 "Bucket URL and access key":
   en: "Bucket URL and access key"
   zh-CN: "存储桶地址和访问密钥"
+
+"Nutstore and other WebDAV servers":
+  en: "Nutstore and other WebDAV servers"
+  zh-CN: "坚果云及其他 WebDAV 服务"
+
+"Nutstore (recommended)":
+  en: "Nutstore (recommended)"
+  zh-CN: "坚果云（推荐）"
+
+"Other WebDAV server":
+  en: "Other WebDAV server"
+  zh-CN: "其他 WebDAV 服务"
+
+"WebDAV · Nutstore":
+  en: "WebDAV · Nutstore"
+  zh-CN: "WebDAV · 坚果云"
