@@ -9,7 +9,7 @@ use sha2::{Digest, Sha256};
 use ureq::{Body, http::Response};
 use url::Url;
 
-use super::{backend::Backend, crypto::MAX_ENVELOPE};
+use super::backend::{Backend, DeviceDocument, MAX_SYNC_DOCUMENT};
 use crate::i18n::t;
 
 const MAX_LIST: usize = 1024 * 1024;
@@ -40,12 +40,14 @@ pub struct Cloud<'a> {
     service: Service<'a>,
     agent: ureq::Agent,
     device: String,
+    filename: String,
     objects: Vec<Object>,
     create_dav_directory: bool,
 }
 
 impl<'a> Cloud<'a> {
     pub fn new(service: Service<'a>, device: &str, proxy: &super::proxy::Settings) -> Result<Self> {
+        let device = uuid::Uuid::parse_str(device)?.to_string();
         Ok(Self {
             service,
             agent: proxy
@@ -55,7 +57,8 @@ impl<'a> Cloud<'a> {
                 .timeout_global(Some(Duration::from_secs(30)))
                 .build()
                 .into(),
-            device: format!("wqshell-sync-v1-{device}.bin"),
+            filename: format!("wqshell-{device}.json"),
+            device,
             objects: Vec::new(),
             create_dav_directory: false,
         })
@@ -125,7 +128,7 @@ impl<'a> Cloud<'a> {
                     let Some(filename) = url.path().strip_prefix(root.path()) else {
                         continue;
                     };
-                    if device_file(filename) {
+                    if device_id(filename).is_some() {
                         objects.push(Object {
                             name: filename.to_owned(),
                             address: url,
@@ -180,7 +183,7 @@ impl<'a> Cloud<'a> {
                     .into_iter()
                     .filter_map(|entry| {
                         let filename = entry.key.strip_prefix(prefix)?;
-                        device_file(filename)
+                        device_id(filename).is_some()
                             .then(|| {
                                 root.join(filename).ok().map(|address| Object {
                                     name: filename.to_owned(),
@@ -206,7 +209,7 @@ impl<'a> Cloud<'a> {
                 let mut uri = Url::parse("https://www.googleapis.com/drive/v3/files")?;
                 uri.query_pairs_mut()
                     .append_pair("spaces", "appDataFolder")
-                    .append_pair("q", "trashed = false and name contains 'wqshell-sync-v1-'")
+                    .append_pair("q", "trashed = false and name contains 'wqshell-'")
                     .append_pair("fields", "nextPageToken,files(id,name)")
                     .append_pair("pageSize", "1000");
                 let bytes = body(self.bearer_get(&uri, token)?, MAX_LIST)?;
@@ -218,7 +221,7 @@ impl<'a> Cloud<'a> {
                 listing
                     .files
                     .into_iter()
-                    .filter(|entry| device_file(&entry.name))
+                    .filter(|entry| device_id(&entry.name).is_some())
                     .map(|entry| {
                         let mut address = uri_without_query(
                             "https://www.googleapis.com/drive/v3/files/",
@@ -243,7 +246,8 @@ impl<'a> Cloud<'a> {
             .map_err(http_error)
     }
 
-    fn download(&self, address: &Url) -> Result<Vec<u8>> {
+    fn download(&self, object: &Object) -> Result<Vec<u8>> {
+        let address = &object.address;
         let response = match &self.service {
             Service::WebDav {
                 username, password, ..
@@ -261,7 +265,8 @@ impl<'a> Cloud<'a> {
             } => self.s3_request("GET", address, region, key, secret, None)?,
             Service::GoogleDrive(token) => self.bearer_get(address, token)?,
         };
-        body(response, MAX_ENVELOPE)
+        let id = device_id(&object.name).context("invalid sync file name")?;
+        DeviceDocument::decode(id, &body(response, MAX_SYNC_DOCUMENT)?)
     }
 
     fn s3_request(
@@ -305,7 +310,7 @@ impl<'a> Cloud<'a> {
             .header("x-amz-content-sha256", &hash)
             .header("Authorization", authorization);
         match payload {
-            Some(payload) => self.agent.run(request.body(payload)?),
+            Some(payload) => self.agent.run(request.header("Content-Type", "application/json").body(payload)?),
             None => self.agent.run(request.body(())?),
         }
         .map_err(http_error)
@@ -329,7 +334,7 @@ impl Backend for Cloud<'_> {
         self.objects
             .iter()
             .map(|object| {
-                let data = self.download(&object.address).map_err(|error| {
+                let data = self.download(object).map_err(|error| {
                     if matches!(self.service, Service::WebDav { .. }) {
                         anyhow!("{}", t!("Could not download WebDAV file {path}: {error}", path = object.address.path(), error = format!("{error:#}")))
                     } else {
@@ -347,15 +352,18 @@ impl Backend for Cloud<'_> {
     }
 
     fn publish(&mut self, _: git2::Oid, payload: &[u8]) -> Result<()> {
+        let document = DeviceDocument::encode(&self.device, payload)?;
+        let payload = document.as_slice();
         let response = match &self.service {
             Service::WebDav {
                 root,
                 username,
                 password,
             } => {
-                let address = root.join(&self.device)?;
+                let address = root.join(&self.filename)?;
                 self.agent
                     .put(address.as_str())
+                    .header("Content-Type", "application/json")
                     .header("Authorization", basic(username, password))
                     .send(payload)
                     .map_err(http_error)
@@ -371,7 +379,7 @@ impl Backend for Cloud<'_> {
                 secret,
             } => self.s3_request(
                 "PUT",
-                &root.join(&self.device)?,
+                &root.join(&self.filename)?,
                 region,
                 key,
                 secret,
@@ -381,7 +389,7 @@ impl Backend for Cloud<'_> {
                 if let Some(object) = self
                     .objects
                     .iter()
-                    .find(|object| object.name == self.device)
+                    .find(|object| object.name == self.filename)
                 {
                     let id = object
                         .address
@@ -395,14 +403,14 @@ impl Backend for Cloud<'_> {
                     self.agent
                         .patch(url.as_str())
                         .header("Authorization", format!("Bearer {token}"))
-                        .header("Content-Type", "application/octet-stream")
+                        .header("Content-Type", "application/json")
                         .send(payload)
                         .map_err(http_error)?
                 } else {
                     let boundary = format!("wqshell-{}", wqshell_hosts::new_id());
                     let metadata =
-                        serde_json::json!({ "name": self.device, "parents": ["appDataFolder"] });
-                    let mut multipart = format!("--{boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n{metadata}\r\n--{boundary}\r\nContent-Type: application/octet-stream\r\n\r\n").into_bytes();
+                        serde_json::json!({ "name": self.filename, "parents": ["appDataFolder"] });
+                    let mut multipart = format!("--{boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n{metadata}\r\n--{boundary}\r\nContent-Type: application/json\r\n\r\n").into_bytes();
                     multipart.extend_from_slice(payload);
                     multipart.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
                     self.agent
@@ -464,11 +472,9 @@ fn uri_without_query(base: &str, id: &str) -> Result<Url> {
     Ok(uri)
 }
 
-fn device_file(filename: &str) -> bool {
-    filename
-        .strip_prefix("wqshell-sync-v1-")
-        .and_then(|name| name.strip_suffix(".bin"))
-        .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok())
+fn device_id(filename: &str) -> Option<&str> {
+    let id = filename.strip_prefix("wqshell-")?.strip_suffix(".json")?;
+    (uuid::Uuid::parse_str(id).ok()?.to_string() == id).then_some(id)
 }
 
 fn body(response: Response<Body>, limit: usize) -> Result<Vec<u8>> {
@@ -537,15 +543,42 @@ mod tests {
     use super::*;
 
     #[test]
+    fn device_document_requires_matching_identity_and_encrypted_payload() {
+        let id = wqshell_hosts::new_id();
+        assert_eq!(device_id(&format!("wqshell-{id}.json")), Some(id.as_str()));
+        assert!(device_id(&format!("wqshell-sync-v1-{id}.bin")).is_none());
+        for name in ["wqshell-sync.json", "wqshell-other.json", "notes.json"] {
+            assert_eq!(device_id(name), None);
+        }
+        let bytes = DeviceDocument::encode(&id, b"ciphertext").unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(json["deviceId"], id);
+        assert_eq!(json["encryption"]["encoding"], "base64");
+        assert!(json["updatedAt"].is_string());
+        assert!(DeviceDocument::decode(&wqshell_hosts::new_id(), &bytes).is_err());
+        for (key, value) in [
+            ("encrypted", serde_json::json!(false)),
+            ("version", serde_json::json!(2)),
+            ("payload", serde_json::json!("invalid!")),
+            ("encryption", serde_json::Value::Null),
+        ] {
+            let mut bad = json.clone();
+            bad[key] = value;
+            assert!(DeviceDocument::decode(&id, &serde_json::to_vec(&bad).unwrap()).is_err());
+        }
+    }
+
+    #[test]
     fn webdav_and_s3_use_the_same_device_file_contract() {
         for (s3, create_directory) in [(false, false), (true, false), (false, true)] {
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
             let address = listener.local_addr().unwrap();
             let device = "12345678-1234-1234-1234-123456789abc";
-            let name = format!("wqshell-sync-v1-{device}.bin");
+            let name = format!("wqshell-{device}.json");
             let expected_name = name.clone();
             let server = std::thread::spawn(move || {
-                for request_id in 0..(if create_directory { 5 } else { 3 }) {
+                let mut uploaded = String::from_utf8(DeviceDocument::encode(device, b"old ciphertext").unwrap()).unwrap();
+                for request_id in 0..(if create_directory { 7 } else { 5 }) {
                     let (mut socket, _) = listener.accept().unwrap();
                     socket
                         .set_read_timeout(Some(Duration::from_secs(5)))
@@ -597,7 +630,7 @@ mod tests {
                             assert_eq!(target, "MKCOL /bucket/prefix/");
                             ("201 Created", String::new())
                         }
-                        0 if s3 => {
+                        0 | 3 if s3 => {
                             assert_eq!(
                                 target,
                                 "GET /bucket?list-type=2&max-keys=1000&prefix=prefix%2F"
@@ -609,7 +642,7 @@ mod tests {
                                 ),
                             )
                         }
-                        0 => {
+                        0 | 3 => {
                             assert_eq!(target, "PROPFIND /bucket/prefix/");
                             (
                                 "207 Multi-Status",
@@ -618,13 +651,14 @@ mod tests {
                                 ),
                             )
                         }
-                        1 => {
+                        1 | 4 => {
                             assert_eq!(target, format!("GET {path}"));
-                            ("200 OK", "old ciphertext".into())
+                            ("200 OK", uploaded.clone())
                         }
                         _ => {
-                            assert_eq!(target, format!("PUT {path}"));
-                            assert_eq!(payload, b"new ciphertext");
+                            assert_eq!(target, format!("PUT /bucket/prefix/wqshell-{device}.json"));
+                            assert_eq!(DeviceDocument::decode(device, &payload).unwrap(), b"new ciphertext");
+                            uploaded = String::from_utf8(payload).unwrap();
                             ("201 Created", String::new())
                         }
                     };
@@ -652,6 +686,7 @@ mod tests {
             }
             assert_eq!(cloud.fetch().unwrap(), vec![b"old ciphertext".to_vec()]);
             cloud.publish(git2::Oid::zero(), b"new ciphertext").unwrap();
+            assert_eq!(cloud.fetch().unwrap(), vec![b"new ciphertext".to_vec()]);
             server.join().unwrap();
         }
     }

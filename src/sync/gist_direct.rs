@@ -11,7 +11,7 @@ use git2::transport::{Service, SmartSubtransport, SmartSubtransportStream, Trans
 use zeroize::Zeroizing;
 
 const SCHEME: &str = "wqshell-gist-direct";
-const MAX_REQUEST: usize = 2 * super::backend::MAX_GIST_DOCUMENT;
+const MAX_REQUEST: usize = 2 * super::backend::MAX_SYNC_DOCUMENT;
 
 thread_local! {
     static TOKEN: RefCell<Option<Zeroizing<String>>> = const { RefCell::new(None) };

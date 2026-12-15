@@ -183,7 +183,7 @@ fn gist_git_transport_rejects_a_concurrent_publish() {
     let remote_dir = tempfile::tempdir().unwrap();
     let repo = Repository::init_bare(remote_dir.path()).unwrap();
     let mut tree = repo.treebuilder(None).unwrap();
-    tree.insert("wqshell-sync.txt", repo.blob(b"wqshell").unwrap(), 0o100644)
+    tree.insert("wqshell-sync.json", repo.blob(br#"{"format":"wqshell-sync","version":1}"#).unwrap(), 0o100644)
         .unwrap();
     let tree = repo.find_tree(tree.write().unwrap()).unwrap();
     let sig = Signature::now("Test", "test@example.invalid").unwrap();
