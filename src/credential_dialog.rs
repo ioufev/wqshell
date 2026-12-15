@@ -1,3 +1,4 @@
+use crate::visual::ToolbarButton as _;
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -261,7 +262,7 @@ fn open_impl(
                             )
                             .child(
                                 Button::new(ElementId::Name(format!("edit-cred-{index}").into()))
-                                    .ghost()
+                                    .tool(cx)
                                     .xsmall()
                                     .icon(IconName::Pencil)
                                     .tooltip(t!("Edit"))
@@ -318,7 +319,7 @@ fn open_impl(
                             )
                             .child(
                                 Button::new(ElementId::Name(format!("delete-cred-{index}").into()))
-                                    .ghost()
+                                    .destructive_tool(cx)
                                     .xsmall()
                                     .icon(IconName::Trash)
                                     .tooltip(t!("Delete"))

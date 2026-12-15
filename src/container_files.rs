@@ -1,3 +1,4 @@
+use crate::visual::ToolbarButton as _;
 use std::collections::{HashMap, HashSet};
 use std::io::Write as _;
 use std::path::PathBuf;
@@ -1308,10 +1309,8 @@ impl Render for ContainerFiles {
             .child(
                 Button::new("discover-docker")
                     .small()
-                    .outline()
-                    .icon(IconName::RefreshCw)
+                    .tool_action(IconName::RefreshCw, self.busy, cx)
                     .label(t!("Refresh"))
-                    .disabled(self.busy)
                     .on_click(cx.listener(|this, _, window, cx| this.discover(window, cx))),
             );
         if self.elevated || self.system_access.is_some_and(SystemAccess::needs_sudo) {
@@ -1438,7 +1437,7 @@ impl Render for ContainerFiles {
                     .child(
                         Button::new("container-parent")
                             .small()
-                            .ghost()
+                            .toolbar_icon(cx)
                             .icon(IconName::ArrowUp)
                             .tooltip(t!("Parent directory"))
                             .disabled(self.busy || self.path == "/")
@@ -1449,7 +1448,7 @@ impl Render for ContainerFiles {
                     .child(
                         Button::new("container-refresh-directory")
                             .small()
-                            .ghost()
+                            .toolbar_icon(cx)
                             .icon(IconName::RefreshCw)
                             .tooltip(t!("Refresh"))
                             .disabled(self.busy)

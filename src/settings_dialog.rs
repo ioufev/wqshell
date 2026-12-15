@@ -1,3 +1,4 @@
+use crate::visual::ToolbarButton as _;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -674,11 +675,9 @@ fn build_settings(
                                     (&fonts, &chinese_fonts),
                                     selected_scheme.get().palette(),
                                     Button::new("reset-terminal-font")
-                                        .outline()
                                         .small()
-                                        .icon(IconName::RotateCcw)
                                         .label(t!("Restore default"))
-                                        .disabled({
+                                        .tool_action(IconName::RotateCcw, {
                                             let saved = extended_settings.borrow();
                                             saved.terminal_font == default_font
                                                 && saved.terminal_cjk_font
@@ -692,7 +691,7 @@ fn build_settings(
                                                         "{:.2}",
                                                         default_settings.terminal_line_height()
                                                     )
-                                        })
+                                        }, cx)
                                         .on_click({
                                             let reset_font = reset_font.clone();
                                             move |_, window, cx| reset_font(window, cx)
@@ -1657,10 +1656,8 @@ fn color_scheme_page(
                 )
                 .child(
                     Button::new("reset-terminal-scheme")
-                        .outline()
                         .small()
-                        .disabled(selected == TerminalScheme::default())
-                        .icon(IconName::RotateCcw)
+                        .tool_action(IconName::RotateCcw, selected == TerminalScheme::default(), cx)
                         .label(t!("Restore default"))
                         .on_click({
                             let selected_state = selected_state.clone();

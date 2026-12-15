@@ -1,3 +1,4 @@
+use crate::visual::ToolbarButton as _;
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -202,7 +203,7 @@ impl Render for BackgroundEditor {
                     )
                     .child(
                         Button::new("remove-terminal-background")
-                            .ghost()
+                            .destructive_tool(cx)
                             .small()
                             .label(t!("Remove image"))
                             .disabled(visuals.image.is_none() || self.choosing)
@@ -475,7 +476,7 @@ pub fn transfer_page(settings: Rc<RefCell<Settings>>, change: Change, cx: &App) 
                 .when(!is_default, |row| {
                     row.child(
                         Button::new("download-directory-default")
-                            .ghost()
+                            .tool(cx)
                             .small()
                             .flex_none()
                             .icon(IconName::RotateCcw)
@@ -918,9 +919,8 @@ impl Render for HighlightRulesEditor {
                     .when(count == 0, |table| {
                         table.child(
                             Button::new("highlight-browse-presets")
-                                .ghost()
                                 .small()
-                                .icon(IconName::Copy)
+                                .tool_action(IconName::Copy, false, cx)
                                 .label(t!("Copy from a preset"))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.builtins_expanded = true;
@@ -1105,9 +1105,8 @@ impl HighlightRulesEditor {
                                         )
                                         .child(
                                             Button::new(("highlight-copy-rule", index))
-                                                .ghost()
                                                 .xsmall()
-                                                .icon(IconName::Copy)
+                                                .tool_action(IconName::Copy, false, cx)
                                                 .label(t!("Copy as custom rule"))
                                                 .on_click(cx.listener(
                                                     move |this, _, window, cx| {
@@ -1136,7 +1135,7 @@ impl HighlightRulesEditor {
         let actions = h_flex()
             .child(
                 Button::new(("highlight-test-rule", index))
-                    .ghost()
+                    .tool(cx)
                     .xsmall()
                     .icon(IconName::FlaskConical)
                     .tooltip(t!("Test this rule"))
@@ -1152,7 +1151,7 @@ impl HighlightRulesEditor {
             )
             .child(
                 Button::new(ElementId::Name(format!("highlight-rule-up-{index}").into()))
-                    .ghost()
+                    .tool(cx)
                     .xsmall()
                     .icon(IconName::ArrowUp)
                     .tooltip(t!("Move rule up"))
@@ -1168,7 +1167,7 @@ impl HighlightRulesEditor {
                 Button::new(ElementId::Name(
                     format!("highlight-rule-down-{index}").into(),
                 ))
-                .ghost()
+                .tool(cx)
                 .xsmall()
                 .icon(IconName::ArrowDown)
                 .tooltip(t!("Move rule down"))
@@ -1186,7 +1185,7 @@ impl HighlightRulesEditor {
                 Button::new(ElementId::Name(
                     format!("highlight-rule-delete-{index}").into(),
                 ))
-                .ghost()
+                .destructive_tool(cx)
                 .xsmall()
                 .icon(IconName::Delete)
                 .tooltip(t!("Delete rule"))
@@ -1775,7 +1774,7 @@ fn shortcut_row(
         } else {
             Button::new(ElementId::Name(format!("shortcut-edit-{index}").into()))
                 .xsmall()
-                .ghost()
+                .tool(cx)
                 .icon(IconName::Pencil)
                 .tooltip(t!("Edit"))
                 .accessibility_label(t!("Edit"))
@@ -1800,7 +1799,7 @@ fn shortcut_row(
         .child(
             Button::new(ElementId::Name(format!("shortcut-reset-{index}").into()))
                 .xsmall()
-                .ghost()
+                .tool(cx)
                 .icon(IconName::RotateCcw)
                 .tooltip(t!("Reset"))
                 .accessibility_label(t!("Reset"))

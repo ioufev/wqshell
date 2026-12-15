@@ -1,9 +1,14 @@
+use gpui_kit::assets::IconName;
 use std::rc::Rc;
 
 use gpui_kit::{
     App, Div, Hsla, InteractiveElement as _, Styled as _,
-    component::h_flex,
     component::theme::{ActiveTheme, Theme, ThemeConfigColors},
+    component::{
+        Disableable as _, Icon,
+        button::{Button, ButtonCustomVariant, ButtonVariants as _},
+        h_flex,
+    },
     px, rgb,
 };
 
@@ -182,4 +187,54 @@ pub fn cyan_icon(cx: &App) -> Hsla {
 
 pub fn usage_amber_meter() -> Hsla {
     rgb(0xdab47c).into()
+}
+
+pub(crate) trait ToolbarButton {
+    fn tool(self, cx: &App) -> Self;
+    fn toolbar_icon(self, cx: &App) -> Self;
+    fn tool_action(self, icon: IconName, disabled: bool, cx: &App) -> Self;
+    fn destructive_tool(self, cx: &App) -> Self;
+}
+
+fn tool_style(cx: &App) -> ButtonCustomVariant {
+    ButtonCustomVariant::new(cx)
+        .hover(cx.theme().accent)
+        .active(
+            cx.theme()
+                .primary
+                .opacity(if cx.theme().is_dark() { 0.28 } else { 0.16 }),
+        )
+}
+
+impl ToolbarButton for Button {
+    fn tool(self, cx: &App) -> Self {
+        self.custom(tool_style(cx).foreground(icon(cx)))
+            .rounded(px(5.))
+            .min_w(px(24.))
+            .min_h(px(24.))
+    }
+
+    fn toolbar_icon(self, cx: &App) -> Self {
+        self.tool(cx).size(px(28.))
+    }
+
+    fn tool_action(self, name: IconName, disabled: bool, cx: &App) -> Self {
+        // Leave disabled icons unstyled so they inherit the button's muted text.
+        let glyph = Icon::new(name).when(!disabled, |i| i.text_color(icon(cx)));
+        self.custom(tool_style(cx))
+            .rounded(px(5.))
+            .icon(glyph)
+            .disabled(disabled)
+    }
+
+    fn destructive_tool(self, cx: &App) -> Self {
+        let danger = cx.theme().danger;
+        self.custom(
+            ButtonCustomVariant::new(cx)
+                .foreground(cx.theme().muted_foreground)
+                .hover(danger.opacity(0.14))
+                .active(danger.opacity(0.24)),
+        )
+        .rounded(px(5.))
+    }
 }

@@ -1,3 +1,4 @@
+use crate::visual::ToolbarButton as _;
 use std::collections::VecDeque;
 use std::io::Write as _;
 use std::ops::Range;
@@ -7,7 +8,7 @@ use alacritty_terminal::vte::ansi::{Attr, Color, Handler, NamedColor, Processor}
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Root, Sizable as _, WindowExt as _,
-    button::{Button, ButtonVariants as _},
+    button::Button,
     dialog::DialogButtonProps,
     h_flex,
     input::{Input, InputEvent, InputState},
@@ -707,8 +708,7 @@ impl Render for LogView {
                     .child(
                         Button::new("docker-log-end")
                             .small()
-                            .ghost()
-                            .icon(IconName::ArrowDown)
+                            .tool_action(IconName::ArrowDown, false, cx)
                             .label(t!("Latest logs"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.scroll.scroll_to_bottom();
@@ -719,7 +719,7 @@ impl Render for LogView {
                     .child(
                         Button::new("docker-log-copy")
                             .small()
-                            .ghost()
+                            .tool(cx)
                             .icon(IconName::Copy)
                             .tooltip(t!("Copy visible logs"))
                             .disabled(self.lines.is_empty())

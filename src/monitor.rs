@@ -1,3 +1,4 @@
+use crate::visual::ToolbarButton as _;
 use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
@@ -1020,7 +1021,7 @@ impl MonitorPanel {
                     )
                     .child(
                         Button::new("copy-monitor-ip")
-                            .ghost()
+                            .tool(cx)
                             .xsmall()
                             .icon(IconName::Copy)
                             .tooltip(t!("Copy host address"))
@@ -1037,7 +1038,7 @@ impl MonitorPanel {
                     )
                     .child(
                         Button::new("show-system-info")
-                            .ghost()
+                            .tool(cx)
                             .xsmall()
                             .icon(IconName::Info)
                             .tooltip(t!("System information"))

@@ -1,3 +1,4 @@
+use crate::visual::ToolbarButton as _;
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
@@ -230,7 +231,7 @@ fn open_form(
                             .child(div().text_sm().flex_1().child(label))
                             .child(
                                 Button::new(ElementId::Name(format!("delete-rule-{index}").into()))
-                                    .ghost()
+                                    .destructive_tool(cx)
                                     .xsmall()
                                     .icon(IconName::Trash)
                                     .on_click(move |_, window, cx| {

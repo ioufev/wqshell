@@ -1,3 +1,4 @@
+use crate::visual::ToolbarButton as _;
 use sha2::{Digest, Sha256};
 use std::future::Future;
 use std::ops::Range;
@@ -823,18 +824,13 @@ fn toolbar_button(
     active: bool,
     cx: &App,
 ) -> Button {
-    let color = if active {
-        cx.theme().primary
-    } else {
-        visual::icon(cx)
-    };
     Button::new(id)
-        .ghost()
+        .tool(cx)
         .w(px(28.))
         .h(px(28.))
         .p_0()
         .tooltip(label)
-        .icon(Icon::new(icon).small().text_color(color))
+        .icon(Icon::new(icon).small())
         .when(active, |button| button.bg(visual::selected(cx)))
         .disabled(!enabled)
 }

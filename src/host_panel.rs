@@ -1,3 +1,4 @@
+use crate::visual::ToolbarButton as _;
 use std::collections::{HashMap, HashSet};
 use std::io::{Read as _, Write as _};
 use std::rc::Rc;
@@ -7,7 +8,7 @@ use gpui_kit::TestSupportExt as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme, Icon, Sizable, WindowExt,
-    button::{Button, ButtonVariants as _},
+    button::Button,
     dialog::DialogButtonProps,
     h_flex,
     input::{Input, InputEvent, InputState},
@@ -1254,7 +1255,7 @@ impl HostPanel {
                             "copy-credential-public-{}",
                             credential.id
                         )))
-                        .ghost()
+                        .tool(cx)
                         .xsmall()
                         .icon(IconName::Copy)
                         .accessibility_label(t!("Copy public key"))
@@ -1275,7 +1276,7 @@ impl HostPanel {
                 Button::new(ElementId::Name(
                     format!("edit-credential-{}", credential.id).into(),
                 ))
-                .ghost()
+                .tool(cx)
                 .xsmall()
                 .map(|button| {
                     if pending_key {
@@ -1598,7 +1599,7 @@ impl Render for HostPanel {
                             .pb_0p5()
                             .child(
                                 Button::new("settings")
-                                    .ghost()
+                                    .tool(cx)
                                     .small()
                                     .size(px(24.))
                                     .icon(IconName::Settings)
@@ -1610,7 +1611,7 @@ impl Render for HostPanel {
                             )
                             .child(if hosts_active {
                                 Button::new("new-host")
-                                    .ghost()
+                                    .tool(cx)
                                     .small()
                                     .size(px(24.))
                                     .icon(IconName::Plus)
@@ -1625,7 +1626,7 @@ impl Render for HostPanel {
                                     .into_any_element()
                             } else {
                                 Button::new("new-credential")
-                                    .ghost()
+                                    .tool(cx)
                                     .small()
                                     .size(px(24.))
                                     .icon(IconName::Plus)
@@ -1639,7 +1640,7 @@ impl Render for HostPanel {
                             })
                             .child(div().w(px(1.)).h(px(14.)).bg(visual::divider(cx)))
                             .child(Button::new("connections-panel-toggle")
-                                .small().ghost().size(px(24.))
+                                .small().tool(cx).size(px(24.))
                                 .icon(IconName::ChevronDown)
                                 .tooltip(t!("Hide host panel"))
                                 .accessibility_label(t!("Hide host panel"))

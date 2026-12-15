@@ -1,5 +1,6 @@
 //! Read-only Docker instance and container inspection for a terminal session.
 
+use crate::visual::ToolbarButton as _;
 use std::{collections::HashSet, io::Write as _, path::PathBuf, rc::Rc};
 
 use anyhow::{Context as _, ensure};
@@ -860,7 +861,7 @@ impl DockerOverview {
                                 .child(
                                     Button::new(("copy-docker-registry-mirror", index))
                                         .small()
-                                        .ghost()
+                                        .tool(cx)
                                         .icon(IconName::Copy)
                                         .tooltip(t!("Copy"))
                                         .on_click(move |_, _, cx| {
@@ -1027,7 +1028,7 @@ impl DockerOverview {
                         }),
                 )
                 .child(
-                    h_flex().gap_2().child(Self::log_button(log_target)).child(
+                    h_flex().gap_2().child(Self::log_button(log_target, cx)).child(
                         Button::new("docker-browse-files")
                             .outline()
                             .small()
@@ -1256,7 +1257,7 @@ impl DockerOverview {
                 row.child(
                     Button::new("copy-docker-image-reference")
                         .xsmall()
-                        .ghost()
+                        .tool(cx)
                         .icon(IconName::Copy)
                         .tooltip(t!("Copy"))
                         .on_click(move |_, _, cx| {
@@ -1459,13 +1460,11 @@ impl DockerOverview {
         })
     }
 
-    fn log_button(target: Option<Target>) -> Button {
+    fn log_button(target: Option<Target>, cx: &gpui_kit::App) -> Button {
         Button::new("docker-open-logs")
             .small()
-            .ghost()
-            .icon(IconName::File)
+            .tool_action(IconName::File, target.is_none(), cx)
             .label(t!("Logs"))
-            .disabled(target.is_none())
             .on_click(move |_, window, cx| {
                 cx.stop_propagation();
                 if let Some(target) = target.clone()
@@ -1702,7 +1701,7 @@ impl DockerOverview {
                     .child(
                         Button::new("docker-row-details")
                             .small()
-                            .ghost()
+                            .tool(cx)
                             .label(t!("Details"))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 cx.stop_propagation();
@@ -1715,10 +1714,8 @@ impl DockerOverview {
                             container.id
                         )))
                             .small()
-                            .ghost()
-                            .icon(IconName::FolderOpen)
+                            .tool_action(IconName::FolderOpen, !running || files_target.is_none(), cx)
                             .label(t!("Container files"))
-                            .disabled(!running || files_target.is_none())
                             .on_click(move |_, window, cx| {
                                 cx.stop_propagation();
                                 if let Some((engine, instance, container)) = &files_target {
@@ -1732,11 +1729,11 @@ impl DockerOverview {
                                 }
                             }),
                     )
-                    .child(Self::log_button(direct.clone()))
+                    .child(Self::log_button(direct.clone(), cx))
                     .child(
                         Button::new("docker-row-shell")
                             .small()
-                            .ghost()
+                            .tool(cx)
                             .label(t!("Enter container"))
                             .disabled(!running || self.elevated)
                             .on_click(move |_, window, cx| {
@@ -1749,7 +1746,7 @@ impl DockerOverview {
                     .child(
                         Button::new("docker-row-shell-options")
                             .small()
-                            .ghost()
+                            .tool(cx)
                             .icon(IconName::ChevronDown)
                             .tooltip(t!("Shell options"))
                             .disabled(!running || self.elevated)
@@ -1763,7 +1760,7 @@ impl DockerOverview {
                     .child(
                         Button::new("docker-row-more")
                             .small()
-                            .ghost()
+                            .tool(cx)
                             .label("⋯")
                             .tooltip(t!("More"))
                             .disabled(actions.is_empty() || self.busy || self.elevated)
@@ -2188,7 +2185,7 @@ impl DockerOverview {
                         h_flex().w(px(100.)).flex_none().child(
                             Button::new(("docker-image-more", index))
                                 .small()
-                                .ghost()
+                                .tool(cx)
                                 .label("⋯")
                                 .tooltip(t!("More"))
                                 .disabled(self.busy)
@@ -2514,10 +2511,8 @@ impl Render for DockerOverview {
                     .child(
                         Button::new("docker-instance-details")
                             .small()
-                            .ghost()
-                            .icon(IconName::Info)
+                            .tool_action(IconName::Info, instance.is_none(), cx)
                             .label(t!("Engine details"))
-                            .disabled(instance.is_none())
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.open_engine_details(window, cx)
                             })),
@@ -2525,10 +2520,8 @@ impl Render for DockerOverview {
                     .child(
                         Button::new("docker-overview-refresh")
                             .small()
-                            .outline()
-                            .icon(IconName::RefreshCw)
+                            .tool_action(IconName::RefreshCw, self.busy, cx)
                             .label(t!("Refresh"))
-                            .disabled(self.busy)
                             .on_click(cx.listener(|this, _, window, cx| this.refresh(window, cx))),
                     ),
             )

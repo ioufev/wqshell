@@ -1,5 +1,6 @@
 mod quick_controls;
 
+use crate::visual::ToolbarButton as _;
 use std::{
     cell::{Cell, RefCell},
     cmp::Ordering,
@@ -3657,9 +3658,8 @@ impl Workspace {
     fn sidebar_toggle(&self, cx: &mut Context<Self>) -> Button {
         let hidden = self.sidebar_layout.sidebar_hidden;
         let label = if hidden { t!("Show sidebar") } else { t!("Hide sidebar") };
-        Button::new("connection-sidebar-toggle").small().ghost()
-            .icon(Icon::new(if hidden { IconName::PanelLeftOpen } else { IconName::PanelLeftClose })
-                .text_color(visual::icon(cx)))
+        Button::new("connection-sidebar-toggle").small().tool(cx)
+            .icon(if hidden { IconName::PanelLeftOpen } else { IconName::PanelLeftClose })
             .tooltip(label.clone()).accessibility_label(label)
             .on_click(cx.listener(|this, _, window, cx| {
                 this.sidebar_layout.sidebar_hidden = !this.sidebar_layout.sidebar_hidden;
@@ -3674,8 +3674,8 @@ impl Workspace {
             .id("collapsed-host-bar").test_support()
             .justify_end().px_2()
             .mb(px(1.)) // Match the outer bottom border of the tools panel.
-            .child(Button::new("connections-panel-toggle").small().ghost().h(px(24.))
-                .icon(IconName::ChevronUp)
+            .child(Button::new("connections-panel-toggle").small().h(px(24.))
+                .tool_action(IconName::ChevronUp, false, cx)
                 .label(t!("Hosts / Keys"))
                 .tooltip(label.clone()).accessibility_label(label)
                 .on_click(cx.listener(|this, _, window, cx| {
@@ -3711,7 +3711,7 @@ impl Workspace {
                     .child(div().w(px(1.)).h(px(14.)).mx_1().bg(visual::divider(cx)))
                     .child(
                     Button::new("terminal-tools-toggle")
-                        .ghost()
+                        .tool(cx)
                         .small()
                         .icon(if tools_hidden {
                             IconName::PanelBottomOpen
@@ -3725,7 +3725,7 @@ impl Workspace {
             })
             .child(
                 Button::new("terminal-fullscreen-toggle")
-                    .ghost()
+                    .tool(cx)
                     .small()
                     .icon(if fullscreen {
                         IconName::Minimize
@@ -4061,7 +4061,7 @@ impl Workspace {
                     .when(needs_more, |toolbar| {
                         toolbar.child(
                             Button::new("more-terminal-tabs")
-                                .ghost()
+                                .tool(cx)
                                 .small()
                                 .w(px(MORE_WIDTH))
                                 .icon(IconName::ChevronDown)
@@ -5009,7 +5009,7 @@ impl Workspace {
                         let copy_address = address.clone();
                         row.child(
                             Button::new(("copy-forward-address", index))
-                                .ghost()
+                                .tool(cx)
                                 .xsmall()
                                 .icon(IconName::Copy)
                                 .tooltip(t!("Copy address"))
@@ -5024,7 +5024,7 @@ impl Workspace {
                             |row| {
                                 row.child(
                                     Button::new(("open-http-forward", index))
-                                        .ghost()
+                                        .tool(cx)
                                         .xsmall()
                                         .icon(IconName::ExternalLink)
                                         .tooltip(t!("Open in browser"))
@@ -5035,7 +5035,7 @@ impl Workspace {
                     })
                     .child(
                         Button::new(("edit-forward-rule", index))
-                            .ghost()
+                            .tool(cx)
                             .xsmall()
                             .icon(IconName::Pencil)
                             .tooltip(if state.active() {
@@ -5082,7 +5082,7 @@ impl Workspace {
                     )
                     .child(
                         Button::new(("more-forward-actions", index))
-                            .ghost()
+                            .tool(cx)
                             .xsmall()
                             .icon(IconName::Ellipsis)
                             .tooltip(t!("More actions"))
@@ -5127,9 +5127,8 @@ impl Workspace {
                     .justify_end()
                     .child(
                         Button::new("new-forward-rule")
-                            .outline()
                             .small()
-                            .icon(IconName::Plus)
+                            .tool_action(IconName::Plus, false, cx)
                             .label(t!("New forwarding rule"))
                             .on_click(move |_, window, cx| {
                                 let workspace = workspace.clone();
@@ -5207,7 +5206,7 @@ impl Workspace {
                     }))
                     .child(
                         Button::new("command-history-refresh")
-                            .ghost()
+                            .toolbar_icon(cx)
                             .small()
                             .icon(IconName::RefreshCw)
                             .tooltip(format!("{} · {}", t!("Refresh"), timing_hint))
@@ -5296,9 +5295,8 @@ impl Workspace {
                             .child(div().w(px(76.)).flex_none().when(single_line, |actions| {
                                 actions.child(
                                     Button::new(("command-history-run", index))
-                                        .ghost()
                                         .small()
-                                        .icon(IconName::Play)
+                                        .tool_action(IconName::Play, false, cx)
                                         .label(t!("Run"))
                                         .w_full()
                                         .tooltip(t!("Run in terminal"))
@@ -5420,7 +5418,7 @@ impl Workspace {
                         };
                         toolbar.child(
                             Button::new("toggle-process-refresh")
-                                .ghost()
+                                .toolbar_icon(cx)
                                 .small()
                                 .icon(if paused {
                                     IconName::Play
@@ -5468,11 +5466,9 @@ impl Workspace {
                     })
                     .child(
                         Button::new("refresh-remote-tool")
-                            .ghost()
                             .small()
-                            .icon(IconName::RefreshCw)
+                            .tool_action(IconName::RefreshCw, !connected || loading, cx)
                             .label(t!("Refresh"))
-                            .disabled(!connected || loading)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.refresh_remote_tool(tab_id, kind, cx);
                             })),
@@ -5735,8 +5731,7 @@ impl Workspace {
                                             .child(
                                                 Button::new("copy-process-detail-command")
                                                     .small()
-                                                    .ghost()
-                                                    .icon(IconName::Copy)
+                                                    .tool_action(IconName::Copy, false, cx)
                                                     .label(t!("Copy command"))
                                                     .on_click({
                                                         let command = command.clone();
@@ -5759,8 +5754,7 @@ impl Workspace {
                                         h_flex().child(
                                             Button::new("copy-process-detail-pid")
                                                 .small()
-                                                .outline()
-                                                .icon(IconName::Copy)
+                                                .tool_action(IconName::Copy, false, cx)
                                                 .label(t!("Copy PID"))
                                                 .on_click(move |_, _, cx| {
                                                     cx.write_to_clipboard(

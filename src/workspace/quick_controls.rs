@@ -1,3 +1,4 @@
+use crate::visual::ToolbarButton as _;
 use super::*;
 use crate::settings::{MAX_TERMINAL_FONT_SIZE, MIN_TERMINAL_FONT_SIZE};
 use crate::sync::dialog::SyncForm;
@@ -56,7 +57,7 @@ impl Workspace {
             .anchor(Anchor::TopRight)
             .trigger(
                 Button::new(trigger)
-                    .ghost()
+                    .tool(cx)
                     .small()
                     .loading(
                         sync && self
@@ -68,8 +69,7 @@ impl Workspace {
                     .icon(
                         Icon::default()
                             .data(icon)
-                            .size(px(16.))
-                            .text_color(visual::icon(cx)),
+                            .size(px(16.)),
                     )
                     .tooltip(label.clone())
                     .accessibility_label(label.clone()),
@@ -141,10 +141,9 @@ impl Workspace {
                             .pt_2()
                             .child(
                                 Button::new("quick-settings")
-                                    .ghost()
                                     .small()
                                     .w_full()
-                                    .icon(IconName::Settings)
+                                    .tool_action(IconName::Settings, false, cx)
                                     .label(if sync {
                                         t!("Sync settings")
                                     } else {

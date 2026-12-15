@@ -1,5 +1,6 @@
 mod packed_upload;
 
+use crate::visual::ToolbarButton as _;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -859,9 +860,9 @@ impl SftpView {
     fn directory_bookmark_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let view = cx.entity().downgrade();
         Button::new("sftp-directory-bookmarks")
-            .ghost()
+            .toolbar_icon(cx)
             .small()
-            .icon(Icon::new(IconName::Bookmark).text_color(visual::icon(cx)))
+            .icon(IconName::Bookmark)
             .tooltip(t!("Directory bookmarks"))
             .accessibility_label(t!("Directory bookmarks"))
             .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| {
@@ -949,7 +950,7 @@ impl SftpView {
                             .child(h_flex().items_center().justify_between()
                                 .child(div().text_sm().child(t!("Directory bookmarks")))
                                 .child(h_flex().gap_1()
-                                    .child(Button::new("remove-directory-bookmark").ghost().small()
+                                    .child(Button::new("remove-directory-bookmark").destructive_tool(cx).small()
                                         .icon(IconName::Trash).tooltip(t!("Remove directory bookmark"))
                                         .disabled(!paths.iter().any(|path| path == selected))
                                         .on_click(move |_, window, cx| {
@@ -2365,27 +2366,27 @@ impl SftpView {
                     .child(div().w(px(1.)).h(px(16.)).mx_1().bg(visual::divider(cx)))
                     .child(
                         Button::new("sftp-up")
-                            .ghost()
+                            .toolbar_icon(cx)
                             .small()
-                            .icon(Icon::new(IconName::ArrowUp).text_color(visual::icon(cx)))
+                            .icon(IconName::ArrowUp)
                             .tooltip(t!("Parent directory"))
                             .disabled(self.remote.loading || self.remote.path == "/")
                             .on_click(cx.listener(|this, _, _, cx| this.go_up(cx))),
                     )
                     .child(
                         Button::new("sftp-refresh")
-                            .ghost()
+                            .toolbar_icon(cx)
                             .small()
-                            .icon(Icon::new(IconName::RefreshCw).text_color(visual::icon(cx)))
+                            .icon(IconName::RefreshCw)
                             .tooltip(t!("Refresh"))
                             .disabled(self.remote.loading)
                             .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
                     )
                     .child(
                         Button::new("sftp-home")
-                            .ghost()
+                            .toolbar_icon(cx)
                             .small()
-                            .icon(Icon::new(IconName::House).text_color(visual::icon(cx)))
+                            .icon(IconName::House)
                             .tooltip(t!("Home directory"))
                             .disabled(self.remote.loading)
                             .on_click(cx.listener(|this, _, _, cx| this.go_home(cx))),
@@ -2400,9 +2401,9 @@ impl SftpView {
                     .child(div().w(px(1.)).h(px(16.)).mx_1().bg(visual::divider(cx)))
                     .child(
                         Button::new("sftp-upload")
-                            .ghost()
+                            .toolbar_icon(cx)
                             .small()
-                            .icon(Icon::new(IconName::Upload).text_color(visual::icon(cx)))
+                            .icon(IconName::Upload)
                             .tooltip(t!("Upload"))
                             .disabled(!can_upload)
                             .on_click(cx.listener(|this, _, window, cx| {
@@ -2411,18 +2412,18 @@ impl SftpView {
                     )
                     .child(
                         Button::new("sftp-upload-folder")
-                            .ghost()
+                            .toolbar_icon(cx)
                             .small()
-                            .icon(Icon::new(IconName::FolderInput).text_color(visual::icon(cx)))
+                            .icon(IconName::FolderInput)
                             .tooltip(t!("Upload folder"))
                             .disabled(!can_upload)
                             .on_click(cx.listener(|this, _, _, cx| this.select_upload_folder(cx))),
                     )
                     .child(
                         Button::new("sftp-download")
-                            .ghost()
+                            .toolbar_icon(cx)
                             .small()
-                            .icon(Icon::new(IconName::Download).text_color(visual::icon(cx)))
+                            .icon(IconName::Download)
                             .tooltip(t!("Download"))
                             .disabled(!can_download)
                             .on_click(cx.listener(|this, _, _, cx| this.choose_download(cx))),
@@ -3204,9 +3205,9 @@ fn render_transfer_popover(
         .anchor(Anchor::TopRight)
         .trigger(
             Button::new("sftp-download-list")
-                .ghost()
+                .toolbar_icon(cx)
                 .small()
-                .icon(Icon::new(IconName::List).text_color(visual::icon(cx)))
+                .icon(IconName::List)
                 .tooltip(t!("Transfer list"))
                 .when_some(transfers.read(cx).activity_badge(cx), |button, badge| {
                     button.child(badge)
@@ -3286,12 +3287,13 @@ fn download_folder_bar(
             "open-default-download-folder",
             folder.to_path_buf(),
             true,
+            cx,
         ))
 }
 
-fn open_download_folder_button(id: impl Into<ElementId>, folder: PathBuf, create: bool) -> Button {
+fn open_download_folder_button(id: impl Into<ElementId>, folder: PathBuf, create: bool, cx: &App) -> Button {
     Button::new(id)
-        .ghost()
+        .tool(cx)
         .xsmall()
         .icon(IconName::FolderOpen)
         .tooltip(t!("Open download folder"))
@@ -3325,7 +3327,7 @@ impl TransferLog {
         let resume_log = log.clone();
         let clear = || {
             Button::new("clear-transfer-history")
-                .ghost()
+                .destructive_tool(cx)
                 .when(compact, |button| button.xsmall())
                 .when(!compact, |button| button.small())
                 .icon(IconName::Trash)
@@ -3483,7 +3485,7 @@ impl TransferLog {
                             )
                             .child(
                                 Button::new("discard-transfer-progress")
-                                    .ghost()
+                                    .destructive_tool(cx)
                                     .xsmall()
                                     .label(t!("Discard progress"))
                                     .on_click(move |_, _, cx| {
@@ -3636,7 +3638,7 @@ impl TransferLog {
                                     let folder = path.parent().map(Path::to_path_buf);
                                     row.child(
                                         Button::new(("open-downloaded-file", index))
-                                            .ghost()
+                                            .tool(cx)
                                             .xsmall()
                                             .icon(IconName::ExternalLink)
                                             .tooltip(t!("Open downloaded file"))
@@ -3659,6 +3661,7 @@ impl TransferLog {
                                                 ("open-download-directory", index),
                                                 folder,
                                                 false,
+                                                cx,
                                             ))
                                         },
                                     )

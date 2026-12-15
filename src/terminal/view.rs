@@ -1,6 +1,7 @@
 //! GPUI view of a terminal: paints the character grid, forwards keyboard,
 //! IME and paste input to the session.
 
+use crate::visual::ToolbarButton as _;
 use std::ops::Range;
 use std::panic::Location;
 use std::rc::Rc;
@@ -678,7 +679,7 @@ impl Render for TerminalView {
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .child(
                             Button::new("terminal-selection-copy")
-                                .ghost()
+                                .tool(cx)
                                 .xsmall()
                                 .icon(IconName::Copy)
                                 .tooltip(t!("Copy"))
@@ -690,7 +691,7 @@ impl Render for TerminalView {
                         )
                         .child(
                             Button::new("terminal-selection-paste")
-                                .ghost()
+                                .tool(cx)
                                 .xsmall()
                                 .icon(IconName::ClipboardPaste)
                                 .tooltip(t!("Paste into terminal"))
