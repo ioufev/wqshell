@@ -505,6 +505,56 @@ impl MonitorPanel {
         }
     }
 
+    pub(crate) fn session_status(&self, host: &Host, cx: &App) -> AnyElement {
+        let metrics = self.metrics.as_ref().filter(|_| {
+            self.host.as_ref().is_some_and(|active| active.id == host.id)
+        });
+        let os = metrics.map(|m| m.os_name.as_deref().unwrap_or(&m.os)).unwrap_or("—");
+        let arch = metrics.and_then(|m| m.arch.as_deref()).unwrap_or("—");
+        let latency = metrics.and_then(|m| m.latency)
+            .map_or_else(|| "—".to_owned(), |ms| format!("{ms:.0} ms"));
+        let info = metrics.map(|m| SystemInfo::new(m, &host.address, &rust_i18n::locale()));
+        let divider = || div().flex_none().w(px(1.)).h(px(12.)).bg(visual::divider(cx));
+        let copy = |id: &'static str, value: &str| {
+            let text = value.to_owned();
+            let hint = text.clone();
+            div().id(id).test_support().aria_value(text.clone())
+                .min_w_0().truncate().child(text.clone())
+                .when(value != "—" && !value.is_empty(), |item| {
+                    item.cursor_pointer()
+                        .hover(|el| el.text_color(cx.theme().foreground))
+                        .tooltip(move |_, cx| cx.new(|_| Tooltip::new(hint.clone())).into())
+                        .on_click(move |_, window, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                            window.push_notification(Notification::success(t!("Copied.")), cx);
+                        })
+                })
+        };
+        h_flex()
+            .id("session-status").test_support()
+            .flex_none().h(px(26.)).items_center().gap_2().px_3()
+            .overflow_hidden().border_t_1().border_color(visual::divider(cx))
+            .bg(visual::chrome(cx)).text_xs().text_color(cx.theme().muted_foreground)
+            .child(div().id("status-os").test_support().aria_value(os.to_owned())
+                .min_w_0().truncate().child(os.to_owned())
+                .when_some(info, |item, info| {
+                    item.cursor_pointer().hover(|el| el.text_color(cx.theme().foreground))
+                        .tooltip(|_, cx| cx.new(|_| Tooltip::new(t!("System information").into_owned())).into())
+                        .on_click(move |_, window, cx| info.clone().open(window, cx))
+                }))
+            .child(divider())
+            .child(copy("status-arch", arch))
+            .child(divider())
+            .child(copy("status-user", &host.username))
+            .child(div().flex_1().min_w_0())
+            .child(copy("status-address", &host.address))
+            .child(divider())
+            .child(h_flex().flex_none().gap_1().items_center()
+                .child(Icon::new(IconName::Activity).size(px(13.)).text_color(visual::purple_icon(cx)))
+                .child(latency))
+            .into_any_element()
+    }
+
     pub fn set_host(
         &mut self,
         host: Option<Host>,
@@ -993,39 +1043,7 @@ impl MonitorPanel {
                                 let Some(info) = show_system_info.clone() else {
                                     return;
                                 };
-                                let copy_info = info.copy_text();
-                                window.open_dialog(cx, move |dialog, window, _| {
-                                    let preview = info.clone();
-                                    let viewport = window.viewport_size();
-                                    let copy_info = copy_info.clone();
-                                    dialog
-                                        .title(t!("System information"))
-                                        .width((viewport.width - px(48.)).min(px(600.)))
-                                        .content(move |content, _, cx| {
-                                            content.child(preview.render(viewport.height, cx))
-                                        })
-                                        .footer(
-                                            DialogFooter::new().child(
-                                                Button::new("copy-system-info")
-                                                    .icon(IconName::Copy)
-                                                    .label(t!("Copy all"))
-                                                    .outline()
-                                                    .on_click(move |_, window, cx| {
-                                                        cx.write_to_clipboard(
-                                                            ClipboardItem::new_string(
-                                                                copy_info.clone(),
-                                                            ),
-                                                        );
-                                                        window.push_notification(
-                                                            Notification::success(t!(
-                                                                "System information copied."
-                                                            )),
-                                                            cx,
-                                                        );
-                                                    }),
-                                            ),
-                                        )
-                                });
+                                info.open(window, cx);
                             })),
                     ),
             )
@@ -2007,6 +2025,43 @@ struct InfoGroup {
 }
 
 impl SystemInfo {
+    fn open(self, window: &mut Window, cx: &mut App) {
+        let info = self;
+        let copy_info = info.copy_text();
+        window.open_dialog(cx, move |dialog, window, _| {
+            let preview = info.clone();
+            let viewport = window.viewport_size();
+            let copy_info = copy_info.clone();
+            dialog
+                .title(t!("System information"))
+                .width((viewport.width - px(48.)).min(px(600.)))
+                .content(move |content, _, cx| {
+                    content.child(preview.render(viewport.height, cx))
+                })
+                .footer(
+                    DialogFooter::new().child(
+                        Button::new("copy-system-info")
+                            .icon(IconName::Copy)
+                            .label(t!("Copy all"))
+                            .outline()
+                            .on_click(move |_, window, cx| {
+                                cx.write_to_clipboard(
+                                    ClipboardItem::new_string(
+                                        copy_info.clone(),
+                                    ),
+                                );
+                                window.push_notification(
+                                    Notification::success(t!(
+                                        "System information copied."
+                                    )),
+                                    cx,
+                                );
+                            }),
+                    ),
+                )
+        });
+    }
+
     fn new(metrics: &SystemMetrics, host_address: &str, locale: &str) -> Self {
         let system = InfoGroup {
             title: None,

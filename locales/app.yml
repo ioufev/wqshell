@@ -4073,3 +4073,7 @@ _version: 2
 "Icon color":
   en: "Icon color"
   zh-CN: "图标颜色"
+
+"Copied.":
+  en: "Copied."
+  zh-CN: "已复制"

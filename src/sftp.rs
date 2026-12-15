@@ -3011,6 +3011,9 @@ impl SftpView {
             cx.has_active_drag() && bounds.contains(&window.mouse_position())
         });
         let text = drop_hint.map_or(text, |(_, hint)| hint.clone());
+        if text.is_empty() {
+            return div().flex_none().h(px(0.)).into_any_element();
+        }
         h_flex()
             .id("sftp-status")
             .test_support()

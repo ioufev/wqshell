@@ -860,7 +860,7 @@ impl Workspace {
         }));
         subscriptions.push(cx.observe(&monitor, |this, _, cx| {
             if this.active_terminal_id().and_then(|id| this.tool_states.get(&id))
-                .is_some_and(|state| state.active == ToolKind::Processes && !state.tools_hidden)
+                .is_some_and(|state| !this.terminal_fullscreen && !state.tools_hidden)
             {
                 cx.notify();
             }
@@ -4597,6 +4597,7 @@ impl Workspace {
                     .min_h(px(0.))
                     .child(content),
             )
+            .child(self.monitor.read(cx).session_status(host, cx))
             .into_any_element()
     }
 
@@ -8058,6 +8059,9 @@ mod tests {
             window.click("tool-command", cx);
             let sidebar = window.find("connection-sidebar").bounds();
             let terminal = window.find("terminal-panel").bounds();
+            let status = window.find("session-status").bounds();
+            assert_eq!(status.size.height, px(26.));
+            assert!(window.find("status-address").visible());
             let previous_tools = window.find("tools-panel").bounds().size.height;
             let tab_bar_height = window.find("tab-bar").bounds().size.height;
             assert_eq!(tab_bar_height, px(34.));
