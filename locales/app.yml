@@ -3936,3 +3936,7 @@ _version: 2
 "Copy and open GitHub":
   en: Copy and open GitHub
   zh-CN: 复制并打开 GitHub
+
+"Configure {provider}":
+  en: "Configure %{provider}"
+  zh-CN: "配置 %{provider}"

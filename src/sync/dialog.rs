@@ -218,6 +218,7 @@ fn build_form(
             last_success: super::config::last_success(&root),
             automatic,
             editing_connection: false,
+            configuring_storage: false,
             connected,
             cloud_cancel: None,
             github_advanced: false,
@@ -255,6 +256,7 @@ struct SyncForm {
     saved_password: Option<Zeroizing<String>>,
     automatic: bool,
     editing_connection: bool,
+    configuring_storage: bool,
     connected: bool,
     cloud_cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
     github_advanced: bool,
@@ -764,7 +766,21 @@ impl SyncForm {
     fn open_setup(&mut self, setup: Option<Setup>, window: &mut Window, cx: &mut Context<Self>) {
         self.setup = setup;
         self.editing_connection = true;
+        self.configuring_storage = false;
         self.status = None;
+        self.show_setup_dialog(window, cx);
+    }
+
+    fn show_setup_dialog(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let title = if self.configuring_storage {
+            t!("Configure {provider}", provider = self.provider.label())
+        } else {
+            match self.setup {
+                Some(Setup::Create) => t!("Create sync"),
+                Some(Setup::Join) => t!("Join existing sync"),
+                None => t!("Manage connection"),
+            }
+        };
         let form = cx.entity();
         let content = cx.new(|cx: &mut Context<SyncSetupDialog>| {
             cx.observe(&form, |_, _, cx| cx.notify()).detach();
@@ -772,11 +788,7 @@ impl SyncForm {
         });
         window.open_dialog(cx, move |dialog, _, _| {
             dialog
-                .title(match setup {
-                    Some(Setup::Create) => t!("Create sync"),
-                    Some(Setup::Join) => t!("Join existing sync"),
-                    None => t!("Manage connection"),
-                })
+                .title(title.clone())
                 .width(px(540.))
                 .close_button(false)
                 .keyboard(false)
@@ -784,6 +796,43 @@ impl SyncForm {
                 .child(content.clone())
         });
         cx.notify();
+    }
+
+    fn configure_storage(&mut self, provider: Provider, window: &mut Window, cx: &mut Context<Self>) {
+        let result = (|| {
+            let Some(saved) = super::config::load(&self.root)? else {
+                return Ok::<_, anyhow::Error>(Default::default());
+            };
+            let (current, address, account, region) = location_fields(Some(saved.location.clone()));
+            if current != provider {
+                return Ok(Default::default());
+            }
+            let token = super::config::token(&*self.secrets, &saved.location)?.unwrap_or_default();
+            Ok((address, account, region, token))
+        })();
+        let (address, account, region, mut token) = match result {
+            Ok(values) => values,
+            Err(error) => {
+                self.status = Some((error.to_string(), true));
+                cx.notify();
+                return;
+            }
+        };
+        self.provider = provider;
+        for (field, value) in [
+            (&self.destination, address),
+            (&self.account, account),
+            (&self.region, region),
+            (&self.token, std::mem::take(&mut *token)),
+        ] {
+            field.update(cx, |input, cx| input.set_value(value, window, cx));
+        }
+        self.configuring_storage = true;
+        self.github_advanced = false;
+        self.status = None;
+        self.clear_conflicts();
+        window.close_dialog(cx);
+        self.show_setup_dialog(window, cx);
     }
 
     fn proxy_settings(&self, cx: &App) -> ProxySettings {
@@ -945,12 +994,14 @@ impl SyncForm {
         let password_step = self.saved_password.is_none()
             && (self.setup == Some(Setup::Create) || self.join_password_step || self.connected)
             && in_dialog;
-        let choose_storage = in_dialog
+        let storage_step = in_dialog
             && self.editing_connection
             && !self.join_password_step
             && (joining || self.saved_password.is_some());
+        let choose_storage = storage_step && !self.configuring_storage;
+        let configure_storage = storage_step && self.configuring_storage;
         let ready = self.saved_password.is_some()
-            && (dashboard || (in_dialog && (!joining || self.join_password_step)));
+            && (dashboard || (in_dialog && self.configuring_storage && (!joining || self.join_password_step)));
 
         let proxy_controls = (!in_dialog).then(|| self.render_proxy(window, cx));
         div().id(if in_dialog { "sync-wizard" } else { "sync-form" }).test_support().child(
@@ -992,7 +1043,7 @@ impl SyncForm {
                                 |date| t!("Last successful sync: {date}", date = date.format("%Y-%m-%d %H:%M").to_string()).into_owned(),
                             )))
                 })
-                .when(in_dialog && self.saved_password.is_some() && !self.connected && self.setup.is_some(), |body| {
+                .when(choose_storage && self.saved_password.is_some() && !self.connected && self.setup.is_some(), |body| {
                     body.child(
                         gpui_kit::component::h_flex().child(
                             Button::new("correct-sync-password")
@@ -1105,57 +1156,37 @@ impl SyncForm {
                                 })),
                         )
                 })
-                .when(
-                    choose_storage,
-                    |body| {
-                        body.child(div().text_sm().child(t!("Connect storage")))
-                            .child(
-                                gpui_kit::component::h_flex().gap_2().flex_wrap().children(
-                                    [
-                                        Provider::Gist,
-                                        Provider::GoogleDrive,
-                                        Provider::WebDav,
-                                        Provider::S3,
-                                        Provider::Folder,
-                                    ]
-                                    .into_iter()
-                                    .enumerate()
-                                    .map(
-                                        |(index, provider)| {
-                                            Button::new(("sync-backend", index))
-                                                .small()
-                                                .map(|button| {
-                                                    if provider == self.provider {
-                                                        button.primary()
-                                                    } else {
-                                                        button.outline()
-                                                    }
-                                                })
-                                                .label(provider.label())
-                                                .disabled(self.running)
-                                                .on_click(cx.listener(
-                                                    move |this, _, window, cx| {
-                                                        if this.provider != provider {
-                                                            this.provider = provider;
-                                                            for field in [
-                                                                &this.destination,
-                                                                &this.token,
-                                                                &this.account,
-                                                                &this.region,
-                                                            ] {
-                                                                field.update(cx, |input, cx| {
-                                                                    input.set_value("", window, cx)
-                                                                });
-                                                            }
-                                                            this.clear_conflicts();
-                                                            cx.notify();
-                                                        }
-                                                    },
-                                                ))
-                                        },
-                                    ),
-                                ),
-                            )
+                .when(choose_storage, |body| {
+                    body.child(div().text_sm().child(t!("Connect storage")))
+                        .children([
+                            Provider::Gist,
+                            Provider::GoogleDrive,
+                            Provider::WebDav,
+                            Provider::S3,
+                            Provider::Folder,
+                        ].into_iter().enumerate().map(|(index, provider)| {
+                            Button::new(("sync-backend", index))
+                                .small()
+                                .outline()
+                                .w_full()
+                                .label(provider.label())
+                                .disabled(self.running)
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.configure_storage(provider, window, cx);
+                                }))
+                        }))
+                })
+                .when(configure_storage, |body| {
+                        body.child(Button::new("sync-storage-back")
+                            .small().ghost().label(t!("Back"))
+                            .disabled(self.running)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.configuring_storage = false;
+                                this.status = None;
+                                this.clear_conflicts();
+                                window.close_dialog(cx);
+                                this.show_setup_dialog(window, cx);
+                            })))
                             .when_some(
                                 self.provider.address_label().filter(|_| {
                                     self.provider != Provider::Gist
@@ -1346,12 +1377,12 @@ impl SyncForm {
                             })
                     },
                 )
-                .when(choose_storage && !self.token.read(cx).value().is_empty()
+                .when(configure_storage && !self.token.read(cx).value().is_empty()
                     && (self.provider == Provider::Gist || self.provider.browser_auth().is_some()), |body| {
                     body.child(div().text_sm().text_color(cx.theme().muted_foreground)
                         .child(t!("Storage authorized")))
                 })
-                .when(in_dialog && self.connected && self.editing_connection, |body| {
+                .when(choose_storage && self.connected, |body| {
                     body.child(Button::new("disconnect-sync").small().outline()
                         .label(t!("Disconnect this device"))
                         .disabled(self.running)
@@ -1370,7 +1401,7 @@ impl SyncForm {
                             }
                         })))
                 })
-                .when(choose_storage && joining, |body| {
+                .when(configure_storage && joining, |body| {
                     body.child(Button::new("sync-join-continue").small().primary().label(t!("Continue"))
                         .disabled(self.running
                             || (matches!(self.provider, Provider::WebDav | Provider::S3) && self.account.read(cx).value().trim().is_empty())
@@ -1630,8 +1661,26 @@ mod tests {
             window.click("join-sync", cx);
             window.render_frame(cx);
             assert!(window.try_find("sync-setup-dialog").is_some());
-            assert!(window.try_find("sync-join-continue").is_some());
+            assert!(window.try_find("sync-join-continue").is_none());
             assert!(window.try_find("save-sync-password").is_none());
+
+            window.click(("sync-backend", 4usize), cx);
+            window.render_frame(cx);
+            assert!(window.try_find(("sync-backend", 0usize)).is_none());
+            assert!(window.try_find("sync-pick-folder").is_some());
+            assert!(window.try_find("sync-join-continue").is_some());
+
+            window.click("sync-storage-back", cx);
+            window.render_frame(cx);
+            assert!(window.try_find(("sync-backend", 0usize)).is_some());
+            assert!(window.try_find("sync-pick-folder").is_none());
+
+            window.click(("sync-backend", 0usize), cx);
+            window.render_frame(cx);
+            assert!(window.try_find("authorize-github-gist").is_some());
+            assert!(window.try_find("sync-pick-folder").is_none());
+            assert!(window.try_find(("sync-backend", 0usize)).is_none());
+
         })
         .unwrap();
     }
