@@ -16,7 +16,6 @@ const SYNC_PASSWORD_KEY: &str = "sync/encryption-password";
 #[derive(Serialize, Deserialize)]
 pub struct Saved {
     pub location: Location,
-    pub automatic: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -141,12 +140,6 @@ pub fn record_success(root: &Path) -> Result<()> {
     Ok(())
 }
 
-pub fn set_automatic(root: &Path, automatic: bool) -> Result<()> {
-    let mut settings = load(root)?.context("no configured sync location")?;
-    settings.automatic = automatic;
-    save_location(root, &settings)
-}
-
 fn save_location(root: &Path, settings: &Saved) -> Result<()> {
     let mut file = tempfile::NamedTempFile::new_in(root)?;
     serde_json::to_writer(file.as_file_mut(), settings)?;
@@ -185,6 +178,18 @@ pub fn save_credentials(
 mod tests {
     use super::*;
     use wqshell_hosts::MemorySecretStore;
+
+    #[test]
+    fn old_automatic_setting_is_ignored_and_not_written_again() {
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join("location.json");
+        fs::write(&file, br#"{"location":"GoogleDrive","automatic":true}"#).unwrap();
+        let saved = load(root.path()).unwrap().unwrap();
+        assert_eq!(saved.location, Location::GoogleDrive);
+
+        save_location(root.path(), &saved).unwrap();
+        assert_eq!(fs::read_to_string(file).unwrap(), r#"{"location":"GoogleDrive"}"#);
+    }
 
     #[test]
     fn old_folder_settings_are_disconnected_without_touching_files() {

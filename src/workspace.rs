@@ -156,7 +156,6 @@ pub struct Workspace {
     terminal_highlights: Rc<HighlightSet>,
     shortcut_overrides: BTreeMap<String, Option<String>>,
     disabled_shortcut_keys: BTreeMap<String, String>,
-    _sync_task: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -895,24 +894,6 @@ impl Workspace {
             }
         }));
         let download_directory = settings.effective_download_directory();
-        let sync_store = store.clone();
-        let sync_secrets = secrets.clone();
-        let sync_task = cx.spawn(async move |workspace, cx| {
-            let executor = cx.background_executor().clone();
-            loop {
-                executor.timer(Duration::from_secs(45)).await;
-                let store = sync_store.clone();
-                let secrets = sync_secrets.clone();
-                let changed = executor.spawn(async move {
-                    crate::sync::background(&store, &*secrets).unwrap_or(false)
-                }).await;
-                if changed && workspace.update(cx, |_, cx| {
-                    cx.set_global(crate::sync::ConnectionsChanged);
-                }).is_err() {
-                    break;
-                }
-            }
-        });
         Self {
             store,
             secrets,
@@ -962,7 +943,6 @@ impl Workspace {
             highlights: settings.highlights,
             shortcut_overrides: settings.shortcut_overrides,
             disabled_shortcut_keys: settings.disabled_shortcut_keys,
-            _sync_task: sync_task,
             _subscriptions: subscriptions,
         }
     }

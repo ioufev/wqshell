@@ -6,7 +6,6 @@ use gpui_kit::{
         ActiveTheme, Disableable, Sizable, WindowExt,
         button::{Button, ButtonVariants as _},
         input::{InputContentType, InputEvent, InputState},
-        switch::Switch,
     },
     prelude::FluentBuilder as _,
     *,
@@ -169,7 +168,6 @@ fn build_form(
 ) -> Entity<SyncForm> {
     cx.new(|cx| {
         let saved = super::config::load(&root).ok().flatten();
-        let automatic = saved.as_ref().is_some_and(|saved| saved.automatic);
         let connected = saved.is_some();
         let location = saved.map(|saved| saved.location);
         let password_result = super::config::password(&*secrets, location.as_ref());
@@ -239,7 +237,6 @@ fn build_form(
             join_password_step: false,
             join_preview: None,
             last_success: super::config::last_success(&root),
-            automatic,
             editing_connection: false,
             configuring_storage: false,
             connected,
@@ -277,7 +274,6 @@ struct SyncForm {
     join_preview: Option<(usize, usize, std::collections::BTreeSet<git2::Oid>)>,
     last_success: Option<chrono::DateTime<chrono::Local>>,
     saved_password: Option<Zeroizing<String>>,
-    automatic: bool,
     editing_connection: bool,
     configuring_storage: bool,
     connected: bool,
@@ -488,7 +484,6 @@ impl SyncForm {
         let provider = self.provider;
         let account = self.account.read(cx).value().trim().to_owned();
         let region = self.region.read(cx).value().trim().to_owned();
-        let automatic = self.automatic;
         if ((provider.token_label().is_some() || provider.browser_auth().is_some())
             && token.is_empty())
             || (!create
@@ -592,10 +587,7 @@ impl SyncForm {
                             super::config::save(
                                 &root,
                                 &*secrets,
-                                &super::config::Saved {
-                                    location,
-                                    automatic,
-                                },
+                                &super::config::Saved { location },
                                 &password,
                                 &token,
                             )?;
@@ -1085,19 +1077,7 @@ impl SyncForm {
                                     .disabled(self.running || self.editing_connection).on_click(cx.listener(|this, _, window, cx| {
                                         this.open_setup(None, window, cx);
                                     })))
-                                .child(self.sync_button(t!("Sync now"), self.editing_connection, cx))))
-                        .child(gpui_kit::component::h_flex().px_3().py_2().justify_between().items_center()
-                            .border_t_1().border_color(cx.theme().border)
-                            .child(div().text_sm().child(t!("Automatic sync")))
-                            .child(Switch::new("sync-automatic").checked(self.automatic)
-                                .disabled(self.running || self.editing_connection)
-                                .on_click(cx.listener(|this, checked: &bool, _, cx| {
-                                    match super::config::set_automatic(&this.root, *checked) {
-                                        Ok(()) => this.automatic = *checked,
-                                        Err(error) => this.status = Some((error.to_string(), true)),
-                                    }
-                                    cx.notify();
-                                })))))
+                                .child(self.sync_button(t!("Sync now"), self.editing_connection, cx)))))
                 })
                 .when(choose_storage && self.saved_password.is_some() && !self.connected && self.setup.is_some(), |body| {
                     body.child(
@@ -1442,7 +1422,6 @@ impl SyncForm {
                             match super::disconnect(&this.root) {
                                 Ok(()) => {
                                     this.connected = false;
-                                    this.automatic = false;
                                     this.cancel_setup(window, cx);
                                     window.close_dialog(cx);
                                 }

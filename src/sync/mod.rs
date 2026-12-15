@@ -37,7 +37,6 @@ pub enum Outcome {
     Updated {
         #[cfg(test)]
         entries: Vec<Entry>,
-        changed: bool,
     },
     Conflict(Merge),
     LocalChanged,
@@ -91,30 +90,7 @@ pub fn run(
     mut token: Zeroizing<String>,
     resolution: Option<Resolution>,
 ) -> Result<Report> {
-    run_authorized(
-        store, path, location, &password, &mut token, None, resolution,
-    )
-}
-
-pub fn run_authorized(
-    store: &Store,
-    path: &Path,
-    location: &Location,
-    password: &str,
-    stored_token: &mut Zeroizing<String>,
-    vault: Option<&dyn wqshell_hosts::SecretStore>,
-    resolution: Option<Resolution>,
-) -> Result<Report> {
-    run_for_setup(
-        store,
-        path,
-        location,
-        password,
-        stored_token,
-        vault,
-        resolution,
-        None,
-    )
+    run_for_setup(store, path, location, &password, &mut token, None, resolution, None)
 }
 
 // A joining device reviews the merge before publishing or applying it. The
@@ -332,7 +308,6 @@ fn synchronize(
             outcome: Outcome::Updated {
                 #[cfg(test)]
                 entries: history.entries()?,
-                changed: current != snapshot,
             },
             versions,
         });
@@ -401,32 +376,3 @@ fn capture_pending(
 
 #[cfg(test)]
 mod tests;
-
-pub fn background(store: &Store, secrets: &dyn wqshell_hosts::SecretStore) -> Result<bool> {
-    let Some(root) = config::root() else {
-        return Ok(false);
-    };
-    if !root
-        .parent()
-        .is_some_and(|data| store.uses_database(&data.join("hosts.db")))
-    {
-        return Ok(false);
-    }
-    let Some(settings) = config::load(&root)?.filter(|settings| settings.automatic) else {
-        return Ok(false);
-    };
-    let (password, mut token) = config::secrets(secrets, &settings.location)?;
-    let report = run_authorized(
-        store,
-        &root,
-        &settings.location,
-        &password,
-        &mut token,
-        Some(secrets),
-        None,
-    )?;
-    Ok(matches!(
-        report.outcome,
-        Outcome::Updated { changed: true, .. }
-    ))
-}

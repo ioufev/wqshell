@@ -36,12 +36,6 @@ impl Store {
         Self::from_conn(conn)
     }
 
-    pub fn uses_database(&self, path: &Path) -> bool {
-        self.conn()
-            .path()
-            .is_some_and(|current| Path::new(current) == path)
-    }
-
     pub fn open_in_memory() -> Result<Self> {
         Self::from_conn(Connection::open_in_memory()?)
     }

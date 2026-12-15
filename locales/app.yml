@@ -3444,18 +3444,6 @@ _version: 2
   en: "Sync now"
   zh-CN: "立即同步"
 
-"Automatic sync on":
-  en: "Automatic sync on"
-  zh-CN: "自动同步已开启"
-
-"Automatic sync off":
-  en: "Automatic sync off"
-  zh-CN: "自动同步已关闭"
-
-"Applies after the next successful sync.":
-  en: "Applies after the next successful sync."
-  zh-CN: "下次同步成功后生效。"
-
 "Synchronizing…":
   en: "Synchronizing…"
   zh-CN: "正在同步…"
@@ -3718,9 +3706,6 @@ _version: 2
 "Connect and sync":
   en: "Connect and sync"
   zh-CN: "连接并同步"
-"Automatic sync":
-  en: "Automatic sync"
-  zh-CN: "自动同步"
 "After merging: {hosts} connections and {groups} groups.":
   en: "After merging: %{hosts} connections and %{groups} groups."
   zh-CN: "合并后有 %{hosts} 个连接和 %{groups} 个分组。"
