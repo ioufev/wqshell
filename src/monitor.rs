@@ -121,7 +121,7 @@ elif command -v netstat >/dev/null 2>&1; then
 fi
 {
   df -kP / 2>/dev/null
-  df -kP -x tmpfs -x devtmpfs -x overlay -x squashfs 2>/dev/null || df -kP 2>/dev/null
+  df -kP -x tmpfs -x devtmpfs -x overlay -x squashfs -x efivarfs 2>/dev/null || df -kP 2>/dev/null
 } | awk '
   $2 ~ /^[0-9]+$/ && $2 > 0 && $4 ~ /^-?[0-9]+$/ && NF >= 6 &&
     $1 !~ /^(tmpfs|devtmpfs|devfs|squashfs|overlay)$/ {
@@ -1877,6 +1877,12 @@ fn parse_metrics(output: &str) -> anyhow::Result<SystemMetrics> {
                     .context("missing filesystem size")?
                     .parse::<u64>()?;
                 let path = values.next().context("missing mount path")?;
+                // Filter kernel trees even when df does not support filesystem exclusions.
+                if path == "/sys" || path.starts_with("/sys/")
+                    || path == "/proc" || path.starts_with("/proc/")
+                {
+                    continue;
+                }
                 mounts.push(MountUsage {
                     path: path.into(),
                     available,
@@ -2354,8 +2360,10 @@ mod tests {
     #[test]
     fn mount_paths_keep_spaces_and_process_sort_uses_the_selected_metric() {
         let metrics = parse_metrics(
-            "hostname=web\nos=Linux\nuptime=0\nload=0 0 0\nmount=1024\t8192\t/mnt/Team Share\nprocess=2048\t1.5\tmemory-first\nprocess=512\t97.5\tcpu-first\n",
+            "hostname=web\nos=Linux\nuptime=0\nload=0 0 0\nmount=32\t64\t/sys/firmware/efi/efivars\nmount=1024\t8192\t/mnt/Team Share\nmount=818\t884\t/mnt/proj\nprocess=2048\t1.5\tmemory-first\nprocess=512\t97.5\tcpu-first\n",
         ).unwrap();
+        assert_eq!(metrics.mounts.len(), 2);
+        assert_eq!(metrics.mounts[1].path, "/mnt/proj");
         assert_eq!(metrics.mounts[0].path, "/mnt/Team Share");
         assert_eq!(metrics.mounts[0].available, 1024);
         assert_eq!(metrics.mounts[0].total, 8192);
