@@ -10,6 +10,7 @@ use ureq::{Body, http::Response};
 use url::Url;
 
 use super::{backend::Backend, crypto::MAX_ENVELOPE};
+use crate::i18n::t;
 
 const MAX_LIST: usize = 1024 * 1024;
 const MAX_DEVICES: usize = 128;
@@ -40,6 +41,7 @@ pub struct Cloud<'a> {
     agent: ureq::Agent,
     device: String,
     objects: Vec<Object>,
+    create_dav_directory: bool,
 }
 
 impl<'a> Cloud<'a> {
@@ -55,7 +57,43 @@ impl<'a> Cloud<'a> {
                 .into(),
             device: format!("wqshell-sync-v1-{device}.bin"),
             objects: Vec::new(),
+            create_dav_directory: false,
         })
+    }
+
+    pub fn create_missing_dav_directory(mut self) -> Self {
+        self.create_dav_directory = true;
+        self
+    }
+
+    fn list_dav(&self, root: &Url, username: &str, password: &str) -> Result<Response<Body>> {
+        let authorization = basic(username, password);
+        let list = || {
+            let request = ureq::http::Request::builder()
+                .method("PROPFIND")
+                .uri(root.as_str())
+                .header("Depth", "1")
+                .header("Authorization", &authorization)
+                .body(())?;
+            Ok::<_, anyhow::Error>(self.agent.run(request))
+        };
+        let response = list()?;
+        if !self.create_dav_directory || !matches!(response, Err(ureq::Error::StatusCode(404))) {
+            return response.map_err(http_error);
+        }
+
+        let request = ureq::http::Request::builder()
+            .method("MKCOL")
+            .uri(root.as_str())
+            .header("Authorization", &authorization)
+            .body(())?;
+        match self.agent.run(request) {
+            Ok(_) | Err(ureq::Error::StatusCode(405)) => {}
+            Err(error) => return Err(http_error(error)).context(
+                t!("Could not create the WebDAV folder {path}. Verify that its parent exists and is writable.", path = root.path()).into_owned(),
+            ),
+        }
+        list()?.map_err(http_error)
     }
 
     fn list(&self) -> Result<Vec<Object>> {
@@ -74,13 +112,7 @@ impl<'a> Cloud<'a> {
                 struct DavEntry {
                     href: String,
                 }
-                let request = ureq::http::Request::builder()
-                    .method("PROPFIND")
-                    .uri(root.as_str())
-                    .header("Depth", "1")
-                    .header("Authorization", basic(username, password))
-                    .body(())?;
-                let response = self.agent.run(request).map_err(http_error)?;
+                let response = self.list_dav(root, username, password)?;
                 let bytes = body(response, MAX_LIST)?;
                 let listing: Listing = quick_xml::de::from_reader(bytes.as_slice())?;
                 let mut objects = Vec::new();
@@ -282,7 +314,13 @@ impl<'a> Cloud<'a> {
 
 impl Backend for Cloud<'_> {
     fn fetch(&mut self) -> Result<Vec<Vec<u8>>> {
-        self.objects = self.list()?;
+        self.objects = match &self.service {
+            Service::WebDav { root, .. } => self.list().map_err(|error| anyhow!(
+                "{}",
+                t!("Could not list WebDAV folder {path}: {error}", path = root.path(), error = format!("{error:#}"))
+            ))?,
+            _ => self.list()?,
+        };
         ensure!(
             self.objects.len() <= MAX_DEVICES,
             "too many synchronization devices"
@@ -291,7 +329,13 @@ impl Backend for Cloud<'_> {
         self.objects
             .iter()
             .map(|object| {
-                let data = self.download(&object.address)?;
+                let data = self.download(&object.address).map_err(|error| {
+                    if matches!(self.service, Service::WebDav { .. }) {
+                        anyhow!("{}", t!("Could not download WebDAV file {path}: {error}", path = object.address.path(), error = format!("{error:#}")))
+                    } else {
+                        error
+                    }
+                })?;
                 total += data.len();
                 ensure!(
                     total <= MAX_DOWNLOAD,
@@ -308,12 +352,18 @@ impl Backend for Cloud<'_> {
                 root,
                 username,
                 password,
-            } => self
-                .agent
-                .put(root.join(&self.device)?.as_str())
-                .header("Authorization", basic(username, password))
-                .send(payload)
-                .map_err(http_error)?,
+            } => {
+                let address = root.join(&self.device)?;
+                self.agent
+                    .put(address.as_str())
+                    .header("Authorization", basic(username, password))
+                    .send(payload)
+                    .map_err(http_error)
+                    .map_err(|error| anyhow!(
+                        "{}",
+                        t!("Could not upload WebDAV file {path}: {error}", path = address.path(), error = error)
+                    ))?
+            }
             Service::S3 {
                 root,
                 region,
@@ -488,14 +538,14 @@ mod tests {
 
     #[test]
     fn webdav_and_s3_use_the_same_device_file_contract() {
-        for s3 in [false, true] {
+        for (s3, create_directory) in [(false, false), (true, false), (false, true)] {
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
             let address = listener.local_addr().unwrap();
             let device = "12345678-1234-1234-1234-123456789abc";
             let name = format!("wqshell-sync-v1-{device}.bin");
             let expected_name = name.clone();
             let server = std::thread::spawn(move || {
-                for request_id in 0..3 {
+                for request_id in 0..(if create_directory { 5 } else { 3 }) {
                     let (mut socket, _) = listener.accept().unwrap();
                     socket
                         .set_read_timeout(Some(Duration::from_secs(5)))
@@ -537,7 +587,16 @@ mod tests {
                             "{request_id} {target}"
                         );
                     }
-                    let (status, response) = match request_id {
+                    let step = request_id as i32 - if create_directory { 2 } else { 0 };
+                    let (status, response) = match step {
+                        -2 => {
+                            assert_eq!(target, "PROPFIND /bucket/prefix/");
+                            ("404 Not Found", String::new())
+                        }
+                        -1 => {
+                            assert_eq!(target, "MKCOL /bucket/prefix/");
+                            ("201 Created", String::new())
+                        }
                         0 if s3 => {
                             assert_eq!(
                                 target,
@@ -588,6 +647,9 @@ mod tests {
                 }
             };
             let mut cloud = Cloud::new(service, device, &Default::default()).unwrap();
+            if create_directory {
+                cloud = cloud.create_missing_dav_directory();
+            }
             assert_eq!(cloud.fetch().unwrap(), vec![b"old ciphertext".to_vec()]);
             cloud.publish(git2::Oid::zero(), b"new ciphertext").unwrap();
             server.join().unwrap();

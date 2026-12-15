@@ -24,7 +24,7 @@ use crate::i18n::t;
 
 type Reload = Rc<dyn Fn(&mut App)>;
 
-const JIANGUOYUN_DAV: &str = "https://dav.jianguoyun.com/dav/";
+const JIANGUOYUN_DAV: &str = "https://dav.jianguoyun.com/dav/wqshell/";
 
 fn is_jianguoyun(address: &str) -> bool {
     super::cloud::root(address).is_ok_and(|url| {

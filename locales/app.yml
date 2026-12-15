@@ -3973,3 +3973,19 @@ _version: 2
 "Multiple wqshell sync Gists found. Keep only the one you want to use, then retry.":
   en: "Multiple wqshell sync Gists found. Keep only the one you want to use, then retry."
   zh-CN: "发现多个 wqshell 同步 Gist，请只保留要使用的那一个，然后重试"
+
+"Could not create the WebDAV folder {path}. Verify that its parent exists and is writable.":
+  en: "Could not create the WebDAV folder %{path}. Verify that its parent exists and is writable."
+  zh-CN: "无法创建 WebDAV 目录 %{path}。请确认上级目录存在且可写。"
+
+"Could not list WebDAV folder {path}: {error}":
+  en: "Could not list WebDAV folder %{path}: %{error}"
+  zh-CN: "列出 WebDAV 目录失败（%{path}）：%{error}"
+
+"Could not download WebDAV file {path}: {error}":
+  en: "Could not download WebDAV file %{path}: %{error}"
+  zh-CN: "下载 WebDAV 文件失败（%{path}）：%{error}"
+
+"Could not upload WebDAV file {path}: {error}":
+  en: "Could not upload WebDAV file %{path}: %{error}"
+  zh-CN: "上传 WebDAV 文件失败（%{path}）：%{error}"

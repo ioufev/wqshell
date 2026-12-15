@@ -141,15 +141,24 @@ pub(super) fn run_for_setup(
             device.clone(),
         )),
         Location::Gist(id) => Box::new(backend::Gist::with_proxy(id, &token, proxy.clone())?),
-        Location::WebDav { address, username } => Box::new(cloud::Cloud::new(
-            cloud::Service::WebDav {
-                root: cloud::root(address)?,
-                username,
-                password: &token,
-            },
-            &device,
-            &proxy,
-        )?),
+        Location::WebDav { address, username } => {
+            let root = cloud::root(address)?;
+            let create_directory = join.is_none()
+                && root.host_str() == Some("dav.jianguoyun.com")
+                && root.port().is_none()
+                && root.path().starts_with("/dav/")
+                && root.path() != "/dav/"
+                && !config::load(path)?.is_some_and(|saved| match saved.location {
+                    Location::WebDav { address, .. } => cloud::root(&address).is_ok_and(|saved_root| saved_root == root),
+                    _ => false,
+                });
+            let backend = cloud::Cloud::new(
+                cloud::Service::WebDav { root, username, password: &token },
+                &device,
+                &proxy,
+            )?;
+            Box::new(if create_directory { backend.create_missing_dav_directory() } else { backend })
+        }
         Location::S3 {
             address,
             region,
