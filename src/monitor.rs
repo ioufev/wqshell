@@ -514,7 +514,10 @@ impl MonitorPanel {
         let latency = metrics.and_then(|m| m.latency)
             .map_or_else(|| "—".to_owned(), |ms| format!("{ms:.0} ms"));
         let info = metrics.map(|m| SystemInfo::new(m, &host.address, &rust_i18n::locale()));
-        let divider = || div().flex_none().w(px(1.)).h(px(12.)).bg(visual::divider(cx));
+        // Compress the gaps first, then the OS label, keeping the other values readable.
+        let divider = || h_flex()
+            .w(px(25.)).min_w(px(7.)).flex_shrink(1000.).justify_center()
+            .child(div().flex_none().w(px(1.)).h(px(12.)).bg(visual::divider(cx)));
         let copy = |id: &'static str, value: &str| {
             let text = value.to_owned();
             let hint = text.clone();
@@ -532,11 +535,11 @@ impl MonitorPanel {
         };
         h_flex()
             .id("session-status").test_support()
-            .flex_none().h(px(26.)).items_center().gap_2().px_3()
+            .flex_none().h(px(26.)).items_center().justify_center().px_3()
             .overflow_hidden().border_t_1().border_color(visual::divider(cx))
             .bg(visual::chrome(cx)).text_xs().text_color(cx.theme().muted_foreground)
             .child(div().id("status-os").test_support().aria_value(os.to_owned())
-                .min_w_0().truncate().child(os.to_owned())
+                .min_w_0().flex_shrink(12.).truncate().child(os.to_owned())
                 .when_some(info, |item, info| {
                     item.cursor_pointer().hover(|el| el.text_color(cx.theme().foreground))
                         .tooltip(|_, cx| cx.new(|_| Tooltip::new(t!("System information").into_owned())).into())
@@ -546,10 +549,11 @@ impl MonitorPanel {
             .child(copy("status-arch", arch))
             .child(divider())
             .child(copy("status-user", &host.username))
-            .child(div().flex_1().min_w_0())
+            .child(divider())
             .child(copy("status-address", &host.address))
             .child(divider())
-            .child(h_flex().flex_none().gap_1().items_center()
+            .child(h_flex().id("status-latency").test_support()
+                .flex_none().w(px(18.) + cx.theme().font_size * 3.25).gap_1().items_center()
                 .child(Icon::new(IconName::Activity).size(px(13.)).text_color(visual::purple_icon(cx)))
                 .child(latency))
             .into_any_element()
@@ -2233,6 +2237,44 @@ fn format_bytes_compact(bytes: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui_kit::test]
+    fn narrow_status_keeps_all_values_on_one_line(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::{component::Root, size, test::TestWindowExt as _};
+
+        struct Preview(Entity<MonitorPanel>, Host);
+        impl Render for Preview {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                v_flex().w(px(360.)).child(self.0.read(cx).session_status(&self.1, cx))
+            }
+        }
+
+        cx.update(gpui_kit::init);
+        let handle = cx.open_window(size(px(360.), px(100.)), |window, cx| {
+            let host = Host::new("test", "192.168.100.100", "ubuntu");
+            let panel = cx.new(|cx| {
+                let mut panel = MonitorPanel::new(cx);
+                panel.host = Some(host.clone());
+                panel.metrics = Some(parse_metrics(
+                    "hostname=test\nos=Linux\nos_name=Debian GNU/Linux 12 (bookworm)\narch=x86_64\nlatency=999\nuptime=0\nload=0 0 0\n",
+                ).unwrap());
+                panel
+            });
+            let preview = cx.new(|_| Preview(panel, host));
+            Root::new(preview, window, cx)
+        });
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            let bar = window.find("session-status").bounds();
+            let mut edge = bar.left();
+            for id in ["status-os", "status-arch", "status-user", "status-address", "status-latency"] {
+                let field = window.find(id).bounds();
+                assert!(field.left() >= edge && field.size.width > px(0.), "{id}");
+                assert!(field.bottom() <= bar.bottom() && field.right() <= bar.right(), "{id}");
+                edge = field.right();
+            }
+        }).unwrap();
+    }
 
     #[gpui_kit::test]
     fn system_information_places_the_os_above_the_host_rows(cx: &mut gpui_kit::TestAppContext) {

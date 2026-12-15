@@ -8062,6 +8062,9 @@ mod tests {
             let status = window.find("session-status").bounds();
             assert_eq!(status.size.height, px(26.));
             assert!(window.find("status-address").visible());
+            let left = window.find("status-os").bounds().left() - status.left();
+            let right = status.right() - window.find("status-latency").bounds().right();
+            assert!(left > px(0.) && (left - right).as_f32().abs() <= 1.);
             let previous_tools = window.find("tools-panel").bounds().size.height;
             let tab_bar_height = window.find("tab-bar").bounds().size.height;
             assert_eq!(tab_bar_height, px(34.));
