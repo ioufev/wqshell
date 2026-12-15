@@ -40,13 +40,7 @@ pub fn root() -> Option<PathBuf> {
 
 pub fn load(root: &Path) -> Result<Option<Saved>> {
     match fs::read(root.join("location.json")) {
-        Ok(json) => {
-            let data: serde_json::Value = serde_json::from_slice(&json)?;
-            if data.get("location").and_then(serde_json::Value::as_str) == Some("OneDrive") {
-                return Ok(None);
-            }
-            Ok(Some(serde_json::from_value(data)?))
-        }
+        Ok(json) => Ok(Some(serde_json::from_slice(&json)?)),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error.into()),
     }
@@ -185,25 +179,6 @@ pub fn save_credentials(
 mod tests {
     use super::*;
     use wqshell_hosts::MemorySecretStore;
-
-    #[test]
-    fn retired_storage_is_disconnected_without_changing_local_settings() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("location.json");
-        let old = br#"{"location":"OneDrive","automatic":true}"#;
-        fs::write(&path, old).unwrap();
-
-        assert!(load(directory.path()).unwrap().is_none());
-        assert_eq!(fs::read(&path).unwrap(), old);
-
-        save_location(directory.path(), &Saved {
-            location: Location::GoogleDrive,
-            automatic: false,
-        }).unwrap();
-        let saved = load(directory.path()).unwrap().unwrap();
-        assert_eq!(saved.location, Location::GoogleDrive);
-        assert!(!saved.automatic);
-    }
 
     #[test]
     fn sync_password_migrates_from_legacy_credentials_and_is_shared_by_providers() {
