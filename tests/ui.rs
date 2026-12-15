@@ -1909,7 +1909,7 @@ fn same_host_sessions_keep_tool_tabs_independent(cx: &mut TestAppContext) {
         window.render_frame(cx);
         assert!(window.try_find("tab-0").is_some());
         assert!(window.try_find("tab-2").is_some());
-        assert_eq!(window.find("tab-bar").bounds().size.height, px(34.));
+        assert_eq!(window.find("tab-bar").bounds().size.height, px(36.));
         assert!(window.find("tab-0").bounds().size.width < px(130.));
         assert_eq!(window.find("tab-0").bounds().size.height, px(32.));
 
@@ -2021,7 +2021,7 @@ fn shell_tabs_switch_host_scoped_tool_tabs(cx: &mut TestAppContext) {
         let tool_tabs = window.find("tool-tabs");
         assert!(window.try_find("tool-container-files").is_some());
         let files_tab = window.find("tool-files");
-        assert_eq!(tool_tabs.bounds().size.height, px(40.));
+        assert_eq!(tool_tabs.bounds().size.height, px(36.));
         assert_eq!(files_tab.bounds().size.height, px(32.));
         assert!(files_tab.bounds().size.width < px(90.));
         assert_eq!(files_tab.bounds().bottom(), tool_tabs.bounds().bottom());

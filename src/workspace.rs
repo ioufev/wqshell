@@ -50,8 +50,8 @@ use crate::terminal::{Terminal, TerminalStatus, TerminalView};
 use crate::terminal::{background, highlight::HighlightSet};
 use crate::visual;
 
-const TOP_BAR_HEIGHT: f32 = 34.;
-const TAB_TOP_INSET: f32 = 8.;
+const TAB_TOP_INSET: f32 = 4.;
+const TOP_BAR_HEIGHT: f32 = visual::WORK_TAB_HEIGHT + TAB_TOP_INSET;
 const WINDOWS_CAPTION_BUTTON_WIDTH: f32 = 46.;
 const WINDOWS_CAPTION_DRAG_WIDTH: f32 = 32.;
 
@@ -3762,7 +3762,11 @@ impl Workspace {
             },
             TabState::Sftp(_) => cx.theme().success,
         };
+        let palette = self.terminal_scheme.palette();
+        let ink = to_hsla(palette.foreground);
+        let backdrop = to_hsla(palette.gradient.map_or(palette.background, |g| g.top));
         visual::work_tab(active, cx)
+            .when(active, |tab| tab.bg(backdrop).border_color(backdrop).text_color(ink))
             .id(ElementId::Name(format!("tab-{}", tab.id).into()))
             .test_support()
             .aria_label(label.clone())
@@ -3831,10 +3835,16 @@ impl Workspace {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .text_color(cx.theme().muted_foreground)
+                    .text_color(if active { ink.opacity(0.78) } else { cx.theme().muted_foreground })
                     .when(!active, |this| this.opacity(0.))
                     .group_hover(group.as_str(), |this| this.opacity(1.))
-                    .hover(|this| this.bg(visual::hover(cx)).text_color(cx.theme().foreground))
+                    .hover(|this| {
+                        if active {
+                            this.bg(ink.opacity(0.16)).text_color(ink)
+                        } else {
+                            this.bg(visual::hover(cx)).text_color(cx.theme().foreground)
+                        }
+                    })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.close_tab(index, cx);
                         cx.stop_propagation();
@@ -3854,14 +3864,9 @@ impl Workspace {
     }
 
     fn render_tab_bar(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        const ROW_HEIGHT: f32 = 32.;
+        const ROW_HEIGHT: f32 = visual::WORK_TAB_HEIGHT;
         const MORE_WIDTH: f32 = 28.;
         let windows_caption = cfg!(target_os = "windows") && !window.is_fullscreen();
-        let tab_top_inset = if windows_caption || self.macos_top_bar {
-            TAB_TOP_INSET
-        } else {
-            0.
-        };
         let caption_width = if windows_caption {
             let controls = window.window_controls();
             WINDOWS_CAPTION_DRAG_WIDTH
@@ -3984,15 +3989,13 @@ impl Workspace {
             .w_full()
             .min_w_0()
             .h(px(
-                TOP_BAR_HEIGHT + tab_top_inset + (row_count - 1) as f32 * (ROW_HEIGHT + TAB_GAP)
+                TOP_BAR_HEIGHT + (row_count - 1) as f32 * (ROW_HEIGHT + TAB_GAP)
             ))
             .flex_none()
             .items_start()
             .bg(visual::canvas(cx))
-            .border_b_1()
-            .border_color(visual::divider(cx))
             .when(show_expand, |bar| bar.child(
-                h_flex().w(px(leading)).flex_none().justify_center().pt(px(4. + tab_top_inset))
+                h_flex().w(px(leading)).flex_none().justify_center().pt(px(6.))
                     .child(self.sidebar_toggle(cx))
             ))
             .child(
@@ -4004,7 +4007,7 @@ impl Workspace {
                     .pl(px(1.))
                     .pr_2()
                     .relative()
-                    .pt(px(1. + tab_top_inset))
+                    .pt(px(TAB_TOP_INSET))
                     .when(windows_caption, |strip| {
                         strip.child(
                             div()
@@ -4094,7 +4097,7 @@ impl Workspace {
                     div()
                         .absolute()
                         .left(px(right_offset))
-                        .top(px(1. + tab_top_inset + if right_first_row { 0. } else { ROW_HEIGHT + TAB_GAP }))
+                        .top(px(TAB_TOP_INSET + if right_first_row { 0. } else { ROW_HEIGHT + TAB_GAP }))
                         .h(px(ROW_HEIGHT))
                         .child(self.render_terminal_tab(index, px(preferred_width(index).min(right_width)), cx)),
                 )
@@ -4425,11 +4428,10 @@ impl Workspace {
         h_flex()
             .id("tool-tabs")
             .test_support()
-            .h(px(40.))
+            .h(px(TOP_BAR_HEIGHT))
             .flex_none()
             .items_end()
             .px_1()
-            .pt_1()
             .gap_1()
             .overflow_x_scroll()
             .bg(visual::canvas(cx))
@@ -7364,7 +7366,7 @@ impl Render for Workspace {
                         }));
                     let this = this.child(
                         h_flex()
-                            .h(px(TOP_BAR_HEIGHT + TAB_TOP_INSET))
+                            .h(px(TOP_BAR_HEIGHT))
                             .flex_none()
                             .items_center()
                             .border_b_1()
@@ -7486,7 +7488,7 @@ impl Render for Workspace {
                                             h_flex()
                                                 .id("sidebar-titlebar")
                                                 .test_support()
-                                                .h(px(TOP_BAR_HEIGHT + TAB_TOP_INSET))
+                                                .h(px(TOP_BAR_HEIGHT))
                                                 .flex_none()
                                                 .px_3()
                                                 .bg(visual::canvas(cx))
@@ -7505,7 +7507,7 @@ impl Render for Workspace {
                                                 .flex_none()
                                                 .child(
                                                     TitleBar::new()
-                                                        .h(px(TOP_BAR_HEIGHT + TAB_TOP_INSET))
+                                                        .h(px(TOP_BAR_HEIGHT))
                                                         .bg(visual::canvas(cx))
                                                         .border_color(visual::divider(cx))
                                                         .child(
@@ -8104,7 +8106,12 @@ mod tests {
             window.render_frame(cx);
             let previous_tools = window.find("tools-panel").bounds().size.height;
             let tab_bar_height = window.find("tab-bar").bounds().size.height;
-            assert_eq!(tab_bar_height, px(34.));
+            assert_eq!(tab_bar_height, px(36.));
+            let tab = window.find("tab-0").bounds();
+            assert_eq!(tab.top() - window.find("tab-bar").bounds().top(), px(4.));
+            assert_eq!(tab.bottom(), terminal.top());
+            assert_eq!(window.find("tool-command").bounds().top()
+                - window.find("tool-tabs").bounds().top(), px(4.));
             let right_divider = point(sidebar.right(), sidebar.top() + px(100.));
             window.drag(right_divider, right_divider + point(px(50.), px(0.)), cx);
             let lower_divider = point(terminal.left() + px(100.), terminal.bottom());

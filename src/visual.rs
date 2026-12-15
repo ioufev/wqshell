@@ -118,10 +118,12 @@ pub fn icon(cx: &App) -> Hsla {
     cx.theme().primary
 }
 
+pub const WORK_TAB_HEIGHT: f32 = 32.;
+
 pub fn work_tab(active: bool, cx: &App) -> Div {
     h_flex()
         .flex_none()
-        .h(px(32.))
+        .h(px(WORK_TAB_HEIGHT))
         .text_sm()
         .items_center()
         .gap_1p5()
