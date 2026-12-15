@@ -3940,3 +3940,23 @@ _version: 2
 "Configure {provider}":
   en: "Configure %{provider}"
   zh-CN: "配置 %{provider}"
+
+"Nutstore":
+  en: "Nutstore"
+  zh-CN: "坚果云"
+
+"Nutstore app password":
+  en: "Nutstore app password"
+  zh-CN: "坚果云应用密码"
+
+"Nutstore account email":
+  en: "Nutstore account email"
+  zh-CN: "坚果云账号邮箱"
+
+"Use a folder URL under the Nutstore WebDAV server.":
+  en: "Use a folder URL under the Nutstore WebDAV server."
+  zh-CN: "请输入坚果云 WebDAV 服务器下的文件夹地址。"
+
+"How to generate an app password":
+  en: "How to generate an app password"
+  zh-CN: "如何生成应用密码"

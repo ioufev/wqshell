@@ -25,6 +25,16 @@ use crate::i18n::t;
 
 type Reload = Rc<dyn Fn(&mut App)>;
 
+const JIANGUOYUN_DAV: &str = "https://dav.jianguoyun.com/dav/";
+
+fn is_jianguoyun(address: &str) -> bool {
+    super::cloud::root(address).is_ok_and(|url| {
+        url.host_str() == Some("dav.jianguoyun.com")
+            && url.port().is_none()
+            && url.path().starts_with("/dav/")
+    })
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Setup {
     Create,
@@ -36,6 +46,7 @@ enum Provider {
     Gist,
     Folder,
     WebDav,
+    Jianguoyun,
     S3,
     GoogleDrive,
 }
@@ -46,6 +57,7 @@ impl Provider {
             Self::Gist => t!("GitHub Gist"),
             Self::Folder => t!("Folder"),
             Self::WebDav => "WebDAV".into(),
+            Self::Jianguoyun => t!("Nutstore"),
             Self::S3 => "S3".into(),
             Self::GoogleDrive => "Google Drive".into(),
         }
@@ -62,9 +74,18 @@ impl Provider {
         match self {
             Self::Gist => Some(t!("Gist ID or URL")),
             Self::Folder => Some(t!("Sync folder")),
-            Self::WebDav => Some(t!("WebDAV folder URL")),
+            Self::WebDav | Self::Jianguoyun => Some(t!("WebDAV folder URL")),
             Self::S3 => Some(t!("S3 endpoint, bucket and prefix URL")),
             Self::GoogleDrive => None,
+        }
+    }
+
+    fn account_label(self) -> Option<std::borrow::Cow<'static, str>> {
+        match self {
+            Self::WebDav => Some(t!("Username")),
+            Self::Jianguoyun => Some(t!("Nutstore account email")),
+            Self::S3 => Some(t!("S3 access key ID")),
+            _ => None,
         }
     }
 
@@ -73,6 +94,7 @@ impl Provider {
             Self::Folder => None,
             Self::Gist => Some(t!("GitHub token with Gist permission")),
             Self::WebDav => Some(t!("WebDAV password")),
+            Self::Jianguoyun => Some(t!("Nutstore app password")),
             Self::S3 => Some(t!("S3 secret access key")),
             Self::GoogleDrive => None,
         }
@@ -119,7 +141,12 @@ fn location_fields(location: Option<Location>) -> (Provider, String, String, Str
             String::new(),
         ),
         Some(Location::WebDav { address, username }) => {
-            (Provider::WebDav, address, username, String::new())
+            let provider = if is_jianguoyun(&address) {
+                Provider::Jianguoyun
+            } else {
+                Provider::WebDav
+            };
+            (provider, address, username, String::new())
         }
         Some(Location::S3 {
             address,
@@ -472,7 +499,7 @@ impl SyncForm {
                 && provider != Provider::Gist
                 && provider.address_label().is_some()
                 && destination.is_empty())
-            || (matches!(provider, Provider::WebDav | Provider::S3) && account.is_empty())
+            || (provider.account_label().is_some() && account.is_empty())
         {
             self.status = Some((
                 t!(
@@ -481,6 +508,11 @@ impl SyncForm {
                 .into_owned(),
                 true,
             ));
+            cx.notify();
+            return;
+        }
+        if provider == Provider::Jianguoyun && !is_jianguoyun(&destination) {
+            self.status = Some((t!("Use a folder URL under the Nutstore WebDAV server.").into_owned(), true));
             cx.notify();
             return;
         }
@@ -536,7 +568,7 @@ impl SyncForm {
                                 Location::Gist(id.trim_end_matches(".git").to_owned())
                             }
                             Provider::Folder => Location::Folder(PathBuf::from(&address)),
-                            Provider::WebDav => Location::WebDav {
+                            Provider::WebDav | Provider::Jianguoyun => Location::WebDav {
                                 address: address.clone(),
                                 username: account,
                             },
@@ -819,6 +851,11 @@ impl SyncForm {
             }
         };
         self.provider = provider;
+        let address = if provider == Provider::Jianguoyun && address.is_empty() {
+            JIANGUOYUN_DAV.to_owned()
+        } else {
+            address
+        };
         for (field, value) in [
             (&self.destination, address),
             (&self.account, account),
@@ -1164,6 +1201,7 @@ impl SyncForm {
                             Provider::WebDav,
                             Provider::S3,
                             Provider::Folder,
+                            Provider::Jianguoyun,
                         ].into_iter().enumerate().map(|(index, provider)| {
                             Button::new(("sync-backend", index))
                                 .small()
@@ -1222,16 +1260,13 @@ impl SyncForm {
                                     )
                                 },
                             )
-                            .when(
-                                matches!(self.provider, Provider::WebDav | Provider::S3),
-                                |body| {
-                                    body.child(div().text_sm().child(
-                                        if self.provider == Provider::S3 {
-                                            t!("S3 access key ID")
-                                        } else {
-                                            t!("Username")
-                                        },
-                                    ))
+                            .when(self.provider == Provider::Jianguoyun, |body| {
+                                body.child(Button::new("nutstore-app-password-help").small().ghost()
+                                    .label(t!("How to generate an app password"))
+                                    .on_click(|_, _, cx| cx.open_url("https://help.jianguoyun.com/?p=2064")))
+                            })
+                            .when_some(self.provider.account_label(), |body, label| {
+                                    body.child(div().text_sm().child(label))
                                     .child(
                                         crate::dialog_input::form_input(
                                             &self.account,
@@ -1404,7 +1439,7 @@ impl SyncForm {
                 .when(configure_storage && joining, |body| {
                     body.child(Button::new("sync-join-continue").small().primary().label(t!("Continue"))
                         .disabled(self.running
-                            || (matches!(self.provider, Provider::WebDav | Provider::S3) && self.account.read(cx).value().trim().is_empty())
+                            || (self.provider.account_label().is_some() && self.account.read(cx).value().trim().is_empty())
                             || (self.provider != Provider::Gist && self.provider.address_label().is_some() && self.destination.read(cx).value().trim().is_empty())
                             || ((self.provider.token_label().is_some() || self.provider.browser_auth().is_some())
                                 && self.token.read(cx).value().trim().is_empty()))
@@ -1630,6 +1665,15 @@ mod tests {
         }
     }
 
+    #[test]
+    fn nutstore_only_accepts_its_https_webdav_origin() {
+        assert!(super::is_jianguoyun(super::JIANGUOYUN_DAV));
+        assert!(super::is_jianguoyun("https://dav.jianguoyun.com/dav/同步"));
+        assert!(!super::is_jianguoyun("https://dav.jianguoyun.com.example.org/dav/"));
+        assert!(!super::is_jianguoyun("https://dav.jianguoyun.com:8443/dav/"));
+        assert!(!super::is_jianguoyun("https://dav.jianguoyun.com/dav/../elsewhere"));
+    }
+
     #[gpui_kit::test]
     fn setup_and_join_open_modal_steps(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
@@ -1680,6 +1724,13 @@ mod tests {
             assert!(window.try_find("authorize-github-gist").is_some());
             assert!(window.try_find("sync-pick-folder").is_none());
             assert!(window.try_find(("sync-backend", 0usize)).is_none());
+
+            window.click("sync-storage-back", cx);
+            window.render_frame(cx);
+            window.click(("sync-backend", 5usize), cx);
+            window.render_frame(cx);
+            assert!(window.try_find("nutstore-app-password-help").is_some());
+            assert!(window.try_find("authorize-github-gist").is_none());
 
         })
         .unwrap();
