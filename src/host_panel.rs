@@ -175,6 +175,7 @@ pub struct HostPanel {
     groups: Vec<Group>,
     hosts: Vec<Host>,
     host_systems: HashMap<String, (String, String)>,
+    pub(crate) hide_panel: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
     pub(crate) show_host_address: bool,
     pub(crate) host_icon_color: HostIconColor,
     pub(crate) host_icon_style: HostIconStyle,
@@ -214,6 +215,7 @@ impl HostPanel {
             groups,
             hosts,
             host_systems,
+            hide_panel: None,
             show_host_address: false,
             host_icon_color: HostIconColor::default(),
             host_icon_style: HostIconStyle::default(),
@@ -1598,7 +1600,7 @@ impl Render for HostPanel {
                                 Button::new("settings")
                                     .ghost()
                                     .small()
-                                    .size(px(28.))
+                                    .size(px(24.))
                                     .icon(IconName::Settings)
                                     .accessibility_label(t!("Settings"))
                                     .tooltip(t!("Settings"))
@@ -1610,7 +1612,7 @@ impl Render for HostPanel {
                                 Button::new("new-host")
                                     .ghost()
                                     .small()
-                                    .size(px(28.))
+                                    .size(px(24.))
                                     .icon(IconName::Plus)
                                     .accessibility_label(t!("New host or group"))
                                     .tooltip(t!("New host or group"))
@@ -1625,7 +1627,7 @@ impl Render for HostPanel {
                                 Button::new("new-credential")
                                     .ghost()
                                     .small()
-                                    .size(px(28.))
+                                    .size(px(24.))
                                     .icon(IconName::Plus)
                                     .accessibility_label(t!("Add credential"))
                                     .tooltip(t!("Add credential"))
@@ -1634,7 +1636,21 @@ impl Render for HostPanel {
                                             .update(cx, |panel, cx| panel.open_new_key(window, cx));
                                     })
                                     .into_any_element()
-                            }),
+                            })
+                            .child(div().w(px(1.)).h(px(14.)).bg(visual::divider(cx)))
+                            .child(Button::new("connections-panel-toggle")
+                                .small().ghost().size(px(24.))
+                                .icon(IconName::ChevronDown)
+                                .tooltip(t!("Hide host panel"))
+                                .accessibility_label(t!("Hide host panel"))
+                                .on_click({
+                                    let hide = self.hide_panel.clone();
+                                    move |_, window, cx| {
+                                        if let Some(hide) = &hide {
+                                            hide(window, cx);
+                                        }
+                                    }
+                                })),
                     ),
             )
             .child(
@@ -1829,7 +1845,7 @@ mod tests {
                 assert_eq!(icon.bounds().size, size(px(20.), px(20.)));
             }
             panel.update(cx, |panel, cx| {
-                panel.host_icon_style = super::HostIconStyle::Theme;
+                panel.host_icon_style = super::HostIconStyle::Custom;
                 cx.notify();
             });
             window.render_frame(cx);

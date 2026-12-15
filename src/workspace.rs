@@ -774,9 +774,17 @@ impl Workspace {
             .enable_all()
             .build()
             .expect("cannot start the SSH runtime");
+        let owner = cx.entity().downgrade();
         let host_panel = cx.new(|cx| {
             let mut panel = HostPanel::new(store.clone(), secrets.clone(), window, cx);
             panel.probe_runtime = Some(runtime.handle().clone());
+            panel.hide_panel = Some(Rc::new(move |window, cx| {
+                let _ = owner.update(cx, |this, cx| {
+                    this.sidebar_layout.hosts_hidden = true;
+                    this.save_sidebar_layout(window, cx);
+                    cx.notify();
+                });
+            }));
             panel.show_host_address = settings.show_host_address;
             panel.host_icon_color = settings.host_icon_color;
             panel.host_icon_style = settings.host_icon_style;
@@ -3654,12 +3662,11 @@ impl Workspace {
     }
 
     fn host_panel_toggle(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let hidden = self.sidebar_layout.hosts_hidden;
-        let label = if hidden { t!("Show host panel") } else { t!("Hide host panel") };
+        let label = t!("Show host panel");
         h_flex().flex_none().justify_end().px_2().border_t_1().border_color(visual::divider(cx))
             .child(Button::new("connections-panel-toggle").small().ghost()
-                .icon(if hidden { IconName::ChevronUp } else { IconName::ChevronDown })
-                .when(hidden, |button| button.label(t!("Hosts / Keys")))
+                .icon(IconName::ChevronUp)
+                .label(t!("Hosts / Keys"))
                 .tooltip(label.clone()).accessibility_label(label)
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.sidebar_layout.hosts_hidden = !this.sidebar_layout.hosts_hidden;
@@ -7524,7 +7531,6 @@ impl Render for Workspace {
                                                                 .id("connections-panel")
                                                                 .test_support()
                                                                 .size_full()
-                                                                .child(self.host_panel_toggle(cx))
                                                                 .child(div().flex_1().min_h_0().child(self.host_panel.clone())))),
                                                 )
                                             }),

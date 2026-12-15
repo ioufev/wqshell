@@ -950,6 +950,7 @@ impl Element for TermElement {
             .map(|_| {
                 vec![
                     RenderCell {
+                        paste_echo: false,
                         text: " ".to_string(),
                         fg: palette.foreground,
                         bg: palette.background,
@@ -984,6 +985,7 @@ impl Element for TermElement {
                 }
             }
             grid[row as usize][column] = RenderCell {
+                paste_echo: false,
                 text,
                 fg,
                 bg,
@@ -1095,7 +1097,12 @@ impl Element for TermElement {
                     fg
                 };
                 let bg = to_hsla(cell.bg);
-                let cell_bg = if bg == default_bg { None } else { Some(bg) };
+                let cell_bg = if cell.paste_echo {
+                    // Tint the actual terminal backdrop, including wallpaper.
+                    Some(to_hsla(cell.fg).opacity(0.16))
+                } else {
+                    (bg != default_bg).then_some(bg)
+                };
                 if cell_bg != background_color {
                     if let Some(color) = background_color {
                         backgrounds.push(fill(
@@ -1297,6 +1304,7 @@ impl Element for TermElement {
 
 #[derive(Clone)]
 struct RenderCell {
+    paste_echo: bool,
     text: String,
     fg: Rgb,
     bg: Rgb,
@@ -1330,6 +1338,7 @@ fn restore_paste_colors(lines: &mut [Vec<RenderCell>], column: usize, text: &str
         cell.fg = fg;
         cell.bg = bg;
         cell.flags.remove(Flags::INVERSE);
+        cell.paste_echo = true;
     }
 }
 
@@ -1621,6 +1630,7 @@ mod tests {
         let fg = palette.foreground;
         let bg = palette.background;
         let cells = ["$", "i", "p", " ", "a", "!"].map(|text| RenderCell {
+            paste_echo: false,
             text: text.into(),
             fg: bg,
             bg: fg,
@@ -1632,7 +1642,7 @@ mod tests {
         assert!(lines.iter().flatten().all(|cell| cell.bg == fg));
         restore_paste_colors(&mut lines, 1, "ip a", fg, bg);
         assert!(lines.iter().flatten().skip(1).take(4).all(|cell| {
-            cell.fg == fg && cell.bg == bg && !cell.flags.contains(Flags::INVERSE)
+            cell.paste_echo && cell.fg == fg && cell.bg == bg && !cell.flags.contains(Flags::INVERSE)
         }));
         assert_eq!(lines[0][0].bg, fg);
         assert_eq!(lines[1][2].bg, fg);

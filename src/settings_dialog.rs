@@ -218,6 +218,28 @@ fn build_settings(
         cx,
     );
     let dialog_window = window.window_handle();
+    let icon_hex = cx.new(|cx| InputState::new(window, cx)
+        .default_value(format!("#{:06X}", settings.host_icon_color.rgb())));
+    {
+        let settings = extended_settings.clone();
+        let change = on_extended_change.clone();
+        subscriptions.borrow_mut().push(cx.subscribe(&icon_hex, move |input, event, cx| {
+            if matches!(event, InputEvent::Change) {
+                let value = input.read(cx).value();
+                let _ = cx.update_window(dialog_window, |_, window, cx| {
+                    if let Some(hex) = crate::settings::parse_hex_color(value.trim()) {
+                        let mut next = settings.borrow().clone();
+                        if next.host_icon_color.rgb() != hex {
+                            next.host_icon_color = HostIconColor::Hex(hex);
+                            change(next, window, cx);
+                        }
+                    }
+                    cx.refresh_windows();
+                });
+            }
+        }));
+    }
+
     {
         let state = extended_settings.clone();
         subscriptions
@@ -475,7 +497,6 @@ fn build_settings(
                                         .children([
                                             ("host-icon-style-brand", HostIconStyle::Brand, t!("Brand colors")),
                                             ("host-icon-style-generic", HostIconStyle::Generic, t!("Default icon")),
-                                            ("host-icon-style-theme", HostIconStyle::Theme, t!("Theme color")),
                                             ("host-icon-style-custom", HostIconStyle::Custom, t!("Custom")),
                                         ].into_iter().map(|(id, style, label)| {
                                             let settings = extended_settings.clone();
@@ -515,25 +536,33 @@ fn build_settings(
                                                 (HostIconColor::Red, t!("Red")),
                                                 (HostIconColor::Gray, t!("Gray")),
                                             ];
+                                            let valid = crate::settings::parse_hex_color(icon_hex.read(cx).value().trim()).is_some();
                                             page.child(preference_row(t!("Icon color"), h_flex().gap_2().children(
                                                 colors.into_iter().map(|(color, label)| {
                                                     let settings = extended_settings.clone();
                                                     let change = on_extended_change.clone();
+                                                    let input = icon_hex.clone();
                                                     let ink = rgb(color.rgb());
                                                     div()
                                                         .id(ElementId::Name(format!("host-icon-{color:?}").into()))
                                                         .aria_label(label)
                                                         .size(px(24.)).rounded_full().border_2()
-                                                        .border_color(if selected == color { ink.into() } else { transparent_black() })
+                                                        .border_color(if selected.rgb() == color.rgb() { ink.into() } else { transparent_black() })
                                                         .p(px(2.)).cursor_pointer()
                                                         .child(div().size_full().rounded_full().bg(ink))
                                                         .on_click(move |_, window, cx| {
                                                             let mut next = settings.borrow().clone();
                                                             next.host_icon_color = color;
                                                             change(next, window, cx);
+                                                            input.update(cx, |field, cx| field.set_value(format!("#{:06X}", color.rgb()), window, cx));
                                                         })
                                                 })
                                             )))
+                                            .child(preference_row("HEX", h_flex().gap_2().items_center()
+                                                .child(Input::new(&icon_hex).id("host-icon-hex").w(px(116.)))
+                                                .child(div().size(px(20.)).rounded_full().bg(rgb(selected.rgb())))))
+                                            .when(!valid, |page| page.child(div().text_sm().text_color(cx.theme().danger)
+                                                .child(t!("Use a six-digit hex color, for example #e14646."))))
                                         })
                                         .into_any_element()
                                 }

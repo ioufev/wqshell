@@ -302,7 +302,7 @@ pub enum HostIconStyle {
     #[default]
     Brand,
     Generic,
-    Theme,
+    #[serde(alias = "theme")]
     Custom,
 }
 
@@ -317,6 +317,7 @@ pub enum HostIconColor {
     Orange,
     Red,
     Gray,
+    Hex(u32),
 }
 
 impl HostIconColor {
@@ -329,6 +330,7 @@ impl HostIconColor {
             Self::Orange => 0xf97316,
             Self::Red => 0xef4444,
             Self::Gray => 0x64748b,
+            Self::Hex(value) => value & 0xffffff,
         }
     }
 }
@@ -891,7 +893,7 @@ mod tests {
             ask_download_destination: true,
             file_icon_theme: crate::file_icons::FileIconTheme::Monochrome,
             show_host_address: true,
-            host_icon_color: HostIconColor::Purple,
+            host_icon_color: HostIconColor::Hex(0x123abc),
             host_icon_style: HostIconStyle::Custom,
             hidden_tool_tabs: BTreeSet::from(["network".into(), "docker".into()]),
             cursor_style: CursorStyle::Beam,
