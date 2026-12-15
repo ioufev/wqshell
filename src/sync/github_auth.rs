@@ -4,6 +4,8 @@ use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 use zeroize::Zeroizing;
 
+use crate::i18n::t;
+
 pub fn client_id() -> Option<String> {
     std::env::var("WQSHELL_GITHUB_CLIENT_ID")
         .ok()
@@ -28,9 +30,39 @@ fn agent(proxy: &super::proxy::Settings) -> Result<ureq::Agent> {
     Ok(proxy
         .http()?
         .max_redirects(0)
+        .http_status_as_error(false)
         .timeout_global(Some(Duration::from_secs(15)))
         .build()
         .into())
+}
+
+fn read_response<T: serde::de::DeserializeOwned>(
+    mut response: ureq::http::Response<ureq::Body>,
+) -> Result<(ureq::http::StatusCode, T)> {
+    let status = response.status();
+    match response.body_mut().read_json() {
+        Ok(body) => Ok((status, body)),
+        Err(_) if !status.is_success() => Err(oauth_error(status, None)),
+        Err(error) => Err(error).context(t!("GitHub returned an invalid authorization response.")),
+    }
+}
+
+fn oauth_error(status: ureq::http::StatusCode, code: Option<&str>) -> anyhow::Error {
+    let message = match code {
+        Some("device_flow_disabled") => {
+            t!("Enable Device Flow in the GitHub OAuth App settings, then retry.")
+        }
+        Some("incorrect_client_credentials" | "invalid_client" | "client_id_not_found") => {
+            t!("GitHub did not recognize the OAuth App Client ID.")
+        }
+        Some("access_denied") => t!("GitHub authorization was denied."),
+        Some("expired_token") => t!("GitHub authorization expired."),
+        _ => t!(
+            "GitHub authorization failed (HTTP {status}).",
+            status = status.as_u16()
+        ),
+    };
+    anyhow::anyhow!("{}", message)
 }
 
 pub fn begin(client_id: &str, proxy: &super::proxy::Settings) -> Result<Device> {
@@ -42,14 +74,14 @@ pub fn begin(client_id: &str, proxy: &super::proxy::Settings) -> Result<Device> 
         interval: Option<u64>,
         error: Option<String>,
     }
-    let response: Response = agent(proxy)?
-        .post("https://github.com/login/device/code")
-        .header("Accept", "application/json")
-        .send_form([("client_id", client_id), ("scope", "gist")])?
-        .body_mut()
-        .read_json()?;
-    if let Some(error) = response.error {
-        bail!("GitHub authorization could not start ({error})");
+    let (status, response): (_, Response) = read_response(
+        agent(proxy)?
+            .post("https://github.com/login/device/code")
+            .header("Accept", "application/json")
+            .send_form([("client_id", client_id), ("scope", "gist")])?,
+    )?;
+    if response.error.is_some() || !status.is_success() {
+        return Err(oauth_error(status, response.error.as_deref()));
     }
     Ok(Device {
         code: Zeroizing::new(
@@ -72,17 +104,19 @@ pub fn poll(client_id: &str, device: &Device, proxy: &super::proxy::Settings) ->
         scope: Option<String>,
         error: Option<String>,
     }
-    let response: Response = agent(proxy)?
-        .post("https://github.com/login/oauth/access_token")
-        .header("Accept", "application/json")
-        .send_form([
-            ("client_id", client_id),
-            ("device_code", device.code.as_str()),
-            ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
-        ])?
-        .body_mut()
-        .read_json()?;
-    if let Some(token) = response.access_token {
+    let (status, response): (_, Response) = read_response(
+        agent(proxy)?
+            .post("https://github.com/login/oauth/access_token")
+            .header("Accept", "application/json")
+            .send_form([
+                ("client_id", client_id),
+                ("device_code", device.code.as_str()),
+                ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
+            ])?,
+    )?;
+    if status.is_success()
+        && let Some(token) = response.access_token
+    {
         let token = Zeroizing::new(token);
         ensure!(
             response
@@ -98,7 +132,8 @@ pub fn poll(client_id: &str, device: &Device, proxy: &super::proxy::Settings) ->
     match response.error.as_deref() {
         Some("authorization_pending") => Ok(Poll::Pending),
         Some("slow_down") => Ok(Poll::SlowDown),
-        Some(error) => bail!("GitHub authorization failed ({error})"),
+        Some(error) => Err(oauth_error(status, Some(error))),
+        None if !status.is_success() => Err(oauth_error(status, None)),
         None => bail!("GitHub did not return an authorization result"),
     }
 }

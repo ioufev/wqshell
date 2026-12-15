@@ -3912,3 +3912,23 @@ _version: 2
 "Configure":
   en: Configure
   zh-CN: 配置
+
+"GitHub returned an invalid authorization response.":
+  en: "GitHub returned an invalid authorization response."
+  zh-CN: "GitHub 返回的授权响应格式无效。"
+
+"Enable Device Flow in the GitHub OAuth App settings, then retry.":
+  en: "Enable Device Flow in the GitHub OAuth App settings, then retry."
+  zh-CN: "请在 GitHub OAuth App 设置中启用 Device Flow，然后重试。"
+
+"GitHub did not recognize the OAuth App Client ID.":
+  en: "GitHub did not recognize the OAuth App Client ID."
+  zh-CN: "GitHub 无法识别此 OAuth App 的 Client ID。"
+
+"GitHub authorization was denied.":
+  en: "GitHub authorization was denied."
+  zh-CN: "GitHub 授权已被拒绝。"
+
+"GitHub authorization failed (HTTP {status}).":
+  en: "GitHub authorization failed (HTTP %{status})."
+  zh-CN: "GitHub 授权失败（HTTP %{status}）。"
