@@ -64,7 +64,7 @@ pub(crate) enum SettingsSection {
 }
 
 pub fn open(window: &mut Window, cx: &mut App, settings: Settings, callbacks: SettingsCallbacks) {
-    let content = build_settings(window, cx, settings, callbacks, Rc::new(Cell::new(SettingsSection::General)));
+    let content = build_settings(window, cx, settings, callbacks, Rc::new(Cell::new(SettingsSection::General)), Default::default());
     window.open_dialog(cx, move |dialog, window, _| {
         let width = (window.viewport_size().width.as_f32() - 48.).clamp(640., 900.);
         dialog.title(t!("Settings")).width(px(width)).content({
@@ -73,6 +73,17 @@ pub fn open(window: &mut Window, cx: &mut App, settings: Settings, callbacks: Se
         })
     });
 }
+
+#[derive(Clone, Copy)]
+pub(crate) struct QuickPreferences {
+    pub appearance: Appearance,
+    pub font_size: u32,
+    pub opacity: u8,
+    pub highlight: bool,
+    pub address: bool,
+}
+
+pub(crate) type QuickUpdates = Rc<Cell<Option<QuickPreferences>>>;
 
 type SettingsContent = Rc<dyn Fn(&mut Window, &mut App, bool) -> AnyElement>;
 
@@ -93,6 +104,7 @@ pub(crate) fn open_window(
     settings: Settings,
     callbacks: SettingsCallbacks,
     section: Rc<Cell<SettingsSection>>,
+    quick_updates: QuickUpdates,
 ) -> anyhow::Result<WindowHandle<Root>> {
     cx.open_window(
         WindowOptions {
@@ -109,7 +121,7 @@ pub(crate) fn open_window(
             ..Default::default()
         },
         |window, cx| {
-            let content = build_settings(window, cx, settings, callbacks, section);
+            let content = build_settings(window, cx, settings, callbacks, section, quick_updates);
             let view = cx.new(|_| SettingsView(content));
             cx.new(|cx| Root::new(view, window, cx))
         },
@@ -122,6 +134,7 @@ fn build_settings(
     settings: Settings,
     callbacks: SettingsCallbacks,
     section: Rc<Cell<SettingsSection>>,
+    quick_updates: QuickUpdates,
 ) -> SettingsContent {
     let SettingsCallbacks {
         language: change_language_inner,
@@ -440,6 +453,22 @@ fn build_settings(
 
     Rc::new(move |window, cx, standalone| {
         let _subscriptions = &subscriptions;
+        if let Some(update) = quick_updates.take() {
+            let mut state = extended_settings.borrow_mut();
+            selected_appearance.set(update.appearance);
+            state.appearance = update.appearance;
+            state.show_host_address = update.address;
+            state.highlights.enabled = update.highlight;
+            if state.terminal_visuals.opacity != update.opacity {
+                state.terminal_visuals.opacity = update.opacity;
+                background_editor.update(cx, |editor, cx| editor.set_opacity(update.opacity, window, cx));
+            }
+            if state.terminal_font_size != update.font_size {
+                state.terminal_font_size = update.font_size;
+                current_font.borrow_mut().1 = update.font_size;
+                font_size.update(cx, |input, cx| input.set_value(update.font_size.to_string(), window, cx));
+            }
+        }
         let viewport = window.viewport_size();
         let width = if standalone {
             viewport.width.as_f32()

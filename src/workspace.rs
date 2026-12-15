@@ -1,3 +1,5 @@
+mod quick_controls;
+
 use std::{
     cell::{Cell, RefCell},
     cmp::Ordering,
@@ -125,6 +127,7 @@ pub struct Workspace {
     selected_host: Option<Host>,
     tabs: Vec<Tab>,
     active_tab: Option<usize>,
+    quick: quick_controls::QuickControls,
     terminal_fullscreen: bool,
     macos_top_bar: bool,
     workspace_split: Entity<ResizableState>,
@@ -916,6 +919,7 @@ impl Workspace {
             selected_host: None,
             tabs: Vec::new(),
             active_tab: None,
+            quick: quick_controls::QuickControls::default(),
             terminal_fullscreen: false,
             macos_top_bar: false,
             workspace_split,
@@ -1263,6 +1267,7 @@ impl Workspace {
         let sync_store = self.store.clone();
         let sync_secrets = self.secrets.clone();
         let settings = self.current_settings(cx);
+        self.quick.updates.take();
         match settings_dialog::open_window(
             cx,
             settings,
@@ -1317,6 +1322,7 @@ impl Workspace {
                 }),
             },
             section.clone(),
+            self.quick.updates.clone(),
         ) {
             Ok(handle) => self.settings_window = Some((handle, section)),
             Err(error) => window.push_notification(error.to_string(), cx),
@@ -3699,7 +3705,10 @@ impl Workspace {
             .gap_0p5()
             .px_2()
             .when(!fullscreen, |toolbar| {
-                toolbar.child(self.sidebar_toggle(cx)).child(
+                toolbar.child(self.quick_popover(true, cx))
+                    .child(self.quick_popover(false, cx))
+                    .child(div().w(px(1.)).h(px(14.)).mx_1().bg(visual::divider(cx)))
+                    .child(
                     Button::new("terminal-tools-toggle")
                         .ghost()
                         .small()
@@ -3863,7 +3872,9 @@ impl Workspace {
             0.
         };
 
-        let layout_controls_width = if self.terminal_fullscreen { 44. } else { 100. };
+        let show_expand = !self.terminal_fullscreen && !self.sidebar_visible();
+        let leading = if show_expand { 32. } else { 0. };
+        let layout_controls_width = if self.terminal_fullscreen { 44. } else { 138. };
         let panel_offset = if !self.sidebar_visible() {
             0.
         } else {
@@ -3897,7 +3908,7 @@ impl Workspace {
             right_offset - 1.
         } else {
             width - toolbar_width - 9.
-        };
+        } - leading;
         let columns =
             |width: f32| (((width + TAB_GAP) / (TAB_MIN_WIDTH + TAB_GAP)).floor() as usize).max(1);
         let needs_more = indices.len() > columns(available) * row_limit;
@@ -3980,6 +3991,10 @@ impl Workspace {
             .bg(visual::canvas(cx))
             .border_b_1()
             .border_color(visual::divider(cx))
+            .when(show_expand, |bar| bar.child(
+                h_flex().w(px(leading)).flex_none().justify_center().pt(px(4. + tab_top_inset))
+                    .child(self.sidebar_toggle(cx))
+            ))
             .child(
                 v_flex()
                     .id("terminal-tabs-scroll")
@@ -7354,8 +7369,11 @@ impl Render for Workspace {
                             .items_center()
                             .border_b_1()
                             .border_color(visual::divider(cx))
+                            .when(self.macos_top_bar && !self.sidebar_visible() && !window.is_fullscreen(), |bar| bar.pl(px(80.)))
+                            .when(!self.sidebar_visible(), |bar| bar.child(self.sidebar_toggle(cx)))
                             .child(div().flex_1().h_full().window_control_area(WindowControlArea::Drag))
-                            .child(self.sidebar_toggle(cx))
+                            .child(self.quick_popover(true, cx))
+                            .child(self.quick_popover(false, cx))
                             .when(cfg!(target_os = "windows") && !window.is_fullscreen(), |bar| {
                                 bar.child(windows_caption_controls(window, cx))
                             }),
@@ -7463,19 +7481,20 @@ impl Render for Workspace {
                                     .test_support()
                                     .size_full()
                                     .bg(visual::sidebar(cx))
-                                    .when(cfg!(target_os = "windows") && !window.is_fullscreen(), |sidebar| {
+                                    .when(!self.macos_top_bar, |sidebar| {
                                         sidebar.child(
                                             h_flex()
                                                 .id("sidebar-titlebar")
                                                 .test_support()
-                                                .window_control_area(WindowControlArea::Drag)
                                                 .h(px(TOP_BAR_HEIGHT + TAB_TOP_INSET))
                                                 .flex_none()
                                                 .px_3()
                                                 .bg(visual::canvas(cx))
                                                 .border_b_1()
                                                 .border_color(visual::divider(cx))
-                                                .child(div().id("sidebar-app-name").test_support().text_sm().child("wqshell")),
+                                                .child(div().id("sidebar-app-name").test_support().text_sm().child("wqshell"))
+                                                .child(div().flex_1().h_full().window_control_area(WindowControlArea::Drag))
+                                                .child(self.sidebar_toggle(cx)),
                                         )
                                     })
                                     .when(self.macos_top_bar, |sidebar| {
@@ -7490,7 +7509,8 @@ impl Render for Workspace {
                                                         .bg(visual::canvas(cx))
                                                         .border_color(visual::divider(cx))
                                                         .child(
-                                                            div()
+                                                            h_flex().flex_1().items_center().justify_between()
+                                                                .child(div()
                                                                 .id("sidebar-app-name")
                                                                 .test_support()
                                                                 .aria_label("wqshell")
@@ -7498,7 +7518,8 @@ impl Render for Workspace {
                                                                 .text_color(
                                                                     cx.theme().muted_foreground,
                                                                 )
-                                                                .child("wqshell"),
+                                                                .child("wqshell"))
+                                                                .child(self.sidebar_toggle(cx)),
                                                         ),
                                                 ),
                                         )
@@ -8075,6 +8096,12 @@ mod tests {
             let left = window.find("status-os").bounds().left() - status.left();
             let right = status.right() - window.find("status-latency").bounds().right();
             assert!(left > px(0.) && (left - right).as_f32().abs() <= 1.);
+            window.click("connection-sidebar-toggle", cx);
+            window.render_frame(cx);
+            assert!(window.find("connection-sidebar-toggle").bounds().right()
+                <= window.find("tab-0").bounds().left());
+            window.click("connection-sidebar-toggle", cx);
+            window.render_frame(cx);
             let previous_tools = window.find("tools-panel").bounds().size.height;
             let tab_bar_height = window.find("tab-bar").bounds().size.height;
             assert_eq!(tab_bar_height, px(34.));
@@ -8133,6 +8160,35 @@ mod tests {
             assert!(window.try_find("command-panel").is_some());
         })
         .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn quick_panels_and_sidebar_controls(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::{AppContext as _, component::Root, test::TestWindowExt as _, px, size};
+        use wqshell_hosts::{MemorySecretStore, Store};
+        cx.update(gpui_kit::init);
+        let handle = cx.open_window(size(px(1000.), px(720.)), |window, cx| {
+            let workspace = cx.new(|cx| super::Workspace::new(
+                Store::open_in_memory().unwrap(),
+                std::sync::Arc::new(MemorySecretStore::default()), window, cx,
+            ));
+            Root::new(workspace, window, cx)
+        });
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.find("connection-sidebar-toggle").bounds().right()
+                <= window.find("connection-sidebar").bounds().right());
+            window.click("quick-controls-trigger", cx);
+            window.render_frame(cx);
+            assert!(window.find("controls-popup").visible());
+            window.click("quick-sync-trigger", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("controls-popup").is_none());
+            assert!(window.find("sync-popup").visible());
+            window.click("quick-sync-trigger", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("sync-popup").is_none());
+        }).unwrap();
     }
 
     #[gpui_kit::test]

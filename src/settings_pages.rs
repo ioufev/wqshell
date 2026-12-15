@@ -48,6 +48,10 @@ pub struct BackgroundEditor {
 }
 
 impl BackgroundEditor {
+    pub(crate) fn set_opacity(&self, value: u8, window: &mut Window, cx: &mut App) {
+        self.opacity.update(cx, |slider, cx| slider.set_value(f32::from(value), window, cx));
+    }
+
     pub fn new(
         settings: Rc<RefCell<Settings>>,
         change: Change,

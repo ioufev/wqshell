@@ -221,6 +221,7 @@ fn build_form(
         )
         .detach();
         SyncForm {
+            compact: false,
             proxy_mode: proxy.mode,
             proxy_address,
             proxy_status,
@@ -256,7 +257,8 @@ fn build_form(
     })
 }
 
-struct SyncForm {
+pub(crate) struct SyncForm {
+    compact: bool,
     proxy_mode: Mode,
     proxy_address: Entity<InputState>,
     proxy_status: Option<(String, bool)>,
@@ -623,6 +625,9 @@ impl SyncForm {
                     this.last_success = super::config::last_success(&this.root);
                 }
                 this.handle_result(result);
+                if this.compact && let Some((error, true)) = &this.status {
+                    window.push_notification(error.clone(), cx);
+                }
                 reload(cx);
                 cx.notify();
             });
@@ -755,8 +760,52 @@ impl Render for SyncSetupDialog {
     }
 }
 
+impl SyncForm {
+    pub(crate) fn quick(store: Store, secrets: Arc<dyn SecretStore>, window: &mut Window, cx: &mut App) -> Option<Entity<Self>> {
+        let form = build_form(super::config::root()?, store, secrets,
+            Rc::new(|cx| cx.set_global(super::ConnectionsChanged)), window, cx);
+        form.update(cx, |form, _| form.compact = true);
+        Some(form)
+    }
+
+    pub(crate) fn busy(&self) -> bool {
+        self.running
+    }
+
+    fn compact_view(&self, cx: &mut Context<Self>) -> AnyElement {
+        let mut body = gpui_kit::component::v_flex().gap_2().text_sm();
+        if self.connected {
+            body = body.child(gpui_kit::component::h_flex().items_center().justify_between()
+                .child(div().font_weight(FontWeight::SEMIBOLD).child(self.provider.label()))
+                .child(div().text_xs().text_color(cx.theme().muted_foreground).child(t!("Configured"))))
+                .child(div().text_xs().text_color(cx.theme().muted_foreground).child(
+                    self.last_success.map_or_else(|| t!("No recent sync result").into_owned(),
+                        |date| t!("Last successful sync: {date}", date = date.format("%Y-%m-%d %H:%M").to_string()).into_owned())))
+                .child(self.sync_button(t!("Sync now"), false, cx).loading(self.running).w_full());
+            if self.saved_password.is_none() || (self.provider.requires_credentials()
+                && self.token.read(cx).value().trim().is_empty()) {
+                body = body.child(div().text_xs().text_color(cx.theme().danger)
+                    .child(t!("Check credentials in Sync settings.")));
+            }
+        } else {
+            body = body.child(div().font_weight(FontWeight::SEMIBOLD).child(t!("Sync is not configured")))
+                .child(t!("Sync connections and groups between devices. Your data is encrypted before upload."));
+        }
+        if let Some((status, error)) = &self.status {
+            body = body.child(div().text_xs().when(*error, |line| line.text_color(cx.theme().danger))
+                .child(if self.conflicts.is_empty() {
+                    status.clone()
+                } else {
+                    t!("Resolve conflicts in Sync settings.").into_owned()
+                }));
+        }
+        body.into_any_element()
+    }
+}
+
 impl Render for SyncForm {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.compact { return self.compact_view(cx); }
         self.render_content(false, window, cx)
     }
 }

@@ -4077,3 +4077,31 @@ _version: 2
 "Copied.":
   en: "Copied."
   zh-CN: "已复制"
+
+"Quick controls":
+  en: "Quick controls"
+  zh-CN: "快捷控制"
+
+"Sync settings":
+  en: "Sync settings"
+  zh-CN: "同步设置"
+
+"Resolve conflicts in Sync settings.":
+  en: "Resolve conflicts in Sync settings."
+  zh-CN: "请进入同步设置，点击立即同步并处理冲突。"
+
+"Terminal font size":
+  en: "Terminal font size"
+  zh-CN: "终端字体大小"
+
+"Configured":
+  en: "Configured"
+  zh-CN: "已配置"
+
+"Check credentials in Sync settings.":
+  en: "Check credentials in Sync settings."
+  zh-CN: "请在同步设置中检查同步密码和存储授权。"
+
+"Sync is not configured":
+  en: "Sync is not configured"
+  zh-CN: "尚未配置同步"
