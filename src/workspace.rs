@@ -3659,7 +3659,7 @@ impl Workspace {
         let hidden = self.sidebar_layout.sidebar_hidden;
         let label = if hidden { t!("Show sidebar") } else { t!("Hide sidebar") };
         Button::new("connection-sidebar-toggle").small().tool()
-            .icon(if hidden { IconName::PanelLeftOpen } else { IconName::PanelLeftClose })
+            .icon(if hidden { IconName::ChevronRight } else { IconName::ChevronLeft })
             .tooltip(label.clone()).accessibility_label(label)
             .on_click(cx.listener(|this, _, window, cx| {
                 this.sidebar_layout.sidebar_hidden = !this.sidebar_layout.sidebar_hidden;
