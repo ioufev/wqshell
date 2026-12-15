@@ -13,6 +13,20 @@ use crate::model::{
 const SCHEMA_VERSION: i64 = 8;
 pub const DIRECTORY_BOOKMARK_LIMIT: usize = 5;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SidebarLayout {
+    pub sidebar_hidden: bool,
+    pub hosts_hidden: bool,
+    pub width: u32,
+    pub monitor_height: u32,
+}
+
+impl Default for SidebarLayout {
+    fn default() -> Self {
+        Self { sidebar_hidden: false, hosts_hidden: false, width: 280, monitor_height: 440 }
+    }
+}
+
 pub struct Store {
     conn: Arc<Mutex<Connection>>,
 }
@@ -162,11 +176,43 @@ impl Store {
              CREATE TABLE IF NOT EXISTS credential_order (
                  credential_id TEXT PRIMARY KEY REFERENCES credentials(id) ON DELETE CASCADE,
                  position INTEGER NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS sidebar_layout (
+                 id INTEGER PRIMARY KEY CHECK (id = 1),
+                 sidebar_hidden INTEGER NOT NULL,
+                 hosts_hidden INTEGER NOT NULL,
+                 width INTEGER NOT NULL,
+                 monitor_height INTEGER NOT NULL
              );",
         )?;
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
         })
+    }
+
+    pub fn sidebar_layout(&self) -> Result<SidebarLayout> {
+        use rusqlite::OptionalExtension as _;
+        Ok(self.conn().query_row(
+            "SELECT sidebar_hidden, hosts_hidden, width, monitor_height FROM sidebar_layout WHERE id=1",
+            [],
+            |row| Ok(SidebarLayout {
+                sidebar_hidden: row.get(0)?,
+                hosts_hidden: row.get(1)?,
+                width: row.get::<_, u32>(2)?.clamp(220, 540),
+                monitor_height: row.get::<_, u32>(3)?.max(240),
+            }),
+        ).optional()?.unwrap_or_default())
+    }
+
+    pub fn save_sidebar_layout(&self, layout: SidebarLayout) -> Result<()> {
+        self.conn().execute(
+            "INSERT INTO sidebar_layout VALUES (1, ?1, ?2, ?3, ?4)
+             ON CONFLICT(id) DO UPDATE SET sidebar_hidden=excluded.sidebar_hidden,
+                 hosts_hidden=excluded.hosts_hidden, width=excluded.width,
+                 monitor_height=excluded.monitor_height",
+            rusqlite::params![layout.sidebar_hidden, layout.hosts_hidden, layout.width, layout.monitor_height],
+        )?;
+        Ok(())
     }
 
     fn conn(&self) -> std::sync::MutexGuard<'_, Connection> {

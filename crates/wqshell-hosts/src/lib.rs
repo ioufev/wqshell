@@ -13,7 +13,7 @@ pub use secrets::{
     credential_password_key, host_key_passphrase_key, host_password_key, key_passphrase_key,
     saved_key_passphrase,
 };
-pub use store::{DIRECTORY_BOOKMARK_LIMIT, Store};
+pub use store::{DIRECTORY_BOOKMARK_LIMIT, SidebarLayout, Store};
 
 pub fn new_id() -> String {
     uuid::Uuid::new_v4().to_string()

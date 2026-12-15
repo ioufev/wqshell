@@ -3989,3 +3989,23 @@ _version: 2
 "Could not upload WebDAV file {path}: {error}":
   en: "Could not upload WebDAV file %{path}: %{error}"
   zh-CN: "上传 WebDAV 文件失败（%{path}）：%{error}"
+
+"Show sidebar":
+  en: "Show sidebar"
+  zh-CN: "显示左侧栏"
+
+"Hide sidebar":
+  en: "Hide sidebar"
+  zh-CN: "隐藏左侧栏"
+
+"Show host panel":
+  en: "Show host panel"
+  zh-CN: "展开主机区域"
+
+"Hide host panel":
+  en: "Hide host panel"
+  zh-CN: "收起主机区域"
+
+"Hosts / Keys":
+  en: "Hosts / Keys"
+  zh-CN: "主机 / 密钥"

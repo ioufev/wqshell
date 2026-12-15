@@ -129,6 +129,7 @@ pub struct Workspace {
     macos_top_bar: bool,
     workspace_split: Entity<ResizableState>,
     workspace_sidebar_width: Pixels,
+    sidebar_layout: wqshell_hosts::SidebarLayout,
     sidebar_split: Entity<ResizableState>,
     tool_states: HashMap<usize, ToolState>,
     terminal_splits: Vec<TerminalSplit>,
@@ -884,6 +885,7 @@ impl Workspace {
             }
             cx.notify();
         }));
+        let sidebar_layout = store.sidebar_layout().unwrap_or_default();
         let workspace_split = cx.new(|_| ResizableState::default());
         subscriptions.push(cx.observe(&workspace_split, |this, split, cx| {
             if let Some(&width) = split.read(cx).sizes().first()
@@ -908,7 +910,8 @@ impl Workspace {
             terminal_fullscreen: false,
             macos_top_bar: false,
             workspace_split,
-            workspace_sidebar_width: px(280.),
+            workspace_sidebar_width: px(sidebar_layout.width as f32),
+            sidebar_layout,
             sidebar_split: cx.new(|_| ResizableState::default()),
             tool_states: HashMap::new(),
             terminal_splits: Vec::new(),
@@ -3623,6 +3626,44 @@ impl Workspace {
         }
     }
 
+    fn sidebar_visible(&self) -> bool {
+        !self.terminal_fullscreen && !self.sidebar_layout.sidebar_hidden
+    }
+
+    fn save_sidebar_layout(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Err(error) = self.store.save_sidebar_layout(self.sidebar_layout) {
+            window.push_notification(error.to_string(), cx);
+        }
+    }
+
+    fn sidebar_toggle(&self, cx: &mut Context<Self>) -> Button {
+        let hidden = self.sidebar_layout.sidebar_hidden;
+        let label = if hidden { t!("Show sidebar") } else { t!("Hide sidebar") };
+        Button::new("connection-sidebar-toggle").small().ghost()
+            .icon(if hidden { IconName::PanelLeftOpen } else { IconName::PanelLeftClose })
+            .tooltip(label.clone()).accessibility_label(label)
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.sidebar_layout.sidebar_hidden = !this.sidebar_layout.sidebar_hidden;
+                this.save_sidebar_layout(window, cx);
+                cx.notify();
+            }))
+    }
+
+    fn host_panel_toggle(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let hidden = self.sidebar_layout.hosts_hidden;
+        let label = if hidden { t!("Show host panel") } else { t!("Hide host panel") };
+        h_flex().flex_none().justify_end().px_2().border_t_1().border_color(visual::divider(cx))
+            .child(Button::new("connections-panel-toggle").small().ghost()
+                .icon(if hidden { IconName::ChevronUp } else { IconName::ChevronDown })
+                .when(hidden, |button| button.label(t!("Hosts / Keys")))
+                .tooltip(label.clone()).accessibility_label(label)
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.sidebar_layout.hosts_hidden = !this.sidebar_layout.hosts_hidden;
+                    this.save_sidebar_layout(window, cx);
+                    cx.notify();
+                })))
+    }
+
     fn render_terminal_layout_controls(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let fullscreen = self.terminal_fullscreen;
         let tools_hidden = self
@@ -3644,7 +3685,7 @@ impl Workspace {
             .gap_0p5()
             .px_2()
             .when(!fullscreen, |toolbar| {
-                toolbar.child(
+                toolbar.child(self.sidebar_toggle(cx)).child(
                     Button::new("terminal-tools-toggle")
                         .ghost()
                         .small()
@@ -3808,8 +3849,8 @@ impl Workspace {
             0.
         };
 
-        let layout_controls_width = if self.terminal_fullscreen { 44. } else { 72. };
-        let panel_offset = if self.terminal_fullscreen {
+        let layout_controls_width = if self.terminal_fullscreen { 44. } else { 100. };
+        let panel_offset = if !self.sidebar_visible() {
             0.
         } else {
             self.workspace_sidebar_width.as_f32()
@@ -4052,7 +4093,7 @@ impl Workspace {
         let right_offset = split.right_offset.clone();
         let drop_layout = self.tab_drop_layout.clone();
         let workspace = cx.entity().downgrade();
-        let sidebar_width = if self.terminal_fullscreen { px(0.) } else { self.workspace_sidebar_width };
+        let sidebar_width = if !self.sidebar_visible() { px(0.) } else { self.workspace_sidebar_width };
         let half_width = (window.viewport_size().width - sidebar_width) / 2.;
         let mut panes = h_resizable(("terminal-horizontal-split", left))
             .with_state(&divider)
@@ -7291,26 +7332,19 @@ impl Render for Workspace {
                         .on_drop(cx.listener(|this, drag: &SessionTabDrag, window, cx| {
                             this.drop_session(drag, None, window, cx);
                         }));
-                    let this = this.when(self.macos_top_bar, |main| {
-                        main.child(
-                            div()
-                                .h(px(TOP_BAR_HEIGHT + TAB_TOP_INSET))
-                                .flex_none()
-                                .border_b_1()
-                                .border_color(visual::divider(cx)),
-                        )
-                    });
-                    let this = this.when(cfg!(target_os = "windows") && !window.is_fullscreen(), |main| {
-                        main.child(
-                            h_flex()
-                                .h(px(TOP_BAR_HEIGHT + TAB_TOP_INSET))
-                                .flex_none()
-                                .border_b_1()
-                                .border_color(visual::divider(cx))
-                                .child(div().flex_1().h_full().window_control_area(WindowControlArea::Drag))
-                                .child(windows_caption_controls(window, cx)),
-                        )
-                    });
+                    let this = this.child(
+                        h_flex()
+                            .h(px(TOP_BAR_HEIGHT + TAB_TOP_INSET))
+                            .flex_none()
+                            .items_center()
+                            .border_b_1()
+                            .border_color(visual::divider(cx))
+                            .child(div().flex_1().h_full().window_control_area(WindowControlArea::Drag))
+                            .child(self.sidebar_toggle(cx))
+                            .when(cfg!(target_os = "windows") && !window.is_fullscreen(), |bar| {
+                                bar.child(windows_caption_controls(window, cx))
+                            }),
+                    );
                     match &self.selected_host {
                         Some(host) => this.child(self.render_host_detail(host, cx)),
                         None => this.child(
@@ -7327,7 +7361,7 @@ impl Render for Workspace {
                         ),
                     }
                 } else {
-                    this.when(self.macos_top_bar && self.terminal_fullscreen, |main| {
+                    this.when(self.macos_top_bar && !self.sidebar_visible(), |main| {
                         main.child(
                             TitleBar::new()
                                 .bg(visual::canvas(cx))
@@ -7387,15 +7421,26 @@ impl Render for Workspace {
             .items_stretch()
             .bg(visual::canvas(cx))
             .text_color(cx.theme().foreground)
-            .child(if self.terminal_fullscreen {
+            .child(if !self.sidebar_visible() {
                 main
             } else {
                 h_resizable("workspace-horizontal-split")
                     .with_state(&self.workspace_split)
+                    .on_resize({
+                        let workspace = cx.entity().downgrade();
+                        move |split, window, cx| {
+                            if let Some(width) = split.read(cx).sizes().first().copied() {
+                                let _ = workspace.update(cx, |this, cx| {
+                                    this.sidebar_layout.width = width.as_f32().round() as u32;
+                                    this.save_sidebar_layout(window, cx);
+                                });
+                            }
+                        }
+                    })
                     .child(
                         resizable_panel()
                             .flex_none()
-                            .size(px(280.))
+                            .size(px(self.sidebar_layout.width as f32))
                             .size_range(px(220.)..px(540.))
                             .child(
                                 v_flex()
@@ -7444,28 +7489,41 @@ impl Render for Workspace {
                                         )
                                     })
                                     .child(
-                                        div().flex_1().min_h_0().child(
-                                            v_resizable("connection-sidebar-split")
-                                                .with_state(&self.sidebar_split)
-                                                .child(
-                                                    resizable_panel()
-                                                        .size(px(440.))
-                                                        .size_range(px(240.)..Pixels::MAX)
-                                                        .child(self.monitor.clone()),
-                                                )
-                                                .child(
-                                                    resizable_panel()
-                                                        .size(px(360.))
-                                                        .size_range(px(240.)..Pixels::MAX)
-                                                        .child(
-                                                            div()
+                                        v_flex().flex_1().min_h_0()
+                                            .when(self.sidebar_layout.hosts_hidden, |sidebar| {
+                                                sidebar.child(div().flex_1().min_h_0().child(self.monitor.clone()))
+                                                    .child(self.host_panel_toggle(cx))
+                                            })
+                                            .when(!self.sidebar_layout.hosts_hidden, |sidebar| {
+                                                sidebar.child(
+                                                    v_resizable("connection-sidebar-split")
+                                                        .with_state(&self.sidebar_split)
+                                                        .on_resize({
+                                                            let workspace = cx.entity().downgrade();
+                                                            move |split, window, cx| {
+                                                                if let Some(height) = split.read(cx).sizes().first().copied() {
+                                                                    let _ = workspace.update(cx, |this, cx| {
+                                                                        this.sidebar_layout.monitor_height = height.as_f32().round() as u32;
+                                                                        this.save_sidebar_layout(window, cx);
+                                                                    });
+                                                                }
+                                                            }
+                                                        })
+                                                        .child(resizable_panel()
+                                                            .size(px(self.sidebar_layout.monitor_height as f32))
+                                                            .size_range(px(240.)..Pixels::MAX)
+                                                            .child(self.monitor.clone()))
+                                                        .child(resizable_panel()
+                                                            .size(px(360.))
+                                                            .size_range(px(240.)..Pixels::MAX)
+                                                            .child(v_flex()
                                                                 .id("connections-panel")
                                                                 .test_support()
                                                                 .size_full()
-                                                                .child(self.host_panel.clone()),
-                                                        ),
-                                                ),
-                                        ),
+                                                                .child(self.host_panel_toggle(cx))
+                                                                .child(div().flex_1().min_h_0().child(self.host_panel.clone())))),
+                                                )
+                                            }),
                                     ),
                             ),
                     )
@@ -8079,6 +8137,20 @@ mod tests {
             window.render_frame(cx);
             let wider = window.find("connection-sidebar").bounds();
             assert_eq!(wider.size.width, px(380.));
+            window.click("connections-panel-toggle", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("connections-panel").is_none());
+            window.click("connection-sidebar-toggle", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("connection-sidebar").is_none());
+            window.click("connection-sidebar-toggle", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("connections-panel").is_none());
+            assert_eq!(window.find("connection-sidebar").bounds().size.width, px(380.));
+            window.click("connections-panel-toggle", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("connections-panel").is_some());
+
             let divider = point(wider.right(), wider.top() + px(100.));
             window.drag(divider, divider - point(px(240.), px(0.)), cx);
             window.render_frame(cx);
