@@ -73,7 +73,7 @@ impl Provider {
 
     fn address_label(self) -> Option<std::borrow::Cow<'static, str>> {
         match self {
-            Self::Gist => Some(t!("Gist ID or URL")),
+            Self::Gist => None,
             Self::WebDav | Self::Jianguoyun => Some(t!("WebDAV folder URL")),
             Self::S3 => Some(t!("S3 endpoint, bucket and prefix URL")),
             Self::GoogleDrive => None,
@@ -89,9 +89,13 @@ impl Provider {
         }
     }
 
+    fn requires_credentials(self) -> bool {
+        self == Self::Gist || self.token_label().is_some() || self.browser_auth().is_some()
+    }
+
     fn token_label(self) -> Option<std::borrow::Cow<'static, str>> {
         match self {
-            Self::Gist => Some(t!("GitHub token with Gist permission")),
+            Self::Gist => None,
             Self::WebDav => Some(t!("WebDAV password")),
             Self::Jianguoyun => Some(t!("Nutstore app password")),
             Self::S3 => Some(t!("S3 secret access key")),
@@ -241,7 +245,6 @@ fn build_form(
             configuring_storage: false,
             connected,
             cloud_cancel: None,
-            github_advanced: false,
             github_code: None,
             github_attempt: 0,
             running: false,
@@ -278,7 +281,6 @@ struct SyncForm {
     configuring_storage: bool,
     connected: bool,
     cloud_cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
-    github_advanced: bool,
     github_code: Option<String>,
     github_attempt: u64,
     running: bool,
@@ -484,7 +486,7 @@ impl SyncForm {
         let provider = self.provider;
         let account = self.account.read(cx).value().trim().to_owned();
         let region = self.region.read(cx).value().trim().to_owned();
-        if ((provider.token_label().is_some() || provider.browser_auth().is_some())
+        if ((provider.requires_credentials())
             && token.is_empty())
             || (!create
                 && provider != Provider::Gist
@@ -728,7 +730,6 @@ impl SyncForm {
         self.editing_connection = false;
         self.setup = None;
         self.join_password_step = false;
-        self.github_advanced = false;
         self.status = None;
         self.clear_conflicts();
         cx.notify();
@@ -841,7 +842,6 @@ impl SyncForm {
             field.update(cx, |input, cx| input.set_value(value, window, cx));
         }
         self.configuring_storage = true;
-        self.github_advanced = false;
         self.status = None;
         self.clear_conflicts();
         if opening {
@@ -1006,7 +1006,7 @@ impl SyncForm {
     fn sync_button(&self, label: std::borrow::Cow<'static, str>, blocked: bool, cx: &mut Context<Self>) -> Button {
         Button::new("sync-now").small().primary().label(label)
             .disabled(blocked || self.running || self.saved_password.is_none()
-                || ((self.provider.token_label().is_some() || self.provider.browser_auth().is_some())
+                || ((self.provider.requires_credentials())
                     && self.token.read(cx).value().trim().is_empty())
                 || self.conflicts.iter().any(|conflict| !self.choices.contains_key(&conflict.path)))
             .on_click(cx.listener(|this, _, window, cx| {
@@ -1243,11 +1243,7 @@ impl SyncForm {
                                 })))
                             })
                             .when_some(
-                                self.provider.address_label().filter(|_| {
-                                    self.provider != Provider::Gist
-                                        || self.github_advanced
-                                        || !self.destination.read(cx).value().trim().is_empty()
-                                }),
+                                self.provider.address_label(),
                                 |body, label| {
                                     body.child(div().text_sm().child(label)).child(
                                         crate::dialog_input::form_input(
@@ -1284,9 +1280,7 @@ impl SyncForm {
                                 )
                             })
                             .when_some(
-                                self.provider.token_label().filter(|_| {
-                                    self.provider != Provider::Gist || self.github_advanced
-                                }),
+                                self.provider.token_label(),
                                 |body, label| {
                                     body.child(div().text_sm().child(label)).child(
                                         crate::dialog_input::form_input(
@@ -1304,29 +1298,16 @@ impl SyncForm {
                             )
                             .when(self.provider == Provider::Gist, |body| {
                                 body.child(
-                                    gpui_kit::component::h_flex()
-                                        .gap_2()
-                                        .child(
-                                            Button::new("authorize-github-gist")
-                                                .small()
-                                                .primary()
-                                                .label(t!("Authorize with GitHub"))
-                                                .disabled(self.running)
-                                                .on_click(cx.listener(|this, _, window, cx| {
-                                                    this.authorize_github(window, cx)
-                                                })),
-                                        )
-                                        .child(
-                                            Button::new("gist-advanced")
-                                                .small()
-                                                .ghost()
-                                                .label(t!("Advanced"))
-                                                .disabled(self.running)
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.github_advanced = !this.github_advanced;
-                                                    cx.notify();
-                                                })),
-                                        ),
+                                    gpui_kit::component::h_flex().child(
+                                        Button::new("authorize-github-gist")
+                                            .small()
+                                            .primary()
+                                            .label(t!("Authorize with GitHub"))
+                                            .disabled(self.running)
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.authorize_github(window, cx)
+                                            })),
+                                    ),
                                 )
                                 .when_some(
                                     self.github_code.clone(),
@@ -1437,7 +1418,7 @@ impl SyncForm {
                         .disabled(self.running
                             || (self.provider.account_label().is_some() && self.account.read(cx).value().trim().is_empty())
                             || (self.provider != Provider::Gist && self.provider.address_label().is_some() && self.destination.read(cx).value().trim().is_empty())
-                            || ((self.provider.token_label().is_some() || self.provider.browser_auth().is_some())
+                            || ((self.provider.requires_credentials())
                                 && self.token.read(cx).value().trim().is_empty()))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.join_password_step = true;
@@ -1701,6 +1682,7 @@ mod tests {
             window.click(("sync-backend", 0usize), cx);
             window.render_frame(cx);
             assert!(window.try_find("authorize-github-gist").is_some());
+            assert!(window.try_find("gist-advanced").is_none());
             assert!(window.try_find(("sync-backend", 0usize)).is_none());
 
             window.click("sync-storage-back", cx);

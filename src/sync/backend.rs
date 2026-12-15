@@ -301,7 +301,7 @@ impl<'a> Gist<'a> {
                 {
                     ensure!(
                         found.is_none(),
-                        "Multiple wqshell Gists found. Choose one under Advanced."
+                        "Multiple private wqshell Gists found on this GitHub account. Automatic discovery requires a single matching Gist."
                     );
                     found = Some(item.id);
                 }
@@ -312,7 +312,7 @@ impl<'a> Gist<'a> {
         }
         found
             .map(Some)
-            .context("Gist list is too large. Enter the existing Gist under Advanced.")
+            .context("No matching wqshell Gist found within the discovery limit.")
     }
 
     pub fn create(token: &str, proxy: &super::proxy::Settings) -> Result<String> {

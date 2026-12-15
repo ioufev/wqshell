@@ -3352,10 +3352,6 @@ _version: 2
   en: "GitHub Gist"
   zh-CN: "GitHub Gist"
 
-"Gist ID or URL":
-  en: "Gist ID or URL"
-  zh-CN: "Gist ID 或链接"
-
 "Sync folder":
   en: "Sync folder"
   zh-CN: "同步文件夹"
@@ -3367,10 +3363,6 @@ _version: 2
 "S3 endpoint, bucket and prefix URL":
   en: "S3 endpoint, bucket and prefix URL"
   zh-CN: "S3 地址（含存储桶和前缀）"
-
-"GitHub token with Gist permission":
-  en: "GitHub token with Gist permission"
-  zh-CN: "具有 Gist 权限的 GitHub 令牌"
 
 "WebDAV password":
   en: "WebDAV password"
