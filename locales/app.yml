@@ -3932,3 +3932,7 @@ _version: 2
 "GitHub authorization failed (HTTP {status}).":
   en: "GitHub authorization failed (HTTP %{status})."
   zh-CN: "GitHub 授权失败（HTTP %{status}）。"
+
+"Copy and open GitHub":
+  en: Copy and open GitHub
+  zh-CN: 复制并打开 GitHub

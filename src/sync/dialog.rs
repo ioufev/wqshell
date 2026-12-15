@@ -339,7 +339,6 @@ impl SyncForm {
                                 return false;
                             }
                             this.github_code = Some(device.user_code.clone());
-                            cx.open_url("https://github.com/login/device");
                             cx.notify();
                             true
                         })
@@ -1287,18 +1286,20 @@ impl SyncForm {
                                         .child(
                                             gpui_kit::component::h_flex()
                                                 .gap_2()
-                                                .child(div().child(code.clone()))
+                                                .flex_wrap()
+                                                .child(div().font_weight(FontWeight::SEMIBOLD).child(code.clone()))
                                                 .child(
-                                                    Button::new("copy-github-code")
+                                                    Button::new("copy-and-open-github")
                                                         .small()
-                                                        .outline()
-                                                        .label(t!("Copy"))
+                                                        .primary()
+                                                        .label(t!("Copy and open GitHub"))
                                                         .on_click(move |_, _, cx| {
                                                             cx.write_to_clipboard(
                                                                 ClipboardItem::new_string(
                                                                     code.clone(),
                                                                 ),
-                                                            )
+                                                            );
+                                                            cx.open_url("https://github.com/login/device");
                                                         }),
                                                 )
                                                 .child(
