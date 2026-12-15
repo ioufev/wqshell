@@ -1309,7 +1309,7 @@ impl Render for ContainerFiles {
             .child(
                 Button::new("discover-docker")
                     .small()
-                    .tool_action(IconName::RefreshCw, self.busy, cx)
+                    .tool_action(IconName::RefreshCw, self.busy)
                     .label(t!("Refresh"))
                     .on_click(cx.listener(|this, _, window, cx| this.discover(window, cx))),
             );
@@ -1437,7 +1437,7 @@ impl Render for ContainerFiles {
                     .child(
                         Button::new("container-parent")
                             .small()
-                            .toolbar_icon(cx)
+                            .frequent_toolbar_icon(cx)
                             .icon(IconName::ArrowUp)
                             .tooltip(t!("Parent directory"))
                             .disabled(self.busy || self.path == "/")
@@ -1448,7 +1448,7 @@ impl Render for ContainerFiles {
                     .child(
                         Button::new("container-refresh-directory")
                             .small()
-                            .toolbar_icon(cx)
+                            .frequent_toolbar_icon(cx)
                             .icon(IconName::RefreshCw)
                             .tooltip(t!("Refresh"))
                             .disabled(self.busy)

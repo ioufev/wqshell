@@ -1021,7 +1021,7 @@ impl MonitorPanel {
                     )
                     .child(
                         Button::new("copy-monitor-ip")
-                            .tool(cx)
+                            .auxiliary_tool()
                             .xsmall()
                             .icon(IconName::Copy)
                             .tooltip(t!("Copy host address"))
@@ -1038,7 +1038,7 @@ impl MonitorPanel {
                     )
                     .child(
                         Button::new("show-system-info")
-                            .tool(cx)
+                            .auxiliary_tool()
                             .xsmall()
                             .icon(IconName::Info)
                             .tooltip(t!("System information"))

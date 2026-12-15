@@ -262,7 +262,7 @@ fn open_impl(
                             )
                             .child(
                                 Button::new(ElementId::Name(format!("edit-cred-{index}").into()))
-                                    .tool(cx)
+                                    .tool()
                                     .xsmall()
                                     .icon(IconName::Pencil)
                                     .tooltip(t!("Edit"))
@@ -319,9 +319,8 @@ fn open_impl(
                             )
                             .child(
                                 Button::new(ElementId::Name(format!("delete-cred-{index}").into()))
-                                    .destructive_tool(cx)
+                                    .destructive_icon(IconName::Trash, cx)
                                     .xsmall()
-                                    .icon(IconName::Trash)
                                     .tooltip(t!("Delete"))
                                     .on_click(move |_, window, cx| {
                                         let model = delete_model.clone();

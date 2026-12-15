@@ -57,7 +57,7 @@ impl Workspace {
             .anchor(Anchor::TopRight)
             .trigger(
                 Button::new(trigger)
-                    .tool(cx)
+                    .tool()
                     .small()
                     .loading(
                         sync && self
@@ -143,7 +143,7 @@ impl Workspace {
                                 Button::new("quick-settings")
                                     .small()
                                     .w_full()
-                                    .tool_action(IconName::Settings, false, cx)
+                                    .tool_action(IconName::Settings, false)
                                     .label(if sync {
                                         t!("Sync settings")
                                     } else {

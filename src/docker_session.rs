@@ -708,7 +708,7 @@ impl Render for LogView {
                     .child(
                         Button::new("docker-log-end")
                             .small()
-                            .tool_action(IconName::ArrowDown, false, cx)
+                            .tool_action(IconName::ArrowDown, false)
                             .label(t!("Latest logs"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.scroll.scroll_to_bottom();
@@ -719,7 +719,7 @@ impl Render for LogView {
                     .child(
                         Button::new("docker-log-copy")
                             .small()
-                            .tool(cx)
+                            .auxiliary_tool()
                             .icon(IconName::Copy)
                             .tooltip(t!("Copy visible logs"))
                             .disabled(self.lines.is_empty())

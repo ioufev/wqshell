@@ -2,14 +2,14 @@ use gpui_kit::assets::IconName;
 use std::rc::Rc;
 
 use gpui_kit::{
-    App, Div, Hsla, InteractiveElement as _, Styled as _,
+    App, Div, Hsla, InteractiveElement as _, ParentElement as _, Styled as _,
     component::theme::{ActiveTheme, Theme, ThemeConfigColors},
     component::{
         Disableable as _, Icon,
         button::{Button, ButtonCustomVariant, ButtonVariants as _},
         h_flex,
     },
-    px, rgb,
+    div, px, rgb,
 };
 
 use gpui_kit::prelude::FluentBuilder as _;
@@ -28,7 +28,11 @@ pub fn configure_theme_palettes(cx: &mut App) {
     let theme = Theme::global_mut(cx);
     let light = &mut Rc::make_mut(&mut theme.light_theme).colors;
     apply_accent_colors(light, [0x2563eb, 0x1d4ed8, 0x1e40af, 0xffffff, 0xeaf2ff]);
+    light.secondary_foreground = Some("#374151".into());
+    light.button_active = Some("#dbeafe".into());
     let dark = &mut Rc::make_mut(&mut theme.dark_theme).colors;
+    dark.secondary_foreground = Some("#d1d5db".into());
+    dark.button_active = Some("#304966".into());
     apply_accent_colors(dark, [0x60a5fa, 0x93c5fd, 0x559afa, 0x0b1627, 0x243850]);
 }
 
@@ -190,9 +194,12 @@ pub fn usage_amber_meter() -> Hsla {
 }
 
 pub(crate) trait ToolbarButton {
-    fn tool(self, cx: &App) -> Self;
-    fn toolbar_icon(self, cx: &App) -> Self;
-    fn tool_action(self, icon: IconName, disabled: bool, cx: &App) -> Self;
+    fn tool(self) -> Self;
+    fn auxiliary_tool(self) -> Self;
+    fn frequent_tool(self, cx: &App) -> Self;
+    fn destructive_icon(self, name: IconName, cx: &App) -> Self;
+    fn frequent_toolbar_icon(self, cx: &App) -> Self;
+    fn tool_action(self, icon: IconName, disabled: bool) -> Self;
     fn destructive_tool(self, cx: &App) -> Self;
 }
 
@@ -207,24 +214,42 @@ fn tool_style(cx: &App) -> ButtonCustomVariant {
 }
 
 impl ToolbarButton for Button {
-    fn tool(self, cx: &App) -> Self {
+    // Ghost inherits secondary_foreground at rest and accent_foreground on hover.
+    fn tool(self) -> Self {
+        self.ghost().rounded(px(5.)).min_w(px(24.)).min_h(px(24.))
+    }
+
+    fn auxiliary_tool(self) -> Self {
+        self.tool().opacity(0.76)
+    }
+
+    fn frequent_tool(self, cx: &App) -> Self {
         self.custom(tool_style(cx).foreground(icon(cx)))
             .rounded(px(5.))
             .min_w(px(24.))
             .min_h(px(24.))
     }
 
-    fn toolbar_icon(self, cx: &App) -> Self {
-        self.tool(cx).size(px(28.))
+    fn frequent_toolbar_icon(self, cx: &App) -> Self {
+        self.frequent_tool(cx).size(px(28.))
     }
 
-    fn tool_action(self, name: IconName, disabled: bool, cx: &App) -> Self {
-        // Leave disabled icons unstyled so they inherit the button's muted text.
-        let glyph = Icon::new(name).when(!disabled, |i| i.text_color(icon(cx)));
-        self.custom(tool_style(cx))
-            .rounded(px(5.))
-            .icon(glyph)
-            .disabled(disabled)
+    fn tool_action(self, name: IconName, disabled: bool) -> Self {
+        self.tool().icon(name).disabled(disabled)
+    }
+
+    fn destructive_icon(self, name: IconName, cx: &App) -> Self {
+        const GROUP: &str = "destructive-icon";
+        self.destructive_tool(cx)
+            .group(GROUP)
+            .size(px(24.))
+            .p_0()
+            .child(
+                div()
+                    .flex()
+                    .group_hover(GROUP, |s| s.text_color(cx.theme().danger))
+                    .child(Icon::new(name).size(px(14.))),
+            )
     }
 
     fn destructive_tool(self, cx: &App) -> Self {

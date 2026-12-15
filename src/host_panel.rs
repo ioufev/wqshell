@@ -1255,7 +1255,7 @@ impl HostPanel {
                             "copy-credential-public-{}",
                             credential.id
                         )))
-                        .tool(cx)
+                        .tool()
                         .xsmall()
                         .icon(IconName::Copy)
                         .accessibility_label(t!("Copy public key"))
@@ -1276,7 +1276,7 @@ impl HostPanel {
                 Button::new(ElementId::Name(
                     format!("edit-credential-{}", credential.id).into(),
                 ))
-                .tool(cx)
+                .tool()
                 .xsmall()
                 .map(|button| {
                     if pending_key {
@@ -1599,7 +1599,7 @@ impl Render for HostPanel {
                             .pb_0p5()
                             .child(
                                 Button::new("settings")
-                                    .tool(cx)
+                                    .tool()
                                     .small()
                                     .size(px(24.))
                                     .icon(IconName::Settings)
@@ -1611,7 +1611,7 @@ impl Render for HostPanel {
                             )
                             .child(if hosts_active {
                                 Button::new("new-host")
-                                    .tool(cx)
+                                    .frequent_tool(cx)
                                     .small()
                                     .size(px(24.))
                                     .icon(IconName::Plus)
@@ -1626,7 +1626,7 @@ impl Render for HostPanel {
                                     .into_any_element()
                             } else {
                                 Button::new("new-credential")
-                                    .tool(cx)
+                                    .frequent_tool(cx)
                                     .small()
                                     .size(px(24.))
                                     .icon(IconName::Plus)
@@ -1640,7 +1640,7 @@ impl Render for HostPanel {
                             })
                             .child(div().w(px(1.)).h(px(14.)).bg(visual::divider(cx)))
                             .child(Button::new("connections-panel-toggle")
-                                .small().tool(cx).size(px(24.))
+                                .small().auxiliary_tool().size(px(24.))
                                 .icon(IconName::ChevronDown)
                                 .tooltip(t!("Hide host panel"))
                                 .accessibility_label(t!("Hide host panel"))

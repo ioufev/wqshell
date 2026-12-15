@@ -860,7 +860,7 @@ impl SftpView {
     fn directory_bookmark_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let view = cx.entity().downgrade();
         Button::new("sftp-directory-bookmarks")
-            .toolbar_icon(cx)
+            .frequent_toolbar_icon(cx)
             .small()
             .icon(IconName::Bookmark)
             .tooltip(t!("Directory bookmarks"))
@@ -950,8 +950,7 @@ impl SftpView {
                             .child(h_flex().items_center().justify_between()
                                 .child(div().text_sm().child(t!("Directory bookmarks")))
                                 .child(h_flex().gap_1()
-                                    .child(Button::new("remove-directory-bookmark").destructive_tool(cx).small()
-                                        .icon(IconName::Trash).tooltip(t!("Remove directory bookmark"))
+                                    .child(Button::new("remove-directory-bookmark").destructive_icon(IconName::Trash, cx).small().tooltip(t!("Remove directory bookmark"))
                                         .disabled(!paths.iter().any(|path| path == selected))
                                         .on_click(move |_, window, cx| {
                                             if let Err(error) = remove_store.remove_directory_bookmark(&remove_host, &remove_path) {
@@ -2366,7 +2365,7 @@ impl SftpView {
                     .child(div().w(px(1.)).h(px(16.)).mx_1().bg(visual::divider(cx)))
                     .child(
                         Button::new("sftp-up")
-                            .toolbar_icon(cx)
+                            .frequent_toolbar_icon(cx)
                             .small()
                             .icon(IconName::ArrowUp)
                             .tooltip(t!("Parent directory"))
@@ -2375,7 +2374,7 @@ impl SftpView {
                     )
                     .child(
                         Button::new("sftp-refresh")
-                            .toolbar_icon(cx)
+                            .frequent_toolbar_icon(cx)
                             .small()
                             .icon(IconName::RefreshCw)
                             .tooltip(t!("Refresh"))
@@ -2384,7 +2383,7 @@ impl SftpView {
                     )
                     .child(
                         Button::new("sftp-home")
-                            .toolbar_icon(cx)
+                            .frequent_toolbar_icon(cx)
                             .small()
                             .icon(IconName::House)
                             .tooltip(t!("Home directory"))
@@ -2401,7 +2400,7 @@ impl SftpView {
                     .child(div().w(px(1.)).h(px(16.)).mx_1().bg(visual::divider(cx)))
                     .child(
                         Button::new("sftp-upload")
-                            .toolbar_icon(cx)
+                            .frequent_toolbar_icon(cx)
                             .small()
                             .icon(IconName::Upload)
                             .tooltip(t!("Upload"))
@@ -2412,7 +2411,7 @@ impl SftpView {
                     )
                     .child(
                         Button::new("sftp-upload-folder")
-                            .toolbar_icon(cx)
+                            .frequent_toolbar_icon(cx)
                             .small()
                             .icon(IconName::FolderInput)
                             .tooltip(t!("Upload folder"))
@@ -2421,7 +2420,7 @@ impl SftpView {
                     )
                     .child(
                         Button::new("sftp-download")
-                            .toolbar_icon(cx)
+                            .frequent_toolbar_icon(cx)
                             .small()
                             .icon(IconName::Download)
                             .tooltip(t!("Download"))
@@ -3205,7 +3204,7 @@ fn render_transfer_popover(
         .anchor(Anchor::TopRight)
         .trigger(
             Button::new("sftp-download-list")
-                .toolbar_icon(cx)
+                .frequent_toolbar_icon(cx)
                 .small()
                 .icon(IconName::List)
                 .tooltip(t!("Transfer list"))
@@ -3293,7 +3292,7 @@ fn download_folder_bar(
 
 fn open_download_folder_button(id: impl Into<ElementId>, folder: PathBuf, create: bool, cx: &App) -> Button {
     Button::new(id)
-        .tool(cx)
+        .frequent_tool(cx)
         .xsmall()
         .icon(IconName::FolderOpen)
         .tooltip(t!("Open download folder"))
@@ -3638,7 +3637,7 @@ impl TransferLog {
                                     let folder = path.parent().map(Path::to_path_buf);
                                     row.child(
                                         Button::new(("open-downloaded-file", index))
-                                            .tool(cx)
+                                            .tool()
                                             .xsmall()
                                             .icon(IconName::ExternalLink)
                                             .tooltip(t!("Open downloaded file"))

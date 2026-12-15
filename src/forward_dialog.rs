@@ -231,9 +231,8 @@ fn open_form(
                             .child(div().text_sm().flex_1().child(label))
                             .child(
                                 Button::new(ElementId::Name(format!("delete-rule-{index}").into()))
-                                    .destructive_tool(cx)
+                                    .destructive_icon(IconName::Trash, cx)
                                     .xsmall()
-                                    .icon(IconName::Trash)
                                     .on_click(move |_, window, cx| {
                                         if let Err(err) = store.delete_forward_rule(&rule_id) {
                                             window.push_notification(format!("{err:#}"), cx);

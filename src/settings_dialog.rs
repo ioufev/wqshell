@@ -6,7 +6,7 @@ use alacritty_terminal::vte::ansi::Rgb;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{
-    ActiveTheme, Disableable, FocusableExt as _, Icon, IndexPath, Root, Selectable as _, Sizable,
+    ActiveTheme, FocusableExt as _, Icon, IndexPath, Root, Selectable as _, Sizable,
     WindowExt,
     button::{Button, ButtonGroup, ButtonVariants as _},
     h_flex,
@@ -691,7 +691,7 @@ fn build_settings(
                                                         "{:.2}",
                                                         default_settings.terminal_line_height()
                                                     )
-                                        }, cx)
+                                        })
                                         .on_click({
                                             let reset_font = reset_font.clone();
                                             move |_, window, cx| reset_font(window, cx)
@@ -1657,7 +1657,7 @@ fn color_scheme_page(
                 .child(
                     Button::new("reset-terminal-scheme")
                         .small()
-                        .tool_action(IconName::RotateCcw, selected == TerminalScheme::default(), cx)
+                        .tool_action(IconName::RotateCcw, selected == TerminalScheme::default())
                         .label(t!("Restore default"))
                         .on_click({
                             let selected_state = selected_state.clone();

@@ -824,8 +824,13 @@ fn toolbar_button(
     active: bool,
     cx: &App,
 ) -> Button {
-    Button::new(id)
-        .tool(cx)
+    let button = Button::new(id);
+    let button = if active || matches!(icon, IconName::Save) {
+        button.frequent_tool(cx)
+    } else {
+        button.tool()
+    };
+    button
         .w(px(28.))
         .h(px(28.))
         .p_0()

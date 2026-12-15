@@ -861,7 +861,7 @@ impl DockerOverview {
                                 .child(
                                     Button::new(("copy-docker-registry-mirror", index))
                                         .small()
-                                        .tool(cx)
+                                        .auxiliary_tool()
                                         .icon(IconName::Copy)
                                         .tooltip(t!("Copy"))
                                         .on_click(move |_, _, cx| {
@@ -1028,7 +1028,7 @@ impl DockerOverview {
                         }),
                 )
                 .child(
-                    h_flex().gap_2().child(Self::log_button(log_target, cx)).child(
+                    h_flex().gap_2().child(Self::log_button(log_target)).child(
                         Button::new("docker-browse-files")
                             .outline()
                             .small()
@@ -1257,7 +1257,7 @@ impl DockerOverview {
                 row.child(
                     Button::new("copy-docker-image-reference")
                         .xsmall()
-                        .tool(cx)
+                        .auxiliary_tool()
                         .icon(IconName::Copy)
                         .tooltip(t!("Copy"))
                         .on_click(move |_, _, cx| {
@@ -1460,10 +1460,10 @@ impl DockerOverview {
         })
     }
 
-    fn log_button(target: Option<Target>, cx: &gpui_kit::App) -> Button {
+    fn log_button(target: Option<Target>) -> Button {
         Button::new("docker-open-logs")
             .small()
-            .tool_action(IconName::File, target.is_none(), cx)
+            .tool_action(IconName::File, target.is_none())
             .label(t!("Logs"))
             .on_click(move |_, window, cx| {
                 cx.stop_propagation();
@@ -1701,7 +1701,7 @@ impl DockerOverview {
                     .child(
                         Button::new("docker-row-details")
                             .small()
-                            .tool(cx)
+                            .tool()
                             .label(t!("Details"))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 cx.stop_propagation();
@@ -1714,7 +1714,7 @@ impl DockerOverview {
                             container.id
                         )))
                             .small()
-                            .tool_action(IconName::FolderOpen, !running || files_target.is_none(), cx)
+                            .tool_action(IconName::FolderOpen, !running || files_target.is_none())
                             .label(t!("Container files"))
                             .on_click(move |_, window, cx| {
                                 cx.stop_propagation();
@@ -1729,11 +1729,11 @@ impl DockerOverview {
                                 }
                             }),
                     )
-                    .child(Self::log_button(direct.clone(), cx))
+                    .child(Self::log_button(direct.clone()))
                     .child(
                         Button::new("docker-row-shell")
                             .small()
-                            .tool(cx)
+                            .tool()
                             .label(t!("Enter container"))
                             .disabled(!running || self.elevated)
                             .on_click(move |_, window, cx| {
@@ -1746,7 +1746,7 @@ impl DockerOverview {
                     .child(
                         Button::new("docker-row-shell-options")
                             .small()
-                            .tool(cx)
+                            .tool()
                             .icon(IconName::ChevronDown)
                             .tooltip(t!("Shell options"))
                             .disabled(!running || self.elevated)
@@ -1760,7 +1760,7 @@ impl DockerOverview {
                     .child(
                         Button::new("docker-row-more")
                             .small()
-                            .tool(cx)
+                            .tool()
                             .label("⋯")
                             .tooltip(t!("More"))
                             .disabled(actions.is_empty() || self.busy || self.elevated)
@@ -2185,7 +2185,7 @@ impl DockerOverview {
                         h_flex().w(px(100.)).flex_none().child(
                             Button::new(("docker-image-more", index))
                                 .small()
-                                .tool(cx)
+                                .tool()
                                 .label("⋯")
                                 .tooltip(t!("More"))
                                 .disabled(self.busy)
@@ -2511,7 +2511,7 @@ impl Render for DockerOverview {
                     .child(
                         Button::new("docker-instance-details")
                             .small()
-                            .tool_action(IconName::Info, instance.is_none(), cx)
+                            .tool_action(IconName::Info, instance.is_none())
                             .label(t!("Engine details"))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.open_engine_details(window, cx)
@@ -2520,7 +2520,7 @@ impl Render for DockerOverview {
                     .child(
                         Button::new("docker-overview-refresh")
                             .small()
-                            .tool_action(IconName::RefreshCw, self.busy, cx)
+                            .tool_action(IconName::RefreshCw, self.busy)
                             .label(t!("Refresh"))
                             .on_click(cx.listener(|this, _, window, cx| this.refresh(window, cx))),
                     ),

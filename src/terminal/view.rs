@@ -679,7 +679,7 @@ impl Render for TerminalView {
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .child(
                             Button::new("terminal-selection-copy")
-                                .tool(cx)
+                                .tool()
                                 .xsmall()
                                 .icon(IconName::Copy)
                                 .tooltip(t!("Copy"))
@@ -691,7 +691,7 @@ impl Render for TerminalView {
                         )
                         .child(
                             Button::new("terminal-selection-paste")
-                                .tool(cx)
+                                .tool()
                                 .xsmall()
                                 .icon(IconName::ClipboardPaste)
                                 .tooltip(t!("Paste into terminal"))
