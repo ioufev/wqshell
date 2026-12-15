@@ -546,19 +546,12 @@ fn open_impl(
                                 window,
                                 cx,
                             );
-                            save_model.update(cx, |m, cx| {
-                                if let Some(ix) = m
-                                    .credentials
-                                    .iter()
-                                    .position(|c| c.id == credential.id)
-                                {
-                                    m.credentials[ix] = credential.clone();
-                                } else {
-                                    m.credentials.push(credential.clone());
-                                }
-                                m.credentials.sort_by(|a, b| a.name.cmp(&b.name));
-                                cx.notify();
-                            });
+                            if let Ok(credentials) = save_store.credentials() {
+                                save_model.update(cx, |m, cx| {
+                                    m.credentials = credentials;
+                                    cx.notify();
+                                });
+                            }
                             if let Some(on_change) = save_on_change.as_ref() {
                                 on_change(cx);
                             }

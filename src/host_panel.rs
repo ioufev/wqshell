@@ -56,6 +56,25 @@ struct ConnectionDrag {
     name: String,
 }
 
+#[derive(Clone)]
+struct CredentialDrag {
+    id: String,
+    name: String,
+}
+
+impl Render for CredentialDrag {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        h_flex()
+            .gap_2().px_2().py_1().rounded_md().border_1()
+            .border_color(visual::divider(cx))
+            .bg(cx.theme().popover)
+            .text_color(cx.theme().popover_foreground)
+            .text_sm()
+            .child(Icon::new(IconName::KeyRound).small())
+            .child(self.name.clone())
+    }
+}
+
 impl Render for ConnectionDrag {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         h_flex()
@@ -1127,7 +1146,28 @@ impl HostPanel {
         }
     }
 
-    fn render_credential_row(&self, credential: &Credential, cx: &mut Context<Self>) -> AnyElement {
+    fn credential_drop_zone(id: String, after: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        let drop_id = id.clone();
+        div().absolute().left_2().right_2().h(relative(0.5))
+            .border_color(gpui_kit::transparent_black())
+            .when(after, |zone| zone.bottom_0().border_b_2())
+            .when(!after, |zone| zone.top_0().border_t_2())
+            .can_drop(move |value, _, _| {
+                value.downcast_ref::<CredentialDrag>().is_some_and(|drag| drag.id != id)
+            })
+            .drag_over::<CredentialDrag>(|style, _, _, cx| style.border_color(cx.theme().primary))
+            .on_drop(cx.listener(move |this, drag: &CredentialDrag, window, cx| {
+                cx.stop_propagation();
+                match this.store.place_credential(&drag.id, &drop_id, after) {
+                    Ok(()) => this.reload(cx),
+                    Err(error) => window.push_notification(t!(
+                        "Could not move {name}: {error}", name = &drag.name, error = error
+                    ), cx),
+                }
+            }))
+    }
+
+    fn render_credential_row(&self, credential: &Credential, draggable: bool, cx: &mut Context<Self>) -> AnyElement {
         let edit_credential = credential.clone();
         let delete_credential = credential.clone();
         let delete_panel = cx.entity().downgrade();
@@ -1154,6 +1194,15 @@ impl HostPanel {
             .rounded_md()
             .cursor_pointer()
             .hover(|this| this.bg(visual::hover(cx)))
+            .when(draggable, |row| {
+                row.relative()
+                    .child(Self::credential_drop_zone(credential.id.clone(), false, cx))
+                    .child(Self::credential_drop_zone(credential.id.clone(), true, cx))
+                    .on_drag(CredentialDrag {
+                        id: credential.id.clone(),
+                        name: credential.name.clone(),
+                    }, |drag, _, _, cx| cx.new(|_| drag.clone()))
+            })
             .child(
                 Icon::new(IconName::KeyRound)
                     .small()
@@ -1298,7 +1347,7 @@ impl HostPanel {
             .children(
                 matches
                     .into_iter()
-                    .map(|credential| self.render_credential_row(credential, cx)),
+                    .map(|credential| self.render_credential_row(credential, query.is_empty(), cx)),
             )
             .into_any_element()
     }

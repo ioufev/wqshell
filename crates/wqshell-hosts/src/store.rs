@@ -158,6 +158,10 @@ impl Store {
                  id INTEGER PRIMARY KEY AUTOINCREMENT,
                  recorded_at INTEGER NOT NULL,
                  snapshot TEXT NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS credential_order (
+                 credential_id TEXT PRIMARY KEY REFERENCES credentials(id) ON DELETE CASCADE,
+                 position INTEGER NOT NULL
              );",
         )?;
         Ok(Self {
@@ -1140,13 +1144,46 @@ impl Store {
 
     // Credentials
 
+    pub fn place_credential(&self, id: &str, anchor: &str, after: bool) -> Result<()> {
+        if id == anchor {
+            return Ok(());
+        }
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let mut ids: Vec<_> = Self::read_credentials(&tx)?
+            .into_iter()
+            .map(|credential| credential.id)
+            .collect();
+        let source = ids.iter().position(|candidate| candidate == id)
+            .context("dragged credential no longer exists")?;
+        let moved = ids.remove(source);
+        let target = ids.iter().position(|candidate| candidate == anchor)
+            .context("target credential no longer exists")?;
+        ids.insert(target + usize::from(after), moved);
+        {
+            let mut update = tx.prepare(
+                "INSERT INTO credential_order (credential_id, position) VALUES (?1, ?2)
+                 ON CONFLICT(credential_id) DO UPDATE SET position=excluded.position",
+            )?;
+            for (position, id) in ids.iter().enumerate() {
+                update.execute(rusqlite::params![id, position as i64])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn credentials(&self) -> Result<Vec<Credential>> {
         Self::read_credentials(&self.conn())
     }
 
     fn read_credentials(conn: &Connection) -> Result<Vec<Credential>> {
         let mut stmt =
-            conn.prepare("SELECT id, name, kind, key_path FROM credentials ORDER BY name")?;
+            conn.prepare(
+                "SELECT id, name, kind, key_path FROM credentials
+                 LEFT JOIN credential_order ON credential_id = id
+                 ORDER BY position IS NULL, position, name, id",
+            )?;
         let rows = stmt.query_map([], |row| {
             let kind: String = row.get(2)?;
             let key_path: String = row.get(3)?;
@@ -1730,6 +1767,35 @@ mod tests {
         host.port = 22;
         host.group_id = Some("missing".into());
         assert!(store.save_host(&host).is_err());
+    }
+
+    #[test]
+    fn credential_order_persists_without_changing_sync_data() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("hosts.db");
+        let store = Store::open(&path).unwrap();
+        let save = |store: &Store, name: &str| {
+            store.save_credential(&Credential {
+                id: name.into(),
+                name: name.into(),
+                kind: CredentialKind::Agent,
+            }).unwrap();
+        };
+        save(&store, "Bravo");
+        save(&store, "Alpha");
+        let ids = |store: &Store| {
+            store.credentials().unwrap().into_iter().map(|credential| credential.id).collect::<Vec<_>>()
+        };
+        assert_eq!(ids(&store), ["Alpha", "Bravo"]);
+        let snapshot = store.sync_snapshot().unwrap();
+        store.place_credential("Bravo", "Alpha", false).unwrap();
+        assert_eq!(store.sync_snapshot().unwrap(), snapshot);
+        drop(store);
+        let reopened = Store::open(&path).unwrap();
+        save(&reopened, "Aardvark");
+        assert_eq!(ids(&reopened), ["Bravo", "Alpha", "Aardvark"]);
+        reopened.place_credential("Bravo", "Aardvark", true).unwrap();
+        assert_eq!(ids(&reopened), ["Alpha", "Aardvark", "Bravo"]);
     }
 
     #[test]
