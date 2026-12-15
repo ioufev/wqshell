@@ -301,7 +301,36 @@ impl Default for TerminalVisuals {
 pub enum HostIconStyle {
     #[default]
     Brand,
+    Generic,
     Theme,
+    Custom,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HostIconColor {
+    #[default]
+    Blue,
+    Cyan,
+    Green,
+    Purple,
+    Orange,
+    Red,
+    Gray,
+}
+
+impl HostIconColor {
+    pub fn rgb(self) -> u32 {
+        match self {
+            Self::Blue => 0x3478f6,
+            Self::Cyan => 0x06b6d4,
+            Self::Green => 0x16a34a,
+            Self::Purple => 0x8b5cf6,
+            Self::Orange => 0xf97316,
+            Self::Red => 0xef4444,
+            Self::Gray => 0x64748b,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
@@ -320,8 +349,8 @@ pub struct SettingsExtras {
     pub file_icon_theme: crate::file_icons::FileIconTheme,
     #[serde(default)]
     pub show_host_address: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub show_host_system_icons: Option<bool>,
+    #[serde(default)]
+    pub host_icon_color: HostIconColor,
     #[serde(default)]
     pub host_icon_style: HostIconStyle,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
@@ -352,7 +381,7 @@ pub struct Settings {
     pub appearance: Appearance,
     pub interface_font_size: u32,
     pub show_host_address: bool,
-    pub show_host_system_icons: bool,
+    pub host_icon_color: HostIconColor,
     pub host_icon_style: HostIconStyle,
     pub hidden_tool_tabs: BTreeSet<String>,
     pub terminal_scheme: TerminalScheme,
@@ -379,7 +408,7 @@ impl Default for Settings {
             appearance: Appearance::default(),
             interface_font_size: 14,
             show_host_address: false,
-            show_host_system_icons: true,
+            host_icon_color: HostIconColor::default(),
             host_icon_style: HostIconStyle::default(),
             hidden_tool_tabs: BTreeSet::new(),
             terminal_scheme: TerminalScheme::default(),
@@ -469,7 +498,7 @@ impl Settings {
         }
         settings.file_icon_theme = extras.file_icon_theme;
         settings.show_host_address = extras.show_host_address;
-        settings.show_host_system_icons = extras.show_host_system_icons.unwrap_or(true);
+        settings.host_icon_color = extras.host_icon_color;
         settings.host_icon_style = extras.host_icon_style;
         settings.hidden_tool_tabs = extras.hidden_tool_tabs;
         settings.cursor_style = extras.cursor_style;
@@ -561,7 +590,7 @@ impl Settings {
             http_forward_port: Some(self.http_forward_port),
             file_icon_theme: self.file_icon_theme,
             show_host_address: self.show_host_address,
-            show_host_system_icons: Some(self.show_host_system_icons),
+            host_icon_color: self.host_icon_color,
             host_icon_style: self.host_icon_style,
             hidden_tool_tabs: self.hidden_tool_tabs,
             cursor_style: self.cursor_style,
@@ -862,8 +891,8 @@ mod tests {
             ask_download_destination: true,
             file_icon_theme: crate::file_icons::FileIconTheme::Monochrome,
             show_host_address: true,
-            show_host_system_icons: false,
-            host_icon_style: HostIconStyle::Theme,
+            host_icon_color: HostIconColor::Purple,
+            host_icon_style: HostIconStyle::Custom,
             hidden_tool_tabs: BTreeSet::from(["network".into(), "docker".into()]),
             cursor_style: CursorStyle::Beam,
             cursor_blinking: false,
@@ -895,7 +924,7 @@ mod tests {
         let settings = Settings::parse("appearance = \"dark\"\n");
         assert!(!settings.ask_download_destination);
         assert!(!settings.show_host_address);
-        assert!(settings.show_host_system_icons);
+        assert_eq!(settings.host_icon_color, HostIconColor::Blue);
         assert_eq!(settings.host_icon_style, HostIconStyle::Brand);
         assert_eq!(settings.cursor_style, CursorStyle::Block);
         assert!(settings.cursor_blinking);

@@ -778,7 +778,7 @@ impl Workspace {
             let mut panel = HostPanel::new(store.clone(), secrets.clone(), window, cx);
             panel.probe_runtime = Some(runtime.handle().clone());
             panel.show_host_address = settings.show_host_address;
-            panel.show_host_system_icons = settings.show_host_system_icons;
+            panel.host_icon_color = settings.host_icon_color;
             panel.host_icon_style = settings.host_icon_style;
             panel
         });
@@ -961,7 +961,7 @@ impl Workspace {
             appearance: self.appearance,
             interface_font_size: (cx.theme().font_size.as_f32() * 0.875).round() as u32,
             show_host_address: self.host_panel.read(cx).show_host_address,
-            show_host_system_icons: self.host_panel.read(cx).show_host_system_icons,
+            host_icon_color: self.host_panel.read(cx).host_icon_color,
             host_icon_style: self.host_panel.read(cx).host_icon_style,
             terminal_scheme: self.terminal_scheme,
             terminal_font: self.terminal_font.clone(),
@@ -1142,11 +1142,11 @@ impl Workspace {
         gpui_kit::component::theme::Theme::global_mut(cx).font_size = px(next.interface_font_size as f32 / 0.875);
         self.host_panel.update(cx, |panel, cx| {
             if panel.show_host_address != next.show_host_address
-                || panel.show_host_system_icons != next.show_host_system_icons
+                || panel.host_icon_color != next.host_icon_color
                 || panel.host_icon_style != next.host_icon_style
             {
                 panel.show_host_address = next.show_host_address;
-                panel.show_host_system_icons = next.show_host_system_icons;
+                panel.host_icon_color = next.host_icon_color;
                 panel.host_icon_style = next.host_icon_style;
                 cx.notify();
             }

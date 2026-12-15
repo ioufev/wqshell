@@ -20,7 +20,7 @@ use gpui_kit::*;
 
 use crate::i18n::{Language, t};
 use crate::settings::{
-    Appearance, HostIconStyle, MAX_TERMINAL_FONT_SIZE, MAX_TERMINAL_LINE_HEIGHT, MIN_TERMINAL_FONT_SIZE,
+    Appearance, HostIconColor, HostIconStyle, MAX_TERMINAL_FONT_SIZE, MAX_TERMINAL_LINE_HEIGHT, MIN_TERMINAL_FONT_SIZE,
     MIN_TERMINAL_LINE_HEIGHT, Settings, installed_chinese_fonts, installed_monospace_fonts,
 };
 use crate::settings_pages::{self, BackgroundEditor, HighlightRulesEditor, ShortcutsEditor};
@@ -474,7 +474,9 @@ fn build_settings(
                                         .outline()
                                         .children([
                                             ("host-icon-style-brand", HostIconStyle::Brand, t!("Brand colors")),
+                                            ("host-icon-style-generic", HostIconStyle::Generic, t!("Default icon")),
                                             ("host-icon-style-theme", HostIconStyle::Theme, t!("Theme color")),
+                                            ("host-icon-style-custom", HostIconStyle::Custom, t!("Custom")),
                                         ].into_iter().map(|(id, style, label)| {
                                             let settings = extended_settings.clone();
                                             let change = on_extended_change.clone();
@@ -486,31 +488,53 @@ fn build_settings(
                                                     change(next, window, cx);
                                                 })
                                         }));
-                                    let show_icons = extended_settings.borrow().show_host_system_icons;
+                                    let settings = extended_settings.clone();
+                                    let change = on_extended_change.clone();
+                                    let address = Switch::new("show-host-address")
+                                        .small()
+                                        .checked(extended_settings.borrow().show_host_address)
+                                        .accessibility_label(t!("Show host address"))
+                                        .on_click(move |show, window, cx| {
+                                            let mut next = settings.borrow().clone();
+                                            next.show_host_address = *show;
+                                            change(next, window, cx);
+                                        });
                                     v_flex()
                                         .gap_3()
                                         .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(t!("Hosts")))
-                                        .children([
-                                            ("show-host-address", t!("Show host address"), extended_settings.borrow().show_host_address),
-                                            ("show-host-icons", t!("Show host icons"), show_icons),
-                                        ].into_iter().map(|(id, label, checked)| {
-                                            let settings = extended_settings.clone();
-                                            let change = on_extended_change.clone();
-                                            preference_row(label.clone(), Switch::new(id)
-                                                .small()
-                                                .checked(checked)
-                                                .accessibility_label(label)
-                                                .on_click(move |show, window, cx| {
-                                                    let mut next = settings.borrow().clone();
-                                                    if id == "show-host-address" {
-                                                        next.show_host_address = *show;
-                                                    } else {
-                                                        next.show_host_system_icons = *show;
-                                                    }
-                                                    change(next, window, cx);
-                                                }))
-                                        }))
-                                        .when(show_icons, |page| page.child(preference_row(t!("Icon style"), icon_styles)))
+                                        .child(preference_row(t!("Show host address"), address))
+                                        .child(preference_row(t!("Host icons"), icon_styles))
+                                        .when(current_icon_style == HostIconStyle::Custom, |page| {
+                                            let selected = extended_settings.borrow().host_icon_color;
+                                            let colors = [
+                                                (HostIconColor::Blue, t!("Blue")),
+                                                (HostIconColor::Cyan, t!("Cyan")),
+                                                (HostIconColor::Green, t!("Green")),
+                                                (HostIconColor::Purple, t!("Purple")),
+                                                (HostIconColor::Orange, t!("Orange")),
+                                                (HostIconColor::Red, t!("Red")),
+                                                (HostIconColor::Gray, t!("Gray")),
+                                            ];
+                                            page.child(preference_row(t!("Icon color"), h_flex().gap_2().children(
+                                                colors.into_iter().map(|(color, label)| {
+                                                    let settings = extended_settings.clone();
+                                                    let change = on_extended_change.clone();
+                                                    let ink = rgb(color.rgb());
+                                                    div()
+                                                        .id(ElementId::Name(format!("host-icon-{color:?}").into()))
+                                                        .aria_label(label)
+                                                        .size(px(24.)).rounded_full().border_2()
+                                                        .border_color(if selected == color { ink.into() } else { transparent_black() })
+                                                        .p(px(2.)).cursor_pointer()
+                                                        .child(div().size_full().rounded_full().bg(ink))
+                                                        .on_click(move |_, window, cx| {
+                                                            let mut next = settings.borrow().clone();
+                                                            next.host_icon_color = color;
+                                                            change(next, window, cx);
+                                                        })
+                                                })
+                                            )))
+                                        })
                                         .into_any_element()
                                 }
                                 SettingsSection::Appearance => {

@@ -22,7 +22,7 @@ use wqshell_hosts::{
     host_key_passphrase_key, host_password_key,
 };
 
-use crate::settings::HostIconStyle;
+use crate::settings::{HostIconColor, HostIconStyle};
 use crate::{credential_dialog, group_dialog, host_dialog, i18n::t, import_dialog, visual};
 
 const CONNECTION_BACKUP_LIMIT: u64 = 4 * 1024 * 1024;
@@ -131,7 +131,7 @@ fn host_mark_size(family: &str, interface_size: f32) -> Pixels {
     px(base + (interface_size.round().clamp(13., 16.) - 14.) * 0.5)
 }
 
-fn host_system_mark(family: &str, style: HostIconStyle, size: Pixels, cx: &App) -> Option<Icon> {
+fn host_system_mark(family: &str, style: HostIconStyle, tint: Hsla, size: Pixels, cx: &App) -> Option<Icon> {
     let (file, color): (&[u8], Option<u32>) = match family {
         "ubuntu" => (include_bytes!("../assets/host-icons/ubuntu-mono.svg"), None),
         "debian" => (include_bytes!("../assets/host-icons/debian-mono.svg"), None),
@@ -157,7 +157,7 @@ fn host_system_mark(family: &str, style: HostIconStyle, size: Pixels, cx: &App) 
     };
     let color = match style {
         HostIconStyle::Brand => color.map_or(cx.theme().foreground, |color| rgb(color).into()),
-        HostIconStyle::Theme => visual::icon(cx),
+        _ => tint,
     };
     Some(Icon::default().data(file).size(size).text_color(color))
 }
@@ -176,7 +176,7 @@ pub struct HostPanel {
     hosts: Vec<Host>,
     host_systems: HashMap<String, (String, String)>,
     pub(crate) show_host_address: bool,
-    pub(crate) show_host_system_icons: bool,
+    pub(crate) host_icon_color: HostIconColor,
     pub(crate) host_icon_style: HostIconStyle,
     credentials: Vec<Credential>,
     page: PanelPage,
@@ -215,7 +215,7 @@ impl HostPanel {
             hosts,
             host_systems,
             show_host_address: false,
-            show_host_system_icons: true,
+            host_icon_color: HostIconColor::default(),
             host_icon_style: HostIconStyle::default(),
             credentials,
             page: PanelPage::Hosts,
@@ -263,15 +263,20 @@ impl HostPanel {
 
     fn host_icon(&self, host: &Host, cx: &App) -> AnyElement {
         let interface_size = cx.theme().font_size.as_f32() * 0.875;
+        let tint = if self.host_icon_style == HostIconStyle::Custom {
+            rgb(self.host_icon_color.rgb()).into()
+        } else {
+            visual::icon(cx)
+        };
         let fallback = || {
             Icon::new(IconName::Server)
                 .size(host_mark_size("", interface_size))
-                .text_color(visual::icon(cx))
+                .text_color(tint)
         };
         let Some((family, label)) = self
             .host_systems
             .get(&host.id)
-            .filter(|_| self.show_host_system_icons)
+            .filter(|_| self.host_icon_style != HostIconStyle::Generic)
         else {
             return h_flex()
                 .justify_center()
@@ -292,13 +297,13 @@ impl HostPanel {
                 })
                 .child(img(image).size(size).object_fit(ObjectFit::Contain))
                 .into_any_element()
-        } else if let Some(mark) = host_system_mark(family, self.host_icon_style, size, cx) {
+        } else if let Some(mark) = host_system_mark(family, self.host_icon_style, tint, size, cx) {
             mark.into_any_element()
         } else if family == "bsd" {
             div()
                 .text_size(size)
                 .font_family("DejaVuSansM Nerd Font Mono")
-                .text_color(visual::icon(cx))
+                .text_color(tint)
                 .child("\u{f30c}")
                 .into_any_element()
         } else {
@@ -763,7 +768,7 @@ impl HostPanel {
             .cursor_pointer()
             .when(selected, |this| this.bg(visual::selected(cx)))
             .hover(|this| this.bg(visual::hover(cx)))
-            .when(self.show_host_system_icons, |row| row.child(self.host_icon(host, cx)))
+            .child(self.host_icon(host, cx))
             .child(
                 h_flex()
                     .flex_1()
@@ -1838,7 +1843,7 @@ mod tests {
             }
             panel.update(cx, |panel, cx| {
                 panel.show_host_address = true;
-                panel.show_host_system_icons = false;
+                panel.host_icon_style = super::HostIconStyle::Generic;
                 cx.notify();
             });
             window.render_frame(cx);

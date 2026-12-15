@@ -4033,3 +4033,43 @@ _version: 2
 "Icon style":
   en: "Icon style"
   zh-CN: "图标样式"
+
+"Blue":
+  en: "Blue"
+  zh-CN: "蓝色"
+
+"Cyan":
+  en: "Cyan"
+  zh-CN: "青色"
+
+"Green":
+  en: "Green"
+  zh-CN: "绿色"
+
+"Purple":
+  en: "Purple"
+  zh-CN: "紫色"
+
+"Orange":
+  en: "Orange"
+  zh-CN: "橙色"
+
+"Red":
+  en: "Red"
+  zh-CN: "红色"
+
+"Gray":
+  en: "Gray"
+  zh-CN: "灰色"
+
+"Default icon":
+  en: "Default icon"
+  zh-CN: "默认图标"
+
+"Custom":
+  en: "Custom"
+  zh-CN: "自定义"
+
+"Icon color":
+  en: "Icon color"
+  zh-CN: "图标颜色"
