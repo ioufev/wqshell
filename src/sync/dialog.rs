@@ -38,7 +38,6 @@ enum Provider {
     WebDav,
     S3,
     GoogleDrive,
-    OneDrive,
 }
 
 impl Provider {
@@ -49,14 +48,12 @@ impl Provider {
             Self::WebDav => "WebDAV".into(),
             Self::S3 => "S3".into(),
             Self::GoogleDrive => "Google Drive".into(),
-            Self::OneDrive => "OneDrive".into(),
         }
     }
 
     fn browser_auth(self) -> Option<super::cloud_auth::CloudAuth> {
         match self {
-            Self::GoogleDrive => Some(super::cloud_auth::CloudAuth::Google),
-            Self::OneDrive => Some(super::cloud_auth::CloudAuth::Microsoft),
+            Self::GoogleDrive => Some(super::cloud_auth::CloudAuth),
             _ => None,
         }
     }
@@ -67,7 +64,7 @@ impl Provider {
             Self::Folder => Some(t!("Sync folder")),
             Self::WebDav => Some(t!("WebDAV folder URL")),
             Self::S3 => Some(t!("S3 endpoint, bucket and prefix URL")),
-            Self::GoogleDrive | Self::OneDrive => None,
+            Self::GoogleDrive => None,
         }
     }
 
@@ -77,7 +74,7 @@ impl Provider {
             Self::Gist => Some(t!("GitHub token with Gist permission")),
             Self::WebDav => Some(t!("WebDAV password")),
             Self::S3 => Some(t!("S3 secret access key")),
-            Self::GoogleDrive | Self::OneDrive => None,
+            Self::GoogleDrive => None,
         }
     }
 }
@@ -131,12 +128,6 @@ fn location_fields(location: Option<Location>) -> (Provider, String, String, Str
         }) => (Provider::S3, address, access_key, region),
         Some(Location::GoogleDrive) => (
             Provider::GoogleDrive,
-            String::new(),
-            String::new(),
-            String::new(),
-        ),
-        Some(Location::OneDrive) => (
-            Provider::OneDrive,
             String::new(),
             String::new(),
             String::new(),
@@ -557,7 +548,6 @@ impl SyncForm {
                                 },
                             },
                             Provider::GoogleDrive => Location::GoogleDrive,
-                            Provider::OneDrive => Location::OneDrive,
                         };
                         let result = super::run_for_setup(
                             &store,
@@ -1124,7 +1114,6 @@ impl SyncForm {
                                     [
                                         Provider::Gist,
                                         Provider::GoogleDrive,
-                                        Provider::OneDrive,
                                         Provider::WebDav,
                                         Provider::S3,
                                         Provider::Folder,

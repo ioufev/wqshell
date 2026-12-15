@@ -111,7 +111,6 @@ impl Settings {
         let endpoint = match location {
             Some(Location::WebDav { address, .. } | Location::S3 { address, .. }) => address,
             Some(Location::GoogleDrive) => "https://www.googleapis.com/drive/v3/files",
-            Some(Location::OneDrive) => "https://graph.microsoft.com/v1.0/me/drive",
             _ => "https://gist.github.com/",
         };
         let agent: ureq::Agent = self

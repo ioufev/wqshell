@@ -15,55 +15,16 @@ use zeroize::{Zeroize, Zeroizing};
 use super::Location;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CloudAuth {
-    Google,
-    Microsoft,
-}
+pub struct CloudAuth;
 
 impl CloudAuth {
     pub fn for_location(location: &Location) -> Option<Self> {
-        match location {
-            Location::GoogleDrive => Some(Self::Google),
-            Location::OneDrive => Some(Self::Microsoft),
-            _ => None,
-        }
+        matches!(location, Location::GoogleDrive).then_some(Self)
     }
 
     fn client_id(self) -> Result<String> {
-        let id = match self {
-            Self::Google => setting(
-                "WQSHELL_GOOGLE_CLIENT_ID",
-                option_env!("WQSHELL_GOOGLE_CLIENT_ID"),
-            ),
-            Self::Microsoft => setting(
-                "WQSHELL_ONEDRIVE_CLIENT_ID",
-                option_env!("WQSHELL_ONEDRIVE_CLIENT_ID"),
-            ),
-        };
-        id.context("This build has no OAuth client ID for this storage provider.")
-    }
-
-    fn authorize_url(self) -> &'static str {
-        match self {
-            Self::Google => "https://accounts.google.com/o/oauth2/v2/auth",
-            Self::Microsoft => "https://login.microsoftonline.com/common/oauth2/v2.0/authorize",
-        }
-    }
-
-    fn token_url(self) -> &'static str {
-        match self {
-            Self::Google => "https://oauth2.googleapis.com/token",
-            Self::Microsoft => "https://login.microsoftonline.com/common/oauth2/v2.0/token",
-        }
-    }
-
-    fn scope(self) -> &'static str {
-        match self {
-            Self::Google => "https://www.googleapis.com/auth/drive.appdata",
-            Self::Microsoft => {
-                "https://graph.microsoft.com/Files.ReadWrite.AppFolder offline_access"
-            }
-        }
+        setting("WQSHELL_GOOGLE_CLIENT_ID", option_env!("WQSHELL_GOOGLE_CLIENT_ID"))
+            .context("This build has no OAuth client ID for this storage provider.")
     }
 
     fn exchange(
@@ -72,14 +33,10 @@ impl CloudAuth {
         fields: Vec<(&str, &str)>,
     ) -> Result<TokenResponse> {
         let client_id = self.client_id()?;
-        let google_desktop_secret = Zeroizing::new(match self {
-            Self::Google => setting(
-                "WQSHELL_GOOGLE_DESKTOP_CLIENT_SECRET",
-                option_env!("WQSHELL_GOOGLE_DESKTOP_CLIENT_SECRET"),
-            )
-            .unwrap_or_default(),
-            Self::Microsoft => String::new(),
-        });
+        let google_desktop_secret = Zeroizing::new(setting(
+            "WQSHELL_GOOGLE_DESKTOP_CLIENT_SECRET",
+            option_env!("WQSHELL_GOOGLE_DESKTOP_CLIENT_SECRET"),
+        ).unwrap_or_default());
         let fields = fields
             .into_iter()
             .chain([("client_id", client_id.as_str())])
@@ -94,7 +51,7 @@ impl CloudAuth {
             .build()
             .into();
         let response: TokenResponse = agent
-            .post(self.token_url())
+            .post("https://oauth2.googleapis.com/token")
             .header("Accept", "application/json")
             .send_form(fields)
             .map_err(|_| anyhow!("OAuth authorization failed. Reconnect the storage account."))?
@@ -131,30 +88,23 @@ impl BrowserFlow {
         let listener = TcpListener::bind(("127.0.0.1", 0))?;
         listener.set_nonblocking(true)?;
         let port = listener.local_addr()?.port();
-        let host = if provider == CloudAuth::Microsoft {
-            "localhost"
-        } else {
-            "127.0.0.1"
-        };
-        let redirect = format!("http://{host}:{port}/");
+        let redirect = format!("http://127.0.0.1:{port}/");
         let state = random_parameter()?;
         let verifier = random_parameter()?;
         let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
-        let mut url = Url::parse(provider.authorize_url())?;
+        let mut url = Url::parse("https://accounts.google.com/o/oauth2/v2/auth")?;
         url.query_pairs_mut().extend_pairs([
             ("client_id", client_id.as_str()),
             ("redirect_uri", redirect.as_str()),
             ("response_type", "code"),
-            ("scope", provider.scope()),
+            ("scope", "https://www.googleapis.com/auth/drive.appdata"),
             ("state", state.as_str()),
             ("code_challenge", challenge.as_str()),
             ("code_challenge_method", "S256"),
         ]);
-        if provider == CloudAuth::Google {
-            url.query_pairs_mut()
-                .append_pair("access_type", "offline")
-                .append_pair("prompt", "consent");
-        }
+        url.query_pairs_mut()
+            .append_pair("access_type", "offline")
+            .append_pair("prompt", "consent");
         Ok(Self {
             provider,
             listener,

@@ -28,7 +28,6 @@ pub enum Service<'a> {
         secret: &'a str,
     },
     GoogleDrive(&'a str),
-    OneDrive(&'a str),
 }
 
 struct Object {
@@ -201,47 +200,6 @@ impl<'a> Cloud<'a> {
                     })
                     .collect()
             }
-            Service::OneDrive(token) => {
-                #[derive(Deserialize)]
-                struct Listing {
-                    value: Vec<DriveEntry>,
-                    #[serde(rename = "@odata.nextLink")]
-                    next_page: Option<String>,
-                }
-                #[derive(Deserialize)]
-                struct DriveEntry {
-                    id: String,
-                    name: String,
-                }
-                let uri = Url::parse(
-                    "https://graph.microsoft.com/v1.0/me/drive/special/approot/children?%24top=200&%24select=id,name",
-                )?;
-                let listing: Listing =
-                    serde_json::from_slice(&body(self.bearer_get(&uri, token)?, MAX_LIST)?)?;
-                ensure!(
-                    listing.next_page.is_none(),
-                    "too many OneDrive sync objects"
-                );
-                listing
-                    .value
-                    .into_iter()
-                    .filter(|entry| device_file(&entry.name))
-                    .map(|entry| {
-                        let mut address = uri_without_query(
-                            "https://graph.microsoft.com/v1.0/me/drive/items/",
-                            &entry.id,
-                        )?;
-                        address
-                            .path_segments_mut()
-                            .map_err(|_| anyhow!("invalid OneDrive item"))?
-                            .push("content");
-                        Ok(Object {
-                            name: entry.name,
-                            address,
-                        })
-                    })
-                    .collect()
-            }
         }
     }
 
@@ -270,23 +228,6 @@ impl<'a> Cloud<'a> {
                 ..
             } => self.s3_request("GET", address, region, key, secret, None)?,
             Service::GoogleDrive(token) => self.bearer_get(address, token)?,
-            Service::OneDrive(token) => {
-                let response = self.bearer_get(address, token)?;
-                if response.status().is_redirection() {
-                    // Graph returns a short-lived download URL. Never forward the bearer token.
-                    let url = Url::parse(
-                        response
-                            .headers()
-                            .get("location")
-                            .context("missing OneDrive download URL")?
-                            .to_str()?,
-                    )?;
-                    validate_https(&url)?;
-                    self.agent.get(url.as_str()).call().map_err(http_error)?
-                } else {
-                    response
-                }
-            }
         };
         body(response, MAX_ENVELOPE)
     }
@@ -386,15 +327,6 @@ impl Backend for Cloud<'_> {
                 secret,
                 Some(payload),
             )?,
-            Service::OneDrive(token) => self
-                .agent
-                .put(format!(
-                    "https://graph.microsoft.com/v1.0/me/drive/special/approot:/{}:/content",
-                    self.device
-                ))
-                .header("Authorization", format!("Bearer {token}"))
-                .send(payload)
-                .map_err(http_error)?,
             Service::GoogleDrive(token) => {
                 if let Some(object) = self
                     .objects

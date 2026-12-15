@@ -36,7 +36,6 @@ pub enum Location {
         access_key: String,
     },
     GoogleDrive,
-    OneDrive,
 }
 
 #[derive(Debug)]

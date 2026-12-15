@@ -196,11 +196,6 @@ pub(super) fn run_for_setup(
             &device,
             &proxy,
         )?),
-        Location::OneDrive => Box::new(cloud::Cloud::new(
-            cloud::Service::OneDrive(&token),
-            &device,
-            &proxy,
-        )?),
     };
     let report = synchronize(
         store,
