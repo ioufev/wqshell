@@ -9,6 +9,16 @@ use gpui_kit::{
 
 use gpui_kit::prelude::FluentBuilder as _;
 
+pub(crate) fn status_bar(cx: &App) -> Div {
+    h_flex()
+        .flex_none()
+        .h(px(26.))
+        .items_center()
+        .bg(chrome(cx))
+        .border_t_1()
+        .border_color(divider(cx))
+}
+
 pub fn configure_theme_palettes(cx: &mut App) {
     let theme = Theme::global_mut(cx);
     let light = &mut Rc::make_mut(&mut theme.light_theme).colors;

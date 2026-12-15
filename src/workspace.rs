@@ -3663,8 +3663,11 @@ impl Workspace {
 
     fn host_panel_toggle(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let label = t!("Show host panel");
-        h_flex().flex_none().justify_end().px_2().border_t_1().border_color(visual::divider(cx))
-            .child(Button::new("connections-panel-toggle").small().ghost()
+        visual::status_bar(cx)
+            .id("collapsed-host-bar").test_support()
+            .justify_end().px_2()
+            .mb(px(1.)) // Match the outer bottom border of the tools panel.
+            .child(Button::new("connections-panel-toggle").small().ghost().h(px(24.))
                 .icon(IconName::ChevronUp)
                 .label(t!("Hosts / Keys"))
                 .tooltip(label.clone()).accessibility_label(label)
@@ -8061,6 +8064,13 @@ mod tests {
             let terminal = window.find("terminal-panel").bounds();
             let status = window.find("session-status").bounds();
             assert_eq!(status.size.height, px(26.));
+            window.click("connections-panel-toggle", cx);
+            window.render_frame(cx);
+            let collapsed = window.find("collapsed-host-bar").bounds();
+            assert_eq!(collapsed.top(), status.top());
+            assert_eq!(collapsed.bottom(), status.bottom());
+            window.click("connections-panel-toggle", cx);
+            window.render_frame(cx);
             assert!(window.find("status-address").visible());
             let left = window.find("status-os").bounds().left() - status.left();
             let right = status.right() - window.find("status-latency").bounds().right();

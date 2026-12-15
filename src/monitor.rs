@@ -533,11 +533,10 @@ impl MonitorPanel {
                         })
                 })
         };
-        h_flex()
+        visual::status_bar(cx)
             .id("session-status").test_support()
-            .flex_none().h(px(26.)).items_center().justify_center().px_3()
-            .overflow_hidden().border_t_1().border_color(visual::divider(cx))
-            .bg(visual::chrome(cx)).text_xs().text_color(cx.theme().muted_foreground)
+            .justify_center().px_3().overflow_hidden()
+            .text_xs().text_color(cx.theme().muted_foreground)
             .child(div().id("status-os").test_support().aria_value(os.to_owned())
                 .min_w_0().flex_shrink(12.).truncate().child(os.to_owned())
                 .when_some(info, |item, info| {
