@@ -1045,8 +1045,9 @@ impl MonitorPanel {
                     .child(
                         Button::new("show-system-info")
                             .auxiliary_tool()
-                            .xsmall()
-                            .icon(Icon::default().data(Self::SYSTEM_INFO_ICON).size(px(16.)))
+                            // Button scales its icon to 75% of the explicit size (18px).
+                            .with_size(px(24.))
+                            .icon(Icon::default().data(Self::SYSTEM_INFO_ICON))
                             .accessibility_label(t!("System information"))
                             .tooltip(t!("System information"))
                             .disabled(system_info.is_none())
