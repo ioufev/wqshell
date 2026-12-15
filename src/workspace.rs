@@ -3658,7 +3658,8 @@ impl Workspace {
         let hidden = self.sidebar_layout.sidebar_hidden;
         let label = if hidden { t!("Show sidebar") } else { t!("Hide sidebar") };
         Button::new("connection-sidebar-toggle").small().ghost()
-            .icon(if hidden { IconName::PanelLeftOpen } else { IconName::PanelLeftClose })
+            .icon(Icon::new(if hidden { IconName::PanelLeftOpen } else { IconName::PanelLeftClose })
+                .text_color(visual::icon(cx)))
             .tooltip(label.clone()).accessibility_label(label)
             .on_click(cx.listener(|this, _, window, cx| {
                 this.sidebar_layout.sidebar_hidden = !this.sidebar_layout.sidebar_hidden;
@@ -3763,8 +3764,9 @@ impl Workspace {
             TabState::Sftp(_) => cx.theme().success,
         };
         let palette = self.terminal_scheme.palette();
-        let ink = to_hsla(palette.foreground);
-        let backdrop = to_hsla(palette.gradient.map_or(palette.background, |g| g.top));
+        let ink = cx.theme().foreground;
+        let terminal_top = to_hsla(palette.gradient.map_or(palette.background, |g| g.top));
+        let backdrop = cx.theme().background.blend(terminal_top.opacity(0.30));
         visual::work_tab(active, cx)
             .when(active, |tab| tab.bg(backdrop).border_color(backdrop).text_color(ink))
             .id(ElementId::Name(format!("tab-{}", tab.id).into()))
