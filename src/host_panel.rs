@@ -1692,7 +1692,17 @@ impl Render for HostPanel {
                                     .min_h(px(24.))
                                     .context_menu(move |menu, _, _| {
                                         let panel = blank_panel.downgrade();
+                                        let create = panel.clone();
                                         menu.item(
+                                            PopupMenuItem::new(t!("New key"))
+                                                .icon(Icon::new(IconName::Plus))
+                                                .on_click(move |_, window, cx| {
+                                                    let _ = create.update(cx, |panel, cx| {
+                                                        panel.open_new_key(window, cx)
+                                                    });
+                                                }),
+                                        )
+                                        .item(
                                             PopupMenuItem::new(t!("Generate SSH key pair"))
                                                 .icon(Icon::new(IconName::KeyRound))
                                                 .on_click(move |_, window, cx| {
@@ -1721,6 +1731,48 @@ mod tests {
         assert_eq!(host_mark_size("debian", 14.), px(18.));
         assert_eq!(host_mark_size("ubuntu", 16.), px(17.));
         assert_eq!(host_mark_size("debian", 16.), px(19.));
+    }
+
+    #[gpui_kit::test]
+    fn cancelling_sidebar_key_edit_closes_the_dialog(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::component::Root;
+        use gpui_kit::test::TestWindowExt as _;
+        use gpui_kit::{AppContext as _, Context, Entity, IntoElement, ParentElement, Render, Window, div, px, size};
+        use std::sync::Arc;
+        use wqshell_hosts::MemorySecretStore;
+
+        struct TestPanel(Entity<super::HostPanel>);
+        impl Render for TestPanel {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                div().child(self.0.clone()).children(Root::render_dialog_layer(window, cx))
+            }
+        }
+
+        cx.update(gpui_kit::init);
+        let store = Store::open_in_memory().unwrap();
+        let key = Credential {
+            id: "key".into(),
+            name: "Deploy".into(),
+            kind: CredentialKind::Key { path: String::new() },
+        };
+        store.save_credential(&key).unwrap();
+        let mut panel = None;
+        let handle = cx.open_window(size(px(650.), px(540.)), |window, cx| {
+            let view = cx.new(|cx| {
+                super::HostPanel::new(store, Arc::new(MemorySecretStore::default()), window, cx)
+            });
+            panel = Some(view.clone());
+            let content = cx.new(|_| TestPanel(view));
+            Root::new(content, window, cx)
+        });
+        cx.update_window(handle.into(), |_, window, cx| {
+            panel.unwrap().update(cx, |panel, cx| panel.open_credential_dialog(&key, window, cx));
+            window.render_frame(cx);
+            assert!(window.try_find("cancel-edit").is_some());
+            window.click("cancel-edit", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("credential-form").is_none());
+        }).unwrap();
     }
 
     #[gpui_kit::test]

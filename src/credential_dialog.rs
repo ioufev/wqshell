@@ -99,6 +99,13 @@ fn open_impl(
     mode: CredentialMode,
 ) {
     let new_key = matches!(mode, CredentialMode::AddKey);
+    let standalone = !matches!(mode, CredentialMode::Manage);
+    let title = match &mode {
+        CredentialMode::AddKey => t!("New key"),
+        CredentialMode::Edit(credential) if matches!(credential.kind, CredentialKind::Key { .. }) => t!("Edit key"),
+        CredentialMode::Edit(_) => t!("Edit credential"),
+        CredentialMode::Manage => t!("Shared credentials"),
+    };
     let initial = match mode {
         CredentialMode::Edit(credential) => Some(credential),
         _ => None,
@@ -194,7 +201,7 @@ fn open_impl(
         let cancel_kind = kind.clone();
 
         dialog
-            .title(if new_key { t!("Add credential") } else { t!("Shared credentials") })
+            .title(title.clone())
             .width(px(560.))
             .content(move |content, window, cx| {
                 let credentials = content_model.read(cx).credentials.clone();
@@ -537,25 +544,27 @@ fn open_impl(
 
 
 
-                            reset_form(
-                                &save_name,
-                                &save_key_path,
-                                &save_secret,
-                                &save_kind,
-                                &save_model,
-                                window,
-                                cx,
-                            );
-                            if let Ok(credentials) = save_store.credentials() {
-                                save_model.update(cx, |m, cx| {
-                                    m.credentials = credentials;
-                                    cx.notify();
-                                });
+                            if !standalone {
+                                reset_form(
+                                    &save_name,
+                                    &save_key_path,
+                                    &save_secret,
+                                    &save_kind,
+                                    &save_model,
+                                    window,
+                                    cx,
+                                );
+                                if let Ok(credentials) = save_store.credentials() {
+                                    save_model.update(cx, |m, cx| {
+                                        m.credentials = credentials;
+                                        cx.notify();
+                                    });
+                                }
                             }
                             if let Some(on_change) = save_on_change.as_ref() {
                                 on_change(cx);
                             }
-                            if new_key {
+                            if standalone {
                                 window.close_dialog(cx);
                             }
                         });
@@ -564,7 +573,7 @@ fn open_impl(
                         .outline()
                         .label(t!("Cancel"))
                         .on_click(move |_, window, cx| {
-                            if new_key {
+                            if standalone {
                                 window.close_dialog(cx);
                                 return;
                             }

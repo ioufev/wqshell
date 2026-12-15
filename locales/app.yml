@@ -4009,3 +4009,15 @@ _version: 2
 "Hosts / Keys":
   en: "Hosts / Keys"
   zh-CN: "主机 / 密钥"
+
+"New key":
+  en: "New key"
+  zh-CN: "新建密钥"
+
+"Edit key":
+  en: "Edit key"
+  zh-CN: "编辑密钥"
+
+"Edit credential":
+  en: "Edit credential"
+  zh-CN: "编辑凭据"
