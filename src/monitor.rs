@@ -944,6 +944,12 @@ impl MonitorPanel {
         .detach();
     }
 
+    const SYSTEM_INFO_ICON: &'static [u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round">
+        <rect x="1" y="1.5" width="14" height="10.5" rx="1.6"/>
+        <path d="M8 12v2.5M5 14.5h6M8 7v2.5"/>
+        <circle cx="8" cy="4.4" r=".9" fill="currentColor" stroke="none"/>
+    </svg>"#;
+
     fn render_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let interface_names = self
             .metrics
@@ -1040,7 +1046,8 @@ impl MonitorPanel {
                         Button::new("show-system-info")
                             .auxiliary_tool()
                             .xsmall()
-                            .icon(IconName::Info)
+                            .icon(Icon::default().data(Self::SYSTEM_INFO_ICON).size(px(16.)))
+                            .accessibility_label(t!("System information"))
                             .tooltip(t!("System information"))
                             .disabled(system_info.is_none())
                             .on_click(cx.listener(move |_, _, window, cx| {
