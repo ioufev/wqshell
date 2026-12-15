@@ -1,9 +1,7 @@
-use std::{
-    fs,
-    io::{Read, Write},
-    path::PathBuf,
-    time::Duration,
-};
+use std::time::Duration;
+
+#[cfg(test)]
+use std::{fs, io::{Read, Write}, path::PathBuf};
 
 use anyhow::{Context, Result, anyhow, ensure};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -20,10 +18,12 @@ const GIST_VERSION: u32 = 1;
 const MAX_BASE64_PAYLOAD: usize = MAX_ENVELOPE.div_ceil(3) * 4;
 pub(super) const MAX_GIST_DOCUMENT: usize = MAX_BASE64_PAYLOAD + 4096;
 const BRANCH: &str = "refs/heads/sync";
+#[cfg(test)]
 const MAX_FILES: usize = 800;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Location {
+    #[cfg(test)]
     Folder(PathBuf),
     Gist(String),
     WebDav {
@@ -54,8 +54,10 @@ pub trait Backend {
     fn publish(&mut self, head: git2::Oid, payload: &[u8]) -> Result<()>;
 }
 
+#[cfg(test)]
 pub struct Folder(pub PathBuf, pub String);
 
+#[cfg(test)]
 impl Backend for Folder {
     fn fetch(&mut self) -> Result<Vec<Vec<u8>>> {
         fs::create_dir_all(&self.0)?;

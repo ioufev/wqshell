@@ -150,6 +150,5 @@ MCP 工具 `inspect_host` 与 CLI 共用诊断实现，接收 `host`、`operatio
 - **坚果云**：使用坚果云账号邮箱和第三方应用密码。弹窗默认填入坚果云 WebDAV 根目录，也可改为其下已存在的文件夹。 [生成应用密码](https://help.jianguoyun.com/?p=2064)
 - **WebDAV**：输入已存在的 HTTPS 文件夹、用户名和应用密码。
 - **S3**：输入路径式 HTTPS 地址，例如 `https://s3.example.com/my-bucket/wqshell/`，然后填写区域和密钥。同步凭据需要该前缀的列出、获取和写入权限。
-- **本地文件夹**：选同一个共享或网盘同步文件夹。wqshell 会在里面创建 `wqshell-sync-v1` 子目录。
 
 wqshell 在本地 Git 裸仓库中保存配置历史，上传前使用 Argon2id 派生密钥并用 AES-256-GCM 加密 Git 数据。同步历史的恢复动作会生成新版本。首次引入同步后，Windows 原生编译还需要 Perl 和 NASM，以便构建静态链接的 OpenSSL。

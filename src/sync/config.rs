@@ -40,7 +40,13 @@ pub fn root() -> Option<PathBuf> {
 
 pub fn load(root: &Path) -> Result<Option<Saved>> {
     match fs::read(root.join("location.json")) {
-        Ok(json) => Ok(Some(serde_json::from_slice(&json)?)),
+        Ok(json) => {
+            let data: serde_json::Value = serde_json::from_slice(&json)?;
+            if data.get("location").is_some_and(|location| location.get("Folder").is_some()) {
+                return Ok(None);
+            }
+            Ok(Some(serde_json::from_value(data)?))
+        }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error.into()),
     }
@@ -179,6 +185,17 @@ pub fn save_credentials(
 mod tests {
     use super::*;
     use wqshell_hosts::MemorySecretStore;
+
+    #[test]
+    fn old_folder_settings_are_disconnected_without_touching_files() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("location.json");
+        let old = br#"{"location":{"Folder":"/old/sync"},"automatic":true}"#;
+        fs::write(&path, old).unwrap();
+
+        assert!(load(root.path()).unwrap().is_none());
+        assert_eq!(fs::read(path).unwrap(), old);
+    }
 
     #[test]
     fn sync_password_migrates_from_legacy_credentials_and_is_shared_by_providers() {

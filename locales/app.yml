@@ -3960,3 +3960,19 @@ _version: 2
 "How to generate an app password":
   en: "How to generate an app password"
   zh-CN: "如何生成应用密码"
+
+"Authorize with Google Drive":
+  en: "Authorize with Google Drive"
+  zh-CN: "通过 Google Drive 授权"
+
+"Account email and app password":
+  en: "Account email and app password"
+  zh-CN: "账号邮箱和应用密码"
+
+"Server URL and credentials":
+  en: "Server URL and credentials"
+  zh-CN: "服务器地址和凭据"
+
+"Bucket URL and access key":
+  en: "Bucket URL and access key"
+  zh-CN: "存储桶地址和访问密钥"

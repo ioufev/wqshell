@@ -134,11 +134,7 @@ pub(super) fn run_for_setup(
         .and_then(|vault| config::secrets(vault, location).ok())
         .map(|(_, token)| token);
     let previously_saved = saved_token.as_ref() == Some(stored_token);
-    let proxy = if matches!(location, Location::Folder(_)) {
-        proxy::Settings::default()
-    } else {
-        proxy::Settings::load(path)?
-    };
+    let proxy = proxy::Settings::load(path)?;
     let token = cloud_auth::access(location, stored_token, &proxy)?;
     if previously_saved
         && saved_token.as_ref() != Some(stored_token)
@@ -163,6 +159,7 @@ pub(super) fn run_for_setup(
     }
     let (current, local) = capture_pending(store, &history, &device)?;
     let mut backend: Box<dyn Backend> = match location {
+        #[cfg(test)]
         Location::Folder(path) => Box::new(backend::Folder(
             path.join("wqshell-sync-v1"),
             device.clone(),

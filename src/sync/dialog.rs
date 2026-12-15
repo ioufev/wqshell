@@ -44,7 +44,6 @@ enum Setup {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Provider {
     Gist,
-    Folder,
     WebDav,
     Jianguoyun,
     S3,
@@ -55,7 +54,6 @@ impl Provider {
     fn label(self) -> std::borrow::Cow<'static, str> {
         match self {
             Self::Gist => t!("GitHub Gist"),
-            Self::Folder => t!("Folder"),
             Self::WebDav => "WebDAV".into(),
             Self::Jianguoyun => t!("Nutstore"),
             Self::S3 => "S3".into(),
@@ -73,7 +71,6 @@ impl Provider {
     fn address_label(self) -> Option<std::borrow::Cow<'static, str>> {
         match self {
             Self::Gist => Some(t!("Gist ID or URL")),
-            Self::Folder => Some(t!("Sync folder")),
             Self::WebDav | Self::Jianguoyun => Some(t!("WebDAV folder URL")),
             Self::S3 => Some(t!("S3 endpoint, bucket and prefix URL")),
             Self::GoogleDrive => None,
@@ -91,7 +88,6 @@ impl Provider {
 
     fn token_label(self) -> Option<std::borrow::Cow<'static, str>> {
         match self {
-            Self::Folder => None,
             Self::Gist => Some(t!("GitHub token with Gist permission")),
             Self::WebDav => Some(t!("WebDAV password")),
             Self::Jianguoyun => Some(t!("Nutstore app password")),
@@ -134,12 +130,6 @@ pub fn page(
 fn location_fields(location: Option<Location>) -> (Provider, String, String, String) {
     match location {
         Some(Location::Gist(id)) => (Provider::Gist, id, String::new(), String::new()),
-        Some(Location::Folder(path)) => (
-            Provider::Folder,
-            path.to_string_lossy().into_owned(),
-            String::new(),
-            String::new(),
-        ),
         Some(Location::WebDav { address, username }) => {
             let provider = if is_jianguoyun(&address) {
                 Provider::Jianguoyun
@@ -159,6 +149,8 @@ fn location_fields(location: Option<Location>) -> (Provider, String, String, Str
             String::new(),
             String::new(),
         ),
+        #[cfg(test)]
+        Some(Location::Folder(_)) => (Provider::Gist, String::new(), String::new(), String::new()),
         None => (Provider::Gist, String::new(), String::new(), String::new()),
     }
 }
@@ -567,7 +559,6 @@ impl SyncForm {
                                     .unwrap_or(&address);
                                 Location::Gist(id.trim_end_matches(".git").to_owned())
                             }
-                            Provider::Folder => Location::Folder(PathBuf::from(&address)),
                             Provider::WebDav | Provider::Jianguoyun => Location::WebDav {
                                 address: address.clone(),
                                 username: account,
@@ -747,28 +738,7 @@ impl SyncForm {
         cx.notify();
     }
 
-    fn pick_folder(&self, window: &mut Window, cx: &mut Context<Self>) {
-        let prompt = cx.prompt_for_paths(PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: false,
-            prompt: Some(t!("Select a sync folder").into()),
-        });
-        cx.spawn_in(window, async move |view, cx| {
-            if let Ok(Ok(Some(paths))) = prompt.await
-                && let Some(folder) = paths.first()
-            {
-                let _ = view.update_in(cx, |this, window, cx| {
-                    this.destination.update(cx, |input, cx| {
-                        input.set_value(folder.to_string_lossy().into_owned(), window, cx)
-                    });
-                    this.clear_conflicts();
-                    cx.notify();
-                });
-            }
-        })
-        .detach();
-    }
+
 }
 
 struct SyncSetupDialog(Entity<SyncForm>);
@@ -919,9 +889,10 @@ impl SyncForm {
         use gpui_kit::component::{h_flex, v_flex};
 
         v_flex()
-            .border_t_1()
+            .border_1()
             .border_color(cx.theme().border)
-            .pt_3()
+            .rounded_md()
+            .p_3()
             .gap_2()
             .child(
                 div()
@@ -930,7 +901,7 @@ impl SyncForm {
                     .child(t!("Local proxy")),
             )
             .child(
-                h_flex().gap_2().children(
+                h_flex().gap_2().flex_wrap().children(
                     [
                         ("sync-proxy-auto", Mode::Auto, t!("Automatic")),
                         ("sync-proxy-direct", Mode::Direct, t!("Direct connection")),
@@ -943,7 +914,7 @@ impl SyncForm {
                             .label(label)
                             .disabled(self.testing_proxy);
                         let button = if self.proxy_mode == mode {
-                            button.primary()
+                            button.secondary()
                         } else {
                             button.outline()
                         };
@@ -975,6 +946,8 @@ impl SyncForm {
             .child(
                 h_flex()
                     .gap_2()
+                    .justify_end()
+                    .flex_wrap()
                     .child(
                         Button::new("test-sync-proxy")
                             .small()
@@ -992,7 +965,7 @@ impl SyncForm {
                     .child(
                         Button::new("save-sync-proxy")
                             .small()
-                            .primary()
+                            .outline()
                             .label(t!("Save"))
                             .disabled(self.testing_proxy)
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -1020,6 +993,20 @@ impl SyncForm {
             .into_any_element()
     }
 
+    fn sync_button(&self, label: std::borrow::Cow<'static, str>, blocked: bool, cx: &mut Context<Self>) -> Button {
+        Button::new("sync-now").small().primary().label(label)
+            .disabled(blocked || self.running || self.saved_password.is_none()
+                || ((self.provider.token_label().is_some() || self.provider.browser_auth().is_some())
+                    && self.token.read(cx).value().trim().is_empty())
+                || self.conflicts.iter().any(|conflict| !self.choices.contains_key(&conflict.path)))
+            .on_click(cx.listener(|this, _, window, cx| {
+                let create = this.provider == Provider::Gist
+                    && this.setup != Some(Setup::Join)
+                    && this.destination.read(cx).value().trim().is_empty();
+                this.submit(create, window, cx);
+            }))
+    }
+
     fn render_content(
         &mut self,
         in_dialog: bool,
@@ -1038,7 +1025,14 @@ impl SyncForm {
         let choose_storage = storage_step && !self.configuring_storage;
         let configure_storage = storage_step && self.configuring_storage;
         let ready = self.saved_password.is_some()
-            && (dashboard || (in_dialog && self.configuring_storage && (!joining || self.join_password_step)));
+            && in_dialog && self.configuring_storage && (!joining || self.join_password_step);
+        let display_provider = if dashboard && self.editing_connection {
+            super::config::load(&self.root).ok().flatten()
+                .map(|saved| location_fields(Some(saved.location)).0)
+                .unwrap_or(self.provider)
+        } else {
+            self.provider
+        };
 
         let proxy_controls = (!in_dialog).then(|| self.render_proxy(window, cx));
         div().id(if in_dialog { "sync-wizard" } else { "sync-form" }).test_support().child(
@@ -1057,28 +1051,35 @@ impl SyncForm {
                                     this.open_setup(Some(Setup::Join), window, cx);
                                 }))))
                 })
-                .when(in_dialog, |body| {
-                    body.child(gpui_kit::component::h_flex().justify_end()
-                        .child(Button::new("cancel-sync-setup").small().ghost().label(t!("Cancel"))
-                            .disabled(self.running).on_click(cx.listener(|this, _, window, cx| {
-                                this.cancel_setup(window, cx);
-                                if !this.editing_connection {
-                                    window.close_dialog(cx);
-                                }
-                            }))))
-                })
                 .when(dashboard, |body| {
-                    body.child(gpui_kit::component::h_flex().gap_2().items_center()
-                        .child(div().flex_1().text_sm().child(t!("Storage: {provider}", provider = self.provider.label())))
-                        .child(Button::new("edit-sync-connection").small().outline().label(t!("Manage connection"))
-                            .disabled(self.running || self.editing_connection).on_click(cx.listener(|this, _, window, cx| {
-                                this.open_setup(None, window, cx);
-                            }))))
-                        .child(div().text_sm().text_color(cx.theme().muted_foreground).child(
-                            self.last_success.map_or_else(
-                                || t!("No recent sync result").into_owned(),
-                                |date| t!("Last successful sync: {date}", date = date.format("%Y-%m-%d %H:%M").to_string()).into_owned(),
-                            )))
+                    body.child(gpui_kit::component::v_flex()
+                        .border_1().border_color(cx.theme().border).rounded_md()
+                        .child(gpui_kit::component::h_flex().px_3().py_3().gap_3().items_center().flex_wrap()
+                            .child(gpui_kit::component::v_flex().flex_1().min_w_0().gap_1()
+                                .child(div().font_weight(FontWeight::SEMIBOLD).child(display_provider.label()))
+                                .child(div().text_sm().text_color(cx.theme().muted_foreground).child(
+                                    self.last_success.map_or_else(
+                                        || t!("No recent sync result").into_owned(),
+                                        |date| t!("Last successful sync: {date}", date = date.format("%Y-%m-%d %H:%M").to_string()).into_owned(),
+                                    ))))
+                            .child(gpui_kit::component::h_flex().gap_2().flex_wrap()
+                                .child(Button::new("edit-sync-connection").small().outline().label(t!("Manage connection"))
+                                    .disabled(self.running || self.editing_connection).on_click(cx.listener(|this, _, window, cx| {
+                                        this.open_setup(None, window, cx);
+                                    })))
+                                .child(self.sync_button(t!("Sync now"), self.editing_connection, cx))))
+                        .child(gpui_kit::component::h_flex().px_3().py_2().justify_between().items_center()
+                            .border_t_1().border_color(cx.theme().border)
+                            .child(div().text_sm().child(t!("Automatic sync")))
+                            .child(Switch::new("sync-automatic").checked(self.automatic)
+                                .disabled(self.running || self.editing_connection)
+                                .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                                    match super::config::set_automatic(&this.root, *checked) {
+                                        Ok(()) => this.automatic = *checked,
+                                        Err(error) => this.status = Some((error.to_string(), true)),
+                                    }
+                                    cx.notify();
+                                })))))
                 })
                 .when(choose_storage && self.saved_password.is_some() && !self.connected && self.setup.is_some(), |body| {
                     body.child(
@@ -1194,25 +1195,28 @@ impl SyncForm {
                         )
                 })
                 .when(choose_storage, |body| {
-                    body.child(div().text_sm().child(t!("Connect storage")))
+                    body.child(gpui_kit::component::v_flex()
+                        .border_1().border_color(cx.theme().border).rounded_md()
                         .children([
-                            Provider::Gist,
-                            Provider::GoogleDrive,
-                            Provider::WebDav,
-                            Provider::S3,
-                            Provider::Folder,
-                            Provider::Jianguoyun,
-                        ].into_iter().enumerate().map(|(index, provider)| {
-                            Button::new(("sync-backend", index))
-                                .small()
-                                .outline()
-                                .w_full()
-                                .label(provider.label())
-                                .disabled(self.running)
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.configure_storage(provider, window, cx);
-                                }))
-                        }))
+                            (Provider::Gist, t!("Authorize with GitHub")),
+                            (Provider::GoogleDrive, t!("Authorize with Google Drive")),
+                            (Provider::Jianguoyun, t!("Account email and app password")),
+                            (Provider::WebDav, t!("Server URL and credentials")),
+                            (Provider::S3, t!("Bucket URL and access key")),
+                        ].into_iter().enumerate().map(|(index, (provider, detail))| {
+                            gpui_kit::component::h_flex()
+                                .px_3().py_2().gap_3().items_center()
+                                .when(index > 0, |row| row.border_t_1().border_color(cx.theme().border))
+                                .child(gpui_kit::component::v_flex().flex_1().min_w_0().gap_0p5()
+                                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(provider.label()))
+                                    .child(div().text_xs().text_color(cx.theme().muted_foreground).child(detail)))
+                                .child(Button::new(("sync-backend", index))
+                                    .small().outline().label(t!("Configure"))
+                                    .disabled(self.running)
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.configure_storage(provider, window, cx);
+                                    })))
+                        })))
                 })
                 .when(configure_storage, |body| {
                         body.child(Button::new("sync-storage-back")
@@ -1233,30 +1237,9 @@ impl SyncForm {
                                 }),
                                 |body, label| {
                                     body.child(div().text_sm().child(label)).child(
-                                        gpui_kit::component::h_flex()
-                                            .gap_2()
-                                            .child(div().flex_1().min_w_0().child(
-                                                crate::dialog_input::form_input(
-                                                    &self.destination,
-                                                    window,
-                                                    cx,
-                                                    |input| input.disabled(self.running),
-                                                ),
-                                            ))
-                                            .when(self.provider == Provider::Folder, |row| {
-                                                row.child(
-                                                    Button::new("sync-pick-folder")
-                                                        .small()
-                                                        .outline()
-                                                        .label(t!("Select folder"))
-                                                        .disabled(self.running)
-                                                        .on_click(cx.listener(
-                                                            |this, _, window, cx| {
-                                                                this.pick_folder(window, cx)
-                                                            },
-                                                        )),
-                                                )
-                                            }),
+                                        crate::dialog_input::form_input(
+                                            &self.destination, window, cx, |input| input.disabled(self.running),
+                                        ),
                                     )
                                 },
                             )
@@ -1418,7 +1401,8 @@ impl SyncForm {
                         .child(t!("Storage authorized")))
                 })
                 .when(choose_storage && self.connected, |body| {
-                    body.child(Button::new("disconnect-sync").small().outline()
+                    body.child(gpui_kit::component::h_flex().justify_start().pt_2().border_t_1().border_color(cx.theme().border)
+                        .child(Button::new("disconnect-sync").small().ghost()
                         .label(t!("Disconnect this device"))
                         .disabled(self.running)
                         .on_click(cx.listener(|this, _, window, cx| {
@@ -1434,7 +1418,7 @@ impl SyncForm {
                                     cx.notify();
                                 }
                             }
-                        })))
+                        }))))
                 })
                 .when(configure_storage && joining, |body| {
                     body.child(Button::new("sync-join-continue").small().primary().label(t!("Continue"))
@@ -1463,40 +1447,6 @@ impl SyncForm {
                         "After merging: {hosts} connections and {groups} groups.",
                         hosts = hosts, groups = groups,
                     )))
-                })
-                .when(ready, |body| {
-                    body.child(Button::new("sync-now").small().primary()
-                        .label(if self.join_preview.is_some() {
-                            t!("Confirm and sync")
-                        } else if joining {
-                            t!("Preview merge")
-                        } else if dashboard {
-                            t!("Sync now")
-                        } else {
-                            t!("Connect and sync")
-                        })
-                        .disabled(self.running
-                            || ((self.provider.token_label().is_some() || self.provider.browser_auth().is_some())
-                                && self.token.read(cx).value().trim().is_empty())
-                            || self.conflicts.iter().any(|conflict| !self.choices.contains_key(&conflict.path)))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            let create = this.provider == Provider::Gist
-                                && this.setup != Some(Setup::Join)
-                                && this.destination.read(cx).value().trim().is_empty();
-                            this.submit(create, window, cx);
-                        })))
-                })
-                .when(dashboard, |body| {
-                    body.child(gpui_kit::component::h_flex().gap_2().items_center()
-                        .child(div().text_sm().child(t!("Automatic sync")))
-                        .child(Switch::new("sync-automatic").checked(self.automatic).disabled(self.running)
-                            .on_click(cx.listener(|this, checked: &bool, _, cx| {
-                                match super::config::set_automatic(&this.root, *checked) {
-                                    Ok(()) => this.automatic = *checked,
-                                    Err(error) => this.status = Some((error.to_string(), true)),
-                                }
-                                cx.notify();
-                            }))))
                 })
                 .when(self.running && (in_dialog || !self.editing_connection), |body| {
                     body.child(div().text_sm().child(t!("Synchronizing…")))
@@ -1557,6 +1507,24 @@ impl SyncForm {
                             }),
                         )
                 }))
+                .when(in_dialog, |body| {
+                    body.child(gpui_kit::component::h_flex().gap_2().justify_end()
+                        .border_t_1().border_color(cx.theme().border).pt_3()
+                        .child(Button::new("cancel-sync-setup").small().outline().label(t!("Cancel"))
+                            .disabled(self.running).on_click(cx.listener(|this, _, window, cx| {
+                                this.cancel_setup(window, cx);
+                                if !this.editing_connection {
+                                    window.close_dialog(cx);
+                                }
+                            })))
+                        .when(ready, |footer| footer.child(self.sync_button(if self.join_preview.is_some() {
+                            t!("Confirm and sync")
+                        } else if joining {
+                            t!("Preview merge")
+                        } else {
+                            t!("Connect and sync")
+                        }, false, cx))))
+                })
                 .when_some(proxy_controls, |body, controls| body.child(controls))
         ).into_any_element()
     }
@@ -1708,26 +1676,24 @@ mod tests {
             assert!(window.try_find("sync-join-continue").is_none());
             assert!(window.try_find("save-sync-password").is_none());
 
+            assert!(window.try_find(("sync-backend", 5usize)).is_none());
             window.click(("sync-backend", 4usize), cx);
             window.render_frame(cx);
             assert!(window.try_find(("sync-backend", 0usize)).is_none());
-            assert!(window.try_find("sync-pick-folder").is_some());
             assert!(window.try_find("sync-join-continue").is_some());
 
             window.click("sync-storage-back", cx);
             window.render_frame(cx);
             assert!(window.try_find(("sync-backend", 0usize)).is_some());
-            assert!(window.try_find("sync-pick-folder").is_none());
 
             window.click(("sync-backend", 0usize), cx);
             window.render_frame(cx);
             assert!(window.try_find("authorize-github-gist").is_some());
-            assert!(window.try_find("sync-pick-folder").is_none());
             assert!(window.try_find(("sync-backend", 0usize)).is_none());
 
             window.click("sync-storage-back", cx);
             window.render_frame(cx);
-            window.click(("sync-backend", 5usize), cx);
+            window.click(("sync-backend", 2usize), cx);
             window.render_frame(cx);
             assert!(window.try_find("nutstore-app-password-help").is_some());
             assert!(window.try_find("authorize-github-gist").is_none());

@@ -173,7 +173,7 @@ SSH 会话右下方的「容器文件」用于查看运行中 Docker 容器的�
 
 从「设置 → 同步」进入。wqshell 将主机、分组、远程目录书签和端口转发规则记录在本地 Git 历史里，先加密再同步。SSH 密码、私钥和本机认证绑定留在本机。
 
-可使用 GitHub Gist、Google Drive、坚果云、WebDAV、S3 或文件夹。同步功能目前处于预览。Gist 和 Google Drive 的浏览器授权需要发行构建配置各自的 OAuth 应用。各渠道的配置和限制见[连接同步说明](BUILDING.md#连接同步)。
+可使用 GitHub Gist、Google Drive、坚果云、WebDAV 或 S3。同步功能目前处于预览。Gist 和 Google Drive 的浏览器授权需要发行构建配置各自的 OAuth 应用。各渠道的配置和限制见[连接同步说明](BUILDING.md#连接同步)。
 
 ## 数据与安全 / Data & Security
 
