@@ -50,6 +50,7 @@ pub struct SettingsCallbacks {
 pub(crate) enum SettingsSection {
     General,
     Appearance,
+    Hosts,
     About,
     Sync,
     TerminalFont,
@@ -463,6 +464,55 @@ fn build_settings(
                                     change_appearance.clone(),
                                     cx,
                                 ),
+                                SettingsSection::Hosts => {
+                                    let current_icon_style = {
+                                        let settings = extended_settings.borrow();
+                                        settings.host_icon_style
+                                    };
+                                    let icon_styles = ButtonGroup::new("settings-host-icon-style")
+                                        .small()
+                                        .outline()
+                                        .children([
+                                            ("host-icon-style-brand", HostIconStyle::Brand, t!("Brand colors")),
+                                            ("host-icon-style-theme", HostIconStyle::Theme, t!("Theme color")),
+                                        ].into_iter().map(|(id, style, label)| {
+                                            let settings = extended_settings.clone();
+                                            let change = on_extended_change.clone();
+                                            preference_segment(id.to_owned(), current_icon_style == style, cx)
+                                                .label(label)
+                                                .on_click(move |_, window, cx| {
+                                                    let mut next = settings.borrow().clone();
+                                                    next.host_icon_style = style;
+                                                    change(next, window, cx);
+                                                })
+                                        }));
+                                    let show_icons = extended_settings.borrow().show_host_system_icons;
+                                    v_flex()
+                                        .gap_3()
+                                        .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(t!("Hosts")))
+                                        .children([
+                                            ("show-host-address", t!("Show host address"), extended_settings.borrow().show_host_address),
+                                            ("show-host-icons", t!("Show host icons"), show_icons),
+                                        ].into_iter().map(|(id, label, checked)| {
+                                            let settings = extended_settings.clone();
+                                            let change = on_extended_change.clone();
+                                            preference_row(label.clone(), Switch::new(id)
+                                                .small()
+                                                .checked(checked)
+                                                .accessibility_label(label)
+                                                .on_click(move |show, window, cx| {
+                                                    let mut next = settings.borrow().clone();
+                                                    if id == "show-host-address" {
+                                                        next.show_host_address = *show;
+                                                    } else {
+                                                        next.show_host_system_icons = *show;
+                                                    }
+                                                    change(next, window, cx);
+                                                }))
+                                        }))
+                                        .when(show_icons, |page| page.child(preference_row(t!("Icon style"), icon_styles)))
+                                        .into_any_element()
+                                }
                                 SettingsSection::Appearance => {
                                     let size = extended_settings.borrow().interface_font_size;
                                     let controls = ButtonGroup::new("settings-interface-font-size")
@@ -483,36 +533,10 @@ fn build_settings(
                                                 change(next, window, cx);
                                             })
                                         }));
-                                    let current_icon_style = {
-                                        let settings = extended_settings.borrow();
-                                        settings.show_host_system_icons.then_some(settings.host_icon_style)
-                                    };
-                                    let icon_styles = ButtonGroup::new("settings-host-icon-style")
-                                        .small()
-                                        .outline()
-                                        .children([
-                                            ("host-icon-style-generic", None, t!("Generic")),
-                                            ("host-icon-style-brand", Some(HostIconStyle::Brand), t!("Brand colors")),
-                                            ("host-icon-style-theme", Some(HostIconStyle::Theme), t!("Theme color")),
-                                        ].into_iter().map(|(id, style, label)| {
-                                            let settings = extended_settings.clone();
-                                            let change = on_extended_change.clone();
-                                            preference_segment(id.to_owned(), current_icon_style == style, cx)
-                                                .label(label)
-                                                .on_click(move |_, window, cx| {
-                                                    let mut next = settings.borrow().clone();
-                                                    next.show_host_system_icons = style.is_some();
-                                                    if let Some(style) = style {
-                                                        next.host_icon_style = style;
-                                                    }
-                                                    change(next, window, cx);
-                                                })
-                                        }));
                                     v_flex()
                                         .gap_3()
                                         .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(t!("Appearance")))
                                         .child(preference_row(t!("Interface font size"), controls))
-                                        .child(preference_row(t!("Host icons"), icon_styles))
                                         .child(
                                             v_flex()
                                                 .gap(px(2.))
@@ -717,6 +741,12 @@ fn settings_navigation(
             "settings-appearance",
             t!("Appearance"),
             SettingsSection::Appearance,
+            false,
+        ))
+        .child(item(
+            "settings-hosts",
+            t!("Hosts"),
+            SettingsSection::Hosts,
             false,
         ))
         .child(item(

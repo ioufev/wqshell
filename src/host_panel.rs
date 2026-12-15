@@ -175,6 +175,7 @@ pub struct HostPanel {
     groups: Vec<Group>,
     hosts: Vec<Host>,
     host_systems: HashMap<String, (String, String)>,
+    pub(crate) show_host_address: bool,
     pub(crate) show_host_system_icons: bool,
     pub(crate) host_icon_style: HostIconStyle,
     credentials: Vec<Credential>,
@@ -213,6 +214,7 @@ impl HostPanel {
             groups,
             hosts,
             host_systems,
+            show_host_address: false,
             show_host_system_icons: true,
             host_icon_style: HostIconStyle::default(),
             credentials,
@@ -737,7 +739,7 @@ impl HostPanel {
         let selected = self.selected_id.as_deref() == Some(&host.id);
         let has_session = self.session_host_id.as_deref() == Some(host.id.as_str());
         let host_row = host.clone();
-        let full_name = host.name.clone();
+        let full_name = format!("{} · {}@{}:{}", host.name, host.username, host.address, host.port);
         let host_menu = host.clone();
         let host_edit = host.clone();
         let host_delete = host.clone();
@@ -761,7 +763,7 @@ impl HostPanel {
             .cursor_pointer()
             .when(selected, |this| this.bg(visual::selected(cx)))
             .hover(|this| this.bg(visual::hover(cx)))
-            .child(self.host_icon(host, cx))
+            .when(self.show_host_system_icons, |row| row.child(self.host_icon(host, cx)))
             .child(
                 h_flex()
                     .flex_1()
@@ -777,12 +779,17 @@ impl HostPanel {
                             .tooltip(move |_, cx| cx.new(|_| Tooltip::new(full_name.clone())).into())
                             .child(host.name.clone()),
                     )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(host.address.clone()),
-                    ),
+                    .when(self.show_host_address, |row| {
+                        row.child(
+                            div()
+                                .id(ElementId::Name(format!("host-address-{}", host.id).into()))
+                                .test_support()
+                                .aria_label(host.address.clone())
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(host.address.clone()),
+                        )
+                    }),
             )
             .when(has_session, |row| row.child(Self::session_marker(format!("session-host-{}", host.id), cx)))
             .when(draggable, |row| {
@@ -1825,7 +1832,12 @@ mod tests {
                 let badge = ElementId::Name(format!("host-os-{}", host.id).into());
                 assert_eq!(window.find(badge).label(), Some(*label));
             }
+            for (host, _) in &hosts {
+                let address = ElementId::Name(format!("host-address-{}", host.id).into());
+                assert!(window.try_find(address).is_none());
+            }
             panel.update(cx, |panel, cx| {
+                panel.show_host_address = true;
                 panel.show_host_system_icons = false;
                 cx.notify();
             });
@@ -1833,6 +1845,7 @@ mod tests {
             for (host, _) in &hosts {
                 let badge = ElementId::Name(format!("host-os-{}", host.id).into());
                 let row = ElementId::Name(format!("host-{}", host.id).into());
+                assert!(window.find(ElementId::Name(format!("host-address-{}", host.id).into())).visible());
                 assert!(window.try_find(badge).is_none());
                 assert!(window.find(row).visible());
             }

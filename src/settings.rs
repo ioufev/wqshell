@@ -318,6 +318,8 @@ pub struct SettingsExtras {
     pub http_forward_port: Option<u16>,
     #[serde(default)]
     pub file_icon_theme: crate::file_icons::FileIconTheme,
+    #[serde(default)]
+    pub show_host_address: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub show_host_system_icons: Option<bool>,
     #[serde(default)]
@@ -349,6 +351,7 @@ pub struct Settings {
     pub language: Language,
     pub appearance: Appearance,
     pub interface_font_size: u32,
+    pub show_host_address: bool,
     pub show_host_system_icons: bool,
     pub host_icon_style: HostIconStyle,
     pub hidden_tool_tabs: BTreeSet<String>,
@@ -375,6 +378,7 @@ impl Default for Settings {
             language: Language::default(),
             appearance: Appearance::default(),
             interface_font_size: 14,
+            show_host_address: false,
             show_host_system_icons: true,
             host_icon_style: HostIconStyle::default(),
             hidden_tool_tabs: BTreeSet::new(),
@@ -464,6 +468,7 @@ impl Settings {
             settings.http_forward_port = port;
         }
         settings.file_icon_theme = extras.file_icon_theme;
+        settings.show_host_address = extras.show_host_address;
         settings.show_host_system_icons = extras.show_host_system_icons.unwrap_or(true);
         settings.host_icon_style = extras.host_icon_style;
         settings.hidden_tool_tabs = extras.hidden_tool_tabs;
@@ -555,6 +560,7 @@ impl Settings {
             ask_download_destination: self.ask_download_destination,
             http_forward_port: Some(self.http_forward_port),
             file_icon_theme: self.file_icon_theme,
+            show_host_address: self.show_host_address,
             show_host_system_icons: Some(self.show_host_system_icons),
             host_icon_style: self.host_icon_style,
             hidden_tool_tabs: self.hidden_tool_tabs,
@@ -855,6 +861,7 @@ mod tests {
             download_directory: "/tmp/wqshell-downloads".into(),
             ask_download_destination: true,
             file_icon_theme: crate::file_icons::FileIconTheme::Monochrome,
+            show_host_address: true,
             show_host_system_icons: false,
             host_icon_style: HostIconStyle::Theme,
             hidden_tool_tabs: BTreeSet::from(["network".into(), "docker".into()]),
@@ -887,6 +894,7 @@ mod tests {
     fn legacy_settings_keep_extended_defaults() {
         let settings = Settings::parse("appearance = \"dark\"\n");
         assert!(!settings.ask_download_destination);
+        assert!(!settings.show_host_address);
         assert!(settings.show_host_system_icons);
         assert_eq!(settings.host_icon_style, HostIconStyle::Brand);
         assert_eq!(settings.cursor_style, CursorStyle::Block);

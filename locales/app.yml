@@ -4021,3 +4021,15 @@ _version: 2
 "Edit credential":
   en: "Edit credential"
   zh-CN: "编辑凭据"
+
+"Show host address":
+  en: "Show host address"
+  zh-CN: "显示主机地址"
+
+"Show host icons":
+  en: "Show host icons"
+  zh-CN: "显示主机图标"
+
+"Icon style":
+  en: "Icon style"
+  zh-CN: "图标样式"
