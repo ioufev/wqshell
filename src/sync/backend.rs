@@ -301,7 +301,8 @@ impl<'a> Gist<'a> {
                 {
                     ensure!(
                         found.is_none(),
-                        "Multiple private wqshell Gists found on this GitHub account. Automatic discovery requires a single matching Gist."
+                        "{}",
+                        crate::i18n::t!("Multiple wqshell sync Gists found. Keep only the one you want to use, then retry.")
                     );
                     found = Some(item.id);
                 }

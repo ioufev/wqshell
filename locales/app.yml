@@ -3969,3 +3969,7 @@ _version: 2
 "WebDAV · Nutstore":
   en: "WebDAV · Nutstore"
   zh-CN: "WebDAV · 坚果云"
+
+"Multiple wqshell sync Gists found. Keep only the one you want to use, then retry.":
+  en: "Multiple wqshell sync Gists found. Keep only the one you want to use, then retry."
+  zh-CN: "发现多个 wqshell 同步 Gist，请只保留要使用的那一个，然后重试"
