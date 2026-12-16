@@ -126,6 +126,8 @@ pub struct Workspace {
     settings_window: Option<(WindowHandle<Root>, Rc<Cell<settings_dialog::SettingsSection>>)>,
     window_handle: AnyWindowHandle,
     monitor: Entity<MonitorPanel>,
+    recent_hosts: Vec<String>,
+    home_import: bool,
     selected_host: Option<Host>,
     tabs: Vec<Tab>,
     active_tab: Option<usize>,
@@ -838,6 +840,7 @@ impl Workspace {
                 |this, _, event, window, cx| match event {
                     HostPanelEvent::Deselect => { this.selected_host = None; cx.notify(); }
                     HostPanelEvent::Activate(host) => {
+                        this.home_import = false;
                         this.selected_host = Some(host.clone());
                         cx.notify();
                     }
@@ -952,6 +955,8 @@ impl Workspace {
         }));
         let download_directory = settings.effective_download_directory();
         Self {
+            recent_hosts: store.recent_host_ids().unwrap_or_default(),
+            home_import: false,
             store,
             secrets,
             runtime: Arc::new(runtime),
@@ -2724,6 +2729,12 @@ impl Workspace {
                 result.is_ok()
             ),
         );
+        if result.is_ok() {
+            self.home_import = false;
+            if self.store.record_recent_host(&tab_host.id).is_ok() {
+                self.recent_hosts = self.store.recent_host_ids().unwrap_or_default();
+            }
+        }
         match result {
             Ok(ConnectOutcome::Shell(session)) => {
                 let retained_view = match &tab.state {

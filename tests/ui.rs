@@ -4269,12 +4269,19 @@ fn connection_manager_returns_after_deselecting_a_host(cx: &mut TestAppContext) 
     let store = Store::open_in_memory().unwrap();
     let host = Host::new("web", "example.com", "ops");
     store.save_host(&host).unwrap();
+    store.record_recent_host(&host.id).unwrap();
+    store.record_recent_host(&host.id).unwrap();
+    assert_eq!(store.recent_host_ids().unwrap(), vec![host.id.clone()]);
     let row = format!("host-{}", host.id);
     let handle = cx.open_window(size(px(1050.), px(750.)), |window, cx| {
         let workspace = cx.new(|cx| Workspace::new(store, Arc::new(MemorySecretStore::default()), window, cx));
         Root::new(workspace, window, cx)
     });
     cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.find(format!("recent-{}",host.id)).visible());
+        assert!(window.try_find("home-import-FinalShell").is_none());
+        window.click("home-import-toggle",cx);
         window.render_frame(cx);
         for source in ["FinalShell","Xshell","SecureCRT","MobaXterm","OpenSSH","wqshell"] {
             assert!(window.find(format!("home-import-{source}")).visible());

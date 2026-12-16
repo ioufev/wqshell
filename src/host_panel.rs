@@ -341,6 +341,10 @@ impl HostPanel {
             })
     }
 
+    pub(crate) fn saved_host(&self, id: &str) -> Option<&Host> {
+        self.hosts.iter().find(|h| h.id == id)
+    }
+
     pub(crate) fn clear_selection(&mut self, cx: &mut Context<Self>) {
         if self.selected_id.take().is_some() {
             cx.emit(HostPanelEvent::Deselect);

@@ -4214,6 +4214,9 @@ _version: 2
 "Connection backup":
   en: "Connection backup"
   zh-CN: "连接备份"
-"Select a host to view details, or double-click to connect.":
-  en: "Select a host to view details, or double-click to connect."
-  zh-CN: "单击左侧主机查看详情，双击连接。"
+"Recent connections":
+  en: "Recent connections"
+  zh-CN: "最近连接"
+"No recent connections. Double-click a host in the sidebar or create a new one.":
+  en: "No recent connections. Double-click a host in the sidebar or create a new one."
+  zh-CN: "暂无最近连接。双击左侧主机或新建主机，连接成功后会显示在这里。"

@@ -183,6 +183,10 @@ impl Store {
                  credential_id TEXT PRIMARY KEY REFERENCES credentials(id) ON DELETE CASCADE,
                  position INTEGER NOT NULL
              );
+             CREATE TABLE IF NOT EXISTS local_recent_hosts (
+                 sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+                 host_id TEXT UNIQUE NOT NULL
+             );
              CREATE TABLE IF NOT EXISTS sidebar_layout (
                  id INTEGER PRIMARY KEY CHECK (id = 1),
                  sidebar_hidden INTEGER NOT NULL,
@@ -194,6 +198,22 @@ impl Store {
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
         })
+    }
+
+    pub fn recent_host_ids(&self) -> Result<Vec<String>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare("SELECT host_id FROM local_recent_hosts JOIN hosts ON hosts.id = host_id ORDER BY sequence DESC LIMIT 8")?;
+        Ok(stmt.query_map([], |row| row.get(0))?.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn record_recent_host(&self, id: &str) -> Result<()> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        tx.execute("INSERT OR REPLACE INTO local_recent_hosts(host_id) SELECT id FROM hosts WHERE id=?1", [id])?;
+        tx.execute("DELETE FROM local_recent_hosts WHERE host_id NOT IN (SELECT id FROM hosts)
+            OR sequence NOT IN (SELECT sequence FROM local_recent_hosts ORDER BY sequence DESC LIMIT 8)", [])?;
+        tx.commit()?;
+        Ok(())
     }
 
     pub fn sidebar_layout(&self) -> Result<SidebarLayout> {
