@@ -80,6 +80,7 @@ pub(crate) struct QuickPreferences {
     pub appearance: Appearance,
     pub font_size: u32,
     pub opacity: u8,
+    pub background_brightness: u8,
     pub highlight: bool,
     pub address: bool,
 }
@@ -460,6 +461,12 @@ fn build_settings(
             state.appearance = update.appearance;
             state.show_host_address = update.address;
             state.highlights.enabled = update.highlight;
+            if state.terminal_visuals.background_brightness != update.background_brightness {
+                state.terminal_visuals.background_brightness = update.background_brightness;
+                background_editor.update(cx, |editor, cx| {
+                    editor.set_background_brightness(update.background_brightness, window, cx)
+                });
+            }
             if state.terminal_visuals.opacity != update.opacity {
                 state.terminal_visuals.opacity = update.opacity;
                 background_editor.update(cx, |editor, cx| editor.set_opacity(update.opacity, window, cx));

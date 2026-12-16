@@ -4285,7 +4285,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let palette = self.terminal_scheme.palette();
-        let terminal_background = palette.background_fill();
+        let terminal_background = palette.adjusted_fill(self.terminal_visuals.background_brightness, self.terminal_background_image.is_some());
         let terminal_foreground = to_hsla(palette.foreground);
         let terminal_muted = terminal_foreground.opacity(0.72);
         let terminal_border = terminal_foreground.opacity(0.18);
@@ -8221,6 +8221,12 @@ mod tests {
             window.click("quick-controls-trigger", cx);
             window.render_frame(cx);
             assert!(window.find("controls-popup").visible());
+            let highlight = window.find("quick-highlight").bounds();
+            let address = window.find("quick-address").bounds();
+            assert!(highlight.right() < address.left());
+            assert_eq!(highlight.top(), address.top());
+            assert!(window.try_find("quick-brightness").is_some()
+                ^ window.try_find("quick-opacity").is_some());
             window.click("quick-sync-trigger", cx);
             window.render_frame(cx);
             assert!(window.try_find("controls-popup").is_none());

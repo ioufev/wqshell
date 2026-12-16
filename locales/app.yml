@@ -4130,3 +4130,13 @@ _version: 2
 "The sync source changed. Check it before syncing.":
   en: "The sync source changed. Check it before syncing."
   zh-CN: "同步来源已切换，请核对后再同步。"
+
+"Background brightness":
+  en: "Background brightness"
+  zh-CN: "背景亮度"
+"Quick on":
+  en: "On"
+  zh-CN: "已开启"
+"Quick off":
+  en: "Off"
+  zh-CN: "已关闭"

@@ -56,6 +56,21 @@ impl Palette {
         }
     }
 
+    pub fn adjusted_fill(&self, brightness: u8, has_image: bool) -> Background {
+        if has_image || brightness == 100 {
+            return self.background_fill();
+        }
+        let scale = |v: u8| (f32::from(v) * f32::from(brightness) / 100.).round() as u8;
+        let adjust = |c: Rgb| Rgb { r: scale(c.r), g: scale(c.g), b: scale(c.b) };
+        let mut adjusted = *self;
+        adjusted.background = adjust(self.background);
+        adjusted.gradient = self.gradient.map(|g| TerminalGradient {
+            top: adjust(g.top),
+            bottom: adjust(g.bottom),
+        });
+        adjusted.background_fill()
+    }
+
     pub fn background_fill(&self) -> Background {
         match self.gradient {
             Some(gradient) => linear_gradient(
@@ -335,6 +350,17 @@ pub(crate) fn to_hsla(color: Rgb) -> Hsla {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn background_brightness_only_affects_uncovered_terminal_fills() {
+        for palette in [TerminalScheme::default().palette(), palette()] {
+            let base = palette.background_fill();
+            assert_eq!(palette.adjusted_fill(100, false), base);
+            assert_eq!(palette.adjusted_fill(70, true), base);
+            assert_ne!(palette.adjusted_fill(70, false), base);
+            assert_ne!(palette.adjusted_fill(120, false), base);
+        }
+    }
 
     #[test]
     fn active_tabs_follow_palette_and_keep_text_readable() {

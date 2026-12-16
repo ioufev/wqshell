@@ -43,12 +43,17 @@ pub struct BackgroundEditor {
     change: Change,
     image: Option<std::sync::Arc<RenderImage>>,
     opacity: Entity<SliderState>,
+    background_brightness: Entity<SliderState>,
     brightness: Entity<SliderState>,
     choosing: bool,
-    _subscriptions: [Subscription; 2],
+    _subscriptions: [Subscription; 3],
 }
 
 impl BackgroundEditor {
+    pub(crate) fn set_background_brightness(&self, value: u8, window: &mut Window, cx: &mut App) {
+        self.background_brightness.update(cx, |slider, cx| slider.set_value(f32::from(value), window, cx));
+    }
+
     pub(crate) fn set_opacity(&self, value: u8, window: &mut Window, cx: &mut App) {
         self.opacity.update(cx, |slider, cx| slider.set_value(f32::from(value), window, cx));
     }
@@ -68,7 +73,16 @@ impl BackgroundEditor {
                     .max(150.)
                     .default_value(f32::from(visuals.brightness))
             });
+            let background_brightness = cx.new(|_| SliderState::new().min(60.).max(120.)
+                .default_value(f32::from(visuals.background_brightness)));
             let subscriptions = [
+                cx.subscribe_in(&background_brightness, window, |this, _, event, window, cx| {
+                    if let SliderEvent::Change(SliderValue::Single(value)) = event {
+                        let mut next = this.settings.borrow().clone();
+                        next.terminal_visuals.background_brightness = *value as u8;
+                        (this.change)(next, window, cx);
+                    }
+                }),
                 cx.subscribe_in(&opacity, window, |this, _, event, window, cx| {
                     if let SliderEvent::Change(SliderValue::Single(value)) = event {
                         let mut next = this.settings.borrow().clone();
@@ -98,6 +112,7 @@ impl BackgroundEditor {
                     .as_deref()
                     .and_then(|name| background::load(name).ok()),
                 opacity,
+                background_brightness,
                 brightness,
                 choosing: false,
                 _subscriptions: subscriptions,
@@ -250,13 +265,12 @@ impl Render for BackgroundEditor {
                     ),
                 ),
             )
-            .child(visual_slider(
-                "terminal-opacity-slider",
-                t!("Image opacity"),
-                visuals.opacity,
-                &self.opacity,
-                !has_image,
-            ))
+            .child(if has_image {
+                visual_slider("terminal-opacity-slider", t!("Image opacity"), visuals.opacity, &self.opacity, false)
+            } else {
+                visual_slider("terminal-background-brightness-slider", t!("Background brightness"),
+                    visuals.background_brightness, &self.background_brightness, false)
+            })
             .child(visual_slider(
                 "terminal-brightness-slider",
                 t!("Text brightness"),
@@ -272,7 +286,7 @@ impl Render for BackgroundEditor {
                         .relative()
                         .overflow_hidden()
                         .rounded_md()
-                        .bg(palette.background_fill())
+                        .bg(palette.adjusted_fill(visuals.background_brightness, self.image.is_some()))
                         .when_some(
                             self.image.clone().filter(|_| visuals.opacity > 0),
                             |preview, image| preview.child(background::layer(image, visuals)),
@@ -349,6 +363,7 @@ impl Render for BackgroundEditor {
                         .on_click(cx.listener(|this, _, window, cx| {
                             let mut next = this.settings.borrow().clone();
                             next.terminal_visuals = TerminalVisuals::default();
+                            this.set_background_brightness(next.terminal_visuals.background_brightness, window, cx);
                             this.opacity.update(cx, |state, cx| {
                                 state.set_value(
                                     f32::from(next.terminal_visuals.opacity),

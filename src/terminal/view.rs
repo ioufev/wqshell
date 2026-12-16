@@ -559,7 +559,7 @@ impl TerminalView {
 impl Render for TerminalView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.terminal.read(cx).palette();
-        let terminal_background = palette.background_fill();
+        let terminal_background = palette.adjusted_fill(self.visuals.background_brightness, self.background_image.is_some());
         let status = self.terminal.read(cx).status.clone();
         let mut terminal_font = font(self.font_family.clone());
         terminal_font.weight = FontWeight::NORMAL;

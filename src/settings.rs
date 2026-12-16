@@ -282,6 +282,7 @@ pub struct TerminalVisuals {
     pub image: Option<String>,
     pub fit: BackgroundFit,
     pub opacity: u8,
+    pub background_brightness: u8,
     pub brightness: u8,
 }
 
@@ -291,6 +292,7 @@ impl Default for TerminalVisuals {
             image: None,
             fit: BackgroundFit::Cover,
             opacity: 30,
+            background_brightness: 100,
             brightness: 100,
         }
     }
@@ -492,6 +494,7 @@ impl Settings {
             settings.terminal_cjk_font = Some(font).filter(|font| !font.trim().is_empty());
         }
         settings.terminal_visuals = extras.terminal_visuals;
+        settings.terminal_visuals.background_brightness = settings.terminal_visuals.background_brightness.clamp(60, 120);
         settings.terminal_visuals.opacity = settings.terminal_visuals.opacity.min(100);
         settings.terminal_visuals.brightness = settings.terminal_visuals.brightness.clamp(50, 150);
         settings.ask_download_destination = extras.ask_download_destination;
@@ -844,6 +847,7 @@ mod tests {
     #[test]
     fn terminal_visuals_survive_a_settings_round_trip() {
         let defaults = Settings::parse("appearance = \"dark\"");
+        assert_eq!(defaults.terminal_visuals.background_brightness, 100);
         assert_eq!(defaults.terminal_visuals.opacity, 30);
         assert_eq!(defaults.terminal_visuals.brightness, 100);
         let settings = Settings {
@@ -851,6 +855,7 @@ mod tests {
                 image: Some("sample.png".into()),
                 fit: BackgroundFit::Tile,
                 opacity: 45,
+                background_brightness: 85,
                 brightness: 120,
             },
             ..Settings::default()
