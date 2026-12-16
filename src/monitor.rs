@@ -1147,12 +1147,26 @@ impl MonitorPanel {
         self.interface_names = names.to_vec();
     }
 
+    fn system_summary(metrics: &SystemMetrics, cx: &App) -> impl IntoElement {
+        let os = metrics.os_name.as_ref().unwrap_or(&metrics.os).clone();
+        h_flex()
+            .w_full().min_w_0().items_center().gap_2().overflow_hidden()
+            .child(div().id("monitor-os").test_support()
+                .min_w_0().truncate().child(os.clone())
+                .tooltip(move |_, cx| cx.new(|_| Tooltip::new(os.clone())).into()))
+            .when_some(metrics.arch.clone(), |row, arch| {
+                row.child(div().flex_none().w(px(1.)).h(px(12.)).bg(visual::divider(cx)))
+                    .child(div().id("monitor-arch").test_support().flex_none().child(arch))
+            })
+    }
+
     fn render_metrics(&self, metrics: &SystemMetrics, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut resources = vec![
             v_flex()
                 .gap_1()
                 .text_xs()
                 .text_color(cx.theme().muted_foreground)
+                .child(Self::system_summary(metrics, cx))
                 .child(t!(
                     "Uptime: {value}",
                     value = format_uptime(metrics.uptime, &rust_i18n::locale())
@@ -2253,7 +2267,10 @@ mod tests {
         struct Preview(Entity<MonitorPanel>, Host);
         impl Render for Preview {
             fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-                v_flex().w(px(360.)).child(self.0.read(cx).session_status(&self.1, cx))
+                let panel = self.0.read(cx);
+                v_flex().w(px(360.)).child(panel.session_status(&self.1, cx))
+                    .child(div().w(px(180.)).text_xs()
+                        .child(MonitorPanel::system_summary(panel.metrics.as_ref().unwrap(), cx)))
             }
         }
 
@@ -2273,6 +2290,10 @@ mod tests {
         });
         cx.update_window(handle.into(), |_, window, cx| {
             window.render_frame(cx);
+            let os = window.find("monitor-os").bounds();
+            let arch = window.find("monitor-arch").bounds();
+            assert!(os.size.width > px(0.) && os.right() < arch.left());
+            assert!(arch.right() <= os.left() + px(180.) && arch.top() == os.top());
             let bar = window.find("session-status").bounds();
             let mut edge = bar.left();
             for id in ["status-os", "status-arch", "status-user", "status-address", "status-latency"] {
