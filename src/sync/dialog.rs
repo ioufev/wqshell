@@ -171,7 +171,9 @@ fn build_form(
     cx: &mut App,
 ) -> Entity<SyncForm> {
     cx.new(|cx| {
-        let saved = super::config::load(&root).ok().flatten();
+        let saved = super::config::load(&root);
+        let load_error = saved.as_ref().err().map(|e| (e.to_string(), true));
+        let saved = saved.ok().flatten();
         let connected = saved.is_some();
         let location = saved.map(|saved| saved.location);
         let password_result = super::config::password(&*secrets, location.as_ref());
@@ -183,7 +185,7 @@ fn build_form(
             .as_ref()
             .and_then(|location| super::config::token(&*secrets, location).ok().flatten())
             .unwrap_or_default();
-        let (provider, address, account, region) = location_fields(location);
+        let (provider, address, account, region) = location_fields(location.clone());
         let account = cx.new(|cx| InputState::new(window, cx).default_value(account));
         let region = cx.new(|cx| {
             InputState::new(window, cx)
@@ -222,6 +224,10 @@ fn build_form(
         .detach();
         SyncForm {
             compact: false,
+            profiles: super::config::profiles(&root).unwrap_or_default(),
+            active_location: location,
+            forgetting: None,
+            restored_location: None,
             proxy_mode: proxy.mode,
             proxy_address,
             proxy_status,
@@ -249,7 +255,7 @@ fn build_form(
             github_code: None,
             github_attempt: 0,
             running: false,
-            status,
+            status: load_error.or(status),
             conflicts: Vec::new(),
             versions: Default::default(),
             choices: BTreeMap::new(),
@@ -259,6 +265,10 @@ fn build_form(
 
 pub(crate) struct SyncForm {
     compact: bool,
+    profiles: Vec<Location>,
+    active_location: Option<Location>,
+    forgetting: Option<Location>,
+    restored_location: Option<(Location, [u8; 32])>,
     proxy_mode: Mode,
     proxy_address: Entity<InputState>,
     proxy_status: Option<(String, bool)>,
@@ -474,6 +484,22 @@ impl SyncForm {
         if self.running {
             return;
         }
+        if !self.editing_connection {
+            match super::config::load(&self.root) {
+                Ok(saved) if saved.as_ref().map(|s| &s.location) != self.active_location.as_ref() => {
+                    self.cancel_setup(window,cx);
+                    self.status = Some((t!("The sync source changed. Check it before syncing.").into_owned(),true));
+                    cx.notify();
+                    return;
+                }
+                Err(err) => {
+                    self.status = Some((err.to_string(),true));
+                    cx.notify();
+                    return;
+                }
+                _ => {}
+            }
+        }
         let destination = self.destination.read(cx).value().trim().to_owned();
         let mut token = Zeroizing::new(self.token.read(cx).value().trim().to_owned());
         let Some(password) = self.saved_password.clone() else {
@@ -510,6 +536,23 @@ impl SyncForm {
             self.status = Some((t!("Use a folder URL under the Nutstore WebDAV server.").into_owned(), true));
             cx.notify();
             return;
+        }
+        // Never send a restored credential to a newly entered server or account.
+        use sha2::Digest as _;
+        if let Some((saved, fingerprint)) = &self.restored_location
+            && matches!(saved, Location::WebDav { .. } | Location::S3 { .. })
+        {
+            let (_, old_address, old_account, _) = location_fields(Some(saved.clone()));
+            if (account != old_account || super::cloud::root(&destination).ok().map(|u| u.origin())
+                != super::cloud::root(&old_address).ok().map(|u| u.origin()))
+                && sha2::Sha256::digest(token.as_bytes())[..] == fingerprint[..]
+            {
+                self.restored_location = None;
+                self.token.update(cx, |input,cx| input.set_value("",window,cx));
+                self.status = Some((t!("Server or account changed. Enter the new credentials.").into_owned(),true));
+                cx.notify();
+                return;
+            }
         }
         let resolution = (!self.choices.is_empty()).then(|| Resolution {
             versions: self.versions.clone(),
@@ -577,7 +620,7 @@ impl SyncForm {
                             },
                             Provider::GoogleDrive => Location::GoogleDrive,
                         };
-                        let result = super::run_for_setup(
+                        super::run_for_setup(
                             &store,
                             &root,
                             &location,
@@ -586,17 +629,7 @@ impl SyncForm {
                             Some(&*secrets),
                             resolution,
                             join_versions.as_ref(),
-                        )?;
-                        if matches!(result.outcome, Outcome::Updated { .. }) {
-                            super::config::save(
-                                &root,
-                                &*secrets,
-                                &super::config::Saved { location },
-                                &password,
-                                &token,
-                            )?;
-                        }
-                        Ok(result)
+                        )
                     })();
                     (address, token, result)
                 })
@@ -618,11 +651,7 @@ impl SyncForm {
                     if this.editing_connection {
                         window.close_dialog(cx);
                     }
-                    this.editing_connection = false;
-                    this.connected = true;
-                    this.setup = None;
-                    this.join_password_step = false;
-                    this.last_success = super::config::last_success(&this.root);
+                    this.cancel_setup(window, cx);
                 }
                 this.handle_result(result);
                 if this.compact && let Some((error, true)) = &this.status {
@@ -719,7 +748,7 @@ impl SyncForm {
                 return;
             }
         };
-        let (provider, address, account, region) = location_fields(location);
+        let (provider, address, account, region) = location_fields(location.clone());
         self.provider = provider;
         for (field, value) in [
             (&self.destination, address),
@@ -731,6 +760,13 @@ impl SyncForm {
         ] {
             field.update(cx, |field, cx| field.set_value(value, window, cx));
         }
+        self.connected = location.is_some();
+        self.active_location = location;
+        self.profiles = super::config::profiles(&self.root).unwrap_or_default();
+        self.last_success = super::config::last_success(&self.root);
+        self.forgetting = None;
+        self.restored_location = None;
+        self.configuring_storage = false;
         self.saved_password = password;
         self.editing_connection = false;
         self.setup = None;
@@ -812,6 +848,7 @@ impl Render for SyncForm {
 
 impl SyncForm {
     fn open_setup(&mut self, setup: Option<Setup>, window: &mut Window, cx: &mut Context<Self>) {
+        self.forgetting = None;
         self.setup = setup;
         self.editing_connection = true;
         self.configuring_storage = false;
@@ -853,27 +890,29 @@ impl SyncForm {
             return;
         }
         let result = (|| {
-            let saved = super::config::load(&self.root)?;
-            let (current, address, account, region) =
-                location_fields(saved.as_ref().map(|saved| saved.location.clone()));
-            let provider = if opening && provider == Provider::WebDav {
-                if saved.is_some() && current.is_webdav() { current } else { Provider::Jianguoyun }
-            } else {
-                provider
-            };
-            if let Some(saved) = saved.filter(|_| current == provider) {
-                let token = super::config::token(&*self.secrets, &saved.location)?.unwrap_or_default();
-                Ok::<_, anyhow::Error>((provider, address, account, region, token))
-            } else {
-                Ok((provider, String::new(), String::new(), String::new(), Zeroizing::default()))
-            }
+            let saved = self.profiles.iter().find(|location| {
+                let kind = location_fields(Some((*location).clone())).0;
+                kind == provider || (opening && provider == Provider::WebDav && kind.is_webdav())
+            }).cloned();
+            let token = saved.as_ref().map(|loc| super::config::token(&*self.secrets, loc))
+                .transpose()?.flatten().unwrap_or_default();
+            Ok::<_, anyhow::Error>((saved, token))
         })();
-        let (provider, address, account, region, mut token) = match result {
+        let (saved, mut token) = match result {
             Ok(values) => values,
             Err(error) => {
                 self.status = Some((error.to_string(), true));
                 cx.notify();
                 return;
+            }
+        };
+        use sha2::Digest as _;
+        self.restored_location = saved.clone().map(|loc| (loc,sha2::Sha256::digest(token.trim().as_bytes()).into()));
+        let (provider,address,account,region) = match saved {
+            Some(loc) => location_fields(Some(loc)),
+            None => {
+                let preset = if opening && provider == Provider::WebDav { Provider::Jianguoyun } else { provider };
+                (preset, String::new(),String::new(),String::new())
             }
         };
         self.provider = provider;
@@ -1066,6 +1105,70 @@ impl SyncForm {
             }))
     }
 
+    fn saved_sources(&self, cx: &mut Context<Self>) -> AnyElement {
+        use gpui_kit::component::{h_flex, v_flex};
+        let mut list = v_flex().gap_1();
+        for (index, location) in self.profiles.iter().enumerate() {
+            let (provider, address, account, _) = location_fields(Some(location.clone()));
+            let title = if provider == Provider::WebDav && !account.is_empty() {
+                format!("WebDAV · {account}")
+            } else if provider == Provider::Jianguoyun {
+                format!("{} · {account}", t!("Nutstore"))
+            } else {
+                provider.label().into_owned()
+            };
+            let active = self.active_location.as_ref() == Some(location);
+            let confirming = self.forgetting.as_ref() == Some(location);
+            let blocked = self.running || self.editing_connection;
+            let select = location.clone();
+            let forget = location.clone();
+            list = list.child(h_flex().items_center().gap_2().py_1()
+                .child(v_flex().flex_1().min_w_0()
+                    .child(div().text_sm().child(title))
+                    .when(!address.is_empty(), |col| col.child(div().text_xs()
+                        .text_color(cx.theme().muted_foreground).truncate().child(address))))
+                .when(!confirming, |row| row
+                    .when(active, |r| r.child(div().text_sm().text_color(cx.theme().primary).child(t!("In use"))))
+                    .when(!active, |r| r.child(Button::new(("use-sync-profile",index)).small().outline()
+                        .label(t!("Use")).disabled(blocked)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            match super::config::activate(&this.root, Some(&select)) {
+                                Ok(()) => this.cancel_setup(window, cx),
+                                Err(err) => this.status = Some((err.to_string(),true)),
+                            }
+                            cx.notify();
+                        }))))
+                    .child(Button::new(("forget-sync-profile",index)).small().ghost()
+                        .label(t!("Forget")).disabled(blocked)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.forgetting = Some(forget.clone());
+                            cx.notify();
+                        }))))
+                .when(confirming, |row| {
+                    let target = location.clone();
+                    row.child(Button::new(("cancel-forget-profile",index)).small().outline()
+                        .label(t!("Cancel")).on_click(cx.listener(|this, _, _, cx| {
+                            this.forgetting = None;
+                            cx.notify();
+                        })))
+                        .child(Button::new(("confirm-forget-profile",index)).small().danger()
+                            .label(t!("Forget configuration")).disabled(blocked)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                match super::config::forget(&this.root, &*this.secrets, &target) {
+                                    Ok(()) => this.cancel_setup(window,cx),
+                                    Err(err) => this.status = Some((err.to_string(),true)),
+                                }
+                                cx.notify();
+                            })))
+                }));
+            if confirming {
+                list = list.child(div().text_xs().text_color(cx.theme().danger)
+                    .child(t!("Remove this configuration and credentials from this device? Cloud data will be kept.")));
+            }
+        }
+        list.into_any_element()
+    }
+
     fn render_content(
         &mut self,
         in_dialog: bool,
@@ -1086,8 +1189,8 @@ impl SyncForm {
         let ready = self.saved_password.is_some()
             && in_dialog && self.configuring_storage && (!joining || self.join_password_step);
         let display_provider = if dashboard && self.editing_connection {
-            super::config::load(&self.root).ok().flatten()
-                .map(|saved| location_fields(Some(saved.location)).0)
+            self.active_location.clone()
+                .map(|loc| location_fields(Some(loc)).0)
                 .unwrap_or(self.provider)
         } else {
             self.provider
@@ -1128,7 +1231,11 @@ impl SyncForm {
                                     })))
                                 .child(self.sync_button(t!("Sync now"), self.editing_connection, cx)))))
                 })
-                .when(choose_storage && self.saved_password.is_some() && !self.connected && self.setup.is_some(), |body| {
+                .when(!in_dialog && !self.profiles.is_empty(), |body| {
+                    body.child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(t!("Saved storage")))
+                        .child(self.saved_sources(cx))
+                })
+                .when(choose_storage && self.profiles.is_empty() && self.saved_password.is_some() && !self.connected && self.setup.is_some(), |body| {
                     body.child(
                         gpui_kit::component::h_flex().child(
                             Button::new("correct-sync-password")
@@ -1449,7 +1556,7 @@ impl SyncForm {
                         .label(t!("Disconnect this device"))
                         .disabled(self.running)
                         .on_click(cx.listener(|this, _, window, cx| {
-                            match super::disconnect(&this.root) {
+                            match super::config::activate(&this.root, None) {
                                 Ok(()) => {
                                     this.connected = false;
                                     this.cancel_setup(window, cx);
@@ -1682,6 +1789,42 @@ mod tests {
         assert!(!super::is_jianguoyun("https://dav.jianguoyun.com.example.org/dav/"));
         assert!(!super::is_jianguoyun("https://dav.jianguoyun.com:8443/dav/"));
         assert!(!super::is_jianguoyun("https://dav.jianguoyun.com/dav/../elsewhere"));
+    }
+
+    #[gpui_kit::test]
+    fn using_a_saved_source_restores_its_fields_without_sync(cx: &mut TestAppContext) {
+        use super::super::{Location, config};
+        cx.update(gpui_kit::init);
+        let data = tempfile::tempdir().unwrap();
+        let vault = Arc::new(MemorySecretStore::default());
+        let dav = Location::WebDav {
+            address: super::JIANGUOYUN_DAV.to_owned(),
+            username: "alice".into(),
+        };
+        let gist = Location::Gist("test-id".into());
+        for (location,secret) in [(dav.clone(),"dav-pass"),(gist.clone(),"gist-token")] {
+            config::save(data.path(),&*vault,&config::Saved {location},"test sync password",secret).unwrap();
+        }
+        let handle = cx.open_window(size(px(760.),px(660.)), |window,cx| {
+            let form = build_form(data.path().to_owned(),Store::open_in_memory().unwrap(),
+                vault.clone(),Rc::new(|_|panic!("switching must not sync")),window,cx);
+            let settings = cx.new(|_| TestSettings(form));
+            Root::new(settings,window,cx)
+        });
+        cx.update_window(handle.into(), |_,window,cx| {
+            for expected in [&dav,&gist] {
+                window.render_frame(cx);
+                window.click(("use-sync-profile",1usize),cx);
+                window.render_frame(cx);
+                assert_eq!(&config::load(data.path()).unwrap().unwrap().location,expected);
+                assert!(window.try_find("sync-setup-dialog").is_none());
+            }
+            window.click(("forget-sync-profile",1usize),cx);
+            window.render_frame(cx);
+            window.click(("cancel-forget-profile",1usize),cx);
+            assert_eq!(config::profiles(data.path()).unwrap().len(),2);
+            assert!(!data.path().join("device").exists());
+        }).unwrap();
     }
 
     #[gpui_kit::test]

@@ -20,6 +20,7 @@ resolver = "3"
 exclude = ["vendor/gpui-pre", "vendor/russh-sftp"]
 
 [dependencies]
+rusqlite = { version = "0.40", features = ["bundled"] }
 wqshell-hosts = { path = "crates/wqshell-hosts" }
 wqshell-ssh = { path = "crates/wqshell-ssh" }
 wqshell-sftp = { path = "crates/wqshell-sftp" }

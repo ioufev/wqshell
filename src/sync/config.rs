@@ -4,12 +4,13 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
-use wqshell_hosts::SecretStore;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use wqshell_hosts::SecretStore;
 use zeroize::Zeroizing;
 
 use super::Location;
+use rusqlite::{Connection, OptionalExtension, params};
 
 const SYNC_PASSWORD_KEY: &str = "sync/encryption-password";
 
@@ -37,18 +38,118 @@ pub fn root() -> Option<PathBuf> {
     dirs::data_dir().map(|dir| dir.join("wqshell").join("sync"))
 }
 
-pub fn load(root: &Path) -> Result<Option<Saved>> {
-    match fs::read(root.join("location.json")) {
-        Ok(json) => {
-            let data: serde_json::Value = serde_json::from_slice(&json)?;
-            if data.get("location").is_some_and(|location| location.get("Folder").is_some()) {
-                return Ok(None);
+fn database(root: &Path) -> Result<Connection> {
+    fs::create_dir_all(root)?;
+    let mut db = Connection::open(root.join("profiles.sqlite3"))?;
+    if db.pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))? == 0 {
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if tx.pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))? == 0 {
+            tx.execute_batch(
+                "CREATE TABLE sync_profiles (
+                id TEXT PRIMARY KEY, location TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 0,
+                last_success INTEGER, legacy_history INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE UNIQUE INDEX one_active ON sync_profiles(active) WHERE active=1;
+            PRAGMA user_version=1;",
+            )?;
+            let old = root.join("location.json");
+            if old.try_exists()? {
+                let data: serde_json::Value = serde_json::from_slice(&fs::read(&old)?)?;
+                if data["location"].get("Folder").is_none() {
+                    let saved: Saved = serde_json::from_value(data)?;
+                    let time = fs::read_to_string(root.join("last-success"))
+                        .ok()
+                        .and_then(|s| s.trim().parse::<i64>().ok());
+                    tx.execute(
+                        "INSERT INTO sync_profiles VALUES (?1,?2,1,?3,1)",
+                        params![
+                            key(&saved.location)?,
+                            serde_json::to_string(&saved.location)?,
+                            time
+                        ],
+                    )?;
+                    tx.commit()?;
+                    let _ = fs::remove_file(old);
+                    let _ = fs::remove_file(root.join("last-success"));
+                    return Ok(db);
+                }
             }
-            Ok(Some(serde_json::from_value(data)?))
         }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error.into()),
+        tx.commit()?;
     }
+    Ok(db)
+}
+
+pub fn load(root: &Path) -> Result<Option<Saved>> {
+    let json: Option<String> = database(root)?
+        .query_row(
+            "SELECT location FROM sync_profiles WHERE active=1",
+            [],
+            |r| r.get(0),
+        )
+        .optional()?;
+    json.map(|s| {
+        Ok(Saved {
+            location: serde_json::from_str(&s)?,
+        })
+    })
+    .transpose()
+}
+
+pub fn profiles(root: &Path) -> Result<Vec<Location>> {
+    let db = database(root)?;
+    let mut query =
+        db.prepare("SELECT location FROM sync_profiles ORDER BY active DESC,last_success DESC,id")?;
+    query
+        .query_map([], |row| row.get::<_, String>(0))?
+        .map(|s| Ok(serde_json::from_str(&s?)?))
+        .collect()
+}
+
+pub fn activate(root: &Path, location: Option<&Location>) -> Result<()> {
+    let _lock = super::sync_lock(root)?;
+    let mut db = database(root)?;
+    let tx = db.transaction()?;
+    tx.execute("UPDATE sync_profiles SET active=0 WHERE active=1", [])?;
+    if let Some(location) = location {
+        ensure!(
+            tx.execute(
+                "UPDATE sync_profiles SET active=1 WHERE id=?1",
+                [key(location)?]
+            )? == 1,
+            "Sync profile not found"
+        );
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+pub fn forget(root: &Path, vault: &dyn SecretStore, location: &Location) -> Result<()> {
+    let _lock = super::sync_lock(root)?;
+    let mut db = database(root)?;
+    let tx = db.transaction()?;
+    let id = key(location)?;
+    ensure!(
+        tx.execute("DELETE FROM sync_profiles WHERE id=?1", [&id])? == 1,
+        "Sync profile not found"
+    );
+    vault.delete(&id)?;
+    tx.commit()?;
+    Ok(())
+}
+
+pub fn history_path(root: &Path, location: &Location) -> Result<PathBuf> {
+    let id = key(location)?;
+    let legacy: bool = database(root)?.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sync_profiles WHERE id=?1 AND legacy_history=1)",
+        [&id],
+        |r| r.get(0),
+    )?;
+    Ok(if legacy {
+        root.join("history.git")
+    } else {
+        root.join(format!("history-{}.git", id.trim_start_matches("sync/")))
+    })
 }
 
 fn key(location: &Location) -> Result<String> {
@@ -103,7 +204,7 @@ pub fn save_password(vault: &dyn SecretStore, value: &str) -> Result<()> {
 
 pub fn clear_unconnected_password(root: &Path, vault: &dyn SecretStore) -> Result<()> {
     ensure!(
-        load(root)?.is_none(),
+        profiles(root)?.is_empty(),
         "a sync location is already configured"
     );
     vault.delete(SYNC_PASSWORD_KEY)
@@ -125,27 +226,15 @@ pub fn secrets(
 }
 
 pub fn last_success(root: &Path) -> Option<chrono::DateTime<chrono::Local>> {
-    let time = fs::read_to_string(root.join("last-success"))
+    let time: i64 = database(root)
         .ok()?
-        .parse()
+        .query_row(
+            "SELECT last_success FROM sync_profiles WHERE active=1",
+            [],
+            |r| r.get(0),
+        )
         .ok()?;
     chrono::DateTime::from_timestamp(time, 0).map(|time| time.with_timezone(&chrono::Local))
-}
-
-pub fn record_success(root: &Path) -> Result<()> {
-    use std::io::Write as _;
-    let mut file = tempfile::NamedTempFile::new_in(root)?;
-    write!(file, "{}", chrono::Utc::now().timestamp())?;
-    file.persist(root.join("last-success"))?;
-    Ok(())
-}
-
-fn save_location(root: &Path, settings: &Saved) -> Result<()> {
-    let mut file = tempfile::NamedTempFile::new_in(root)?;
-    serde_json::to_writer(file.as_file_mut(), settings)?;
-    file.as_file().sync_all()?;
-    file.persist(root.join("location.json"))?;
-    Ok(())
 }
 
 pub fn save(
@@ -156,7 +245,20 @@ pub fn save(
     token: &str,
 ) -> Result<()> {
     save_credentials(vault, &settings.location, password, token)?;
-    save_location(root, settings)
+    let mut db = database(root)?;
+    let tx = db.transaction()?;
+    tx.execute("UPDATE sync_profiles SET active=0 WHERE active=1", [])?;
+    tx.execute(
+        "INSERT INTO sync_profiles(id,location,active,last_success) VALUES(?1,?2,1,?3)
+        ON CONFLICT(id) DO UPDATE SET active=1,last_success=excluded.last_success",
+        params![
+            key(&settings.location)?,
+            serde_json::to_string(&settings.location)?,
+            chrono::Utc::now().timestamp()
+        ],
+    )?;
+    tx.commit()?;
+    Ok(())
 }
 
 pub fn save_credentials(
@@ -180,6 +282,52 @@ mod tests {
     use wqshell_hosts::MemorySecretStore;
 
     #[test]
+    fn switching_disconnect_and_forget_keep_profiles_independent() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let vault = MemorySecretStore::default();
+        let password = "test shared password";
+        let gist = Location::Gist("abc".into());
+        let dav = Location::WebDav {
+            address: "https://dav.jianguoyun.com/dav/wqshell/".into(),
+            username: "example".into(),
+        };
+        for (location, token) in [(gist.clone(), "token-A"), (dav.clone(), "password-B")] {
+            save(root, &vault, &Saved { location }, password, token).unwrap();
+        }
+        database(root)
+            .unwrap()
+            .execute(
+                "UPDATE sync_profiles SET last_success=123 WHERE id=?1",
+                [key(&gist).unwrap()],
+            )
+            .unwrap();
+        assert_eq!(profiles(root).unwrap(), [dav.clone(), gist.clone()]);
+        assert_ne!(
+            history_path(root, &gist).unwrap(),
+            history_path(root, &dav).unwrap()
+        );
+        activate(root, Some(&gist)).unwrap();
+        assert_eq!(last_success(root).unwrap().timestamp(), 123);
+        assert_eq!(secrets(&vault, &gist).unwrap().1.as_str(), "token-A");
+        assert!(activate(root, Some(&Location::GoogleDrive)).is_err());
+        assert_eq!(load(root).unwrap().unwrap().location, gist);
+        activate(root, None).unwrap();
+        assert!(load(root).unwrap().is_none());
+        assert!(clear_unconnected_password(root, &vault).is_err());
+        activate(root, Some(&dav)).unwrap();
+        assert_ne!(last_success(root).unwrap().timestamp(), 123);
+        forget(root, &vault, &gist).unwrap();
+        assert!(token(&vault, &gist).unwrap().is_none());
+        assert_eq!(secrets(&vault, &dav).unwrap().1.as_str(), "password-B");
+        assert_eq!(load(root).unwrap().unwrap().location, dav);
+        forget(root, &vault, &dav).unwrap();
+        assert!(profiles(root).unwrap().is_empty());
+        assert!(load(root).unwrap().is_none());
+        assert!(super::password(&vault, None).unwrap().is_some());
+    }
+
+    #[test]
     fn old_automatic_setting_is_ignored_and_not_written_again() {
         let root = tempfile::tempdir().unwrap();
         let file = root.path().join("location.json");
@@ -187,8 +335,12 @@ mod tests {
         let saved = load(root.path()).unwrap().unwrap();
         assert_eq!(saved.location, Location::GoogleDrive);
 
-        save_location(root.path(), &saved).unwrap();
-        assert_eq!(fs::read_to_string(file).unwrap(), r#"{"location":"GoogleDrive"}"#);
+        assert!(!file.exists());
+        assert_eq!(profiles(root.path()).unwrap(), [Location::GoogleDrive]);
+        assert_eq!(
+            history_path(root.path(), &saved.location).unwrap(),
+            root.path().join("history.git")
+        );
     }
 
     #[test]

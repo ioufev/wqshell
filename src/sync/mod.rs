@@ -56,7 +56,7 @@ pub struct Report {
     pub versions: BTreeSet<git2::Oid>,
 }
 
-fn open_history(path: &Path) -> Result<(fs::File, History, String)> {
+fn sync_lock(path: &Path) -> Result<fs::File> {
     fs::create_dir_all(path)?;
     let lock = fs::OpenOptions::new()
         .create(true)
@@ -65,6 +65,11 @@ fn open_history(path: &Path) -> Result<(fs::File, History, String)> {
         .open(path.join("sync.lock"))?;
     lock.try_lock()
         .map_err(|_| anyhow::anyhow!("another synchronization is running"))?;
+    Ok(lock)
+}
+
+fn open_history(path: &Path, location: Option<&Location>) -> Result<(fs::File, History, String)> {
+    let lock = sync_lock(path)?;
     let device_path = path.join("device");
     let device = match fs::read_to_string(&device_path) {
         Ok(device) => device,
@@ -77,7 +82,11 @@ fn open_history(path: &Path) -> Result<(fs::File, History, String)> {
         }
         Err(error) => return Err(error.into()),
     };
-    let history = History::open(&path.join("history.git"))?;
+    let repo = match location {
+        Some(location) => config::history_path(path, location)?,
+        None => path.join("history.git"),
+    };
+    let history = History::open(&repo)?;
     Ok((lock, history, device))
 }
 
@@ -105,7 +114,7 @@ pub(super) fn run_for_setup(
     resolution: Option<Resolution>,
     join: Option<&BTreeSet<git2::Oid>>,
 ) -> Result<Report> {
-    let (_lock, history, device) = open_history(path)?;
+    let (_lock, history, device) = open_history(path, vault.map(|_| location))?;
     let saved_token = vault
         .and_then(|vault| config::secrets(vault, location).ok())
         .map(|(_, token)| token);
@@ -191,7 +200,9 @@ pub(super) fn run_for_setup(
         join,
     )?;
     if matches!(report.outcome, Outcome::Updated { .. }) {
-        let _ = config::record_success(path);
+        if let Some(vault) = vault {
+            config::save(path, vault, &config::Saved { location: location.clone() }, password, stored_token)?;
+        }
     }
     Ok(report)
 }
@@ -339,21 +350,15 @@ fn object_name(snapshot: &wqshell_hosts::sync::Snapshot, path: &[String]) -> Opt
     }
 }
 
-fn disconnect(path: &Path) -> Result<()> {
-    let (_lock, _, _) = open_history(path)?;
-    fs::remove_file(path.join("location.json"))?;
-    Ok(())
-}
-
 #[cfg(test)]
 pub fn entries(path: &Path) -> Result<Vec<Entry>> {
-    let (_lock, history, _) = open_history(path)?;
+    let (_lock, history, _) = open_history(path, None)?;
     history.entries()
 }
 
 #[cfg(test)]
 pub fn restore(store: &Store, path: &Path, id: git2::Oid) -> Result<Vec<Entry>> {
-    let (_lock, history, device) = open_history(path)?;
+    let (_lock, history, device) = open_history(path, None)?;
     let (current, _) = capture_pending(store, &history, &device)?;
     let restored = history.snapshot(id)?;
     ensure!(

@@ -242,7 +242,7 @@ fn an_upload_with_a_lost_acknowledgement_is_not_repeated() {
     let store = Store::open_in_memory().unwrap();
     let host = Host::new("production", "example.test", "ops");
     store.save_host(&host).unwrap();
-    let (_lock, history, device) = open_history(state.path()).unwrap();
+    let (_lock, history, device) = open_history(state.path(), None).unwrap();
     let (current, local) = capture_pending(&store, &history, &device).unwrap();
     let mut interrupted = DisconnectAfterWrite(Folder(storage.path().to_owned(), device.clone()));
     assert!(
@@ -522,4 +522,40 @@ fn shared_key_catalog_reuses_verified_keys_and_configures_missing_files_once() {
             && !snapshot.contains("local-passphrase")
             && !snapshot.contains("existing-local-id")
     );
+}
+
+#[test]
+fn switching_sources_keeps_separate_merge_heads_and_resumes_on_manual_sync() {
+    use super::{config, history::History};
+    let state = tempfile::tempdir().unwrap();
+    let root = state.path();
+    let a = Location::Folder(root.join("a"));
+    let b = Location::Folder(root.join("b"));
+    let store = Store::open_in_memory().unwrap();
+    let vault = wqshell_hosts::MemorySecretStore::default();
+    let sync = |location: &Location| {
+        let report = super::run_for_setup(
+            &store, root, location, "test sync password",
+            &mut Zeroizing::new("token".to_owned()), Some(&vault), None, None,
+        ).unwrap();
+        assert!(matches!(report.outcome, Outcome::Updated { .. }));
+    };
+    let head = |location: &Location| {
+        History::open(&config::history_path(root, location).unwrap()).unwrap().head().unwrap().unwrap()
+    };
+    let mut host = Host::new("original", "example.test", "ops");
+    store.save_host(&host).unwrap();
+    sync(&a);
+    let first = head(&a);
+    host.name = "updated".into();
+    store.save_host(&host).unwrap();
+    sync(&b);
+    let second = head(&b);
+    assert_ne!(first, second);
+    config::activate(root, Some(&a)).unwrap();
+    assert_eq!(head(&a), first);
+    sync(&a);
+    assert_ne!(head(&a), first);
+    assert_eq!(head(&b), second);
+    assert_eq!(config::profiles(root).unwrap().len(), 2);
 }

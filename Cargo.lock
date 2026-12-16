@@ -10203,6 +10203,7 @@ dependencies = [
  "objc2-app-kit 0.3.2",
  "quick-xml",
  "regex",
+ "rusqlite",
  "rust-i18n",
  "serde",
  "serde_json",

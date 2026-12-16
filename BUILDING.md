@@ -144,6 +144,8 @@ MCP 工具 `inspect_host` 与 CLI 共用诊断实现，接收 `host`、`operatio
 
 在「设置 → 同步」先设置一次同步密码，再选择同步位置。切换存储渠道时沿用已保存的同步密码。先在一台电脑同步，再在其他电脑填写相同的位置和同步密码。同步覆盖主机、分组、远程目录书签和端口转发规则。SSH 认证绑定和转发启用状态由每台设备管理。新同步来的连接，以及远端修改了连接参数的连接，需要在本机重新选择登录方式。同步密码至少 12 个字符，和后端访问凭据一起保存在本机加密密码库。
 
+成功同步后，存储地址、账号和最近同步时间保存在本机的 `sync/profiles.sqlite3`，各来源使用独立的本地 Git 合并记录。点击「已保存的存储位置」中的「使用」只切换来源，点击「立即同步」才会同步当前主机和分组。「断开此设备」保留配置和授权。「忘记配置」移除该来源的本机配置及凭据，保留云端数据和共用的同步密码。旧版的 `location.json` 会在首次读取时迁移到 SQLite。
+
 - **GitHub Gist**：点击「使用 GitHub 授权」，将显示的验证码输入 GitHub。创建同步会自动创建 Secret Gist，加入同步时会查找该账号下唯一匹配的私有 wqshell Gist。已有连接继续使用保存的 Gist。发行构建需配置自己注册的 GitHub OAuth App，开启 Device Flow，并在构建前设置公开的客户端 ID（`WQSHELL_GITHUB_CLIENT_ID`）。开发版也可在启动程序前设置同名环境变量。无需把客户端密钥放进应用。
   如果 Gist 拉取需要本地 HTTP 代理，可在 PowerShell 中先设置 `$env:HTTPS_PROXY = "http://127.0.0.1:7890"`，再从同一窗口启动 `.\wqshell.exe`。端口以代理工具的 HTTP 或混合端口为准。Gist 的 Git 拉取和推送也读取 Git 的 `http.proxy`。
 - **Google Drive**：通过浏览器授权，使用 `drive.appdata` 范围。发行构建配置 `WQSHELL_GOOGLE_CLIENT_ID`，使用启用了 Drive API 的 Google Desktop OAuth 客户端。如果该客户端要求交换参数，再配置 `WQSHELL_GOOGLE_DESKTOP_CLIENT_SECRET`。仅使用桌面客户端的此参数。

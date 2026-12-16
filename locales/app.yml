@@ -4105,3 +4105,28 @@ _version: 2
 "Sync is not configured":
   en: "Sync is not configured"
   zh-CN: "尚未配置同步"
+
+"Saved storage":
+  en: "Saved storage"
+  zh-CN: "已保存的存储位置"
+"In use":
+  en: "In use"
+  zh-CN: "当前使用"
+"Use":
+  en: "Use"
+  zh-CN: "使用"
+"Forget":
+  en: "Forget"
+  zh-CN: "忘记"
+"Forget configuration":
+  en: "Forget configuration"
+  zh-CN: "忘记配置"
+"Remove this configuration and credentials from this device? Cloud data will be kept.":
+  en: "Remove this configuration and credentials from this device? Cloud data will be kept."
+  zh-CN: "从本机移除此配置和凭据？云端数据将保留。"
+"Server or account changed. Enter the new credentials.":
+  en: "Server or account changed. Enter the new credentials."
+  zh-CN: "服务器或账号已更改，请重新输入凭据。"
+"The sync source changed. Check it before syncing.":
+  en: "The sync source changed. Check it before syncing."
+  zh-CN: "同步来源已切换，请核对后再同步。"
