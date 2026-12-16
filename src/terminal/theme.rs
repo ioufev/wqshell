@@ -300,6 +300,9 @@ fn tab_colors(edge: Rgb) -> (Rgb, Rgb) {
     let ink = rgb(0x17212b);
     let (target, weight, text) = if edge.contrast(white) >= MIN_CONTRAST {
         (white, 0.25, white)
+    } else if edge.contrast(white) <= 1.2 {
+        // Keep near-white tabs distinct from the light toolbar without an outline.
+        (rgb(0x2563eb), 0.16, rgb(0x1e4296))
     } else {
         (rgb(0x2a5f9b), 0.15, ink)
     };
@@ -340,7 +343,12 @@ mod tests {
     fn active_tabs_follow_palette_and_keep_text_readable() {
         assert_eq!(TerminalScheme::default().active_tab_colors(), (rgb(0x52758a), rgb(0xffffff)));
         assert_eq!(tab_colors(rgb(0)), (rgb(0x404040), rgb(0xffffff)));
-        assert_eq!(tab_colors(rgb(0xffffff)), (rgb(0xdfe7f0), rgb(0x17212b)));
+        assert_eq!(tab_colors(rgb(0xffffff)), (rgb(0xdce6fc), rgb(0x1e4296)));
+        for edge in [rgb(0xffffff), rgb(0xf8fafc), rgb(0xfff8ed)] {
+            let (background, text) = tab_colors(edge);
+            assert_eq!(text, rgb(0x1e4296));
+            assert!(background.contrast(text) >= 4.5);
+        }
         for scheme in TerminalScheme::ALL {
             let (background, text) = scheme.active_tab_colors();
             assert!(background.contrast(text) >= 4.5, "{}", scheme.as_str());
