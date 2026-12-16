@@ -2007,20 +2007,20 @@ _version: 2
   zh-CN: "正在以 root 身份管理文件。"
 
 "Managing files as {user}.":
-  en: "Managing files as {user}."
-  zh-CN: "正在以 {user} 身份管理文件。"
+  en: "Managing files as %{user}."
+  zh-CN: "正在以 %{user} 身份管理文件。"
 
 "Could not switch file identity: {error}":
-  en: "Could not switch file identity: {error}"
-  zh-CN: "无法切换文件身份：{error}"
+  en: "Could not switch file identity: %{error}"
+  zh-CN: "无法切换文件身份：%{error}"
 
 "Switch to the original file identity to resume this transfer.":
   en: "Switch to the original file identity to resume this transfer."
   zh-CN: "请切回该任务原来的文件身份，再继续传输。"
 
 "Switch back to {user}":
-  en: "Switch back to {user}"
-  zh-CN: "切回 {user}"
+  en: "Switch back to %{user}"
+  zh-CN: "切回 %{user}"
 
 "Switch file window to root":
   en: "Switch file window to root"
