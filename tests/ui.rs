@@ -3362,7 +3362,7 @@ fn ssh_config_imports_hosts_with_jumps_and_dedup(cx: &mut TestAppContext) {
     let config = dir.path().join("config");
     std::fs::write(
         &config,
-        "Host *\n  User ignored\n\
+        "Host ignored-*\n  User ignored\n\
          Host bastion\n  HostName bastion.example.com\n  User ops\n  Port 2222\n  IdentityFile ~/.ssh/bastion_key\n\
          Host web-1\n  HostName 10.0.0.5\n  User deploy\n  ProxyJump ops@bastion:2222\n\
          Host web-copy\n  HostName 10.0.0.5\n  User deploy\n\
@@ -4261,4 +4261,41 @@ fn terminal_context_menu_confirms_closing_following_sessions(cx: &mut TestAppCon
         release_context_menu(window, cx, "tab-1");
     })
     .unwrap();
+}
+
+#[gpui_kit::test]
+fn connection_manager_returns_after_deselecting_a_host(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let store = Store::open_in_memory().unwrap();
+    let host = Host::new("web", "example.com", "ops");
+    store.save_host(&host).unwrap();
+    let row = format!("host-{}", host.id);
+    let handle = cx.open_window(size(px(1050.), px(750.)), |window, cx| {
+        let workspace = cx.new(|cx| Workspace::new(store, Arc::new(MemorySecretStore::default()), window, cx));
+        Root::new(workspace, window, cx)
+    });
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        for source in ["FinalShell","Xshell","SecureCRT","MobaXterm","OpenSSH","wqshell"] {
+            assert!(window.find(format!("home-import-{source}")).visible());
+        }
+    }).unwrap();
+    for back in ["back-to-connections", "host-tree-blank", row.as_str()] {
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.find("connection-manager").visible());
+            window.click(row.clone(), cx);
+        }).unwrap();
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.find("host-details").visible());
+            window.click(back.to_owned(), cx);
+        }).unwrap();
+    }
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("home-new-host", cx);
+        window.render_frame(cx);
+        assert!(window.find("host-name").visible());
+    }).unwrap();
 }

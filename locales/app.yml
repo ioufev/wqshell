@@ -4193,3 +4193,27 @@ _version: 2
 "No matching schemes.":
   en: No matching schemes.
   zh-CN: 没有匹配的配色方案。
+"Connection manager":
+  en: "Connection manager"
+  zh-CN: "连接管理器"
+"Import connections":
+  en: "Import connections"
+  zh-CN: "导入连接"
+"Deselect all":
+  en: "Deselect all"
+  zh-CN: "全不选"
+"Selected {chosen} / {total} · Skipped {skipped}":
+  en: "Selected {chosen} / {total} · Skipped {skipped}"
+  zh-CN: "已选 {chosen} / {total} · 已跳过 {skipped}"
+"Only connection details and folders are imported. Set up authentication after importing.":
+  en: "Only connection details and folders are imported. Set up authentication after importing."
+  zh-CN: "仅导入连接信息和分组，不导入密码或私钥。导入后请配置认证方式。"
+"Choose a source to preview connections before importing.":
+  en: "Preview third-party connections before import. Selecting a wqshell backup imports it immediately."
+  zh-CN: "第三方连接可预览并勾选。选择 wqshell 备份文件后将直接导入。"
+"Connection backup":
+  en: "Connection backup"
+  zh-CN: "连接备份"
+"Select a host to view details, or double-click to connect.":
+  en: "Select a host to view details, or double-click to connect."
+  zh-CN: "单击左侧主机查看详情，双击连接。"

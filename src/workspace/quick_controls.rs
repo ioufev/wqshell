@@ -10,8 +10,6 @@ use gpui_kit::component::{
 const SUN: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></svg>"#;
 const MOON: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M20 15A9 9 0 0 1 9 4a9 9 0 1 0 11 11Z"/></svg>"#;
 const SYSTEM: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="2" y="4" width="20" height="14" rx="2"/><path d="M12 18v3m-4 0h8"/></svg>"#;
-const CLOUD: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M7 19a6 6 0 1 1 10-9 4.5 4.5 0 1 1 0 9H7Z"/></svg>"#;
-const CONTROLS: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M3 7h9m6 0h3M3 17h3m6 0h9"/><circle cx="15" cy="7" r="3"/><circle cx="9" cy="17" r="3"/></svg>"#;
 
 #[derive(Default)]
 pub(super) struct QuickControls {
@@ -73,14 +71,14 @@ impl Workspace {
                 "quick-sync",
                 "quick-sync-trigger",
                 t!("Connection sync"),
-                CLOUD,
+                IconName::Cloud,
             )
         } else {
             (
                 "quick-controls",
                 "quick-controls-trigger",
                 t!("Quick controls"),
-                CONTROLS,
+                IconName::SlidersHorizontal,
             )
         };
         let owner = cx.entity().downgrade();
@@ -97,7 +95,7 @@ impl Workspace {
                             .as_ref()
                             .is_some_and(|form| form.read(cx).busy()),
                     )
-                    .icon(Icon::default().data(icon).size(px(16.)))
+                    .icon(Icon::new(icon).size(px(16.)))
                     .tooltip(label.clone())
                     .accessibility_label(label.clone()),
             )

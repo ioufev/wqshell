@@ -30,6 +30,7 @@ const CONNECTION_BACKUP_LIMIT: u64 = 4 * 1024 * 1024;
 
 pub enum HostPanelEvent {
     Activate(Host),
+    Deselect,
     Connect(Host),
     ConnectGroup(Vec<Host>),
     GroupTask(String, Vec<Host>, crate::group_task::Operation),
@@ -340,6 +341,13 @@ impl HostPanel {
             })
     }
 
+    pub(crate) fn clear_selection(&mut self, cx: &mut Context<Self>) {
+        if self.selected_id.take().is_some() {
+            cx.emit(HostPanelEvent::Deselect);
+            cx.notify();
+        }
+    }
+
     pub fn reload(&mut self, cx: &mut Context<Self>) {
         self.groups = self.store.groups().unwrap_or_default();
         self.hosts = self.store.hosts().unwrap_or_default();
@@ -409,7 +417,7 @@ impl HostPanel {
             .detach();
     }
 
-    fn import_connections(
+    pub(crate) fn import_connections(
         &self,
         destination: Option<String>,
         window: &mut Window,
@@ -812,6 +820,10 @@ impl HostPanel {
                 }, |drag, _, _, cx| cx.new(|_| drag.clone()))
             })
             .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                if event.click_count() == 1 && this.selected_id.as_ref() == Some(&host_row.id) {
+                    this.clear_selection(cx);
+                    return;
+                }
                 this.selected_id = Some(host_row.id.clone());
                 cx.emit(HostPanelEvent::Activate(host_row.clone()));
                 if event.click_count() >= 2 {
@@ -1684,6 +1696,7 @@ impl Render for HostPanel {
                             .child(
                                 div()
                                     .id("host-tree-blank")
+                                    .on_click(cx.listener(|this, _, _, cx| this.clear_selection(cx)))
                                     .test_support()
                                     .w_full()
                                     .flex_1()

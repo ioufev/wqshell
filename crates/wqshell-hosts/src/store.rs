@@ -1107,6 +1107,47 @@ impl Store {
         })
     }
 
+    /// Commit the selected client sessions and their folders as one sync change.
+    pub fn import_sessions(&self, sessions: &[(Host, Vec<String>)]) -> Result<usize> {
+        self.syncable_change(|conn| {
+            let mut groups = Self::read_groups(conn)?;
+            let mut seen: HashSet<_> = Self::read_hosts(conn)?.into_iter()
+                .map(|h| (h.address.to_lowercase(), h.port, h.username)).collect();
+            let mut count = 0;
+            for (session, path) in sessions {
+                if !seen.insert((session.address.to_lowercase(), session.port, session.username.clone())) {
+                    continue;
+                }
+                let mut parent = None;
+                for name in path {
+                    if let Some(existing) = groups.iter().find(|g| &g.name == name && g.parent_id == parent) {
+                        parent = Some(existing.id.clone());
+                    } else {
+                        let group = Group {
+                            id: crate::new_id(),
+                            name: name.clone(),
+                            sort_order: next_sort_order(conn, "groups", parent.as_deref(), "parent_id")?,
+                            parent_id: parent,
+                        };
+                        conn.execute(
+                            "INSERT INTO groups (id, name, parent_id, sort_order) VALUES (?1, ?2, ?3, ?4)",
+                            rusqlite::params![group.id, group.name, group.parent_id, group.sort_order],
+                        )?;
+                        parent = Some(group.id.clone());
+                        groups.push(group);
+                    }
+                }
+                let mut host = Host::new(&session.name, &session.address, &session.username);
+                host.port = session.port;
+                host.sort_order = next_sort_order(conn, "hosts", parent.as_deref(), "group_id")?;
+                host.group_id = parent;
+                Self::write_host(conn, &host)?;
+                count += 1;
+            }
+            Ok(count)
+        })
+    }
+
     pub fn next_host_sort_order(&self, group_id: Option<&str>) -> Result<i64> {
         let conn = self.conn();
         next_sort_order(&conn, "hosts", group_id, "group_id")

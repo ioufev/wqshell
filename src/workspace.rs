@@ -1,4 +1,5 @@
 mod quick_controls;
+mod home;
 
 use crate::visual::ToolbarButton as _;
 use std::{
@@ -835,6 +836,7 @@ impl Workspace {
                 &host_panel,
                 window,
                 |this, _, event, window, cx| match event {
+                    HostPanelEvent::Deselect => { this.selected_host = None; cx.notify(); }
                     HostPanelEvent::Activate(host) => {
                         this.selected_host = Some(host.clone());
                         cx.notify();
@@ -6606,7 +6608,16 @@ impl Workspace {
         let forwards_host = host.clone();
         let forwards_store = self.store.clone();
 
+        let back = self.host_panel.clone();
         v_flex()
+            .id("host-details")
+            .test_support()
+            .relative()
+            .child(div().absolute().top_3().left_3().child(
+                Button::new("back-to-connections").ghost().small()
+                    .icon(IconName::ArrowLeft).label(t!("Connection manager"))
+                    .on_click(move |_, _, cx| back.update(cx, |panel,cx| panel.clear_selection(cx))),
+            ))
             .flex_1()
             .items_center()
             .justify_center()
@@ -7454,26 +7465,17 @@ impl Render for Workspace {
                             .when(self.macos_top_bar && !self.sidebar_visible() && !window.is_fullscreen(), |bar| bar.pl(px(80.)))
                             .when(!self.sidebar_visible(), |bar| bar.child(self.sidebar_toggle(cx)))
                             .child(div().flex_1().h_full().window_control_area(WindowControlArea::Drag))
-                            .child(self.quick_popover(true, cx))
-                            .child(self.quick_popover(false, cx))
+                            .child(h_flex().gap_1().px_2().items_center()
+                                .child(self.quick_popover(true, cx))
+                                .child(div().h(px(14.)).w(px(1.)).bg(visual::divider(cx)))
+                                .child(self.quick_popover(false, cx)))
                             .when(cfg!(target_os = "windows") && !window.is_fullscreen(), |bar| {
                                 bar.child(windows_caption_controls(window, cx))
                             }),
                     );
                     match &self.selected_host {
                         Some(host) => this.child(self.render_host_detail(host, cx)),
-                        None => this.child(
-                            v_flex()
-                                .flex_1()
-                                .items_center()
-                                .justify_center()
-                                .gap_2()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(div().text_lg().child("wqshell"))
-                                .child(t!(
-                                    "Double-click a host to connect, or create one with “New host”."
-                                )),
-                        ),
+                        None => this.child(self.connection_manager(cx)),
                     }
                 } else {
                     this.when(self.macos_top_bar && !self.sidebar_visible(), |main| {

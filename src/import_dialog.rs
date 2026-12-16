@@ -1,8 +1,10 @@
+mod sources;
+pub(crate) use sources::Source;
 use std::path::PathBuf;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme, Disableable as _, WindowExt,
+    ActiveTheme, Disableable as _, Sizable as _, WindowExt,
     button::{Button, ButtonVariants as _},
     checkbox::Checkbox,
     dialog::{DialogAction, DialogButtonProps, DialogClose, DialogFooter},
@@ -18,6 +20,7 @@ use crate::i18n::t;
 struct ImportModel {
     candidates: Vec<ssh_config::ImportCandidate>,
     checked: Vec<bool>,
+    folders: Vec<Vec<String>>,
 }
 
 /// Import hosts from the user's ~/.ssh/config.
@@ -36,8 +39,55 @@ pub fn open_path(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let entries = match ssh_config::load(&path) {
-        Ok(entries) => entries,
+    let result = Source::OpenSSH.read(&path);
+    show_preview(Source::OpenSSH, path, result, store, panel, window, cx);
+}
+
+pub(crate) fn choose(
+    source: Source,
+    store: Store,
+    panel: Entity<HostPanel>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let prompt = cx.prompt_for_paths(PathPromptOptions {
+        files: !source.directory(),
+        directories: source.directory(),
+        multiple: false,
+        prompt: Some(t!("Import").into()),
+    });
+    let executor = cx.background_executor().clone();
+    window
+        .spawn(cx, async move |cx| {
+            let path = match prompt.await {
+                Ok(Ok(Some(paths))) => paths.into_iter().next(),
+                Ok(Ok(None)) => None,
+                Ok(Err(error)) => {
+                    let _ = cx.update(|window, cx| window.push_notification(error.to_string(), cx));
+                    return;
+                }
+                Err(_) => None,
+            };
+            let Some(path) = path else { return };
+            let input = path.clone();
+            let result = executor.spawn(async move { source.read(&input) }).await;
+            let _ = cx
+                .update(|window, cx| show_preview(source, path, result, store, panel, window, cx));
+        })
+        .detach();
+}
+
+fn show_preview(
+    kind: Source,
+    path: PathBuf,
+    result: anyhow::Result<sources::Preview>,
+    store: Store,
+    panel: Entity<HostPanel>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let data = match result {
+        Ok(data) => data,
         Err(err) => {
             window.push_notification(
                 t!(
@@ -50,11 +100,21 @@ pub fn open_path(
             return;
         }
     };
-    let candidates = ssh_config::plan_import(&entries, &store.hosts().unwrap_or_default());
+    let existing = match store.hosts() {
+        Ok(hosts) => hosts,
+        Err(err) => {
+            window.push_notification(err.to_string(), cx);
+            return;
+        }
+    };
+    let skipped = data.skipped;
+    let candidates = ssh_config::plan_import(&data.entries, &existing);
+    let skipped = skipped + candidates.iter().filter(|c| c.duplicate).count();
     let checked = candidates.iter().map(|c| !c.duplicate).collect();
     let model = cx.new(|_| ImportModel {
         candidates,
         checked,
+        folders: data.folders,
     });
     let source = path.display().to_string();
 
@@ -70,10 +130,14 @@ pub fn open_path(
         let ok_panel = panel.clone();
 
         dialog
-            .title(t!("Import SSH config"))
-            .width(px(560.))
+            .title(format!("{} · {}", t!("Import connections"), kind.label()))
+            .width(px(600.))
             .content(move |content, _, cx| {
                 let state = content_model.read(cx);
+                let chosen = state.checked.iter().filter(|v| **v).count();
+                let total = state.candidates.len();
+                let all = state.candidates.iter().zip(&state.checked).all(|(c,v)| c.duplicate || *v);
+                let select = content_model.clone();
                 let mut list = v_flex().id("import-list").test_support().gap_1();
                 if state.candidates.is_empty() {
                     list = list.child(
@@ -93,6 +157,9 @@ pub fn open_path(
                             candidate.host.username, candidate.host.address, candidate.host.port
                         )
                     };
+                    if !state.folders[index].is_empty() {
+                        detail.push_str(&format!(" · {}", state.folders[index].join(" / ")));
+                    }
                     if let Some(jump) = &candidate.proxy_jump {
                         detail.push_str(&format!(" · {}", t!("via {jump}", jump = jump)));
                     }
@@ -109,7 +176,7 @@ pub fn open_path(
                                 ))
                                 .checked(state.checked[index])
                                 .disabled(candidate.duplicate)
-                                .on_click(move |checked, _, cx| {
+                                .on_click(move |checked, window, cx| { window.refresh();
                                     let checked = *checked;
                                     check_model.update(cx, |m, cx| {
                                         m.checked[index] = checked;
@@ -131,26 +198,33 @@ pub fn open_path(
                             ),
                     );
                 }
-                content.child(
+                content
+                    .child(div().text_xs().text_color(cx.theme().muted_foreground).truncate().child(source.clone()))
+                    .child(h_flex().items_center().justify_between()
+                        .child(div().text_sm().child(t!("Selected {chosen} / {total} · Skipped {skipped}", chosen=chosen, total=total, skipped=skipped)))
+                        .child(Button::new("import-select-all").small().outline()
+                            .label(if all { t!("Deselect all") } else { t!("Select all") })
+                            .disabled(total == 0)
+                            .on_click(move |_, window, cx| {
+                                select.update(cx, |state, cx| {
+                                    state.checked = state.candidates.iter().map(|c| !all && !c.duplicate).collect();
+                                    cx.notify();
+                                });
+                                window.refresh();
+                            })))
+                    .child(
                     div()
                         .id("import-form")
-                        .flex_1()
+                        .max_h(px(300.))
                         .overflow_y_scroll()
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(source.clone()),
-                        )
                         .child(list)
-                        .child(
-                            div()
-                                .text_sm()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(t!(
-                                    "Passwords are not part of SSH config; set them after importing. ProxyJump is mapped to a saved host when one matches."
-                                )),
-                        ),
+                    )
+                    .child(div().text_xs().text_color(cx.theme().muted_foreground)
+                        .child(if kind == Source::OpenSSH {
+                            t!("Passwords are not part of SSH config; set them after importing. ProxyJump is mapped to a saved host when one matches.")
+                        } else {
+                            t!("Only connection details and folders are imported. Set up authentication after importing.")
+                        })
                 )
             })
             .footer(
@@ -183,6 +257,19 @@ pub fn open_path(
                     if selected.is_empty() {
                         window.push_notification(t!("Select at least one host to import."), cx);
                         return false;
+                    }
+                    if kind != Source::OpenSSH {
+                        let state = ok_model.read(cx);
+                        let rows = selected.into_iter().zip(state.folders.iter().zip(&state.checked)
+                            .filter(|(_, checked)| **checked).map(|(path, _)| path.clone())).collect::<Vec<_>>();
+                        return match ok_store.import_sessions(&rows) {
+                            Ok(count) => {
+                                ok_panel.update(cx, |panel, cx| panel.reload(cx));
+                                window.push_notification(t!("Imported {count} host(s).", count=count), cx);
+                                true
+                            }
+                            Err(err) => { window.push_notification(err.to_string(), cx); false }
+                        };
                     }
                     let result = (|| -> anyhow::Result<()> {
                         let mut all = ok_store.hosts()?;
@@ -231,4 +318,62 @@ pub fn open_path(
                 },
             ))
     });
+}
+
+#[cfg(test)]
+mod preview_tests {
+    use super::{Source, Store, show_preview};
+    use gpui_kit::{AppContext as _, px, size};
+    #[gpui_kit::test]
+    fn cancel_preview_leaves_no_groups(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::{component::Root, test::TestWindowExt as _};
+        use wqshell_hosts::MemorySecretStore;
+        cx.update(gpui_kit::init);
+        let store = Store::open_in_memory().unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("conn/prod");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("1_connect_config.json"),
+            r#"{"host":"example.org","user_name":"ops","conection_type":100}"#,
+        )
+        .unwrap();
+        let mut panel = None;
+        let handle = cx.open_window(size(px(900.), px(700.)), |window, cx| {
+            let view = cx.new(|cx| {
+                crate::workspace::Workspace::new(
+                    store.clone(),
+                    std::sync::Arc::new(MemorySecretStore::default()),
+                    window,
+                    cx,
+                )
+            });
+            panel = Some(view.read(cx).host_panel());
+            Root::new(view, window, cx)
+        });
+        for (button, count) in [("cancel", 0), ("import", 1)] {
+            cx.update_window(handle.into(), |_, window, cx| {
+                window.render_frame(cx);
+                let source = Source::FinalShell;
+                show_preview(
+                    source,
+                    temp.path().into(),
+                    source.read(temp.path()),
+                    store.clone(),
+                    panel.clone().unwrap(),
+                    window,
+                    cx,
+                );
+                window.render_frame(cx);
+                for _ in 0..2 {
+                    window.click("import-select-all", cx);
+                    window.render_frame(cx);
+                }
+                window.click(button, cx);
+            })
+            .unwrap();
+            assert_eq!(store.groups().unwrap().len(), count);
+            assert_eq!(store.hosts().unwrap().len(), count);
+        }
+    }
 }
