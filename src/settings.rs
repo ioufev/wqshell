@@ -344,6 +344,8 @@ pub struct SettingsExtras {
     #[serde(default)]
     pub terminal_visuals: TerminalVisuals,
     #[serde(default)]
+    pub light_terminal_visuals: TerminalVisuals,
+    #[serde(default)]
     pub download_directory: PathBuf,
     #[serde(default)]
     pub ask_download_destination: bool,
@@ -389,11 +391,13 @@ pub struct Settings {
     pub host_icon_style: HostIconStyle,
     pub hidden_tool_tabs: BTreeSet<String>,
     pub terminal_scheme: TerminalScheme,
+    pub light_terminal_scheme: TerminalScheme,
     pub terminal_font: String,
     pub terminal_cjk_font: Option<String>,
     pub terminal_font_size: u32,
     pub terminal_line_height: u32,
     pub terminal_visuals: TerminalVisuals,
+    pub light_terminal_visuals: TerminalVisuals,
     pub download_directory: PathBuf,
     pub ask_download_destination: bool,
     pub http_forward_port: u16,
@@ -416,11 +420,13 @@ impl Default for Settings {
             host_icon_style: HostIconStyle::default(),
             hidden_tool_tabs: BTreeSet::new(),
             terminal_scheme: TerminalScheme::default(),
+            light_terminal_scheme: TerminalScheme::WQSHELL_LIGHT,
             terminal_font: default_terminal_font().to_string(),
             terminal_cjk_font: cfg!(target_os = "windows").then(|| "Microsoft YaHei UI".into()),
             terminal_font_size: DEFAULT_TERMINAL_FONT_SIZE,
             terminal_line_height: DEFAULT_TERMINAL_LINE_HEIGHT,
             terminal_visuals: TerminalVisuals::default(),
+            light_terminal_visuals: TerminalVisuals::default(),
             download_directory: default_download_directory(),
             ask_download_destination: false,
             http_forward_port: wqshell_ssh::DEFAULT_HTTP_FORWARD_PORT,
@@ -435,6 +441,38 @@ impl Default for Settings {
 }
 
 impl Settings {
+    pub fn scheme_for(&self, dark: bool) -> TerminalScheme {
+        if dark {
+            self.terminal_scheme
+        } else {
+            self.light_terminal_scheme
+        }
+    }
+
+    pub fn visuals_for(&self, dark: bool) -> &TerminalVisuals {
+        if dark {
+            &self.terminal_visuals
+        } else {
+            &self.light_terminal_visuals
+        }
+    }
+
+    pub fn visuals_for_mut(&mut self, dark: bool) -> &mut TerminalVisuals {
+        if dark {
+            &mut self.terminal_visuals
+        } else {
+            &mut self.light_terminal_visuals
+        }
+    }
+
+    pub fn choose_scheme(&mut self, scheme: TerminalScheme) {
+        if scheme.is_dark() {
+            self.terminal_scheme = scheme;
+        } else {
+            self.light_terminal_scheme = scheme;
+        }
+    }
+
     pub fn effective_download_directory(&self) -> PathBuf {
         if self.download_directory.as_os_str().is_empty() {
             default_download_directory()
@@ -494,9 +532,12 @@ impl Settings {
             settings.terminal_cjk_font = Some(font).filter(|font| !font.trim().is_empty());
         }
         settings.terminal_visuals = extras.terminal_visuals;
-        settings.terminal_visuals.background_brightness = settings.terminal_visuals.background_brightness.clamp(60, 120);
-        settings.terminal_visuals.opacity = settings.terminal_visuals.opacity.min(100);
-        settings.terminal_visuals.brightness = settings.terminal_visuals.brightness.clamp(50, 150);
+        settings.light_terminal_visuals = extras.light_terminal_visuals;
+        for visuals in [&mut settings.terminal_visuals, &mut settings.light_terminal_visuals] {
+            visuals.background_brightness = visuals.background_brightness.clamp(60, 120);
+            visuals.opacity = visuals.opacity.min(100);
+            visuals.brightness = visuals.brightness.clamp(50, 150);
+        }
         settings.ask_download_destination = extras.ask_download_destination;
         if let Some(port) = extras.http_forward_port.filter(|port| *port != 0) {
             settings.http_forward_port = port;
@@ -551,6 +592,12 @@ impl Settings {
                         settings.interface_font_size = size.clamp(13, 16);
                     }
                 }
+                "light_terminal_scheme" => {
+                    let scheme = TerminalScheme::parse(value);
+                    if !scheme.is_dark() {
+                        settings.light_terminal_scheme = scheme;
+                    }
+                }
                 "terminal_scheme" => {
                     settings.terminal_scheme = TerminalScheme::parse(value);
                 }
@@ -571,16 +618,23 @@ impl Settings {
                 _ => {}
             }
         }
+        // Older files stored a single palette and wallpaper, including light ones.
+        if !settings.terminal_scheme.is_dark() {
+            settings.light_terminal_scheme = settings.terminal_scheme;
+            settings.terminal_scheme = TerminalScheme::WQSHELL;
+            settings.light_terminal_visuals = std::mem::take(&mut settings.terminal_visuals);
+        }
         settings
     }
 
     pub fn serialize(self) -> String {
         let mut contents = format!(
-            "language = \"{}\"\nappearance = \"{}\"\ninterface_body_font_size = {}\nterminal_scheme = \"{}\"\nterminal_font = {}\nterminal_font_size = {}\nterminal_line_height = {:.2}\n",
+            "language = \"{}\"\nappearance = \"{}\"\ninterface_body_font_size = {}\nterminal_scheme = \"{}\"\nlight_terminal_scheme = \"{}\"\nterminal_font = {}\nterminal_font_size = {}\nterminal_line_height = {:.2}\n",
             self.language.as_str(),
             self.appearance.as_str(),
             self.interface_font_size,
             self.terminal_scheme.as_str(),
+            self.light_terminal_scheme.as_str(),
             toml::Value::String(self.terminal_font.clone()),
             self.terminal_font_size,
             self.terminal_line_height(),
@@ -590,6 +644,7 @@ impl Settings {
                 .terminal_cjk_font
                 .or_else(|| cfg!(target_os = "windows").then(String::new)),
             terminal_visuals: self.terminal_visuals,
+            light_terminal_visuals: self.light_terminal_visuals,
             download_directory: self.download_directory,
             ask_download_destination: self.ask_download_destination,
             http_forward_port: Some(self.http_forward_port),
@@ -762,16 +817,35 @@ mod tests {
     }
 
     #[test]
+    fn light_wallpaper_migrates_and_stays_separate() {
+        let mut settings = Settings::parse(
+            r#"terminal_scheme = "atom-one-light"
+[terminal_visuals]
+image = "day.png"
+opacity = 45
+"#,
+        );
+        assert_eq!(settings.light_terminal_scheme.as_str(), "atom-one-light");
+        assert_eq!(settings.light_terminal_visuals.image.as_deref(), Some("day.png"));
+        assert_eq!(settings.light_terminal_visuals.opacity, 45);
+        assert_eq!(settings.terminal_scheme, TerminalScheme::WQSHELL);
+        assert_eq!(settings.terminal_visuals.image, None);
+        settings.terminal_visuals.image = Some("night.png".into());
+        settings.choose_scheme(TerminalScheme::MOLOKAI);
+        assert_eq!(Settings::parse(&settings.clone().serialize()), settings);
+    }
+
+    #[test]
     fn combined_settings_round_trip_without_losing_choices() {
         for language in Language::ALL {
             for appearance in [Appearance::System, Appearance::Light, Appearance::Dark] {
                 for scheme in TerminalScheme::ALL.iter().copied() {
-                    let settings = Settings {
+                    let mut settings = Settings {
                         language,
                         appearance,
-                        terminal_scheme: scheme,
                         ..Settings::default()
                     };
+                    settings.choose_scheme(scheme);
                     let serialized = settings.clone().serialize();
                     assert_eq!(Settings::parse(&serialized), settings);
                     assert!(!serialized.contains("password"));

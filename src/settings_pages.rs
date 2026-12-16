@@ -39,6 +39,7 @@ fn to_hsla(color: alacritty_terminal::vte::ansi::Rgb) -> gpui_kit::Hsla {
 type Change = Rc<dyn Fn(Settings, &mut Window, &mut App)>;
 
 pub struct BackgroundEditor {
+    dark: bool,
     settings: Rc<RefCell<Settings>>,
     change: Change,
     image: Option<std::sync::Arc<RenderImage>>,
@@ -61,10 +62,11 @@ impl BackgroundEditor {
     pub fn new(
         settings: Rc<RefCell<Settings>>,
         change: Change,
+        dark: bool,
         window: &Window,
         cx: &mut App,
     ) -> Entity<Self> {
-        let visuals = settings.borrow().terminal_visuals.clone();
+        let visuals = settings.borrow().visuals_for(dark).clone();
         cx.new(|cx: &mut Context<Self>| {
             let opacity = cx.new(|_| SliderState::new().default_value(f32::from(visuals.opacity)));
             let brightness = cx.new(|_| {
@@ -79,21 +81,21 @@ impl BackgroundEditor {
                 cx.subscribe_in(&background_brightness, window, |this, _, event, window, cx| {
                     if let SliderEvent::Change(SliderValue::Single(value)) = event {
                         let mut next = this.settings.borrow().clone();
-                        next.terminal_visuals.background_brightness = *value as u8;
+                        next.visuals_for_mut(this.dark).background_brightness = *value as u8;
                         (this.change)(next, window, cx);
                     }
                 }),
                 cx.subscribe_in(&opacity, window, |this, _, event, window, cx| {
                     if let SliderEvent::Change(SliderValue::Single(value)) = event {
                         let mut next = this.settings.borrow().clone();
-                        next.terminal_visuals.opacity = *value as u8;
+                        next.visuals_for_mut(this.dark).opacity = *value as u8;
                         (this.change)(next, window, cx);
                     }
                 }),
                 cx.subscribe_in(&brightness, window, |this, _, event, window, cx| {
                     if let SliderEvent::Change(SliderValue::Single(value)) = event {
                         let mut next = this.settings.borrow().clone();
-                        next.terminal_visuals.brightness = *value as u8;
+                        next.visuals_for_mut(this.dark).brightness = *value as u8;
                         (this.change)(next, window, cx);
                     }
                 }),
@@ -105,6 +107,7 @@ impl BackgroundEditor {
             })
             .detach();
             Self {
+                dark,
                 settings,
                 change,
                 image: visuals
@@ -159,7 +162,7 @@ impl BackgroundEditor {
                     match result {
                         Ok(Some((name, image))) => {
                             let mut next = this.settings.borrow().clone();
-                            next.terminal_visuals.image = Some(name);
+                            next.visuals_for_mut(this.dark).image = Some(name);
                             if let Some(old) = this.image.replace(image) {
                                 cx.drop_image(old, Some(window));
                             }
@@ -187,9 +190,9 @@ impl BackgroundEditor {
 impl Render for BackgroundEditor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let settings = self.settings.borrow().clone();
-        let visuals = &settings.terminal_visuals;
+        let visuals = settings.visuals_for(self.dark);
         let has_image = self.image.is_some();
-        let palette = settings.terminal_scheme.palette();
+        let palette = settings.scheme_for(self.dark).palette();
         let brightness = visuals.brightness;
         let text_outline = background::uses_text_outline(to_hsla(palette.background));
         let preview_font = settings.terminal_font.clone();
@@ -201,7 +204,7 @@ impl Render for BackgroundEditor {
             .gap_4()
             .child(page_title(
                 t!("Background image"),
-                t!("Customize the background and text brightness for all terminals."),
+                if self.dark { t!("Dark appearance background") } else { t!("Light appearance background") },
             ))
             .child(
                 h_flex()
@@ -224,7 +227,7 @@ impl Render for BackgroundEditor {
                             .disabled(visuals.image.is_none() || self.choosing)
                             .on_click(cx.listener(|this, _, window, cx| {
                                 let mut next = this.settings.borrow().clone();
-                                next.terminal_visuals.image = None;
+                                next.visuals_for_mut(this.dark).image = None;
                                 if let Some(image) = this.image.take() {
                                     cx.drop_image(image, Some(window));
                                 }
@@ -258,7 +261,7 @@ impl Render for BackgroundEditor {
                                 .when(selected, |button| button.bg(visual::selected(cx)))
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     let mut next = this.settings.borrow().clone();
-                                    next.terminal_visuals.fit = fit;
+                                    next.visuals_for_mut(this.dark).fit = fit;
                                     (this.change)(next, window, cx);
                                 }))
                         }),
@@ -362,18 +365,18 @@ impl Render for BackgroundEditor {
                         .disabled(*visuals == TerminalVisuals::default() || self.choosing)
                         .on_click(cx.listener(|this, _, window, cx| {
                             let mut next = this.settings.borrow().clone();
-                            next.terminal_visuals = TerminalVisuals::default();
-                            this.set_background_brightness(next.terminal_visuals.background_brightness, window, cx);
+                            *next.visuals_for_mut(this.dark) = TerminalVisuals::default();
+                            this.set_background_brightness(next.visuals_for_mut(this.dark).background_brightness, window, cx);
                             this.opacity.update(cx, |state, cx| {
                                 state.set_value(
-                                    f32::from(next.terminal_visuals.opacity),
+                                    f32::from(next.visuals_for_mut(this.dark).opacity),
                                     window,
                                     cx,
                                 )
                             });
                             this.brightness.update(cx, |state, cx| {
                                 state.set_value(
-                                    f32::from(next.terminal_visuals.brightness),
+                                    f32::from(next.visuals_for_mut(this.dark).brightness),
                                     window,
                                     cx,
                                 )
@@ -623,7 +626,7 @@ pub fn interaction_page(settings: Settings, change: Change, cx: &mut App) -> Any
                                 .child(
                                     h_flex()
                                         .gap_2()
-                                        .child(cursor_sample(style, &settings))
+                                        .child(cursor_sample(style, &settings, cx))
                                         .child(label),
                                 )
                                 .on_click(move |_, window, cx| {
@@ -657,8 +660,8 @@ struct RuleInputs {
     color: Entity<InputState>,
 }
 
-fn cursor_sample(style: CursorStyle, settings: &Settings) -> Div {
-    let palette = settings.terminal_scheme.palette();
+fn cursor_sample(style: CursorStyle, settings: &Settings, cx: &App) -> Div {
+    let palette = settings.scheme_for(cx.theme().is_dark()).palette();
     let (width, height, top) = match style {
         CursorStyle::Block => (7., 12., 2.),
         CursorStyle::Underline => (7., 2., 12.),
@@ -1360,6 +1363,7 @@ impl HighlightRulesEditor {
                 settings,
                 samples,
                 &active,
+                cx,
             ))
             .into_any_element()
     }
@@ -1405,6 +1409,7 @@ impl HighlightRulesEditor {
                 settings,
                 samples,
                 &active,
+                cx,
             ))
     }
 }
@@ -1414,8 +1419,9 @@ fn highlight_preview_output(
     settings: &Settings,
     samples: &[String],
     active: &HighlightSet,
+    cx: &App,
 ) -> AnyElement {
-    let palette = settings.terminal_scheme.palette();
+    let palette = settings.scheme_for(cx.theme().is_dark()).palette();
     let colors = active.rows_for_background(
         samples,
         background::uses_text_outline(to_hsla(palette.background)),

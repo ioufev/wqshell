@@ -246,6 +246,12 @@ impl Default for TerminalScheme {
 
 impl TerminalScheme {
     pub const WQSHELL: Self = Self::new("wqshell");
+    pub const WQSHELL_LIGHT: Self = Self::new("wqshell-light");
+
+    pub fn is_dark(self) -> bool {
+        to_hsla(self.palette().background).l < 0.5
+    }
+
     pub const GHOSTTY: Self = Self::new("ghostty");
     pub const MOLOKAI: Self = Self::new("molokai");
 
@@ -422,12 +428,27 @@ mod tests {
     }
 
     #[test]
+    fn wqshell_light_keeps_text_readable_across_the_gradient() {
+        let scheme = TerminalScheme::WQSHELL_LIGHT;
+        assert!(!scheme.is_dark());
+        assert!(TerminalScheme::WQSHELL.is_dark());
+        let palette = scheme.palette();
+        let gradient = palette.gradient.unwrap();
+        for edge in [gradient.top, gradient.bottom] {
+            assert!(palette.foreground.contrast(edge) >= 7.);
+            for ink in palette.ansi {
+                assert!(ink.contrast(edge) >= 4.5, "{ink:?} on {edge:?}");
+            }
+        }
+    }
+
+    #[test]
     fn wqshell_default_uses_white_text_and_blue_gradient() {
         let scheme = TerminalScheme::default();
         let palette = scheme.palette();
         let tomorrow = TerminalScheme::parse("tomorrow-night").palette();
         assert_eq!(scheme, TerminalScheme::WQSHELL);
-        assert_eq!(scheme.label(), "wqshell");
+        assert_eq!(scheme.label(), "wqshell Dark");
         assert_eq!(palette.ansi[12], rgb(0xc1e0ff));
         assert_eq!(palette.foreground, rgb(0xffffff));
         assert_eq!(palette.ansi[7], rgb(0xffffff));
@@ -454,7 +475,7 @@ mod tests {
 
     #[test]
     fn redistributable_catalog_is_complete_and_attributed() {
-        assert_eq!(TerminalScheme::ALL.len(), 219);
+        assert_eq!(TerminalScheme::ALL.len(), 220);
         assert_eq!(THEMES.len(), TerminalScheme::ALL.len());
         for theme in THEMES {
             assert!(!theme.label.is_empty());

@@ -164,7 +164,6 @@ fn build_settings(
         .searchable(Language::ALL.len() > 6)
     });
     let selected_appearance = Rc::new(Cell::new(settings.appearance));
-    let selected_scheme = Rc::new(Cell::new(settings.terminal_scheme));
     let search = cx.new(|cx| InputState::new(window, cx).placeholder(t!("Search color schemes…")));
     let search_state = Rc::new(RefCell::new(search.clone()));
     let subscriptions = Rc::new(RefCell::new(Vec::new()));
@@ -214,12 +213,9 @@ fn build_settings(
         change_extended(next, window, cx);
         cx.refresh_windows();
     });
-    let background_editor = BackgroundEditor::new(
-        extended_settings.clone(),
-        on_extended_change.clone(),
-        window,
-        cx,
-    );
+    let background_editors = [false, true].map(|dark| {
+        BackgroundEditor::new(extended_settings.clone(), on_extended_change.clone(), dark, window, cx)
+    });
     let highlight_editor = HighlightRulesEditor::new(
         extended_settings.clone(),
         on_extended_change.clone(),
@@ -274,7 +270,7 @@ fn build_settings(
     let scheme_settings = extended_settings.clone();
     let change_scheme = Rc::new(
         move |scheme: TerminalScheme, window: &mut Window, cx: &mut App| {
-            scheme_settings.borrow_mut().terminal_scheme = scheme;
+            scheme_settings.borrow_mut().choose_scheme(scheme);
             change_scheme_inner(scheme, window, cx);
             cx.refresh_windows();
         },
@@ -455,20 +451,22 @@ fn build_settings(
 
     Rc::new(move |window, cx, standalone| {
         let _subscriptions = &subscriptions;
+        let dark = cx.theme().is_dark();
+        let background_editor = &background_editors[usize::from(dark)];
         if let Some(update) = quick_updates.take() {
             let mut state = extended_settings.borrow_mut();
             selected_appearance.set(update.appearance);
             state.appearance = update.appearance;
             state.show_host_address = update.address;
             state.highlights.enabled = update.highlight;
-            if state.terminal_visuals.background_brightness != update.background_brightness {
-                state.terminal_visuals.background_brightness = update.background_brightness;
+            if state.visuals_for_mut(dark).background_brightness != update.background_brightness {
+                state.visuals_for_mut(dark).background_brightness = update.background_brightness;
                 background_editor.update(cx, |editor, cx| {
                     editor.set_background_brightness(update.background_brightness, window, cx)
                 });
             }
-            if state.terminal_visuals.opacity != update.opacity {
-                state.terminal_visuals.opacity = update.opacity;
+            if state.visuals_for_mut(dark).opacity != update.opacity {
+                state.visuals_for_mut(dark).opacity = update.opacity;
                 background_editor.update(cx, |editor, cx| editor.set_opacity(update.opacity, window, cx));
             }
             if state.terminal_font_size != update.font_size {
@@ -682,7 +680,7 @@ fn build_settings(
                                     line_height.clone(),
                                     current_font.clone(),
                                     (&fonts, &chinese_fonts),
-                                    selected_scheme.get().palette(),
+                                    extended_settings.borrow().scheme_for(dark).palette(),
                                     Button::new("reset-terminal-font")
                                         .small()
                                         .label(t!("Restore default"))
@@ -708,8 +706,7 @@ fn build_settings(
                                     cx,
                                 ),
                                 SettingsSection::TerminalColors => color_scheme_page(
-                                    selected_scheme.get(),
-                                    selected_scheme.clone(),
+                                    &extended_settings.borrow(),
                                     change_scheme.clone(),
                                     search.clone(),
                                     compact,
@@ -1472,6 +1469,7 @@ fn font_page(
                 .child(
                     v_flex()
                         .flex_1()
+                        .min_w_0()
                         .gap_2()
                         .child(
                             div()
@@ -1492,6 +1490,7 @@ fn font_page(
                 .child(
                     v_flex()
                         .flex_1()
+                        .min_w_0()
                         .gap_2()
                         .child(
                             div()
@@ -1623,22 +1622,24 @@ fn mixed_font_preview(
 }
 
 fn color_scheme_page(
-    selected: TerminalScheme,
-    selected_state: Rc<Cell<TerminalScheme>>,
-    change_scheme: Rc<SchemeCallback>,
+    settings: &Settings,
+    change: Rc<SchemeCallback>,
     search: Entity<InputState>,
     compact: bool,
     cx: &mut App,
 ) -> AnyElement {
-    let query = search.read(cx).value().to_lowercase();
-    let schemes: Vec<_> = TerminalScheme::available()
-        .into_iter()
-        .filter(|scheme| {
-            query.is_empty()
-                || scheme.as_str().contains(&query)
-                || scheme.label().to_lowercase().contains(&query)
-        })
-        .collect();
+    let query = search.read(cx).value().trim().to_lowercase();
+    let mut columns = [Vec::new(), Vec::new()];
+    for scheme in TerminalScheme::available() {
+        if query.is_empty()
+            || scheme.as_str().contains(&query)
+            || scheme.label().to_lowercase().contains(&query)
+        {
+            columns[usize::from(scheme.is_dark())].push(scheme);
+        }
+    }
+    let defaults = settings.terminal_scheme == TerminalScheme::WQSHELL
+        && settings.light_terminal_scheme == TerminalScheme::WQSHELL_LIGHT;
     v_flex()
         .id("settings-colors-page")
         .test_support()
@@ -1651,132 +1652,107 @@ fn color_scheme_page(
                 .items_center()
                 .justify_between()
                 .child(
-                    v_flex()
-                        .gap_1()
-                        .child(
-                            div()
-                                .text_lg()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(t!("Terminal color scheme")),
-                        )
-                        .when(!compact, |this| {
-                            this.child(
-                                div()
-                                    .text_xs()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(selected.label()),
-                            )
-                        }),
+                    div()
+                        .text_lg()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(t!("Terminal color scheme")),
                 )
                 .child(
                     Button::new("reset-terminal-scheme")
                         .small()
-                        .tool_action(IconName::RotateCcw, selected == TerminalScheme::default())
+                        .tool_action(IconName::RotateCcw, defaults)
                         .label(t!("Restore default"))
                         .on_click({
-                            let selected_state = selected_state.clone();
-                            let change_scheme = change_scheme.clone();
+                            let change = change.clone();
                             move |_, window, cx| {
-                                selected_state.set(TerminalScheme::default());
-                                change_scheme(TerminalScheme::default(), window, cx);
+                                change(TerminalScheme::WQSHELL_LIGHT, window, cx);
+                                change(TerminalScheme::WQSHELL, window, cx);
                             }
                         }),
                 ),
         )
         .child(
-            div().flex_none().child(
-                crate::dialog_input::field_input(&search, cx, Input::new(&search)
+            div().flex_none().child(crate::dialog_input::field_input(
+                &search,
+                cx,
+                Input::new(&search)
                     .id("terminal-scheme-search")
                     .small()
                     .cleanable(true)
-                    .prefix(Icon::new(IconName::Search).small())),
-            ),
+                    .prefix(Icon::new(IconName::Search).small()),
+            )),
         )
         .child(
             h_flex()
                 .flex_1()
                 .min_h_0()
-                .gap(if compact { px(12.) } else { px(16.) })
-                .child(
-                    div()
-                        .id("terminal-scheme-list")
-                        .test_support()
-                        .w(if compact { px(208.) } else { px(276.) })
-                        .flex_1()
-                        .h_full()
-                        .min_w_0()
-                        .min_h_0()
-                        .child(
-                            v_flex()
-                                .size_full()
-                                .min_h_0()
-                                .gap_1()
-                                .overflow_y_scrollbar()
-                                .id("terminal-scheme-list-scroll")
-                                .children(schemes.into_iter().map(|scheme| {
-                                    scheme_option(
-                                        scheme,
-                                        selected,
-                                        selected_state.clone(),
-                                        change_scheme.clone(),
-                                        cx,
-                                    )
-                                })),
-                        ),
-                )
-                .child(
+                .gap_3()
+                .children(columns.into_iter().enumerate().map(|(index, schemes)| {
+                    let dark = index == 1;
+                    let selected = settings.scheme_for(dark);
+                    let active = dark == cx.theme().is_dark();
+                    let id = if dark {
+                        "terminal-scheme-list-dark"
+                    } else {
+                        "terminal-scheme-list-light"
+                    };
                     v_flex()
-                        .id("terminal-color-preview")
-                        .test_support()
                         .flex_1()
-                        .w_full()
-                        .h_full()
                         .min_w_0()
-                        .min_h_0()
-                        .gap(if compact { px(8.) } else { px(12.) })
-                        .when(!compact, |this| {
-                            this.child(
-                                h_flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(
-                                        Icon::new(IconName::Palette)
-                                            .small()
-                                            .text_color(cx.theme().primary),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_sm()
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .child(t!("Preview")),
-                                    )
-                                    .child(
+                        .h_full()
+                        .gap_2()
+                        .child(
+                            h_flex()
+                                .gap_2()
+                                .items_center()
+                                .text_sm()
+                                .font_weight(FontWeight::MEDIUM)
+                                .child(
+                                    Icon::new(if dark { IconName::Moon } else { IconName::Sun })
+                                        .small(),
+                                )
+                                .child(if dark { t!("Dark") } else { t!("Light") })
+                                .when(active, |row| {
+                                    row.child(
                                         div()
                                             .text_xs()
-                                            .text_color(cx.theme().muted_foreground)
-                                            .child(selected.label()),
-                                    ),
-                            )
-                        })
-                        .child(
-                            div()
-                                .id("terminal-preview-viewport")
-                                .test_support()
-                                .flex_1()
-                                .min_h_0()
-                                .child(terminal_preview(selected, compact, cx)),
+                                            .px_2()
+                                            .rounded_md()
+                                            .text_color(cx.theme().primary)
+                                            .bg(visual::selected(cx))
+                                            .child(t!("In use")),
+                                    )
+                                }),
                         )
-                        .when(!compact, |this| {
-                            this.child(
-                                div()
-                                    .text_xs()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(t!(
-                                        "Changes apply to every open terminal and are saved automatically."
-                                    )),
-                            )
-                        }),
-                ),
+                        .child(
+                            div().id(id).test_support().flex_1().min_h_0().child(
+                                v_flex()
+                                    .size_full()
+                                    .min_h_0()
+                                    .gap_2()
+                                    .pr_2()
+                                    .overflow_y_scrollbar()
+                                    .id(if dark { "dark-scroll" } else { "light-scroll" })
+                                    .when(schemes.is_empty(), |list| {
+                                        list.child(
+                                            div()
+                                                .text_sm()
+                                                .text_color(cx.theme().muted_foreground)
+                                                .child(t!("No matching schemes.")),
+                                        )
+                                    })
+                                    .children(schemes.into_iter().map(|scheme| {
+                                        scheme_option(
+                                            scheme,
+                                            selected,
+                                            &settings.terminal_font,
+                                            change.clone(),
+                                            cx,
+                                        )
+                                    })),
+                            ),
+                        )
+                })),
         )
         .into_any_element()
 }
@@ -1784,150 +1760,82 @@ fn color_scheme_page(
 fn scheme_option(
     scheme: TerminalScheme,
     selected: TerminalScheme,
-    selected_state: Rc<Cell<TerminalScheme>>,
-    change_scheme: Rc<SchemeCallback>,
-    cx: &mut App,
+    family: &str,
+    change: Rc<SchemeCallback>,
+    cx: &App,
 ) -> AnyElement {
     let palette = scheme.palette();
-    let is_selected = scheme == selected;
-    div()
+    let checked = scheme == selected;
+    let sample = |text: &'static str, index: usize| {
+        div().text_color(to_hsla(palette.ansi[index])).child(text)
+    };
+    v_flex()
         .id(ElementId::Name(
             format!("terminal-scheme-{}", scheme.as_str()).into(),
         ))
         .test_support()
         .w_full()
-        .h(px(62.))
         .flex_none()
-        .px_3()
+        .p_2()
+        .gap_1()
         .rounded_md()
         .border_1()
-        .border_color(if is_selected {
+        .border_color(if checked {
             cx.theme().primary
         } else {
             visual::divider(cx)
         })
-        .bg(if is_selected {
+        .bg(if checked {
             visual::selected(cx)
         } else {
             visual::surface(cx)
         })
         .cursor_pointer()
-        .hover(|this| this.bg(visual::hover(cx)))
-        .on_click(move |_, window, cx| {
-            selected_state.set(scheme);
-            change_scheme(scheme, window, cx);
+        .when(!checked, |card| {
+            card.hover(|style| style.bg(visual::hover(cx)))
         })
+        .on_click(move |_, window, cx| change(scheme, window, cx))
         .child(
             h_flex()
-                .h_full()
                 .items_center()
-                .justify_between()
+                .gap_1()
                 .child(
-                    v_flex()
-                        .gap_1p5()
-                        .overflow_hidden()
-                        .child(
-                            div()
-                                .text_sm()
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(if is_selected {
-                                    cx.theme().primary
-                                } else {
-                                    cx.theme().foreground
-                                })
-                                .child(scheme.label()),
-                        )
-                        .child(h_flex().gap_1().children((1..6).map(|index| {
-                            div()
-                                .w(px(14.))
-                                .h(px(14.))
-                                .rounded_sm()
-                                .bg(to_hsla(palette.ansi[index]))
-                        }))),
+                    div()
+                        .flex_1()
+                        .truncate()
+                        .text_sm()
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(scheme.label()),
                 )
-                .when(is_selected, |this| {
-                    this.child(
+                .when(checked, |row| {
+                    row.child(
                         Icon::new(IconName::Check)
                             .small()
                             .text_color(cx.theme().primary),
                     )
                 }),
         )
-        .into_any_element()
-}
-
-fn terminal_preview(scheme: TerminalScheme, compact: bool, cx: &mut App) -> AnyElement {
-    let palette = scheme.palette();
-    v_flex()
-        .id("terminal-preview-content")
-        .test_support()
-        .size_full()
-        .rounded_lg()
-        .border_1()
-        .border_color(visual::divider(cx))
-        .overflow_x_hidden()
-        .overflow_y_scrollbar()
-        .bg(palette.background_fill())
-        .text_color(to_hsla(palette.foreground))
-        .font(font(cx.theme().mono_font_family.clone()))
-        .text_xs()
         .child(
             v_flex()
-                .p(if compact { px(12.) } else { px(16.) })
-                .gap_1p5()
-                .child(preview_line("user@server:~$ uname -a", palette, 2))
-                .child(preview_line(
-                    "Linux server 6.8.0 #1 SMP x86_64 GNU/Linux",
-                    palette,
-                    7,
-                ))
-                .child(preview_line("user@server:~$ cargo test", palette, 2))
-                .child(preview_line("running 95 tests", palette, 7))
-                .child(preview_line("test result: ok. 95 passed", palette, 2))
-                .child(preview_line("warning: check configuration", palette, 3))
-                .child(preview_line("error: connection interrupted", palette, 1)),
-        )
-        .child(
-            v_flex()
-                .mt_2()
-                .px(if compact { px(12.) } else { px(16.) })
-                .pb(if compact { px(12.) } else { px(16.) })
-                .gap_1()
-                .children((0..2).map(|row| {
-                    h_flex().w_full().gap_1().children((0..8).map(|column| {
-                        let index = row * 8 + column;
-                        div()
-                            .id(ElementId::Name(format!("terminal-ansi-{index}").into()))
-                            .test_support()
-                            .flex_1()
-                            .min_w_0()
-                            .h(px(25.))
-                            .rounded_sm()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .bg(to_hsla(palette.ansi[index]))
-                            .text_color(if is_light(palette.ansi[index]) {
-                                to_hsla(palette.background)
-                            } else {
-                                to_hsla(palette.foreground)
-                            })
-                            .child(index.to_string())
-                    }))
-                })),
+                .rounded_md()
+                .px_2()
+                .py_1()
+                .overflow_hidden()
+                .bg(palette.background_fill())
+                .text_color(to_hsla(palette.foreground))
+                .font(font(family.to_owned()))
+                .text_xs()
+                .whitespace_nowrap()
+                .child(h_flex().child(sample("user@dev:~$ ", 2)).child("ls -l"))
+                .child(
+                    h_flex()
+                        .child(sample("app/  ", 4))
+                        .child("config  ")
+                        .child(sample("run.sh", 3)),
+                )
+                .child(h_flex().child(sample("error: ", 1)).child("timeout")),
         )
         .into_any_element()
-}
-
-fn preview_line(text: &'static str, palette: Palette, ansi: usize) -> AnyElement {
-    div()
-        .text_color(to_hsla(palette.ansi[ansi]))
-        .child(text)
-        .into_any_element()
-}
-
-fn is_light(color: Rgb) -> bool {
-    (u32::from(color.r) * 299 + u32::from(color.g) * 587 + u32::from(color.b) * 114) > 140_000
 }
 
 fn to_hsla(color: Rgb) -> Hsla {

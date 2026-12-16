@@ -1451,8 +1451,11 @@ fn terminal_color_settings_search_preview_and_reset(cx: &mut TestAppContext) {
         window.click("settings-terminal-colors", cx);
         window.render_frame(cx);
         assert!(window.try_find("settings-colors-page").is_some());
-        assert!(window.try_find("terminal-scheme-list").is_some());
-        assert!(window.try_find("terminal-color-preview").is_some());
+        assert!(window.try_find("terminal-scheme-list-dark").is_some());
+        assert!(window.try_find("terminal-scheme-list-light").is_some());
+        window.click("terminal-scheme-wqshell-light", cx);
+        window.render_frame(cx);
+        assert_eq!(terminal_scheme.get(), TerminalScheme::WQSHELL_LIGHT);
         assert!(window.try_find("terminal-scheme-wqshell").is_some());
         assert!(window.try_find("terminal-scheme-ghostty").is_some());
         assert!(window.try_find("terminal-scheme-molokai").is_some());
@@ -1528,13 +1531,14 @@ fn terminal_font_settings_apply_and_clamp_immediately(cx: &mut TestAppContext) {
         assert_eq!(size.left(), metrics.left());
         assert_eq!(height.right(), metrics.right());
         assert_eq!(metrics.size.width, px(300.));
+        assert_eq!(size.size.width, height.size.width);
         for id in ["terminal-font-size", "terminal-line-height"] {
             window.click(id, cx);
             window.render_frame(cx);
             assert_eq!(window.find(id).focused(), Some(true));
             window.click("terminal-font-metrics", cx);
             window.render_frame(cx);
-            assert_eq!(window.find(id).focused(), Some(false));
+            assert_eq!(window.find(id).focused(), Some(false), "{id}");
         }
         for key in ["enter", "escape"] {
             window.click("terminal-font-size", cx);
@@ -1818,35 +1822,27 @@ fn settings_scroll_and_fit_at_the_minimum_window_size(cx: &mut TestAppContext) {
 
         window.click("settings-terminal-colors", cx);
         window.render_frame(cx);
-        let preview = window.find("terminal-color-preview");
-        let preview_viewport = window.find("terminal-preview-viewport");
-        assert!(
-            preview_viewport.visible(),
-            "preview viewport bounds: {:?}",
-            preview_viewport.bounds()
-        );
-        assert!(preview_viewport.bounds().size.height > px(0.));
-        for index in 0..16 {
-            let swatch = window.find(format!("terminal-ansi-{index}"));
-            assert!(swatch.bounds().left() >= preview.bounds().left());
-            assert!(swatch.bounds().right() <= preview.bounds().right() + px(1.));
-        }
+        let light = window.find("terminal-scheme-wqshell-light").bounds();
+        let dark = window.find("terminal-scheme-wqshell").bounds();
+        assert!(light.right() < dark.left());
+        assert_eq!(light.top(), dark.top());
+        assert_eq!(light.size.width, dark.size.width);
         let relative_top = |window: &Window, id: &str| {
             window.find(id.to_owned()).bounds().top()
                 - window.find("settings-layout").bounds().top()
         };
         let search_top = relative_top(window, "terminal-scheme-search");
-        let preview_top = relative_top(window, "terminal-preview-viewport");
+        let preview_top = relative_top(window, "terminal-scheme-wqshell-light");
         let first_top = relative_top(window, "terminal-scheme-wqshell");
         window.scroll(
-            "terminal-scheme-list",
+            "terminal-scheme-list-dark",
             ScrollDelta::Lines(point(0., -4.)),
             cx,
         );
         assert!(relative_top(window, "terminal-scheme-wqshell") < first_top);
         assert_eq!(relative_top(window, "terminal-scheme-search"), search_top);
         assert_eq!(
-            relative_top(window, "terminal-preview-viewport"),
+            relative_top(window, "terminal-scheme-wqshell-light"),
             preview_top
         );
 
@@ -1885,6 +1881,7 @@ fn terminal_scheme_changes_refresh_every_open_terminal(cx: &mut TestAppContext) 
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
         workspace.update(cx, |workspace, cx| {
+            workspace.apply_appearance_for_layout_test(Appearance::Dark, window, cx);
             workspace.apply_terminal_scheme_for_layout_test(TerminalScheme::GHOSTTY, cx);
         });
         assert_eq!(
@@ -1902,7 +1899,17 @@ fn terminal_scheme_changes_refresh_every_open_terminal(cx: &mut TestAppContext) 
         assert_eq!(alpha_terminal.read(cx).palette(), expected);
         assert_eq!(beta_terminal.read(cx).palette(), expected);
 
+        let light = TerminalScheme::parse("atom-one-light");
+        workspace.update(cx, |workspace, cx| {
+            workspace.apply_terminal_scheme_for_layout_test(light, cx);
+        });
+        assert_eq!(alpha_terminal.read(cx).palette(), expected);
         for appearance in [Appearance::Light, Appearance::Dark] {
+            let expected = if appearance == Appearance::Light {
+                light.palette()
+            } else {
+                TerminalScheme::WQSHELL.palette()
+            };
             workspace.update(cx, |workspace, cx| {
                 workspace.apply_appearance_for_layout_test(appearance, window, cx);
             });
@@ -3709,10 +3716,10 @@ fn extended_settings_pages_apply_and_persist_changes(cx: &mut TestAppContext) {
     cx.run_until_parked();
 
     cx.update_window(handle.into(), |_, window, cx| {
-        assert!(settings.borrow().terminal_visuals.brightness > 100);
+        assert!(settings.borrow().visuals_for(cx.theme().is_dark()).brightness > 100);
         window.click("reset-terminal-background", cx);
         window.render_frame(cx);
-        assert_eq!(settings.borrow().terminal_visuals.brightness, 100);
+        assert_eq!(settings.borrow().visuals_for(cx.theme().is_dark()).brightness, 100);
 
         window.click("settings-keyword-highlighting", cx);
     })

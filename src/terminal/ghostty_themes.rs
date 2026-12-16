@@ -2,9 +2,10 @@
 // Individual themes retain their original licenses and sources.
 use super::{Palette, TerminalGradient, TerminalScheme, TerminalTheme, rgb};
 
-pub const THEME_COUNT: usize = 219;
+pub const THEME_COUNT: usize = 220;
 pub const ALL: [TerminalScheme; THEME_COUNT] = [
     TerminalScheme::new("wqshell"),
+    TerminalScheme::WQSHELL_LIGHT,
     TerminalScheme::new("ghostty"),
     TerminalScheme::new("0x96f"),
     TerminalScheme::new("12-bit-rainbow"),
@@ -229,7 +230,7 @@ pub static THEMES: &[TerminalTheme] = &[
     // GPL-3.0-only: wqshell
     TerminalTheme {
         scheme: TerminalScheme::new("wqshell"),
-        label: "wqshell",
+        label: "wqshell Dark",
         palette: Palette {
             foreground: rgb(0xffffff),
             background: rgb(0x2d5064),
@@ -255,6 +256,27 @@ pub static THEMES: &[TerminalTheme] = &[
             gradient: Some(TerminalGradient {
                 top: rgb(0x345a70),
                 bottom: rgb(0x264357),
+            }),
+        },
+        license: "GPL-3.0-only",
+        source: "wqshell",
+    },
+    TerminalTheme {
+        scheme: TerminalScheme::WQSHELL_LIGHT,
+        label: "wqshell Light",
+        palette: Palette {
+            foreground: rgb(0x18334b),
+            background: rgb(0xf3f8fd),
+            cursor: rgb(0x1769aa),
+            ansi: [
+                rgb(0x152b41), rgb(0xb42338), rgb(0x137044), rgb(0x915600),
+                rgb(0x195bb3), rgb(0x843b99), rgb(0x006a78), rgb(0x50647a),
+                rgb(0x576a7e), rgb(0xc72647), rgb(0x00764b), rgb(0xa44a00),
+                rgb(0x125ed2), rgb(0x913bb0), rgb(0x007585), rgb(0x344e65),
+            ],
+            gradient: Some(TerminalGradient {
+                top: rgb(0xfafdff),
+                bottom: rgb(0xe7f1fb),
             }),
         },
         license: "GPL-3.0-only",
