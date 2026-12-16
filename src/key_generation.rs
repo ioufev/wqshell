@@ -71,7 +71,7 @@ pub(crate) fn open(initial_comment: SharedString, cx: &mut App) -> anyhow::Resul
                     confirmation: cx.new(|cx| InputState::new(window, cx)),
                     unlock: cx.new(|cx| InputState::new(window, cx)),
                     rsa: false,
-                    rsa_bits: cx.new(|cx| {
+                    rsa_bits: crate::dialog_input::new_select(window, cx, |window, cx| {
                         SelectState::new(
                             RSA_SIZES.iter().map(usize::to_string).collect::<Vec<_>>(),
                             Some(IndexPath::new(1)),

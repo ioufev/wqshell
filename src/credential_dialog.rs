@@ -164,7 +164,7 @@ fn open_impl(
     let secret =
         cx.new(|cx| InputState::new(window, cx).placeholder(t!("Stored in the encrypted vault")));
     let kind =
-        cx.new(|cx| SelectState::new(kind_items(), Some(IndexPath::new(kind_index)), window, cx));
+        crate::dialog_input::new_select(window, cx, |window, cx| SelectState::new(kind_items(), Some(IndexPath::new(kind_index)), window, cx));
 
     window.open_dialog(cx, move |dialog, _, _| {
         let model = model.clone();

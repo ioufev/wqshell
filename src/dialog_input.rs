@@ -212,3 +212,34 @@ pub(crate) fn selectable_text(id: impl Into<ElementId>, value: &str) -> Div {
         .min_w_0()
         .child(TextView::html(id, html).selectable(true).w_full().min_w_0())
 }
+
+/// Select returns focus to its trigger on both confirmation and cancellation.
+/// Release only that restored focus, leaving Tab navigation and other fields alone.
+pub(crate) fn new_select<T: gpui_kit::Focusable + 'static>(
+    window: &mut Window,
+    cx: &mut App,
+    build: impl FnOnce(&mut Window, &mut gpui_kit::Context<T>) -> T,
+) -> Entity<T> {
+    use gpui_kit::AppContext as _;
+    let select = cx.new(|cx| build(window, cx));
+    let trigger = select.read(cx).focus_handle(cx);
+    let handle = window.window_handle();
+    let mut was_open = false;
+    cx.observe(&select, move |state, cx| {
+        // While open the focus handle belongs to the popup list.
+        let open = state.read(cx).focus_handle(cx) != trigger;
+        if std::mem::replace(&mut was_open, open) && !open {
+            let _ = cx.update_window(handle, |_, window, cx| {
+                if trigger.is_focused(window) {
+                    if let Some(dialog) = gpui_kit::base::active_focus_trap(window, cx) {
+                        dialog.focus(window, cx);
+                    } else {
+                        window.blur(cx);
+                    }
+                }
+            });
+        }
+    })
+    .detach();
+    select
+}

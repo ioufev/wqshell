@@ -1114,7 +1114,7 @@ impl MonitorPanel {
         }) != Some(false);
 
         if self.interface_select.is_none() {
-            let select = cx.new(|cx| {
+            let select = crate::dialog_input::new_select(window, cx, |window, cx| {
                 SelectState::new(
                     names.to_vec(),
                     Some(IndexPath::new(selected_index)),

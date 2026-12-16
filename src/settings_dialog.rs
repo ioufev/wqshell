@@ -154,7 +154,7 @@ fn build_settings(
     let language_index = Language::ALL
         .iter()
         .position(|language| *language == settings.language);
-    let language_select = cx.new(|cx| {
+    let language_select = crate::dialog_input::new_select(window, cx, |window, cx| {
         SelectState::new(
             Language::ALL.into_iter().map(LanguageOption).collect(),
             language_index.map(IndexPath::new),
@@ -284,7 +284,7 @@ fn build_settings(
         .iter()
         .position(|font| font.eq_ignore_ascii_case(&settings.terminal_font))
         .unwrap_or(0);
-    let font_select = cx.new(|cx| {
+    let font_select = crate::dialog_input::new_select(window, cx, |window, cx| {
         SelectState::new(
             fonts.clone(),
             Some(IndexPath::new(selected_font_index)),
@@ -299,7 +299,7 @@ fn build_settings(
             .position(|name| name.eq_ignore_ascii_case(family))
             .map(IndexPath::new)
     });
-    let chinese_font_select = cx.new(|cx| {
+    let chinese_font_select = crate::dialog_input::new_select(window, cx, |window, cx| {
         SelectState::new(chinese_fonts.clone(), chinese_index, window, cx).searchable(true)
     });
     {

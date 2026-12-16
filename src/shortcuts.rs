@@ -163,14 +163,21 @@ pub fn validate(
     keys: &str,
     overrides: &BTreeMap<String, Option<String>>,
 ) -> Result<(), String> {
-    if keys.is_empty() || keys.chars().any(char::is_whitespace) || Keystroke::parse(keys).is_err() {
+    let Ok(pressed) = Keystroke::parse(keys) else {
+        return Err(t!("Enter a valid key combination.").into_owned());
+    };
+    if keys.is_empty() || keys.chars().any(char::is_whitespace) {
         return Err(t!("Enter a valid key combination.").into_owned());
     }
     for (other_index, other) in SHORTCUTS.iter().enumerate() {
         if other_index == index || other.context != SHORTCUTS[index].context {
             continue;
         }
-        if other.keys(overrides).as_deref() == Some(keys) {
+        if other
+            .keys(overrides)
+            .and_then(|keys| Keystroke::parse(&keys).ok())
+            == Some(pressed.clone())
+        {
             return Err(t!(
                 "This key combination is already in use.",
                 name = other.label
@@ -210,6 +217,7 @@ mod tests {
         assert!(validate(1, "cmd-alt-k", &overrides).is_ok());
         assert!(validate(1, "not a key", &overrides).is_err());
         assert!(validate(2, "cmd-alt-k", &overrides).is_err());
+        assert!(validate(2, "alt-cmd-k", &overrides).is_err());
     }
 
     #[gpui_kit::test]

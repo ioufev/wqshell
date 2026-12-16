@@ -79,7 +79,7 @@ pub fn open_move(host: &Host, window: &mut Window, cx: &mut App, panel: Entity<H
         }
     };
     let current_group = group_index(&groups, host.group_id.as_deref());
-    let selection = cx.new(|cx| {
+    let selection = crate::dialog_input::new_select(window, cx, |window, cx| {
         SelectState::new(
             group_choices(&groups, t!("Top level (no group)").into_owned()),
             Some(IndexPath::new(current_group)),
@@ -566,7 +566,7 @@ fn open(
             .or(initial_group),
     );
     let group =
-        cx.new(|cx| SelectState::new(group_items, Some(IndexPath::new(group_index)), window, cx));
+        crate::dialog_input::new_select(window, cx, |window, cx| SelectState::new(group_items, Some(IndexPath::new(group_index)), window, cx));
 
     let all_hosts = store.hosts().unwrap_or_default();
     let jump_candidates: Vec<Host> = all_hosts
@@ -589,7 +589,7 @@ fn open(
         .map(|ix| ix + 1)
         .unwrap_or(0);
     let jump =
-        cx.new(|cx| SelectState::new(jump_items, Some(IndexPath::new(jump_index)), window, cx));
+        crate::dialog_input::new_select(window, cx, |window, cx| SelectState::new(jump_items, Some(IndexPath::new(jump_index)), window, cx));
 
     let credential_placeholder = match existing.as_ref().map(|host| &host.auth) {
         Some(AuthMethod::PendingSharedKey { name, .. }) => {
@@ -607,7 +607,7 @@ fn open(
         })
         .map(|ix| ix + 1)
         .unwrap_or(0);
-    let credential = cx.new(|cx| {
+    let credential = crate::dialog_input::new_select(window, cx, |window, cx| {
         SelectState::new(
             credential_items,
             Some(IndexPath::new(credential_index)),

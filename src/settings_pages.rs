@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme, Disableable, Icon, Sizable, WindowExt,
+    ActiveTheme, Disableable, Icon, Selectable as _, Sizable, WindowExt,
     button::{Button, ButtonVariants as _},
     checkbox::Checkbox,
     h_flex,
@@ -1472,8 +1472,10 @@ pub struct ShortcutsEditor {
     change: Change,
     search: Entity<InputState>,
     capture: Option<usize>,
-    draft: String,
-    error: Option<String>,
+    recorder: FocusHandle,
+    previous: Option<FocusHandle>,
+    intercept: Option<Subscription>,
+    _blur: Subscription,
     subscription: Option<Subscription>,
 }
 
@@ -1485,14 +1487,20 @@ impl ShortcutsEditor {
         cx: &mut App,
     ) -> Entity<Self> {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder(t!("Search shortcuts…")));
-        let entity = cx.new(|_| Self {
-            settings,
-            change,
-            search,
-            capture: None,
-            draft: String::new(),
-            error: None,
-            subscription: None,
+        let entity = cx.new(|cx: &mut Context<Self>| {
+            let recorder = cx.focus_handle();
+            let blur = cx.on_blur(&recorder, window, |this, _, cx| this.stop(cx));
+            Self {
+                settings,
+                change,
+                search,
+                capture: None,
+                recorder,
+                previous: None,
+                intercept: None,
+                _blur: blur,
+                subscription: None,
+            }
         });
         let search = entity.read(cx).search.clone();
         let subscription = cx.subscribe(&search, |_, event, cx| {
@@ -1504,6 +1512,75 @@ impl ShortcutsEditor {
         entity
     }
 
+    fn start(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.previous = window.focused(cx);
+        self.capture = Some(index);
+        self.recorder.focus(window, cx);
+        // Capture before key bindings so recording a shortcut cannot execute it.
+        let editor = cx.weak_entity();
+        let focus = self.recorder.clone();
+        self.intercept = Some(cx.intercept_keystrokes(move |event, window, cx| {
+            if focus.is_focused(window) {
+                cx.stop_propagation();
+                let _ = editor.update(cx, |this, cx| this.record(&event.keystroke, window, cx));
+            }
+        }));
+        cx.notify();
+    }
+
+    fn stop(&mut self, cx: &mut Context<Self>) {
+        if self.capture.take().is_some() {
+            self.intercept = None;
+            self.previous = None;
+            cx.notify();
+        }
+    }
+
+    fn record(&mut self, stroke: &Keystroke, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(index) = self.capture else { return };
+        let key = stroke.key.as_str();
+        if matches!(key, "shift" | "control" | "alt" | "platform" | "function") {
+            return;
+        }
+        let modifiers = stroke.modifiers;
+        if key != "escape" || modifiers.modified() {
+            let function = key
+                .strip_prefix('f')
+                .and_then(|n| n.parse::<u8>().ok())
+                .is_some_and(|n| (1..=12).contains(&n));
+            let editing = modifiers.shift
+                && matches!(
+                    key,
+                    "insert" | "delete" | "home" | "end" | "pageup" | "pagedown"
+                );
+            if !(modifiers.platform || modifiers.control || modifiers.alt || function || editing) {
+                window.push_notification(t!("Use a modifier key or F1–F12."), cx);
+                return;
+            }
+            let keys = stroke.unparse();
+            let mut next = self.settings.borrow().clone();
+            if let Err(error) = shortcuts::validate(index, &keys, &next.shortcut_overrides) {
+                window.push_notification(error, cx);
+                return;
+            }
+            let spec = &shortcuts::SHORTCUTS[index];
+            if keys == spec.default_keys() {
+                next.shortcut_overrides.remove(spec.id);
+            } else {
+                next.shortcut_overrides.insert(spec.id.into(), Some(keys));
+            }
+            next.disabled_shortcut_keys.remove(spec.id);
+            self.commit(next, window, cx);
+        }
+        let previous = self.previous.take();
+        self.stop(cx);
+        if let Some(focus) = previous {
+            focus.focus(window, cx);
+        } else {
+            window.blur(cx);
+        }
+    }
+
     fn toggle_shortcut(&mut self, index: usize, enabled: bool, window: &mut Window, cx: &mut App) {
         let spec = &shortcuts::SHORTCUTS[index];
         let mut next = self.settings.borrow().clone();
@@ -1511,7 +1588,7 @@ impl ShortcutsEditor {
             let saved = next.disabled_shortcut_keys.remove(spec.id);
             let keys = saved.as_deref().unwrap_or_else(|| spec.default_keys());
             if let Err(error) = shortcuts::validate(index, keys, &next.shortcut_overrides) {
-                self.error = Some(error);
+                window.push_notification(error, cx);
                 cx.refresh_windows();
                 return;
             }
@@ -1525,7 +1602,6 @@ impl ShortcutsEditor {
                 next.disabled_shortcut_keys.insert(spec.id.into(), keys);
             }
         }
-        self.error = None;
         self.commit(next, window, cx);
     }
 
@@ -1541,8 +1617,6 @@ impl Render for ShortcutsEditor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let settings = self.settings.borrow().clone();
         let capture = self.capture;
-        let draft = self.draft.clone();
-        let error = self.error.clone();
         let query = self.search.read(cx).value().trim().to_lowercase();
         v_flex()
             .id("shortcuts-editor")
@@ -1550,39 +1624,17 @@ impl Render for ShortcutsEditor {
             .size_full()
             .min_h_0()
             .gap_4()
-            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                if this.capture.is_none() {
-                    return;
-                }
-                if event.keystroke.key == "escape" {
-                    this.capture = None;
-                    this.draft.clear();
-                } else {
-                    this.draft = event.keystroke.unparse();
-                }
-                this.error = None;
-                window.prevent_default();
-                cx.stop_propagation();
-                cx.notify();
-            }))
             .child(page_title(
                 t!("Keyboard shortcuts"),
-                t!("Select a shortcut, press a new key combination, then apply."),
+                t!("Click a shortcut and press new keys to save. Esc cancels."),
             ))
-            .child(
-                crate::dialog_input::field_input(&self.search, cx, Input::new(&self.search)
+            .child(crate::dialog_input::field_input(
+                &self.search,
+                cx,
+                Input::new(&self.search)
                     .id("shortcut-search")
-                    .prefix(Icon::new(IconName::Search).small())),
-            )
-            .child(if let Some(error) = error {
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().danger)
-                    .child(error)
-                    .into_any_element()
-            } else {
-                Empty.into_any_element()
-            })
+                    .prefix(Icon::new(IconName::Search).small()),
+            ))
             .child(
                 div()
                     .id("shortcut-list")
@@ -1595,7 +1647,13 @@ impl Render for ShortcutsEditor {
                             .size_full()
                             .gap_3()
                             .overflow_y_scrollbar()
-                            .children(shortcut_groups(&settings, &query, capture, &draft, cx)),
+                            .children(shortcut_groups(
+                                &settings,
+                                &query,
+                                capture,
+                                &self.recorder,
+                                cx,
+                            )),
                     ),
             )
     }
@@ -1605,7 +1663,7 @@ fn shortcut_groups(
     settings: &Settings,
     query: &str,
     capture: Option<usize>,
-    draft: &str,
+    recorder: &FocusHandle,
     cx: &mut Context<ShortcutsEditor>,
 ) -> Vec<AnyElement> {
     ["General", "Tabs", "Terminal", "Editor"]
@@ -1637,7 +1695,7 @@ fn shortcut_groups(
                         shortcut_row(
                             settings,
                             capture == Some(index),
-                            draft,
+                            recorder,
                             index,
                             stroke,
                             active.is_some(),
@@ -1710,7 +1768,7 @@ fn shortcut_keycaps(stroke: &Keystroke, cx: &App) -> Div {
 fn shortcut_row(
     settings: &Settings,
     editing: bool,
-    draft: &str,
+    recorder: &FocusHandle,
     index: usize,
     stroke: Option<Keystroke>,
     enabled: bool,
@@ -1719,24 +1777,51 @@ fn shortcut_row(
     let spec = &shortcuts::SHORTCUTS[index];
     let label = t!(spec.label);
     let is_default = !settings.shortcut_overrides.contains_key(spec.id);
-    let visible_stroke = if editing {
-        Keystroke::parse(draft).ok()
+
+    let toggle_label = if enabled {
+        t!("Disable shortcut")
     } else {
-        stroke
+        t!("Enable shortcut")
     };
-    let key_display = if let Some(stroke) = visible_stroke {
-        shortcut_keycaps(&stroke, cx)
-            .opacity(if enabled || editing { 1. } else { 0.55 })
+    let key_display = if editing {
+        div()
+            .on_mouse_down_out(cx.listener(|this, _, window, cx| {
+                this.stop(cx);
+                if this.recorder.is_focused(window) {
+                    window.blur(cx);
+                }
+            }))
+            .id(ElementId::Name(format!("shortcut-recorder-{index}").into()))
+            .test_support()
+            .track_focus(recorder)
+            .h_8()
+            .min_w(rems(8.))
+            .px_2()
+            .flex()
+            .items_center()
+            .rounded(cx.theme().radius)
+            .border_1()
+            .border_color(cx.theme().ring)
+            .bg(cx.theme().background)
+            .text_sm()
+            .text_color(cx.theme().muted_foreground)
+            .child(t!("Press keys…"))
             .into_any_element()
     } else {
-        div()
-            .text_xs()
-            .text_color(cx.theme().muted_foreground)
-            .child(if editing {
-                t!("Press keys…").into_owned()
+        Button::new(ElementId::Name(format!("shortcut-edit-{index}").into()))
+            .ghost()
+            .small()
+            .tooltip(t!("Edit"))
+            .accessibility_label(label.clone())
+            .child(if let Some(stroke) = stroke.filter(|_| enabled) {
+                shortcut_keycaps(&stroke, cx).into_any_element()
             } else {
-                "—".to_owned()
+                div()
+                    .text_color(cx.theme().muted_foreground)
+                    .child("—")
+                    .into_any_element()
             })
+            .on_click(cx.listener(move |this, _, window, cx| this.start(index, window, cx)))
             .into_any_element()
     };
 
@@ -1748,7 +1833,6 @@ fn shortcut_row(
         .gap_2()
         .min_h(px(40.))
         .hover(|row| row.bg(visual::hover(cx)))
-        .when(editing, |row| row.bg(visual::selected(cx)))
         .child(
             div()
                 .flex_1()
@@ -1757,56 +1841,17 @@ fn shortcut_row(
                 .text_sm()
                 .child(label.clone()),
         )
-        .child(h_flex().justify_end().items_center().child(key_display))
-        .child(if editing {
-            Button::new(ElementId::Name(format!("shortcut-apply-{index}").into()))
-                .xsmall()
-                .primary()
-                .icon(IconName::Check)
-                .tooltip(t!("Apply"))
-                .accessibility_label(t!("Apply"))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    if let Err(error) = shortcuts::validate(
-                        index,
-                        &this.draft,
-                        &this.settings.borrow().shortcut_overrides,
-                    ) {
-                        this.error = Some(error);
-                    } else {
-                        let mut next = this.settings.borrow().clone();
-                        next.shortcut_overrides
-                            .insert(spec.id.into(), Some(this.draft.clone()));
-                        next.disabled_shortcut_keys.remove(spec.id);
-                        this.capture = None;
-                        this.error = None;
-                        this.commit(next, window, cx);
-                    }
-                    cx.notify();
-                }))
-                .into_any_element()
-        } else {
-            Button::new(ElementId::Name(format!("shortcut-edit-{index}").into()))
-                .xsmall()
-                .tool()
-                .icon(IconName::Pencil)
-                .tooltip(t!("Edit"))
-                .accessibility_label(t!("Edit"))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.capture = Some(index);
-                    this.draft.clear();
-                    this.error = None;
-                    cx.notify();
-                }))
-                .into_any_element()
-        })
+        .child(key_display)
         .child(
-            Switch::new(ElementId::Name(format!("shortcut-enabled-{index}").into()))
+            Button::new(ElementId::Name(format!("shortcut-enabled-{index}").into()))
                 .small()
-                .checked(enabled)
-                .disabled(editing)
-                .accessibility_label(t!("Enable shortcut for {name}", name = label))
-                .on_click(cx.listener(move |this, checked: &bool, window, cx| {
-                    this.toggle_shortcut(index, *checked, window, cx);
+                .ghost()
+                .icon(IconName::Ban)
+                .selected(!enabled)
+                .accessibility_label(toggle_label.clone())
+                .tooltip(toggle_label)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.toggle_shortcut(index, !enabled, window, cx);
                 })),
         )
         .child(
@@ -1819,10 +1864,15 @@ fn shortcut_row(
                 .disabled(is_default)
                 .on_click(cx.listener(move |this, _, window, cx| {
                     let mut next = this.settings.borrow().clone();
+                    if let Err(error) =
+                        shortcuts::validate(index, spec.default_keys(), &next.shortcut_overrides)
+                    {
+                        window.push_notification(error, cx);
+                        return;
+                    }
                     next.shortcut_overrides.remove(spec.id);
                     next.disabled_shortcut_keys.remove(spec.id);
-                    this.capture = None;
-                    this.error = None;
+                    this.stop(cx);
                     this.commit(next, window, cx);
                 })),
         )

@@ -629,9 +629,9 @@ _version: 2
 "Keyboard shortcuts":
   en: Keyboard shortcuts
   zh-CN: 键盘快捷键
-"Select a shortcut, press a new key combination, then apply.":
-  en: Select a shortcut, press a new key combination, then apply.
-  zh-CN: 选择快捷键，按下新的按键组合，然后应用。
+"Click a shortcut and press new keys to save. Esc cancels.":
+  en: Click a shortcut and press new keys to save. Esc cancels.
+  zh-CN: 点击快捷键，按下新组合即可保存。按 Esc 取消。
 "Tabs":
   en: Tabs
   zh-CN: 标签页
@@ -4171,3 +4171,15 @@ _version: 2
 "Private key tab":
   en: "Key file"
   zh-CN: "私钥文件"
+
+"Disable shortcut":
+  en: Disable shortcut
+  zh-CN: 禁用快捷键
+
+"Enable shortcut":
+  en: Enable shortcut
+  zh-CN: 启用快捷键
+
+"Use a modifier key or F1–F12.":
+  en: Use a modifier key or F1–F12.
+  zh-CN: 请使用组合键或 F1–F12。

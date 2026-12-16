@@ -144,7 +144,7 @@ fn open_form(
         ForwardDirection::Dynamic => 2,
         ForwardDirection::Http => 3,
     });
-    let direction = cx.new(|cx| {
+    let direction = crate::dialog_input::new_select(window, cx, |window, cx| {
         SelectState::new(
             directions(),
             Some(IndexPath::new(initial_direction)),

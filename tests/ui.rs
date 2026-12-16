@@ -1382,6 +1382,7 @@ fn settings_switch_interface_language_immediately(cx: &mut TestAppContext) {
             "picker value {:?}",
             window.find("settings-language-select").value()
         );
+        assert!(gpui_kit::base::active_focus_trap(window, cx).unwrap().is_focused(window));
         assert_eq!(&*rust_i18n::locale(), "en");
         assert_eq!(window.find("settings-general").label(), Some("General"));
 
@@ -1563,6 +1564,12 @@ fn terminal_font_settings_apply_and_clamp_immediately(cx: &mut TestAppContext) {
         cx.update_window(handle.into(), |_, window, cx| {
             window.render_frame(cx);
             assert_eq!(window.find("terminal-font-preview").label(), Some(family.as_str()));
+            assert!(gpui_kit::base::active_focus_trap(window, cx).unwrap().is_focused(window));
+            window.click("terminal-font-family", cx);
+            window.render_frame(cx);
+            window.click("terminal-font-metrics", cx);
+            window.render_frame(cx);
+            assert!(gpui_kit::base::active_focus_trap(window, cx).unwrap().is_focused(window));
         }).unwrap();
     }
 
@@ -3837,6 +3844,24 @@ fn extended_settings_pages_apply_and_persist_changes(cx: &mut TestAppContext) {
         window.press("cmd-a", cx);
         window.press("backspace", cx);
         window.render_frame(cx);
+        window.click("shortcut-edit-1", cx);
+        window.press("cmd-shift-]", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("shortcut-recorder-1").is_some());
+        window.press("escape", cx);
+        window.render_frame(cx);
+        window.click("shortcut-edit-0", cx);
+        window.press("a", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("shortcut-recorder-0").is_some());
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("shortcut-recorder-0").is_none());
+        window.click("shortcut-edit-0", cx);
+        window.render_frame(cx);
+        window.click("shortcut-search", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("shortcut-recorder-0").is_none());
         window.click("shortcut-edit-0", cx);
         window.press("cmd-alt-shift-k", cx);
         window.render_frame(cx);
@@ -3847,7 +3872,7 @@ fn extended_settings_pages_apply_and_persist_changes(cx: &mut TestAppContext) {
             }
             assert!(row.try_find(("shortcut-key", 4usize)).is_none());
         }
-        window.click("shortcut-apply-0", cx);
+        assert!(window.try_find("shortcut-recorder-0").is_none());
         assert!(settings.borrow().shortcut_overrides["open-settings"].is_some());
         let custom = settings.borrow().shortcut_overrides["open-settings"].clone();
         window.click("shortcut-enabled-0", cx);
