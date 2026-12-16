@@ -8113,7 +8113,7 @@ mod tests {
                     cx,
                 );
                 for name in ["alpha", "beta"] {
-                    let host = Host::new(name, "localhost", "user");
+                    let host = Host::new(name, format!("{name}.example"), "user");
                     let terminal = cx.new(|_| crate::terminal::Terminal::new(80, 24));
                     let view =
                         cx.new(|cx| crate::terminal::TerminalView::new(host.clone(), terminal, cx));
@@ -8142,7 +8142,16 @@ mod tests {
             window.click("connection-sidebar-toggle", cx);
             window.render_frame(cx);
             let status = window.find("session-status").bounds();
+            assert!(window.try_find("empty-session-status").is_none());
             assert!(window.find("status-address").visible());
+            for (tab, address) in [("tab-1", "beta.example"), ("tab-0", "alpha.example")] {
+                window.click(tab, cx);
+                window.render_frame(cx);
+                assert_eq!(window.find("status-address").value().as_deref(), Some(address));
+                for field in ["status-os", "status-arch", "status-user", "status-latency"] {
+                    assert!(window.find(field).visible(), "{field}");
+                }
+            }
             let left = window.find("status-address").bounds().left() - status.left();
             let right = status.right() - window.find("status-latency").bounds().right();
             assert!(left > px(0.) && (left - right).as_f32().abs() <= 1.);
@@ -8150,6 +8159,10 @@ mod tests {
                 <= window.find("tab-0").bounds().left());
             window.click("connection-sidebar-toggle", cx);
             window.render_frame(cx);
+            assert!(window.find("connection-sidebar").visible());
+            assert!(window.try_find("session-status").is_none());
+            assert!(window.try_find("status-address").is_none());
+            assert!(window.find("empty-session-status").visible());
             let previous_tools = window.find("tools-panel").bounds().size.height;
             let tab_bar_height = window.find("tab-bar").bounds().size.height;
             assert_eq!(tab_bar_height, px(36.));
