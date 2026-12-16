@@ -128,9 +128,26 @@ fn host_mark_size(family: &str, interface_size: f32) -> Pixels {
     px(base + (interface_size.round().clamp(13., 16.) - 14.) * 0.5)
 }
 
+/// Canonical's Circle of Friends, with the orange tile used by ubuntu.com
+/// at sidebar sizes and a circular badge in the system overview.
+pub(crate) fn ubuntu_badge(size: Pixels, round: bool) -> Div {
+    h_flex()
+        .size(size)
+        .rounded(size * if round { 0.5 } else { 0.21 })
+        .bg(rgb(0xe95420))
+        .justify_center()
+        .items_center()
+        .child(
+            Icon::default()
+                .data(include_bytes!("../assets/host-icons/ubuntu.svg").as_slice())
+                .size(size * if round { 0.74 } else { 0.80 })
+                .text_color(rgb(0xffffff)),
+        )
+}
+
 pub(crate) fn host_system_mark(family: &str, style: HostIconStyle, tint: Hsla, size: Pixels, cx: &App) -> Option<Icon> {
     let (file, color): (&[u8], Option<u32>) = match family {
-        "ubuntu" => (include_bytes!("../assets/host-icons/ubuntu-compact.svg"), Some(if cx.theme().is_dark() { 0xff8950 } else { 0xd84309 })),
+        "ubuntu" => (include_bytes!("../assets/host-icons/ubuntu.svg"), Some(0xe95420)),
         "debian" => (include_bytes!("../assets/host-icons/debian-compact.svg"), Some(if cx.theme().is_dark() { 0xff6385 } else { 0xc60043 })),
         "linux" => (include_bytes!("../assets/host-icons/linux-mono.svg"), None),
         "fedora" => (include_bytes!("../assets/host-icons/fedora.svg"), Some(0x51a2da)),
@@ -285,7 +302,9 @@ impl HostPanel {
                 .into_any_element();
         };
         let size = host_mark_size(family, interface_size);
-        let content = if self.host_icon_style == HostIconStyle::Brand
+        let content = if family == "ubuntu" && self.host_icon_style == HostIconStyle::Brand {
+            ubuntu_badge(size, false).into_any_element()
+        } else if self.host_icon_style == HostIconStyle::Brand
             && let Some(image) = host_system_icon(family)
         {
             h_flex()
