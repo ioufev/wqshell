@@ -538,6 +538,8 @@ impl MonitorPanel {
             .id("session-status").test_support()
             .justify_center().px_3().overflow_hidden()
             .text_xs().text_color(cx.theme().muted_foreground)
+            .child(copy("status-address", &host.address))
+            .child(divider())
             .child(div().id("status-os").test_support().aria_value(os.to_owned())
                 .min_w_0().flex_shrink(12.).truncate().child(os.to_owned())
                 .when_some(info, |item, info| {
@@ -549,8 +551,6 @@ impl MonitorPanel {
             .child(copy("status-arch", arch))
             .child(divider())
             .child(copy("status-user", &host.username))
-            .child(divider())
-            .child(copy("status-address", &host.address))
             .child(divider())
             .child(h_flex().id("status-latency").test_support()
                 .flex_none().w(px(18.) + cx.theme().font_size * 3.25).gap_1().items_center()
@@ -2296,7 +2296,7 @@ mod tests {
             assert!(arch.right() <= os.left() + px(180.) && arch.top() == os.top());
             let bar = window.find("session-status").bounds();
             let mut edge = bar.left();
-            for id in ["status-os", "status-arch", "status-user", "status-address", "status-latency"] {
+            for id in ["status-address", "status-os", "status-arch", "status-user", "status-latency"] {
                 let field = window.find(id).bounds();
                 assert!(field.left() >= edge && field.size.width > px(0.), "{id}");
                 assert!(field.bottom() <= bar.bottom() && field.right() <= bar.right(), "{id}");

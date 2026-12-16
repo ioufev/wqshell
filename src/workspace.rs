@@ -4640,7 +4640,11 @@ impl Workspace {
                     .min_h(px(0.))
                     .child(content),
             )
-            .child(self.monitor.read(cx).session_status(host, cx))
+            .child(if self.sidebar_layout.sidebar_hidden {
+                self.monitor.read(cx).session_status(host, cx)
+            } else {
+                visual::status_bar(cx).id("empty-session-status").test_support().into_any_element()
+            })
             .into_any_element()
     }
 
@@ -8112,21 +8116,23 @@ mod tests {
             window.click("tool-command", cx);
             let sidebar = window.find("connection-sidebar").bounds();
             let terminal = window.find("terminal-panel").bounds();
-            let status = window.find("session-status").bounds();
+            let status = window.find("empty-session-status").bounds();
             assert_eq!(status.size.height, px(26.));
             window.click("connections-panel-toggle", cx);
             window.render_frame(cx);
             let collapsed = window.find("collapsed-host-bar").bounds();
+            assert_eq!(window.find("empty-session-status").bounds(), status);
             assert_eq!(collapsed.top(), status.top());
             assert_eq!(collapsed.bottom(), status.bottom());
             window.click("connections-panel-toggle", cx);
             window.render_frame(cx);
-            assert!(window.find("status-address").visible());
-            let left = window.find("status-os").bounds().left() - status.left();
-            let right = status.right() - window.find("status-latency").bounds().right();
-            assert!(left > px(0.) && (left - right).as_f32().abs() <= 1.);
             window.click("connection-sidebar-toggle", cx);
             window.render_frame(cx);
+            let status = window.find("session-status").bounds();
+            assert!(window.find("status-address").visible());
+            let left = window.find("status-address").bounds().left() - status.left();
+            let right = status.right() - window.find("status-latency").bounds().right();
+            assert!(left > px(0.) && (left - right).as_f32().abs() <= 1.);
             assert!(window.find("connection-sidebar-toggle").bounds().right()
                 <= window.find("tab-0").bounds().left());
             window.click("connection-sidebar-toggle", cx);
