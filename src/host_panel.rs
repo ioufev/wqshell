@@ -103,16 +103,12 @@ impl Render for ConnectionDrag {
 fn host_system_icon(family: &str) -> Option<Arc<RenderImage>> {
     use std::sync::OnceLock;
 
-    static UBUNTU: OnceLock<Arc<RenderImage>> = OnceLock::new();
-    static DEBIAN: OnceLock<Arc<RenderImage>> = OnceLock::new();
+    if family != "linux" {
+        return None;
+    }
     static LINUX: OnceLock<Arc<RenderImage>> = OnceLock::new();
-
-    let (cached, bytes): (_, &[u8]) = match family {
-        "ubuntu" => (&UBUNTU, include_bytes!("../assets/host-icons/ubuntu.png")),
-        "debian" => (&DEBIAN, include_bytes!("../assets/host-icons/debian.png")),
-        "linux" => (&LINUX, include_bytes!("../assets/host-icons/linux.png")),
-        _ => return None,
-    };
+    let cached = &LINUX;
+    let bytes = include_bytes!("../assets/host-icons/linux.png");
     Some(cached.get_or_init(|| {
         let mut pixels = image::load_from_memory_with_format(bytes, image::ImageFormat::Png)
             .expect("valid embedded host system icon")
@@ -126,8 +122,7 @@ fn host_system_icon(family: &str) -> Option<Arc<RenderImage>> {
 
 fn host_mark_size(family: &str, interface_size: f32) -> Pixels {
     let base = match family {
-        "ubuntu" => 16.,
-        "debian" => 18.,
+        "ubuntu" | "debian" => 18.,
         _ => 17.,
     };
     px(base + (interface_size.round().clamp(13., 16.) - 14.) * 0.5)
@@ -135,8 +130,8 @@ fn host_mark_size(family: &str, interface_size: f32) -> Pixels {
 
 fn host_system_mark(family: &str, style: HostIconStyle, tint: Hsla, size: Pixels, cx: &App) -> Option<Icon> {
     let (file, color): (&[u8], Option<u32>) = match family {
-        "ubuntu" => (include_bytes!("../assets/host-icons/ubuntu-mono.svg"), None),
-        "debian" => (include_bytes!("../assets/host-icons/debian-mono.svg"), None),
+        "ubuntu" => (include_bytes!("../assets/host-icons/ubuntu-compact.svg"), Some(if cx.theme().is_dark() { 0xff8950 } else { 0xd84309 })),
+        "debian" => (include_bytes!("../assets/host-icons/debian-compact.svg"), Some(if cx.theme().is_dark() { 0xff6385 } else { 0xc60043 })),
         "linux" => (include_bytes!("../assets/host-icons/linux-mono.svg"), None),
         "fedora" => (include_bytes!("../assets/host-icons/fedora.svg"), Some(0x51a2da)),
         "rhel" => (include_bytes!("../assets/host-icons/redhat.svg"), Some(0xee0000)),
@@ -296,9 +291,6 @@ impl HostPanel {
             h_flex()
                 .justify_center()
                 .size(size)
-                .when(family == "ubuntu", |badge| {
-                    badge.size(size + px(2.)).rounded_full().bg(rgb(0xffffff))
-                })
                 .child(img(image).size(size).object_fit(ObjectFit::Contain))
                 .into_any_element()
         } else if let Some(mark) = host_system_mark(family, self.host_icon_style, tint, size, cx) {
@@ -1773,9 +1765,9 @@ mod tests {
     fn host_marks_balance_round_and_narrow_shapes_with_interface_size() {
         use super::{host_mark_size, px};
 
-        assert_eq!(host_mark_size("ubuntu", 14.), px(16.));
+        assert_eq!(host_mark_size("ubuntu", 14.), px(18.));
         assert_eq!(host_mark_size("debian", 14.), px(18.));
-        assert_eq!(host_mark_size("ubuntu", 16.), px(17.));
+        assert_eq!(host_mark_size("ubuntu", 16.), px(19.));
         assert_eq!(host_mark_size("debian", 16.), px(19.));
     }
 
