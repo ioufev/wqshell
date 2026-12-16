@@ -14,6 +14,46 @@ use gpui_kit::{
 
 use gpui_kit::prelude::FluentBuilder as _;
 
+pub(crate) fn detail_background(cx: &App) -> gpui_kit::Background {
+    use gpui_kit::{linear_color_stop, linear_gradient};
+
+    let (start, end) = if cx.theme().is_dark() {
+        (0x1d304e, 0x132c32)
+    } else {
+        (0xe3eeff, 0xe4f7f6)
+    };
+    linear_gradient(
+        145.,
+        linear_color_stop(Hsla::from(rgb(start)).opacity(0.97), 0.),
+        linear_color_stop(Hsla::from(rgb(end)).opacity(0.97), 1.),
+    )
+}
+
+pub(crate) fn detail_card(cx: &App) -> Div {
+    gpui_kit::component::v_flex()
+        .flex_none()
+        .rounded(px(10.))
+        .border_1()
+        .border_color(cx.theme().primary.opacity(0.18))
+        .bg(surface(cx).opacity(0.76))
+        .px_3()
+        .py_2()
+}
+
+pub(crate) fn detail_heading(
+    icon: IconName,
+    title: impl Into<gpui_kit::SharedString>,
+    cx: &App,
+) -> Div {
+    h_flex()
+        .items_center()
+        .gap_2()
+        .text_sm()
+        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+        .child(Icon::new(icon).size(px(15.)).text_color(cx.theme().primary))
+        .child(title.into())
+}
+
 pub(crate) fn status_bar(cx: &App) -> Div {
     h_flex()
         .flex_none()

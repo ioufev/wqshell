@@ -614,12 +614,13 @@ impl DockerOverview {
         let Some((_, info)) = self.instances.get(self.active).cloned() else {
             return;
         };
-        window.open_dialog(cx, move |dialog, window, _| {
+        window.open_dialog(cx, move |dialog, window, cx| {
             let height = (window.viewport_size().height.as_f32() - 150.).clamp(180., 500.);
             let width = (window.viewport_size().width - px(56.)).clamp(px(0.), px(700.));
             let info = info.clone();
             dialog
                 .title(t!("Engine details"))
+                .bg(visual::detail_background(cx))
                 .width(width)
                 .content(move |body, _, cx| {
                     body.child(
@@ -829,16 +830,11 @@ fn restart_policy(policy: &Value) -> (String, Option<std::borrow::Cow<'static, s
 
 impl DockerOverview {
     fn instance_details(info: &Instance, cx: &App) -> impl IntoElement {
-        let section = |title: std::borrow::Cow<'static, str>| {
-            v_flex().gap_2().child(
-                div()
-                    .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(cx.theme().muted_foreground)
-                    .child(title),
-            )
+        let section = |icon, title: std::borrow::Cow<'static, str>| {
+            visual::detail_card(cx)
+                .gap_2()
+                .child(visual::detail_heading(icon, title, cx))
         };
-        let divider = || div().border_t_1().border_color(visual::divider(cx));
         let value = |text: SharedString| div().whitespace_normal().child(text);
         let technical =
             |text: SharedString| value(text).font(font(cx.theme().mono_font_family.clone()));
@@ -877,14 +873,13 @@ impl DockerOverview {
             };
 
         v_flex()
-            .gap_3()
-            .px_3()
-            .py_2()
+            .gap(px(10.))
+            .pr_1()
             .child(
-                section(t!("Engine"))
+                section(IconName::Box, t!("Engine"))
                     .child(engine_detail_row(
                         t!("Engine version"),
-                        value(info.label().into()),
+                        value(info.label().into()).font_weight(FontWeight::SEMIBOLD),
                         cx,
                     ))
                     .child(engine_detail_row(
@@ -898,9 +893,8 @@ impl DockerOverview {
                         cx,
                     )),
             )
-            .child(divider())
             .child(
-                section(t!("Storage and connection"))
+                section(IconName::HardDrive, t!("Storage and connection"))
                     .child(engine_detail_row(
                         t!("Docker endpoint"),
                         technical(info.endpoint.clone().into()),
@@ -918,9 +912,8 @@ impl DockerOverview {
                     ))
                     .child(engine_detail_row(t!("Docker Hub mirrors"), mirrors, cx)),
             )
-            .child(divider())
             .child(
-                section(t!("Service"))
+                section(IconName::Activity, t!("Service"))
                     .child(engine_detail_row(
                         t!("Docker service"),
                         value(service_value(&info.service_active).into()),

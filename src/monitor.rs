@@ -2046,6 +2046,7 @@ struct SystemInfo {
 
 #[derive(Clone)]
 struct InfoGroup {
+    icon: IconName,
     title: Option<std::borrow::Cow<'static, str>>,
     rows: Vec<(std::borrow::Cow<'static, str>, String)>,
 }
@@ -2054,12 +2055,13 @@ impl SystemInfo {
     fn open(self, window: &mut Window, cx: &mut App) {
         let info = self;
         let copy_info = info.copy_text();
-        window.open_dialog(cx, move |dialog, window, _| {
+        window.open_dialog(cx, move |dialog, window, cx| {
             let preview = info.clone();
             let viewport = window.viewport_size();
             let copy_info = copy_info.clone();
             dialog
                 .title(t!("System information"))
+                .bg(visual::detail_background(cx))
                 .width((viewport.width - px(48.)).min(px(600.)))
                 .content(move |content, _, cx| {
                     content.child(preview.render(viewport.height, cx))
@@ -2090,6 +2092,7 @@ impl SystemInfo {
 
     fn new(metrics: &SystemMetrics, host_address: &str, locale: &str) -> Self {
         let system = InfoGroup {
+            icon: IconName::Monitor,
             title: None,
             rows: vec![
                 (
@@ -2104,6 +2107,7 @@ impl SystemInfo {
             ],
         };
         let host = InfoGroup {
+            icon: IconName::Server,
             title: Some(t!("Host overview", locale = locale)),
             rows: vec![
                 ("IP".into(), host_address.to_owned()),
@@ -2111,6 +2115,7 @@ impl SystemInfo {
             ],
         };
         let mut hardware = InfoGroup {
+            icon: IconName::Cpu,
             title: Some(t!("Hardware", locale = locale)),
             rows: Vec::new(),
         };
@@ -2127,6 +2132,7 @@ impl SystemInfo {
             hardware.rows.push((t!("Machine model", locale = locale), model.clone()));
         }
         let mut runtime = InfoGroup {
+            icon: IconName::Activity,
             title: Some(t!("Runtime", locale = locale)),
             rows: vec![
                 (t!("Uptime", locale = locale), format_uptime(metrics.uptime, locale)),
@@ -2162,18 +2168,14 @@ impl SystemInfo {
         div()
             .id("system-info-preview")
             .test_support()
-            .max_h((height - px(176.)).clamp(px(80.), px(520.)))
+            .max_h((height - px(176.)).clamp(px(80.), px(600.)))
             .overflow_y_scroll()
-            .child(v_flex().gap(px(18.)).pr_2().children(self.groups.iter().enumerate().map(
+            .child(v_flex().gap(px(10.)).pr_1().children(self.groups.iter().enumerate().map(
                 |(group_index, group)| {
-                    v_flex()
+                    visual::detail_card(cx)
                         .gap(px(2.))
                         .children(group.title.as_ref().map(|title| {
-                            div()
-                                .pb_1()
-                                .text_sm()
-                                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                                .child(title.clone())
+                            visual::detail_heading(group.icon, title.clone(), cx).pb_1()
                         }))
                         .children(group.rows.iter().enumerate().map(|(row, (label, value))| {
                             let lead = group_index == 0 && row == 0;
@@ -2185,8 +2187,13 @@ impl SystemInfo {
                                 .gap_3()
                                 .min_h(px(if lead { 36. } else { 28. }))
                                 .py(px(if lead { 4. } else { 2. }))
-                                .child(div().w(px(128.)).flex_none().text_sm()
-                                    .text_color(cx.theme().muted_foreground).child(label.clone()))
+                                .child(if lead {
+                                    visual::detail_heading(group.icon, label.clone(), cx)
+                                        .w(px(128.)).flex_none().pt(px(3.))
+                                } else {
+                                    div().w(px(128.)).flex_none().text_sm()
+                                        .text_color(cx.theme().muted_foreground).child(label.clone())
+                                })
                                 .child(crate::dialog_input::selectable_text(
                                     ElementId::Name(format!("system-info-value-{group_index}-{row}").into()),
                                     value,
