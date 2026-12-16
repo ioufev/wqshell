@@ -168,6 +168,9 @@ struct HttpMappingPort(u16);
 
 impl Global for HttpMappingPort {}
 
+struct SessionScheme(TerminalScheme);
+impl Global for SessionScheme {}
+
 struct HiddenToolTabs(BTreeSet<String>);
 impl gpui_kit::Global for HiddenToolTabs {}
 
@@ -767,6 +770,11 @@ impl Workspace {
         if cx.try_global::<HiddenToolTabs>().is_none() {
             cx.set_global(HiddenToolTabs(settings.hidden_tool_tabs.clone()));
         }
+        if let Some(current) = cx.try_global::<SessionScheme>() {
+            settings.terminal_scheme = current.0;
+        } else {
+            cx.set_global(SessionScheme(settings.terminal_scheme));
+        }
         let hidden_tool_tabs = cx.global::<HiddenToolTabs>().0.clone();
         crate::shortcuts::apply(&settings.shortcut_overrides, cx);
         settings.appearance.apply(window, cx);
@@ -872,6 +880,14 @@ impl Workspace {
         subscriptions.push(cx.observe_global::<gpui_kit::component::theme::Theme>(|this, cx| {
             this.monitor.update(cx, |_, cx| cx.notify());
             this.host_panel.update(cx, |_, cx| cx.notify());
+        }));
+        subscriptions.push(cx.observe_global::<SessionScheme>(|this, cx| {
+            let scheme = cx.global::<SessionScheme>().0;
+            if this.terminal_scheme != scheme {
+                this.terminal_scheme = scheme;
+                this.refresh_terminal_palettes(cx);
+                cx.notify();
+            }
         }));
         subscriptions.push(cx.observe_global::<HiddenToolTabs>(|this, cx| {
             let next = cx.global::<HiddenToolTabs>().0.clone();
@@ -1061,9 +1077,14 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.terminal_scheme = scheme;
-        self.refresh_terminal_palettes(cx);
+        self.apply_terminal_scheme(scheme, cx);
         self.save_settings(window, cx);
+    }
+
+    fn apply_terminal_scheme(&mut self, scheme: TerminalScheme, cx: &mut Context<Self>) {
+        self.terminal_scheme = scheme;
+        cx.set_global(SessionScheme(scheme));
+        self.refresh_terminal_palettes(cx);
         cx.notify();
     }
 
@@ -1377,9 +1398,7 @@ impl Workspace {
         scheme: TerminalScheme,
         cx: &mut Context<Self>,
     ) {
-        self.terminal_scheme = scheme;
-        self.refresh_terminal_palettes(cx);
-        cx.notify();
+        self.apply_terminal_scheme(scheme, cx);
     }
 
     #[cfg(debug_assertions)]
@@ -3763,8 +3782,12 @@ impl Workspace {
             },
             TabState::Sftp(_) => cx.theme().success,
         };
-        let ink = Hsla::from(rgb(0xffffff));
-        let backdrop = Hsla::from(rgb(0x52758a));
+        let (backdrop, ink) = if active {
+            let (background, foreground) = self.terminal_scheme.active_tab_colors();
+            (to_hsla(background), to_hsla(foreground))
+        } else {
+            (cx.theme().transparent, cx.theme().muted_foreground)
+        };
         visual::work_tab(active, cx)
             .when(active, |tab| tab.bg(backdrop).border_color(backdrop).text_color(ink))
             .id(ElementId::Name(format!("tab-{}", tab.id).into()))
@@ -3835,7 +3858,7 @@ impl Workspace {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .text_color(if active { ink.opacity(0.78) } else { cx.theme().muted_foreground })
+                    .text_color(if active { ink.opacity(0.78) } else { ink })
                     .when(!active, |this| this.opacity(0.))
                     .group_hover(group.as_str(), |this| this.opacity(1.))
                     .hover(|this| {
@@ -7916,6 +7939,16 @@ mod tests {
         };
         let (source_window, source) = open(cx, "source", 50.);
         let (destination_window, destination) = open(cx, "destination", 900.);
+        let scheme = super::TerminalScheme::MOLOKAI;
+        cx.update(|cx| source.update(cx, |view, cx| view.apply_terminal_scheme(scheme, cx)));
+        cx.update(|cx| {
+            let target = destination.read(cx);
+            assert_eq!(target.terminal_scheme, scheme);
+            let super::TabState::Open(view) = &target.tabs[0].state else {
+                panic!("missing terminal");
+            };
+            assert_eq!(view.read(cx).terminal.read(cx).palette(), scheme.palette());
+        });
         let terminal = cx.update(|cx| {
             source.update(cx, |source, cx| {
                 let super::TabState::Open(view) = &source.tabs[0].state else {

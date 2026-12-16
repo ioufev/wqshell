@@ -278,9 +278,46 @@ impl TerminalScheme {
         Cow::Borrowed(self.theme().label)
     }
 
+    /// Match the terminal edge touching the tab, independent of wallpaper opacity.
+    pub(crate) fn active_tab_colors(self) -> (Rgb, Rgb) {
+        let white = rgb(0xffffff);
+        if self == Self::WQSHELL {
+            return (rgb(0x52758a), white);
+        }
+        let palette = self.palette();
+        let edge = palette.gradient.map_or(palette.background, |g| g.top);
+        tab_colors(edge)
+    }
+
     pub fn palette(self) -> Palette {
         self.theme().palette
     }
+}
+
+fn tab_colors(edge: Rgb) -> (Rgb, Rgb) {
+    const MIN_CONTRAST: f64 = 4.5;
+    let white = rgb(0xffffff);
+    let ink = rgb(0x17212b);
+    let (target, weight, text) = if edge.contrast(white) >= MIN_CONTRAST {
+        (white, 0.25, white)
+    } else {
+        (rgb(0x2a5f9b), 0.15, ink)
+    };
+    let mix = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * weight).round() as u8;
+    let background = Rgb {
+        r: mix(edge.r, target.r),
+        g: mix(edge.g, target.g),
+        b: mix(edge.b, target.b),
+    };
+    // Midtones can cross the contrast threshold after blending.
+    let foreground = if background.contrast(text) >= MIN_CONTRAST {
+        text
+    } else if background.contrast(white) >= MIN_CONTRAST {
+        white
+    } else {
+        rgb(0)
+    };
+    (background, foreground)
 }
 
 pub(crate) const fn rgb(value: u32) -> Rgb {
@@ -298,6 +335,17 @@ pub(crate) fn to_hsla(color: Rgb) -> Hsla {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn active_tabs_follow_palette_and_keep_text_readable() {
+        assert_eq!(TerminalScheme::default().active_tab_colors(), (rgb(0x52758a), rgb(0xffffff)));
+        assert_eq!(tab_colors(rgb(0)), (rgb(0x404040), rgb(0xffffff)));
+        assert_eq!(tab_colors(rgb(0xffffff)), (rgb(0xdfe7f0), rgb(0x17212b)));
+        for scheme in TerminalScheme::ALL {
+            let (background, text) = scheme.active_tab_colors();
+            assert!(background.contrast(text) >= 4.5, "{}", scheme.as_str());
+        }
+    }
 
     #[test]
     fn default_palette_is_dark_and_readable() {
