@@ -297,16 +297,13 @@ impl TerminalScheme {
 fn tab_colors(edge: Rgb, foreground: Rgb) -> (Rgb, Rgb) {
     const MIN_CONTRAST: f64 = 4.5;
     let white = rgb(0xffffff);
-    let ink = rgb(0x17212b);
     let dark = edge.contrast(white) >= 3.0
         || foreground.contrast(rgb(0)) > edge.contrast(rgb(0));
-    let (target, weight, text) = if dark {
-        (white, 0.25, white)
-    } else if edge.contrast(white) <= 1.2 {
-        // Keep near-white tabs distinct from the light toolbar without an outline.
-        (rgb(0x2563eb), 0.16, rgb(0x1e4296))
+    let (target, weight) = if dark {
+        (white, 0.25)
     } else {
-        (rgb(0x2a5f9b), 0.15, ink)
+        // Tint light schemes toward blue before enforcing white text contrast.
+        (rgb(0x2a5f9b), 0.85)
     };
     let mix = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * weight).round() as u8;
     let background = Rgb {
@@ -315,23 +312,12 @@ fn tab_colors(edge: Rgb, foreground: Rgb) -> (Rgb, Rgb) {
         b: mix(edge.b, target.b),
     };
     // Preserve white labels by darkening the blended surface in the same hue.
-    if dark {
-        let mut surface = background;
-        while surface.contrast(white) < MIN_CONTRAST {
-            let dim = |v: u8| (v as f32 * 0.96) as u8;
-            surface = Rgb { r: dim(surface.r), g: dim(surface.g), b: dim(surface.b) };
-        }
-        return (surface, white);
+    let mut surface = background;
+    while surface.contrast(white) < MIN_CONTRAST {
+        let dim = |v: u8| (v as f32 * 0.96) as u8;
+        surface = Rgb { r: dim(surface.r), g: dim(surface.g), b: dim(surface.b) };
     }
-    // Midtones can cross the contrast threshold after blending.
-    let foreground = if background.contrast(text) >= MIN_CONTRAST {
-        text
-    } else if background.contrast(white) >= MIN_CONTRAST {
-        white
-    } else {
-        rgb(0)
-    };
-    (background, foreground)
+    (surface, white)
 }
 
 pub(crate) const fn rgb(value: u32) -> Rgb {
@@ -354,20 +340,14 @@ mod tests {
     fn active_tabs_follow_palette_and_keep_text_readable() {
         assert_eq!(TerminalScheme::default().active_tab_colors(), (rgb(0x52758a), rgb(0xffffff)));
         assert_eq!(tab_colors(rgb(0), rgb(0xffffff)), (rgb(0x404040), rgb(0xffffff)));
-        assert_eq!(tab_colors(rgb(0xffffff), rgb(0)), (rgb(0xdce6fc), rgb(0x1e4296)));
         for edge in [rgb(0xffffff), rgb(0xf8fafc), rgb(0xfff8ed)] {
             let (background, text) = tab_colors(edge, rgb(0));
-            assert_eq!(text, rgb(0x1e4296));
+            assert_eq!(text, rgb(0xffffff));
             assert!(background.contrast(text) >= 4.5);
         }
         for scheme in TerminalScheme::ALL {
             let (background, text) = scheme.active_tab_colors();
-            let palette = scheme.palette();
-            if palette.background.contrast(rgb(0xffffff)) >= 3.0
-                || palette.foreground.contrast(rgb(0)) > palette.background.contrast(rgb(0))
-            {
-                assert_eq!(text, rgb(0xffffff), "{}", scheme.as_str());
-            }
+            assert_eq!(text, rgb(0xffffff), "{}", scheme.as_str());
             assert!(background.contrast(text) >= 4.5, "{}", scheme.as_str());
         }
     }
