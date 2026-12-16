@@ -601,7 +601,7 @@ fn file_layout_keeps_headers_outside_the_scrolling_panes() {
         .0;
     assert!(path_field.contains(".h(px(32.))"));
     assert!(path_field.contains(".flex_1()"));
-    assert!(path_bar.contains("blur_input_on_outside_click"));
+    assert!(path_bar.contains("field_input"));
     assert!(!path_bar.contains("sftp-path-display"));
     assert!(!path_bar.contains("sftp-edit-path"));
     assert!(!path_bar.contains("sftp-copy-path"));

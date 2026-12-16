@@ -1655,7 +1655,7 @@ impl Render for HostPanel {
                     ),
             )
             .child(
-                Input::new(&self.search)
+                crate::dialog_input::field_input(&self.search, cx, Input::new(&self.search)
                     .id("host-search")
                     .small()
                     .cleanable(true)
@@ -1663,7 +1663,7 @@ impl Render for HostPanel {
                         Icon::new(IconName::Search)
                             .small()
                             .text_color(visual::icon(cx)),
-                    ),
+                    )),
             )
             .child(
                 div()

@@ -2,17 +2,19 @@ use std::ops::Range;
 
 use gpui_kit::component::{
     ActiveTheme as _,
-    input::{Input, InputState},
+    input::{Enter, Escape, Input, InputState},
 };
 use gpui_kit::{
-    App, Div, ElementId, Entity, FocusHandle, Focusable as _, Hsla, InteractiveElement,
-    ParentElement as _, Styled as _, Window, div, px,
+    App, Div, ElementId, Entity, EntityId, FocusHandle, Focusable as _, Hsla, InteractiveElement,
+    IntoElement, ParentElement as _, RenderOnce, Styled as _, Window, div, px, rgb,
 };
 
 pub(crate) fn form_border_color(focused: bool, cx: &App) -> Hsla {
     let theme = cx.theme();
     if focused {
-        theme.input.blend(theme.ring.opacity(0.68))
+        theme.primary
+    } else if !theme.is_dark() {
+        rgb(0xdce1e8).into()
     } else {
         theme.input
     }
@@ -20,20 +22,123 @@ pub(crate) fn form_border_color(focused: bool, cx: &App) -> Hsla {
 
 pub(crate) fn form_input(
     state: &Entity<InputState>,
-    window: &Window,
+    _window: &Window,
     cx: &App,
     configure: impl FnOnce(Input) -> Input,
 ) -> Div {
-    let focus = state.read(cx).focus_handle(cx);
-    let input = Input::new(state)
-        .focus_bordered(false)
-        .border_color(form_border_color(focus.is_focused(window), cx));
-    blur_input_on_outside_click(state, cx, configure(input))
+    field_input(
+        state,
+        cx,
+        configure(Input::new(state).h(px(32.)).px(px(10.))),
+    )
+}
+
+/// Settings apply live. Confirm or leave the field without closing the settings window.
+pub(crate) fn preference_input(state: &Entity<InputState>, cx: &App, input: Input) -> Div {
+    field_frame(state, cx, input, Some(true))
+}
+
+pub(crate) fn field_input(state: &Entity<InputState>, cx: &App, input: Input) -> Div {
+    field_frame(state, cx, input, None)
+}
+
+pub(crate) fn validated_preference(
+    state: &Entity<InputState>,
+    cx: &App,
+    input: Input,
+    valid: bool,
+) -> Div {
+    field_frame(state, cx, input, Some(valid))
+}
+
+fn field_frame(
+    state: &Entity<InputState>,
+    cx: &App,
+    input: Input,
+    preference_valid: Option<bool>,
+) -> Div {
+    div().min_w_0().child(FieldFrame {
+        id: state.entity_id(),
+        focus: state.read(cx).focus_handle(cx),
+        input,
+        preference_valid,
+    })
+}
+
+#[derive(IntoElement)]
+struct FieldFrame {
+    id: EntityId,
+    preference_valid: Option<bool>,
+    focus: FocusHandle,
+    input: Input,
+}
+
+impl RenderOnce for FieldFrame {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let focused = self.focus.is_focused(window);
+        let hover = if cx.theme().is_dark() {
+            cx.theme().input.blend(cx.theme().primary.opacity(0.4))
+        } else {
+            rgb(0xa8b8cf).into()
+        };
+        // Draw inside the existing frame so compact inputs keep their original hit area.
+        let invalid = self.preference_valid == Some(false);
+        let border = div()
+            .absolute()
+            .inset_0()
+            .rounded(px(6.))
+            .border_1()
+            .border_color(if invalid {
+                cx.theme().danger
+            } else {
+                form_border_color(focused, cx)
+            });
+        // Keep keyboard dispatch in the enclosing dialog after editing ends.
+        let frame = window
+            .use_keyed_state(("field-frame", self.id), cx, |_, cx| cx.focus_handle())
+            .read(cx)
+            .clone();
+        let outside = frame.clone();
+        let escape = frame.clone();
+        let mut field = div()
+            .relative()
+            .min_w_0()
+            .track_focus(&frame)
+            .on_mouse_down_out(move |_, window, cx| {
+                if self.focus.is_focused(window) {
+                    outside.focus(window, cx);
+                }
+            });
+        if focused {
+            field = field.capture_action(move |_: &Escape, window, cx| {
+                escape.focus(window, cx);
+                cx.stop_propagation();
+            });
+            if self.preference_valid.is_some() {
+                field = field.capture_action(move |_: &Enter, window, cx| {
+                    frame.focus(window, cx);
+                    cx.stop_propagation();
+                });
+            }
+        }
+        field
+            .child(
+                self.input
+                    .focus_bordered(false)
+                    .rounded(px(6.))
+                    .border_color(gpui_kit::transparent_black()),
+            )
+            .child(if focused || invalid {
+                border
+            } else {
+                border.hover(|s| s.border_color(hover))
+            })
+    }
 }
 
 /// Use the file path field's height and type size for tool searches.
 pub(crate) fn tool_search(state: &Entity<InputState>, id: impl Into<ElementId>, cx: &App) -> Div {
-    blur_input_on_outside_click(
+    field_input(
         state,
         cx,
         Input::new(state).id(id).w_full().h(px(32.)).text_sm(),

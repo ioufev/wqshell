@@ -650,6 +650,8 @@ pub fn interaction_page(settings: Settings, change: Change, cx: &mut App) -> Any
 }
 
 struct RuleInputs {
+    pattern_valid: bool,
+    color_valid: bool,
     pattern: Entity<InputState>,
     note: Entity<InputState>,
     color: Entity<InputState>,
@@ -751,6 +753,8 @@ impl HighlightRulesEditor {
             .rules
             .iter()
             .map(|rule| RuleInputs {
+                pattern_valid: rule.valid_pattern(),
+                color_valid: rule.valid_color(),
                 pattern: cx.new(|cx| {
                     InputState::new(window, cx)
                         .default_value(rule.pattern.clone())
@@ -769,12 +773,7 @@ impl HighlightRulesEditor {
             })
             .collect();
         for (index, inputs) in self.rules.iter().enumerate() {
-            for kind in 0..3 {
-                let source = match kind {
-                    0 => &inputs.pattern,
-                    1 => &inputs.note,
-                    _ => &inputs.color,
-                };
+            for source in [&inputs.pattern, &inputs.note, &inputs.color] {
                 let entity = cx.entity().downgrade();
                 let revision = self.revision.clone();
                 let expected_revision = revision.get();
@@ -788,7 +787,7 @@ impl HighlightRulesEditor {
                         if revision.get() != expected_revision {
                             return;
                         }
-                        let _ = entity.update(cx, |this, cx| this.input_changed(index, kind, cx));
+                        let _ = entity.update(cx, |this, cx| this.input_changed(index, cx));
                     });
                 });
                 self.subscriptions.push(subscription);
@@ -796,22 +795,22 @@ impl HighlightRulesEditor {
         }
     }
 
-    fn input_changed(&mut self, index: usize, kind: usize, cx: &mut Context<Self>) {
+    fn input_changed(&mut self, index: usize, cx: &mut Context<Self>) {
         let mut next = self.settings.borrow().clone();
         let Some(rule) = next.highlights.rules.get_mut(index) else {
             return;
         };
-        let inputs = &self.rules[index];
-        match kind {
-            0 => rule.pattern = inputs.pattern.read(cx).value().to_string(),
-            1 => rule.note = inputs.note.read(cx).value().to_string(),
-            _ => rule.color = inputs.color.read(cx).value().to_string(),
-        }
+        let inputs = &mut self.rules[index];
+        rule.pattern = inputs.pattern.read(cx).value().to_string();
+        rule.note = inputs.note.read(cx).value().to_string();
+        rule.color = inputs.color.read(cx).value().to_string();
+        inputs.pattern_valid = rule.valid_pattern();
+        inputs.color_valid = rule.valid_color();
         self.error = if rule.pattern.len() > 500 {
             Some(t!("Regular expressions are limited to 500 characters.").into_owned())
-        } else if !rule.valid_pattern() {
+        } else if !inputs.pattern_valid {
             Some(t!("Invalid regular expression.").into_owned())
-        } else if !rule.valid_color() {
+        } else if !inputs.color_valid {
             Some(t!("Use a six-digit hex color, for example #e14646.").into_owned())
         } else {
             None
@@ -1219,13 +1218,13 @@ impl HighlightRulesEditor {
                     this.commit(next, window, cx);
                 }))
                 .into_any_element(),
-            Input::new(&pattern)
+            crate::dialog_input::validated_preference(&pattern, cx, Input::new(&pattern)
                 .id(ElementId::Name(format!("highlight-pattern-{index}").into()))
-                .small()
+                .small(), inputs.pattern_valid)
                 .into_any_element(),
-            Input::new(&note)
+            crate::dialog_input::preference_input(&note, cx, Input::new(&note)
                 .id(ElementId::Name(format!("highlight-note-{index}").into()))
-                .small()
+                .small())
                 .into_any_element(),
             h_flex()
                 .gap_1()
@@ -1240,9 +1239,9 @@ impl HighlightRulesEditor {
                 )
                 .child(
                     div().flex_1().min_w_0().child(
-                        Input::new(&color)
+                        crate::dialog_input::validated_preference(&color, cx, Input::new(&color)
                             .id(ElementId::Name(format!("highlight-color-{index}").into()))
-                            .small(),
+                            .small(), inputs.color_valid),
                     ),
                 )
                 .into_any_element(),
@@ -1571,9 +1570,9 @@ impl Render for ShortcutsEditor {
                 t!("Select a shortcut, press a new key combination, then apply."),
             ))
             .child(
-                Input::new(&self.search)
+                crate::dialog_input::field_input(&self.search, cx, Input::new(&self.search)
                     .id("shortcut-search")
-                    .prefix(Icon::new(IconName::Search).small()),
+                    .prefix(Icon::new(IconName::Search).small())),
             )
             .child(if let Some(error) = error {
                 div()

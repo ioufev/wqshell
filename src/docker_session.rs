@@ -159,7 +159,7 @@ pub(crate) fn enter(target: Target, configure: bool, window: &mut Window, cx: &m
     let directory = cx.new(|cx| InputState::new(window, cx).placeholder(t!("Container default")));
     let shell =
         cx.new(|cx| InputState::new(window, cx).placeholder(t!("Automatic: Bash, then sh")));
-    window.open_alert_dialog(cx, move |alert, _, _| {
+    window.open_alert_dialog(cx, move |alert, _, cx| {
         let fields = [
             (&user, t!("User")),
             (&directory, t!("Working directory")),
@@ -173,7 +173,7 @@ pub(crate) fn enter(target: Target, configure: bool, window: &mut Window, cx: &m
                 v_flex()
                     .gap_1()
                     .child(label)
-                    .child(Input::new(state).small())
+                    .child(crate::dialog_input::field_input(state, cx, Input::new(state).small()))
             })))
             .button_props(
                 DialogButtonProps::default()
@@ -697,7 +697,7 @@ impl Render for LogView {
                             })),
                     )
                     .child(
-                        crate::dialog_input::blur_input_on_outside_click(
+                        crate::dialog_input::field_input(
                             &self.filter,
                             cx,
                             Input::new(&self.filter).small(),

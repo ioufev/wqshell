@@ -596,7 +596,9 @@ fn build_settings(
                                                 })
                                             )))
                                             .child(preference_row("HEX", h_flex().gap_2().items_center()
-                                                .child(Input::new(&icon_hex).id("host-icon-hex").w(px(116.)))
+                                                .child(crate::dialog_input::validated_preference(
+                                                    &icon_hex, cx, Input::new(&icon_hex).id("host-icon-hex"), valid,
+                                                ).w(px(116.)))
                                                 .child(div().size(px(20.)).rounded_full().bg(rgb(selected.rgb())))))
                                             .when(!valid, |page| page.child(div().text_sm().text_color(cx.theme().danger)
                                                 .child(t!("Use a six-digit hex color, for example #e14646."))))
@@ -1462,6 +1464,9 @@ fn font_page(
         .child(
             h_flex()
                 .id("terminal-font-metrics")
+                .w(px(300.))
+                .max_w_full()
+                .items_start()
                 .test_support()
                 .gap_4()
                 .child(
@@ -1474,7 +1479,9 @@ fn font_page(
                                 .font_weight(FontWeight::MEDIUM)
                                 .child(t!("Font size")),
                         )
-                        .child(Input::new(&font_size).id("terminal-font-size").w(px(120.)))
+                        .child(crate::dialog_input::preference_input(
+                            &font_size, cx, Input::new(&font_size).id("terminal-font-size").w_full(),
+                        ))
                         .child(
                             div()
                                 .text_xs()
@@ -1493,9 +1500,9 @@ fn font_page(
                                 .child(t!("Line height")),
                         )
                         .child(
-                            Input::new(&line_height)
-                                .id("terminal-line-height")
-                                .w(px(120.)),
+                            crate::dialog_input::preference_input(
+                                &line_height, cx, Input::new(&line_height).id("terminal-line-height").w_full(),
+                            ),
                         )
                         .child(
                             div()
@@ -1678,11 +1685,11 @@ fn color_scheme_page(
         )
         .child(
             div().flex_none().child(
-                Input::new(&search)
+                crate::dialog_input::field_input(&search, cx, Input::new(&search)
                     .id("terminal-scheme-search")
                     .small()
                     .cleanable(true)
-                    .prefix(Icon::new(IconName::Search).small()),
+                    .prefix(Icon::new(IconName::Search).small())),
             ),
         )
         .child(

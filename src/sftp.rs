@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use crate::{
-    dialog_input::{blur_input_on_outside_click, focus_name, focus_name_on_open, form_input},
+    dialog_input::{field_input, focus_name, focus_name_on_open, form_input},
     i18n::t,
     logging,
     remote_editor::{RemoteEditorWindow, TextFileTarget, editor_error},
@@ -2311,7 +2311,7 @@ impl SftpView {
             .child({
                 let input = self.path_input.as_ref().expect("path input is initialized");
                 let focus = input.read(cx).focus_handle(cx);
-                blur_input_on_outside_click(
+                field_input(
                     input,
                     cx,
                     Input::new(input)

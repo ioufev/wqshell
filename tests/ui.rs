@@ -1520,7 +1520,28 @@ fn terminal_font_settings_apply_and_clamp_immediately(cx: &mut TestAppContext) {
         assert!(window.try_find("terminal-font-family").is_some());
         assert!(window.try_find("terminal-cjk-font-family").is_some());
         assert!(window.try_find("terminal-font-mixed-preview").is_some());
-        assert!(window.try_find("terminal-font-metrics").is_some());
+        let metrics = window.find("terminal-font-metrics").bounds();
+        let size = window.find("terminal-font-size").bounds();
+        let height = window.find("terminal-line-height").bounds();
+        assert_eq!(size.top(), height.top());
+        assert_eq!(size.left(), metrics.left());
+        assert_eq!(height.right(), metrics.right());
+        assert_eq!(metrics.size.width, px(300.));
+        for id in ["terminal-font-size", "terminal-line-height"] {
+            window.click(id, cx);
+            window.render_frame(cx);
+            assert_eq!(window.find(id).focused(), Some(true));
+            window.click("terminal-font-metrics", cx);
+            window.render_frame(cx);
+            assert_eq!(window.find(id).focused(), Some(false));
+        }
+        for key in ["enter", "escape"] {
+            window.click("terminal-font-size", cx);
+            window.render_frame(cx);
+            window.press(key, cx);
+            window.render_frame(cx);
+            assert_eq!(window.find("terminal-font-size").focused(), Some(false));
+        }
         assert!(window.try_find("terminal-font-size").is_some());
         assert!(window.try_find("terminal-line-height").is_some());
         assert!(window.try_find("terminal-font-preview").is_some());

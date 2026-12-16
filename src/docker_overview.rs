@@ -2023,12 +2023,12 @@ impl DockerOverview {
     fn pull_image(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("nginx:alpine"));
         let view = cx.entity().downgrade();
-        window.open_alert_dialog(cx, move |alert, _, _| {
+        window.open_alert_dialog(cx, move |alert, _, cx| {
             let field = input.clone();
             let view = view.clone();
             alert
                 .title(t!("Pull image"))
-                .description(Input::new(&input).small())
+                .description(crate::dialog_input::field_input(&input, cx, Input::new(&input).small()))
                 .button_props(
                     DialogButtonProps::default()
                         .show_cancel(true)

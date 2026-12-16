@@ -22,7 +22,7 @@ use gpui_kit::*;
 use serde::Deserialize;
 
 use crate::{
-    dialog_input::blur_input_on_outside_click,
+    dialog_input::field_input,
     docker::{self, Container, DockerAccess, Engine, SystemAccess, is_rootless},
     file_icons::{FileIconTheme, entry_icon},
     i18n::t,
@@ -1422,7 +1422,7 @@ impl Render for ContainerFiles {
                     .border_b_1()
                     .border_color(visual::subtle_divider(cx))
                     .child(
-                        blur_input_on_outside_click(
+                        field_input(
                             &self.input,
                             cx,
                             Input::new(&self.input)
