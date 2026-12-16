@@ -620,7 +620,7 @@ impl DockerOverview {
             let info = info.clone();
             dialog
                 .title(t!("Engine details"))
-                .bg(visual::detail_background(cx))
+                .bg(visual::surface(cx))
                 .width(width)
                 .content(move |body, _, cx| {
                     body.child(
@@ -830,8 +830,8 @@ fn restart_policy(policy: &Value) -> (String, Option<std::borrow::Cow<'static, s
 
 impl DockerOverview {
     fn instance_details(info: &Instance, cx: &App) -> impl IntoElement {
-        let section = |icon, title: std::borrow::Cow<'static, str>| {
-            visual::detail_card(cx)
+        let section = |first, icon, title: std::borrow::Cow<'static, str>| {
+            visual::detail_section(first, cx)
                 .gap_2()
                 .child(visual::detail_heading(icon, title, cx))
         };
@@ -876,7 +876,7 @@ impl DockerOverview {
             .gap(px(10.))
             .pr_1()
             .child(
-                section(IconName::Box, t!("Engine"))
+                section(true, IconName::Box, t!("Engine"))
                     .child(engine_detail_row(
                         t!("Engine version"),
                         value(info.label().into()).font_weight(FontWeight::SEMIBOLD),
@@ -894,7 +894,7 @@ impl DockerOverview {
                     )),
             )
             .child(
-                section(IconName::HardDrive, t!("Storage and connection"))
+                section(false, IconName::HardDrive, t!("Storage and connection"))
                     .child(engine_detail_row(
                         t!("Docker endpoint"),
                         technical(info.endpoint.clone().into()),
@@ -913,7 +913,7 @@ impl DockerOverview {
                     .child(engine_detail_row(t!("Docker Hub mirrors"), mirrors, cx)),
             )
             .child(
-                section(IconName::Activity, t!("Service"))
+                section(false, IconName::Activity, t!("Service"))
                     .child(engine_detail_row(
                         t!("Docker service"),
                         value(service_value(&info.service_active).into()),

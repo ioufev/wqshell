@@ -2061,7 +2061,7 @@ impl SystemInfo {
             let copy_info = copy_info.clone();
             dialog
                 .title(t!("System information"))
-                .bg(visual::detail_background(cx))
+                .bg(visual::surface(cx))
                 .width((viewport.width - px(48.)).min(px(600.)))
                 .content(move |content, _, cx| {
                     content.child(preview.render(viewport.height, cx))
@@ -2172,7 +2172,7 @@ impl SystemInfo {
             .overflow_y_scroll()
             .child(v_flex().gap(px(10.)).pr_1().children(self.groups.iter().enumerate().map(
                 |(group_index, group)| {
-                    visual::detail_card(cx)
+                    visual::detail_section(group_index == 0, cx)
                         .gap(px(2.))
                         .children(group.title.as_ref().map(|title| {
                             visual::detail_heading(group.icon, title.clone(), cx).pb_1()
