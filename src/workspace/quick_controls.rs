@@ -16,7 +16,7 @@ pub(super) struct QuickControls {
     pub(super) updates: settings_dialog::QuickUpdates,
     sync: Option<Entity<SyncForm>>,
     watch: Option<Subscription>,
-    pub(super) background_slider: Option<(Entity<SliderState>, Subscription)>,
+    background_slider: Option<(Entity<SliderState>, Subscription)>,
 }
 
 impl Workspace {
@@ -34,35 +34,6 @@ impl Workspace {
                 }));
             cx.refresh_windows();
         }
-    }
-
-    pub(super) fn reset_background_slider(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let image = self.terminal_background_image.is_some();
-        let visuals = &self.terminal_visuals;
-        let slider = cx.new(|_| {
-            if image {
-                SliderState::new().default_value(f32::from(visuals.opacity))
-            } else {
-                SliderState::new()
-                    .min(60.)
-                    .max(120.)
-                    .default_value(f32::from(visuals.background_brightness))
-            }
-        });
-        let sub =
-            cx.subscribe_in(&slider, window, move |this, _, event, window, cx| {
-                if let SliderEvent::Change(SliderValue::Single(value)) = event {
-                    let mut next = this.current_settings(cx);
-                    if image {
-                        next.visuals_for_mut(cx.theme().is_dark()).opacity = *value as u8;
-                    } else {
-                        next.visuals_for_mut(cx.theme().is_dark()).background_brightness = *value as u8;
-                    }
-                    this.apply_extended_settings(next, window, cx);
-                    this.refresh_quick_preferences(cx);
-                }
-            });
-        self.quick.background_slider = Some((slider, sub));
     }
 
     pub(super) fn quick_popover(&self, sync: bool, cx: &mut Context<Self>) -> Popover {
@@ -119,7 +90,32 @@ impl Workspace {
                             .map(|form| cx.observe(form, |_, _, cx| cx.notify()));
                     }
                 } else if *open {
-                    this.reset_background_slider(window, cx);
+                    let image = this.terminal_background_image.is_some();
+                    let visuals = &this.terminal_visuals;
+                    let slider = cx.new(|_| {
+                        if image {
+                            SliderState::new().default_value(f32::from(visuals.opacity))
+                        } else {
+                            SliderState::new()
+                                .min(60.)
+                                .max(120.)
+                                .default_value(f32::from(visuals.background_brightness))
+                        }
+                    });
+                    let sub =
+                        cx.subscribe_in(&slider, window, move |this, _, event, window, cx| {
+                            if let SliderEvent::Change(SliderValue::Single(value)) = event {
+                                let mut next = this.current_settings(cx);
+                                if image {
+                                    next.terminal_visuals.opacity = *value as u8;
+                                } else {
+                                    next.terminal_visuals.background_brightness = *value as u8;
+                                }
+                                this.apply_extended_settings(next, window, cx);
+                                this.refresh_quick_preferences(cx);
+                            }
+                        });
+                    this.quick.background_slider = Some((slider, sub));
                 } else {
                     this.quick.background_slider = None;
                 }

@@ -448,7 +448,7 @@ mod tests {
         let palette = scheme.palette();
         let tomorrow = TerminalScheme::parse("tomorrow-night").palette();
         assert_eq!(scheme, TerminalScheme::WQSHELL);
-        assert_eq!(scheme.label(), "wqshell Dark");
+        assert_eq!(scheme.label(), "wqshell");
         assert_eq!(palette.ansi[12], rgb(0xc1e0ff));
         assert_eq!(palette.foreground, rgb(0xffffff));
         assert_eq!(palette.ansi[7], rgb(0xffffff));

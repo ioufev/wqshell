@@ -114,11 +114,11 @@ fn open_shell(
         .session_writer()
         .ok_or_else(|| anyhow::anyhow!(t!("Docker requires an active SSH session.")))?;
     let reply = writer.exec_pty(target.command("exec", &args))?;
+    let settings = crate::settings::Settings::load();
     cx.open_window(window_options(target.title()), move |_, cx| {
-        let palette = crate::workspace::SessionScheme::active(cx).palette();
         let terminal = cx.new(|_| {
             let mut terminal = Terminal::new(80, 24);
-            terminal.set_palette(palette);
+            terminal.set_palette(settings.terminal_scheme.palette());
             terminal
         });
         let weak = terminal.downgrade();
@@ -143,16 +143,7 @@ fn open_shell(
             });
         })
         .detach();
-        cx.new(|cx: &mut Context<TerminalView>| {
-            let update = |view: &mut TerminalView, cx: &mut Context<TerminalView>| {
-                let palette = crate::workspace::SessionScheme::active(cx).palette();
-                view.terminal.update(cx, |term, _| term.set_palette(palette));
-                cx.notify();
-            };
-            cx.observe_global::<crate::workspace::SessionScheme>(update).detach();
-            cx.observe_global::<gpui_kit::component::theme::Theme>(update).detach();
-            TerminalView::new(target.host, terminal, cx)
-        })
+        cx.new(|cx| TerminalView::new(target.host, terminal, cx))
     })?;
     Ok(())
 }
@@ -358,6 +349,7 @@ struct LogView {
     lines: VecDeque<LogLine>,
     parser: Processor,
     ansi: LogAnsi,
+    palette: Palette,
     highlights: HighlightSet,
     font_family: SharedString,
     font_size: u32,
@@ -406,8 +398,7 @@ fn open_logs(
                 });
                 let mut settings = Settings::load();
                 settings.normalize_terminal_font(cx);
-                cx.observe_global::<crate::workspace::SessionScheme>(|_, cx| cx.notify()).detach();
-                cx.observe_global::<gpui_kit::component::theme::Theme>(|_, cx| cx.notify()).detach();
+                let palette = target.terminal.read(cx).palette();
                 let highlights =
                     HighlightSet::from_settings(&settings.highlights, settings.language);
                 let mut view = LogView {
@@ -420,6 +411,7 @@ fn open_logs(
                     lines: VecDeque::new(),
                     parser: Processor::new(),
                     ansi: LogAnsi::default(),
+                    palette,
                     highlights,
                     font_family: settings.terminal_font.into(),
                     font_size: settings.terminal_font_size,
@@ -627,7 +619,6 @@ impl Render for LogView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 
-        let palette = crate::workspace::SessionScheme::active(cx).palette();
         let matcher = log_matcher(&self.filter.read(cx).value());
         let target = cx.entity().downgrade();
         let save = target.clone();
@@ -642,7 +633,7 @@ impl Render for LogView {
             .map(|line| {
                 let styles = log_styles(
                     line,
-                    &palette,
+                    &self.palette,
                     &self.highlights,
                     matcher.as_ref(),
                     cx.theme().warning.opacity(0.38),
@@ -782,8 +773,8 @@ impl Render for LogView {
                     .min_h_0()
                     .rounded_md()
                     .overflow_hidden()
-                    .bg(to_hsla(palette.background))
-                    .text_color(to_hsla(palette.foreground))
+                    .bg(to_hsla(self.palette.background))
+                    .text_color(to_hsla(self.palette.foreground))
                     .child(crate::sftp::file_scroll_pane(
                         "docker-log-output",
                         &self.scroll,

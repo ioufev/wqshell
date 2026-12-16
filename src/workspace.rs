@@ -171,22 +171,7 @@ struct HttpMappingPort(u16);
 
 impl Global for HttpMappingPort {}
 
-#[derive(Clone, PartialEq)]
-pub(crate) struct SessionScheme {
-    appearance: Appearance,
-    light: TerminalScheme,
-    dark: TerminalScheme,
-    light_visuals: TerminalVisuals,
-    dark_visuals: TerminalVisuals,
-}
-
-impl SessionScheme {
-    pub(crate) fn active(cx: &App) -> TerminalScheme {
-        let pair = cx.global::<Self>();
-        if cx.theme().is_dark() { pair.dark } else { pair.light }
-    }
-}
-
+struct SessionScheme(TerminalScheme);
 impl Global for SessionScheme {}
 
 struct HiddenToolTabs(BTreeSet<String>);
@@ -789,25 +774,13 @@ impl Workspace {
             cx.set_global(HiddenToolTabs(settings.hidden_tool_tabs.clone()));
         }
         if let Some(current) = cx.try_global::<SessionScheme>() {
-            settings.appearance = current.appearance;
-            settings.terminal_scheme = current.dark;
-            settings.light_terminal_scheme = current.light;
-            settings.terminal_visuals = current.dark_visuals.clone();
-            settings.light_terminal_visuals = current.light_visuals.clone();
+            settings.terminal_scheme = current.0;
         } else {
-            cx.set_global(SessionScheme {
-                appearance: settings.appearance,
-                light: settings.light_terminal_scheme,
-                dark: settings.terminal_scheme,
-                light_visuals: settings.light_terminal_visuals.clone(),
-                dark_visuals: settings.terminal_visuals.clone(),
-            });
+            cx.set_global(SessionScheme(settings.terminal_scheme));
         }
         let hidden_tool_tabs = cx.global::<HiddenToolTabs>().0.clone();
         crate::shortcuts::apply(&settings.shortcut_overrides, cx);
         settings.appearance.apply(window, cx);
-        let selected_scheme = settings.scheme_for(cx.theme().is_dark());
-        let selected_visuals = settings.visuals_for(cx.theme().is_dark()).clone();
         gpui_kit::component::theme::Theme::global_mut(cx).font_size = px(settings.interface_font_size as f32 / 0.875);
         settings.normalize_terminal_font(cx);
         let monitor = cx.new(MonitorPanel::new);
@@ -898,7 +871,7 @@ impl Workspace {
         subscriptions.push(cx.observe_window_appearance(window, |this, window, cx| {
             if this.appearance == Appearance::System {
                 this.appearance.apply(window, cx);
-                this.sync_terminal_style(cx);
+                this.refresh_terminal_palettes(cx);
                 cx.notify();
             }
         }));
@@ -910,13 +883,16 @@ impl Workspace {
             }
         }));
         subscriptions.push(cx.observe_global::<gpui_kit::component::theme::Theme>(|this, cx| {
-            this.sync_terminal_style(cx);
             this.monitor.update(cx, |_, cx| cx.notify());
             this.host_panel.update(cx, |_, cx| cx.notify());
         }));
         subscriptions.push(cx.observe_global::<SessionScheme>(|this, cx| {
-            this.appearance = cx.global::<SessionScheme>().appearance;
-            this.sync_terminal_style(cx);
+            let scheme = cx.global::<SessionScheme>().0;
+            if this.terminal_scheme != scheme {
+                this.terminal_scheme = scheme;
+                this.refresh_terminal_palettes(cx);
+                cx.notify();
+            }
         }));
         subscriptions.push(cx.observe_global::<HiddenToolTabs>(|this, cx| {
             let next = cx.global::<HiddenToolTabs>().0.clone();
@@ -983,16 +959,17 @@ impl Workspace {
             pending_focus: None,
             language: settings.language,
             appearance: settings.appearance,
-            terminal_scheme: selected_scheme,
+            terminal_scheme: settings.terminal_scheme,
             terminal_font: settings.terminal_font,
             terminal_cjk_font: settings.terminal_cjk_font,
             terminal_font_size: settings.terminal_font_size,
             terminal_line_height: settings.terminal_line_height,
-            terminal_background_image: selected_visuals
+            terminal_background_image: settings
+                .terminal_visuals
                 .image
                 .as_deref()
                 .and_then(|name| background::load(name).ok()),
-            terminal_visuals: selected_visuals,
+            terminal_visuals: settings.terminal_visuals,
             download_directory,
             ask_download_destination: settings.ask_download_destination,
             file_icon_theme: settings.file_icon_theme,
@@ -1022,14 +999,12 @@ impl Workspace {
             show_host_address: self.host_panel.read(cx).show_host_address,
             host_icon_color: self.host_panel.read(cx).host_icon_color,
             host_icon_style: self.host_panel.read(cx).host_icon_style,
-            terminal_scheme: cx.global::<SessionScheme>().dark,
-            light_terminal_scheme: cx.global::<SessionScheme>().light,
+            terminal_scheme: self.terminal_scheme,
             terminal_font: self.terminal_font.clone(),
             terminal_cjk_font: self.terminal_cjk_font.clone(),
             terminal_font_size: self.terminal_font_size,
             terminal_line_height: self.terminal_line_height,
-            terminal_visuals: cx.global::<SessionScheme>().dark_visuals.clone(),
-            light_terminal_visuals: cx.global::<SessionScheme>().light_visuals.clone(),
+            terminal_visuals: self.terminal_visuals.clone(),
             download_directory: self.download_directory.clone(),
             ask_download_destination: self.ask_download_destination,
             http_forward_port: cx.global::<HttpMappingPort>().0,
@@ -1098,8 +1073,7 @@ impl Workspace {
     ) {
         self.appearance = appearance;
         appearance.apply(window, cx);
-        cx.global_mut::<SessionScheme>().appearance = appearance;
-        self.sync_terminal_style(cx);
+        self.refresh_terminal_palettes(cx);
         self.save_settings(window, cx);
         cx.notify();
     }
@@ -1115,55 +1089,8 @@ impl Workspace {
     }
 
     fn apply_terminal_scheme(&mut self, scheme: TerminalScheme, cx: &mut Context<Self>) {
-        let pair = cx.global_mut::<SessionScheme>();
-        if scheme.is_dark() {
-            pair.dark = scheme;
-        } else {
-            pair.light = scheme;
-        }
-        self.sync_terminal_style(cx);
-        cx.refresh_windows();
-    }
-
-    fn sync_terminal_style(&mut self, cx: &mut Context<Self>) {
-        let scheme = SessionScheme::active(cx);
-        let pair = cx.global::<SessionScheme>();
-        let visuals = if cx.theme().is_dark() {
-            &pair.dark_visuals
-        } else {
-            &pair.light_visuals
-        };
-        let changed = self.terminal_scheme != scheme;
-        if !changed && &self.terminal_visuals == visuals {
-            return;
-        }
-        let visuals = visuals.clone();
-        let mode_changed = self.terminal_scheme.is_dark() != scheme.is_dark();
-        if self.terminal_visuals.image != visuals.image {
-            if let Some(image) = self.terminal_background_image.take() {
-                cx.defer(move |cx| cx.drop_image(image, None));
-            }
-            self.terminal_background_image = visuals
-                .image
-                .as_deref()
-                .and_then(|name| background::load(name).ok());
-        }
         self.terminal_scheme = scheme;
-        self.terminal_visuals = visuals;
-        if mode_changed && self.quick.background_slider.is_some() {
-            let owner = cx.weak_entity();
-            let handle = self.window_handle;
-            cx.defer(move |cx| {
-                let _ = handle.update(cx, |_, window, cx| {
-                    let _ = owner.update(cx, |this, cx| {
-                        if this.quick.background_slider.is_some() {
-                            this.reset_background_slider(window, cx);
-                            cx.notify();
-                        }
-                    });
-                });
-            });
-        }
+        cx.set_global(SessionScheme(scheme));
         self.refresh_terminal_palettes(cx);
         cx.notify();
     }
@@ -1216,10 +1143,8 @@ impl Workspace {
         for tab in &self.tabs {
             if let TabState::Open(view) = &tab.state {
                 view.update(cx, |view, cx| {
-                    view.set_terminal_visuals(
-                        self.terminal_visuals.clone(), self.terminal_background_image.clone(), cx,
-                    );
-                    view.terminal.update(cx, |terminal, _| terminal.set_palette(palette));
+                    view.terminal
+                        .update(cx, |terminal, _| terminal.set_palette(palette));
                     cx.notify();
                 });
             }
@@ -1252,7 +1177,7 @@ impl Workspace {
     fn apply_extended_preferences(
         &mut self,
         next: Settings,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<String> {
         gpui_kit::component::theme::Theme::global_mut(cx).font_size = px(next.interface_font_size as f32 / 0.875);
@@ -1274,17 +1199,33 @@ impl Workspace {
             self.terminal_cjk_font = next.terminal_cjk_font;
             self.refresh_terminal_fonts(cx);
         }
-        let pair = cx.global::<SessionScheme>();
-        let old_image = [&pair.dark_visuals.image, &pair.light_visuals.image]
-            .into_iter()
-            .find(|image| image.is_some() && **image != next.terminal_visuals.image
-                && **image != next.light_terminal_visuals.image)
-            .cloned().flatten();
-        if pair.dark_visuals != next.terminal_visuals || pair.light_visuals != next.light_terminal_visuals {
-            let pair = cx.global_mut::<SessionScheme>();
-            pair.dark_visuals = next.terminal_visuals;
-            pair.light_visuals = next.light_terminal_visuals;
-            self.sync_terminal_style(cx);
+        let image_changed = self.terminal_visuals.image != next.terminal_visuals.image;
+        let old_image = image_changed
+            .then(|| self.terminal_visuals.image.clone())
+            .flatten();
+        if image_changed {
+            if let Some(image) = self.terminal_background_image.take() {
+                cx.drop_image(image, Some(window));
+            }
+            self.terminal_background_image = next
+                .terminal_visuals
+                .image
+                .as_deref()
+                .and_then(|name| background::load(name).ok());
+        }
+        if self.terminal_visuals != next.terminal_visuals {
+            self.terminal_visuals = next.terminal_visuals;
+            for tab in &self.tabs {
+                if let TabState::Open(view) = &tab.state {
+                    view.update(cx, |view, cx| {
+                        view.set_terminal_visuals(
+                            self.terminal_visuals.clone(),
+                            self.terminal_background_image.clone(),
+                            cx,
+                        )
+                    });
+                }
+            }
         }
         self.download_directory = if next.download_directory.as_os_str().is_empty() {
             Settings::default().download_directory
@@ -1441,7 +1382,7 @@ impl Workspace {
     ) {
         self.appearance = appearance;
         appearance.apply(window, cx);
-        self.sync_terminal_style(cx);
+        self.refresh_terminal_palettes(cx);
         cx.notify();
     }
 
@@ -8016,12 +7957,7 @@ mod tests {
         let (source_window, source) = open(cx, "source", 50.);
         let (destination_window, destination) = open(cx, "destination", 900.);
         let scheme = super::TerminalScheme::MOLOKAI;
-        cx.update_window(source_window.into(), |_, window, cx| {
-            source.update(cx, |view, cx| {
-                view.apply_appearance_for_layout_test(crate::settings::Appearance::Dark, window, cx);
-                view.apply_terminal_scheme(scheme, cx);
-            });
-        }).unwrap();
+        cx.update(|cx| source.update(cx, |view, cx| view.apply_terminal_scheme(scheme, cx)));
         cx.update(|cx| {
             let target = destination.read(cx);
             assert_eq!(target.terminal_scheme, scheme);

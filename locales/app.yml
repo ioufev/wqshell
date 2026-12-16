@@ -4183,16 +4183,6 @@ _version: 2
 "Use a modifier key or F1–F12.":
   en: Use a modifier key or F1–F12.
   zh-CN: 请使用组合键或 F1–F12。
-
-"Light appearance background":
-  en: Applies to light terminals only.
-  zh-CN: 仅应用于浅色终端。
-"Dark appearance background":
-  en: Applies to dark terminals only.
-  zh-CN: 仅应用于深色终端。
-"No matching schemes.":
-  en: No matching schemes.
-  zh-CN: 没有匹配的配色方案。
 "Connection manager":
   en: "Connection manager"
   zh-CN: "连接管理器"
