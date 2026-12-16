@@ -128,7 +128,7 @@ fn host_mark_size(family: &str, interface_size: f32) -> Pixels {
     px(base + (interface_size.round().clamp(13., 16.) - 14.) * 0.5)
 }
 
-fn host_system_mark(family: &str, style: HostIconStyle, tint: Hsla, size: Pixels, cx: &App) -> Option<Icon> {
+pub(crate) fn host_system_mark(family: &str, style: HostIconStyle, tint: Hsla, size: Pixels, cx: &App) -> Option<Icon> {
     let (file, color): (&[u8], Option<u32>) = match family {
         "ubuntu" => (include_bytes!("../assets/host-icons/ubuntu-compact.svg"), Some(if cx.theme().is_dark() { 0xff8950 } else { 0xd84309 })),
         "debian" => (include_bytes!("../assets/host-icons/debian-compact.svg"), Some(if cx.theme().is_dark() { 0xff6385 } else { 0xc60043 })),

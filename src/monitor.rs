@@ -2040,6 +2040,9 @@ fn percentage(used: u64, total: u64) -> f32 {
 
 #[derive(Clone)]
 struct SystemInfo {
+    family: &'static str,
+    memory_fraction: Option<f32>,
+    has_cpu: bool,
     chinese: bool,
     groups: Vec<InfoGroup>,
 }
@@ -2061,7 +2064,7 @@ impl SystemInfo {
             let copy_info = copy_info.clone();
             dialog
                 .title(t!("System information"))
-                .bg(visual::surface(cx))
+                .bg(visual::detail_canvas(cx))
                 .width((viewport.width - px(48.)).min(px(600.)))
                 .content(move |content, _, cx| {
                     content.child(preview.render(viewport.height, cx))
@@ -2148,6 +2151,12 @@ impl SystemInfo {
         }
         Self {
             chinese: locale == "zh-CN",
+            family: system_family(&metrics.os, metrics.os_id.as_deref(), metrics.os_id_like.as_deref())
+                .unwrap_or("unknown"),
+            has_cpu: metrics.cpu_model.is_some(),
+            memory_fraction: metrics.memory.and_then(|(used, total)| {
+                (total > 0).then(|| used.min(total) as f32 / total as f32)
+            }),
             groups: [system, host, hardware, runtime]
                 .into_iter()
                 .filter(|group| !group.rows.is_empty())
@@ -2165,44 +2174,165 @@ impl SystemInfo {
     }
 
     fn render(&self, height: gpui_kit::Pixels, cx: &App) -> impl IntoElement {
+        use crate::dialog_input::selectable_text;
+        let system = &self.groups[0].rows;
+        let logo = if self.family == "ubuntu" {
+            h_flex()
+                .size(px(46.))
+                .rounded_full()
+                .bg(rgb(0xe95420))
+                .justify_center()
+                .items_center()
+                .child(
+                    Icon::default()
+                        .data(include_bytes!("../assets/host-icons/ubuntu-compact.svg").as_slice())
+                        .size(px(34.))
+                        .text_color(rgb(0xffffff)),
+                )
+        } else {
+            div().child(
+                crate::host_panel::host_system_mark(
+                    self.family,
+                    crate::settings::HostIconStyle::Brand,
+                    cx.theme().foreground,
+                    px(42.),
+                    cx,
+                )
+                .unwrap_or_else(|| Icon::new(IconName::Monitor).size(px(40.))),
+            )
+        };
+        let summary = v_flex()
+            .gap_1()
+            .child(
+                selectable_text("system-info-value-0-0", &system[0].1)
+                    .id("system-info-row-0-0")
+                    .test_support()
+                    .text_xl()
+                    .font_weight(gpui_kit::FontWeight::SEMIBOLD),
+            )
+            .child(
+                selectable_text(
+                    "system-kernel-arch",
+                    &format!("{}  ·  {}", system[1].1, system[2].1),
+                )
+                .id("system-info-row-0-1")
+                .test_support()
+                .text_sm(),
+            );
+        let mut body = v_flex()
+            .gap(px(10.))
+            .pr_1()
+            .child(visual::detail_hero(logo, summary, false, cx));
+        for (index, group) in self.groups.iter().enumerate().skip(1) {
+            let mut card = visual::detail_section(cx).gap(px(5.)).child(
+                visual::detail_heading(group.icon, group.title.clone().unwrap_or_default(), cx)
+                    .pb_1(),
+            );
+            let hardware = matches!(group.icon, IconName::Cpu);
+            let split = if hardware {
+                usize::from(self.has_cpu)
+            } else {
+                group.rows.len()
+            };
+            for (row, (label, value)) in group.rows[..split].iter().enumerate() {
+                let memory = self.memory_fraction.filter(|_| {
+                    matches!(group.icon, IconName::Activity) && row + 1 == group.rows.len()
+                });
+                card = card.child(
+                    h_flex()
+                        .id(ElementId::Name(
+                            format!("system-info-row-{index}-{row}").into(),
+                        ))
+                        .test_support()
+                        .items_start()
+                        .min_h(px(22.))
+                        .gap_3()
+                        .child(
+                            div()
+                                .w(px(112.))
+                                .flex_none()
+                                .text_sm()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(label.clone()),
+                        )
+                        .child(
+                            selectable_text(
+                                ElementId::Name(format!("system-info-value-{index}-{row}").into()),
+                                value,
+                            )
+                            .flex_1()
+                            .min_w_0()
+                            .text_sm()
+                            .when(index == 1 && row == 0, |v| {
+                                v.font(font(cx.theme().mono_font_family.clone()))
+                            }),
+                        )
+                        .when_some(memory, |line, f| {
+                            line.child(div().text_sm().child(format!("{:.0}%", f * 100.)))
+                        }),
+                );
+                if let Some(f) = memory {
+                    card = card.child(
+                        div()
+                            .ml(px(124.))
+                            .h(px(7.))
+                            .rounded_full()
+                            .bg(cx.theme().foreground.opacity(0.10))
+                            .child(
+                                div()
+                                    .id("system-memory-used")
+                                    .test_support()
+                                    .h_full()
+                                    .w(relative(f))
+                                    .rounded_full()
+                                    .bg(gpui_kit::linear_gradient(
+                                        90.,
+                                        gpui_kit::linear_color_stop(rgb(0x19b8ee), 0.),
+                                        gpui_kit::linear_color_stop(rgb(0x09d1b3), 1.),
+                                    )),
+                            ),
+                    );
+                }
+            }
+            if split < group.rows.len() {
+                card = card.child(
+                    h_flex().items_start().pt_2().gap_2().children(
+                        group.rows[split..]
+                            .iter()
+                            .enumerate()
+                            .map(|(i, (label, value))| {
+                                v_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .gap_1()
+                                    .when(i > 0, |col| {
+                                        col.border_l_1()
+                                            .border_color(cx.theme().foreground.opacity(0.10))
+                                            .pl_3()
+                                    })
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .text_color(cx.theme().muted_foreground)
+                                            .child(label.clone()),
+                                    )
+                                    .child(
+                                        selectable_text(("hardware-stat", i), value)
+                                            .text_sm()
+                                            .font_weight(gpui_kit::FontWeight::MEDIUM),
+                                    )
+                            }),
+                    ),
+                );
+            }
+            body = body.child(card);
+        }
         div()
             .id("system-info-preview")
             .test_support()
-            .max_h((height - px(176.)).clamp(px(80.), px(600.)))
+            .max_h((height - px(176.)).clamp(px(80.), px(640.)))
             .overflow_y_scroll()
-            .child(v_flex().gap(px(10.)).pr_1().children(self.groups.iter().enumerate().map(
-                |(group_index, group)| {
-                    visual::detail_section(group_index == 0, cx)
-                        .gap(px(2.))
-                        .children(group.title.as_ref().map(|title| {
-                            visual::detail_heading(group.icon, title.clone(), cx).pb_1()
-                        }))
-                        .children(group.rows.iter().enumerate().map(|(row, (label, value))| {
-                            let lead = group_index == 0 && row == 0;
-                            let technical = (group_index == 0 && row > 0) || (group_index == 1 && row == 0);
-                            h_flex()
-                                .id(ElementId::Name(format!("system-info-row-{group_index}-{row}").into()))
-                                .test_support()
-                                .items_start()
-                                .gap_3()
-                                .min_h(px(if lead { 36. } else { 28. }))
-                                .py(px(if lead { 4. } else { 2. }))
-                                .child(if lead {
-                                    visual::detail_heading(group.icon, label.clone(), cx)
-                                        .w(px(128.)).flex_none().pt(px(3.))
-                                } else {
-                                    div().w(px(128.)).flex_none().text_sm()
-                                        .text_color(cx.theme().muted_foreground).child(label.clone())
-                                })
-                                .child(crate::dialog_input::selectable_text(
-                                    ElementId::Name(format!("system-info-value-{group_index}-{row}").into()),
-                                    value,
-                                ).flex_1().text_sm()
-                                    .when(lead, |value| value.text_lg().font_weight(gpui_kit::FontWeight::SEMIBOLD))
-                                    .when(technical, |value| value.font(font(cx.theme().mono_font_family.clone()))))
-                        }))
-                },
-            )))
+            .child(body)
     }
 }
 
@@ -2315,8 +2445,8 @@ mod tests {
     #[gpui_kit::test]
     fn system_information_places_the_os_above_the_host_rows(cx: &mut gpui_kit::TestAppContext) {
         use gpui_kit::component::Root;
-        use gpui_kit::test::TestWindowExt as _;
         use gpui_kit::size;
+        use gpui_kit::test::TestWindowExt as _;
 
         struct Preview(SystemInfo);
         impl Render for Preview {
@@ -2330,24 +2460,42 @@ mod tests {
             "hostname=web-1\nos=Linux 6.8.0\nos_name=Ubuntu 24.04\narch=x86_64\nuptime=0\nload=0 0 0\n",
         )
         .unwrap();
+        assert_eq!(
+            SystemInfo::new(&metrics, "test", "en").memory_fraction,
+            None
+        );
+        let mut metrics = metrics;
+        metrics.memory = Some((4096, 16384));
+        metrics.os_id = Some("ubuntu".into());
         let info = SystemInfo::new(&metrics, "203.0.113.10", "en");
-        let window = cx.open_window(size(px(560.), px(480.)), |window, cx| {
-            let preview = cx.new(|_| Preview(info));
-            Root::new(preview, window, cx)
-        });
-        cx.update_window(window.into(), |_, window, cx| {
-            window.render_frame(cx);
-            let os = window.find("system-info-row-0-0").bounds();
-            let kernel = window.find("system-info-row-0-1").bounds();
-            let address = window.find("system-info-row-1-0").bounds();
-            let host = window.find("system-info-row-1-1").bounds();
-            assert!(os.top() < kernel.top() && kernel.top() < address.top());
-            assert!(address.top() < host.top());
-            assert_eq!(os.left(), host.left());
-            assert!(kernel.size.height >= px(28.) && kernel.size.height <= px(30.));
-            assert!(os.size.height > kernel.size.height);
-        })
-        .unwrap();
+        assert_eq!(info.memory_fraction, Some(0.25));
+        for (appearance, height) in [
+            (crate::settings::Appearance::Light, 480.),
+            (crate::settings::Appearance::Dark, 850.),
+        ] {
+            let window = cx.open_window(size(px(560.), px(height)), |window, cx| {
+                let preview = cx.new(|_| Preview(info.clone()));
+                Root::new(preview, window, cx)
+            });
+            cx.update_window(window.into(), |_, window, cx| {
+                appearance.apply(window, cx);
+                window.render_frame(cx);
+                if height > 800. {
+                    let width = window.find("system-memory-used").bounds().size.width;
+                    assert!(width > px(90.) && width < px(110.));
+                }
+                let os = window.find("system-info-row-0-0").bounds();
+                let kernel = window.find("system-info-row-0-1").bounds();
+                let address = window.find("system-info-row-1-0").bounds();
+                let host = window.find("system-info-row-1-1").bounds();
+                assert!(os.top() < kernel.top() && kernel.top() < address.top());
+                assert!(address.top() < host.top());
+                assert!(os.left() > host.left());
+                assert_eq!(os.left(), kernel.left());
+                assert!(os.size.height > kernel.size.height);
+            })
+            .unwrap();
+        }
     }
 
     #[test]

@@ -14,16 +14,67 @@ use gpui_kit::{
 
 use gpui_kit::prelude::FluentBuilder as _;
 
-pub(crate) fn detail_section(first: bool, cx: &App) -> Div {
+pub(crate) fn detail_canvas(cx: &App) -> Hsla {
+    rgb(if cx.theme().is_dark() {
+        0x191e27
+    } else {
+        0xeff4fc
+    })
+    .into()
+}
+
+pub(crate) fn detail_section(cx: &App) -> Div {
+    let dark = cx.theme().is_dark();
     gpui_kit::component::v_flex()
         .flex_none()
-        .pb_1()
-        .when(!first, |section| {
-            section
-                .border_t_1()
-                .border_color(cx.theme().foreground.opacity(0.10))
-                .pt_3()
+        .rounded(px(14.))
+        .px_4()
+        .py(px(10.))
+        .bg(if dark {
+            Hsla::from(rgb(0x303641))
+        } else {
+            Hsla::from(rgb(0xffffff)).opacity(0.78)
         })
+        .border_1()
+        .border_color(cx.theme().foreground.opacity(0.065))
+}
+
+pub(crate) fn detail_hero(logo: Div, summary: Div, docker: bool, cx: &App) -> Div {
+    use gpui_kit::{linear_color_stop, linear_gradient};
+    let dark = cx.theme().is_dark();
+    let (start, end) = if dark {
+        (0x2c4265, 0x146063)
+    } else {
+        (0xdceaff, 0x9be9ed)
+    };
+    let art: &[u8] = if docker {
+        include_bytes!("../assets/detail/containers.svg")
+    } else {
+        include_bytes!("../assets/detail/server.svg")
+    };
+    h_flex()
+        .flex_none()
+        .rounded(px(14.))
+        .px_4()
+        .py_2()
+        .gap_3()
+        .items_center()
+        .bg(linear_gradient(
+            105.,
+            linear_color_stop(Hsla::from(rgb(start)), 0.),
+            linear_color_stop(Hsla::from(rgb(end)), 1.),
+        ))
+        .child(logo.flex_none())
+        .child(summary.flex_1().min_w_0())
+        .child(div().w(px(76.)).min_w_0().overflow_hidden().child(
+            Icon::default().data(art).size(px(76.)).text_color(
+                Hsla::from(rgb(if dark { 0x77f0ff } else { 0xffffff })).opacity(if dark {
+                    0.54
+                } else {
+                    0.85
+                }),
+            ),
+        ))
 }
 
 pub(crate) fn detail_heading(
@@ -31,12 +82,18 @@ pub(crate) fn detail_heading(
     title: impl Into<gpui_kit::SharedString>,
     cx: &App,
 ) -> Div {
+    let dark = cx.theme().is_dark();
+    let color = match icon {
+        IconName::Activity => rgb(if dark { 0x55e4ab } else { 0x009866 }),
+        IconName::Cpu | IconName::HardDrive => rgb(if dark { 0xc49fff } else { 0x7053df }),
+        _ => rgb(if dark { 0x77ceff } else { 0x1265db }),
+    };
     h_flex()
         .items_center()
         .gap_2()
         .text_sm()
         .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-        .child(Icon::new(icon).size(px(15.)).text_color(cx.theme().primary))
+        .child(Icon::new(icon).size(px(18.)).text_color(color))
         .child(title.into())
 }
 

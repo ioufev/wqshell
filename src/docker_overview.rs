@@ -8,7 +8,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _,
     button::{Button, ButtonVariant, ButtonVariants as _},
-    dialog::DialogButtonProps,
+    dialog::{DialogButtonProps, DialogFooter},
     h_flex,
     input::{Input, InputEvent, InputState},
     menu::{DropdownMenu as _, PopupMenuItem},
@@ -618,9 +618,52 @@ impl DockerOverview {
             let height = (window.viewport_size().height.as_f32() - 150.).clamp(180., 500.);
             let width = (window.viewport_size().width - px(56.)).clamp(px(0.), px(700.));
             let info = info.clone();
+            let mut lines = vec![info.label()];
+            for (key, val) in [
+                (t!("CLI version"), &info.client),
+                (t!("Docker context"), &info.context),
+                (t!("Docker endpoint"), &info.endpoint),
+                (t!("Storage driver"), &info.driver),
+                (t!("Docker data directory"), &info.root),
+            ] {
+                lines.push(format!("{key}: {val}"));
+            }
+            if let Some(mirrors) = info.registry.as_ref().and_then(|r| r.mirrors.as_ref()) {
+                for url in mirrors {
+                    lines.push(format!("{}: {url}", t!("Docker Hub mirrors")));
+                }
+            }
+            lines.push(format!(
+                "{}: {}",
+                t!("Docker service"),
+                service_value(&info.service_active)
+            ));
+            lines.push(format!(
+                "{}: {}",
+                t!("Docker startup configuration"),
+                service_value(&info.service_enabled)
+            ));
+            if info.rootless() {
+                lines.push(format!(
+                    "{}: {}",
+                    t!("User lingering"),
+                    service_value(&info.linger)
+                ));
+            }
             dialog
                 .title(t!("Engine details"))
-                .bg(visual::surface(cx))
+                .bg(visual::detail_canvas(cx))
+                .footer(
+                    DialogFooter::new().child(
+                        Button::new("copy-engine-info")
+                            .icon(IconName::Copy)
+                            .label(t!("Copy all"))
+                            .outline()
+                            .on_click(move |_, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(lines.join("\n")))
+                            }),
+                    ),
+                )
                 .width(width)
                 .content(move |body, _, cx| {
                     body.child(
@@ -830,8 +873,8 @@ fn restart_policy(policy: &Value) -> (String, Option<std::borrow::Cow<'static, s
 
 impl DockerOverview {
     fn instance_details(info: &Instance, cx: &App) -> impl IntoElement {
-        let section = |first, icon, title: std::borrow::Cow<'static, str>| {
-            visual::detail_section(first, cx)
+        let section = |icon, title: std::borrow::Cow<'static, str>| {
+            visual::detail_section(cx)
                 .gap_2()
                 .child(visual::detail_heading(icon, title, cx))
         };
@@ -875,26 +918,36 @@ impl DockerOverview {
         v_flex()
             .gap(px(10.))
             .pr_1()
+            .child(visual::detail_hero(
+                div().child(
+                    Icon::default()
+                        .data(include_bytes!("../assets/detail/docker.svg").as_slice())
+                        .size(px(56.))
+                        .text_color(rgb(if cx.theme().is_dark() {
+                            0x3cbaff
+                        } else {
+                            0x0875da
+                        })),
+                ),
+                v_flex()
+                    .gap_1()
+                    .child(
+                        crate::dialog_input::selectable_text("engine-title", &info.label())
+                            .text_xl()
+                            .font_weight(FontWeight::SEMIBOLD),
+                    )
+                    .child(
+                        crate::dialog_input::selectable_text(
+                            "engine-context",
+                            &format!("{} {}  ·  {}", t!("CLI version"), info.client, info.context),
+                        )
+                        .text_sm(),
+                    ),
+                true,
+                cx,
+            ))
             .child(
-                section(true, IconName::Box, t!("Engine"))
-                    .child(engine_detail_row(
-                        t!("Engine version"),
-                        value(info.label().into()).font_weight(FontWeight::SEMIBOLD),
-                        cx,
-                    ))
-                    .child(engine_detail_row(
-                        t!("CLI version"),
-                        value(info.client.clone().into()),
-                        cx,
-                    ))
-                    .child(engine_detail_row(
-                        t!("Docker context"),
-                        value(info.context.clone().into()),
-                        cx,
-                    )),
-            )
-            .child(
-                section(false, IconName::HardDrive, t!("Storage and connection"))
+                section(IconName::HardDrive, t!("Storage and connection"))
                     .child(engine_detail_row(
                         t!("Docker endpoint"),
                         technical(info.endpoint.clone().into()),
@@ -913,10 +966,16 @@ impl DockerOverview {
                     .child(engine_detail_row(t!("Docker Hub mirrors"), mirrors, cx)),
             )
             .child(
-                section(false, IconName::Activity, t!("Service"))
+                section(IconName::Activity, t!("Service"))
                     .child(engine_detail_row(
                         t!("Docker service"),
-                        value(service_value(&info.service_active).into()),
+                        h_flex()
+                            .items_center()
+                            .gap_2()
+                            .when(info.service_active == "active", |line| {
+                                line.child(div().size(px(9.)).rounded_full().bg(cx.theme().success))
+                            })
+                            .child(service_value(&info.service_active)),
                         cx,
                     ))
                     .child(engine_detail_row(
@@ -2984,6 +3043,9 @@ esac
             window.render_frame(cx);
             window.click("docker-instance-details", cx);
             window.render_frame(cx);
+            crate::settings::Appearance::Dark.apply(window,cx);
+            window.render_frame(cx);
+            assert!(window.find("copy-engine-info").visible());
             assert!(window.find("docker-engine-dialog").bounds().size.width > px(600.));
             assert!(window.try_find(("docker-registry-mirror", 0usize)).is_some());
             assert!(window.try_find(("docker-registry-mirror", 1usize)).is_some());
