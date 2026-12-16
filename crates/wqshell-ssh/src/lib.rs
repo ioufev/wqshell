@@ -500,7 +500,26 @@ pub(crate) async fn open_handle_shared(
     auth: Auth,
     forwards: ForwardTargets,
 ) -> anyhow::Result<Handle<ClientHandler>> {
-    let mut handle = retry_direct_handshake(|| {
+    let mut handle = direct_handshake(host, port, forwards).await?;
+    authenticate_at(&mut handle, host, port, username, &auth).await?;
+    Ok(handle)
+}
+
+/// Test direct SSH negotiation without sending credentials or accepting unknown keys.
+pub async fn check_ssh_handshake(host: &str, port: u16) -> anyhow::Result<()> {
+    tokio::time::timeout(
+        Duration::from_secs(10),
+        direct_handshake(host, port, Arc::new(Mutex::new(HashMap::new()))),
+    ).await.context("SSH handshake timed out")??;
+    Ok(())
+}
+
+async fn direct_handshake(
+    host: &str,
+    port: u16,
+    forwards: ForwardTargets,
+) -> anyhow::Result<Handle<ClientHandler>> {
+    retry_direct_handshake(|| {
         let handler = ClientHandler {
             host: host.to_string(),
             port,
@@ -523,10 +542,7 @@ pub(crate) async fn open_handle_shared(
         }
     })
     .await
-    .with_context(|| format!("cannot connect to {host}:{port}"))?;
-
-    authenticate_at(&mut handle, host, port, username, &auth).await?;
-    Ok(handle)
+    .with_context(|| format!("cannot connect to {host}:{port}"))
 }
 
 async fn retry_direct_handshake<T, F: Future<Output = anyhow::Result<T>>>(

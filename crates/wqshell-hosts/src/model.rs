@@ -30,6 +30,8 @@ pub struct Host {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub http_alias: Option<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub notes: String,
     pub group_id: Option<String>,
     pub address: String,
     pub port: u16,
@@ -50,6 +52,7 @@ impl Host {
             id: crate::new_id(),
             name: name.into(),
             http_alias: None,
+            notes: String::new(),
             group_id: None,
             address: address.into(),
             port: 22,

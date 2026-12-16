@@ -6,12 +6,13 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     dialog::{DialogAction, DialogButtonProps, DialogClose, DialogFooter},
     form::{field, v_form},
+    h_flex, menu::{DropdownMenu as _, PopupMenuItem},
     input::{InputContentType, InputEvent, InputState, Textarea, TextareaState},
     select::{Select, SelectState},
 };
 use gpui_kit::*;
 use wqshell_hosts::{
-    AuthMethod, CredentialKind, Group, Host, host_key_passphrase_key, host_password_key,
+    AuthMethod, Group, Host, host_key_passphrase_key, host_password_key,
     key_passphrase_key,
 };
 
@@ -178,11 +179,13 @@ pub fn jump_chain_reaches(candidate: &Host, editing: Option<&str>, hosts: &[Host
 
 #[derive(Clone, Copy)]
 enum HostProbe {
+    Ssh,
     Ping,
     Tcp,
 }
 
 enum HostProbeResult {
+    Ssh(anyhow::Result<()>),
     Ping(Result<crate::ping::ResultOutput, crate::ping::Error>),
     Tcp(wqshell_ssh::TcpProbe),
 }
@@ -192,31 +195,36 @@ fn host_probe_row(
     port: &Entity<InputState>,
     runtime: Option<&tokio::runtime::Handle>,
 ) -> impl IntoElement {
-    let buttons = [
-        (HostProbe::Ping, "host-test-ping", t!("Ping")),
-        (HostProbe::Tcp, "host-test-tcp", t!("Test TCP port")),
-    ]
-    .map(|(kind, id, label)| {
-        let address = address.clone();
-        let port = port.clone();
-        let runtime = runtime.cloned();
-        Button::new(id)
-            .ghost()
-            .small()
-            .label(label)
-            .disabled(runtime.is_none())
-            .on_click(move |_, window, cx| {
-                let Some(runtime) = &runtime else {
-                    return;
-                };
-                let host = address.read(cx).value();
-                let port = port.read(cx).value();
-                if let Err(error) = open_host_probe(kind, host, port, runtime.clone(), cx) {
-                    window.push_notification(error.to_string(), cx);
-                }
+    let address = address.clone();
+    let port = port.clone();
+    let runtime = runtime.cloned();
+    Button::new("host-tests")
+        .outline()
+        .label(t!("Test connection"))
+        .dropdown_caret(true)
+        .disabled(runtime.is_none())
+        .dropdown_menu(move |menu, _, _| {
+            [HostProbe::Ssh, HostProbe::Ping, HostProbe::Tcp].into_iter().fold(menu, |menu, kind| {
+                let address = address.clone();
+                let port = port.clone();
+                let runtime = runtime.clone();
+                menu.item(PopupMenuItem::new(probe_title(kind)).on_click(move |_, window, cx| {
+                    let Some(runtime) = &runtime else { return };
+                    if let Err(error) = open_host_probe(kind, address.read(cx).value(),
+                        port.read(cx).value(), runtime.clone(), cx) {
+                        window.push_notification(error.to_string(), cx);
+                    }
+                }))
             })
-    });
-    gpui_kit::component::h_flex().gap_1().children(buttons)
+        })
+}
+
+fn probe_title(kind: HostProbe) -> String {
+    match kind {
+        HostProbe::Ssh => t!("SSH connection diagnostics"),
+        HostProbe::Ping => t!("Ping"),
+        HostProbe::Tcp => t!("Test TCP port"),
+    }.into_owned()
 }
 
 fn open_host_probe(
@@ -226,14 +234,11 @@ fn open_host_probe(
     runtime: tokio::runtime::Handle,
     cx: &mut App,
 ) -> anyhow::Result<()> {
-    let title = match kind {
-        HostProbe::Ping => t!("Ping"),
-        HostProbe::Tcp => t!("Test TCP port"),
-    };
+    let title = probe_title(kind);
     cx.open_window(
         WindowOptions {
             titlebar: Some(TitlebarOptions {
-                title: Some(title.into_owned().into()),
+                title: Some(title.into()),
                 ..Default::default()
             }),
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
@@ -285,7 +290,7 @@ impl ProbeWindow {
             cx.notify();
             return;
         }
-        let listen_port = if matches!(kind, HostProbe::Tcp) {
+        let listen_port = if !matches!(kind, HostProbe::Ping) {
             match self.port.read(cx).value().trim().parse::<u16>() {
                 Ok(port) if port > 0 => port,
                 _ => {
@@ -304,6 +309,7 @@ impl ProbeWindow {
         let address = host.clone();
         self.runtime.spawn(async move {
             let result = match kind {
+                HostProbe::Ssh => HostProbeResult::Ssh(wqshell_ssh::check_ssh_handshake(&address, listen_port).await),
                 HostProbe::Ping => HostProbeResult::Ping(crate::ping::run(&address).await),
                 HostProbe::Tcp => {
                     HostProbeResult::Tcp(wqshell_ssh::probe_tcp(&address, listen_port).await)
@@ -317,6 +323,19 @@ impl ProbeWindow {
                 let result = rx.await;
                 let _ = cx.update(|_, cx| {
                     let summary = match result {
+                        Ok(HostProbeResult::Ssh(Ok(()))) => t!("SSH handshake succeeded.").into_owned(),
+                        Ok(HostProbeResult::Ssh(Err(error))) => {
+                            if let Some(key) = error.downcast_ref::<wqshell_ssh::HostKeyChallenge>() {
+                                let message = if key.previous_fingerprints().is_empty() {
+                                    t!("The SSH host fingerprint has not been trusted.")
+                                } else {
+                                    t!("The SSH host fingerprint changed. Verify it with the server administrator.")
+                                };
+                                format!("{message}\n{} {}", key.algorithm(), key.fingerprint())
+                            } else {
+                                t!("Connection test failed: {error}", error = format!("{error:#}")).into_owned()
+                            }
+                        }
                         Ok(HostProbeResult::Ping(Ok(output))) => {
                             let scope = t!(
                                 "Ping from this computer to {address}",
@@ -371,12 +390,12 @@ impl Render for ProbeWindow {
                     .child(
                         field()
                             .label(t!("Address").into_owned())
-                            .col_span(if matches!(self.kind, HostProbe::Tcp) { 3 } else { 4 })
+                            .col_span(if !matches!(self.kind, HostProbe::Ping) { 3 } else { 4 })
                             .child(form_input(&self.address, window, cx, |input| {
                                 input.id("probe-address").disabled(self.running)
                             })),
                     )
-                    .when(matches!(self.kind, HostProbe::Tcp), |form| {
+                    .when(!matches!(self.kind, HostProbe::Ping), |form| {
                         form.child(
                             field()
                                 .label(t!("Port").into_owned())
@@ -395,6 +414,10 @@ impl Render for ProbeWindow {
                         .on_click(cx.listener(|view, _, window, cx| view.run(window, cx))),
                 ),
             )
+            .when(matches!(self.kind, HostProbe::Ssh), |body| {
+                body.child(div().text_sm().text_color(cx.theme().muted_foreground)
+                    .child(t!("Checks a direct SSH handshake only. No jump host or login credentials are used.")))
+            })
             .when(matches!(self.kind, HostProbe::Tcp), |body| {
                 body.child(div().text_sm().text_color(cx.theme().muted_foreground).child(t!(
                     "A TCP connection confirms the port accepts connections. Application health requires a protocol-specific check."
@@ -448,9 +471,12 @@ fn open(
         TextareaState::new(window, cx)
             .auto_grow(1, 4)
             .submit_on_enter(true)
-            .placeholder(t!("Display name"))
+            .placeholder(t!("Optional, defaults to the address"))
             .default_value(initial_name.clone())
     });
+    let notes = cx.new(|cx| TextareaState::new(window, cx).auto_grow(2, 4)
+        .default_value(default(|host| host.notes.clone())));
+    let advanced = std::rc::Rc::new(std::cell::Cell::new(false));
     let http_alias = cx.new(|cx| {
         InputState::new(window, cx)
             .placeholder("dev")
@@ -527,15 +553,9 @@ fn open(
         cx.new(|cx| InputState::new(window, cx).placeholder(t!("Optional; encrypted locally")));
 
     let credentials = store.credentials().unwrap_or_default();
-    let auth_items = vec![
-        t!("Password").into_owned(),
-        t!("No password (agent / default keys)").into_owned(),
-        t!("Private key file").into_owned(),
-        t!("Shared credential").into_owned(),
-    ];
-    let auth_selection = existing.as_ref().map_or(0, |host| auth_index(&host.auth));
-    let auth =
-        cx.new(|cx| SelectState::new(auth_items, Some(IndexPath::new(auth_selection)), window, cx));
+    let auth = std::rc::Rc::new(std::cell::Cell::new(
+        existing.as_ref().map_or(0, |host| auth_index(&host.auth)),
+    ));
 
     let group_items = group_choices(&groups, t!("(no group)").into_owned());
     let group_index = group_index(
@@ -628,6 +648,11 @@ fn open(
         let credentials = credentials.clone();
 
         let http_alias = http_alias.clone();
+        let notes = notes.clone();
+        let content_notes = notes.clone();
+        let advanced = advanced.clone();
+        let content_advanced = advanced.clone();
+        let submit = if existing.is_some() { t!("Save") } else { t!("Create") };
         let content_http_alias = http_alias.clone();
         let content_name = name.clone();
         let probe_runtime = probe_runtime.clone();
@@ -650,18 +675,17 @@ fn open(
             .width(px(560.))
             .content(move |content, window, cx| {
                 let _keep_name_limit = &name_limit_subscription;
-                let selected_auth = content_auth
-                    .read(cx)
-                    .selected_index(cx)
-                    .map(|p| p.row)
-                    .unwrap_or(0);
+                let selected_auth = content_auth.get();
+                let expanded = content_advanced.get();
+                let advanced = content_advanced.clone();
+                let _watch = &_passphrase_subscription;
                 let content_stored_passphrase = *content_stored_passphrase.read(cx);
                 let mut form = v_form()
-                    .columns(10)
+                    .columns(8)
                     .child(
                         field()
                             .label(t!("Name").into_owned())
-                            .col_span(10)
+                            .col_span(8)
                             .child({
                                 let state = content_name.read(cx);
                                 let focus = state.focus_handle(cx);
@@ -680,113 +704,89 @@ fn open(
                                     })
                                     .child(
                                         Textarea::new(&content_name)
+                                            .py_1()
                                             .bordered(false)
                                             .aria_label(t!("Name"))
                                             .w_full(),
                                     )
                             }),
                     )
-                    .child(
-                        field()
-                            .label(t!("HTTP host alias (optional)").into_owned())
-                            .col_span(10)
-                            .child(form_input(&content_http_alias, window, cx, |input| input.id("host-http-alias"))),
-                    )
-                    .child(
-                        field()
-                            .label(t!("Address").into_owned())
-                            .col_span(8)
-                            .child(form_input(&content_address, window, cx, |input| input.id("host-address"))),
-                    )
-                    .child(
-                        field()
-                            .label(t!("Port").into_owned())
-                            .col_span(2)
-                            .child(form_input(&content_port, window, cx, |input| input.id("host-port"))),
-                    )
-                    .child(field().col_span(10).child(host_probe_row(
-                        &content_address, &content_port, probe_runtime.as_ref(),
-                    )))
-                    .child(
-                        field()
-                            .label(t!("Username").into_owned())
-                            .col_span(10)
-                            .child(form_input(&content_username, window, cx, |input| input.id("host-username"))),
-                    )
-                    .child(
-                        field()
-                            .label(t!("Login").into_owned())
-                            .col_span(10)
-                            .child(Select::new(&content_auth).focus_ring(false).id("host-auth")),
-                    )
-                    .child(
-                        field()
-                            .label(t!("Group").into_owned())
-                            .col_span(5)
-                            .child(Select::new(&content_group).focus_ring(false).id("host-group")),
-                    )
-                    .child(
-                        field()
-                            .label(t!("Jump host").into_owned())
-                            .col_span(5)
-                            .child(Select::new(&content_jump).focus_ring(false)),
-                    );
-                if selected_auth == 0 {
-                    form = form.child(
-                        field()
-                            .label(t!("Password").into_owned())
-                            .col_span(10)
-                            .description(
-                                if content_stored_password {
-                                    t!("A password is saved in the encrypted vault. Leave blank to keep it.")
-                                } else {
-                                    t!("The password is saved in the encrypted vault.")
-                                }
-                                .into_owned(),
-                            )
-                            .child(
-                            form_input(&content_password, window, cx, |input| input.id("host-password")
-                                .content_type(InputContentType::Password)
-                                .mask_toggle()),
-                        ),
-                    );
-                } else if selected_auth == 2 {
-                    form = form
-                        .child(
-                            field()
-                                .label(t!("Key file").into_owned())
-                                .col_span(10)
-                                .child(key_file_picker(
-                                    &content_key_path,
-                                    "host-choose-key",
-                                    cx,
-                                )),
-                        )
-                        .child(
-                            field()
-                                .label(t!("Key passphrase").into_owned())
-                                .col_span(10)
-                                .description(
-                                    if content_stored_passphrase {
-                                        t!("A passphrase is saved in the encrypted vault. Leave blank to keep it.")
-                                    } else {
-                                        t!("The passphrase is saved in the encrypted vault.")
-                                    }
-                                    .into_owned(),
-                                )
-                                .child(
-                                form_input(&content_passphrase, window, cx, |input| input.id("host-passphrase")
-                                    .content_type(InputContentType::Password)
-                                    .mask_toggle()),
-                            ),
-                        );
-                } else if selected_auth == 3 {
-                    form = form.child(
-                        field()
-                            .label(t!("Credential").into_owned())
-                            .col_span(10)
-                            .child(Select::new(&content_credential).focus_ring(false).id("host-credential")),
-                    );
+                    .child(field().label(t!("Address").into_owned()).required(true).col_span(6)
+                        .child(form_input(&content_address, window, cx, |input| input.id("host-address"))))
+                    .child(field().label(t!("Port").into_owned()).col_span(2)
+                        .child(form_input(&content_port, window, cx, |input| input.id("host-port"))))
+                    .child(field().label(t!("Authentication method").into_owned()).col_span(8)
+                        .child(h_flex().w_full().gap_1().children([
+                            (0, "host-auth-password", t!("Password")),
+                            (3, "host-auth-shared", t!("Shared credential tab")),
+                            (2, "host-auth-key", t!("Private key tab")),
+                            (1, "host-auth-agent", t!("No password")),
+                        ].into_iter().map(|(index, id, label)| {
+                            let auth = content_auth.clone();
+                            Button::new(id).outline().flex_1().min_w_0().px_1().label(label)
+                                .when(index == selected_auth, |b| b.bg(crate::visual::selected(cx))
+                                    .text_color(crate::visual::icon(cx)))
+                                .on_click(move |_, window, _| {
+                                    auth.set(index);
+                                    window.refresh();
+                                })
+                        }))))
+                    .child(field().label(t!("Username").into_owned())
+                        .col_span(if selected_auth == 1 { 8 } else { 4 })
+                        .child(form_input(&content_username, window, cx, |input| input.id("host-username"))));
+                let hint = match selected_auth {
+                    0 => {
+                        form = form.child(field().label(t!("Password").into_owned()).col_span(4)
+                            .child(form_input(&content_password, window, cx, |input| input.id("host-password")
+                                .content_type(InputContentType::Password).mask_toggle())));
+                        Some(if content_stored_password {
+                            t!("A password is saved in the encrypted vault. Leave blank to keep it.")
+                        } else { t!("The password is saved in the encrypted vault.") })
+                    }
+                    2 => {
+                        form = form.child(field().label(t!("Private key passphrase (optional)").into_owned()).col_span(4)
+                            .child(form_input(&content_passphrase, window, cx, |input| input.id("host-passphrase")
+                                .content_type(InputContentType::Password).mask_toggle())))
+                            .child(field().label(t!("Key file").into_owned()).col_span(8)
+                                .child(key_file_picker(&content_key_path, "host-choose-key", cx)));
+                        Some(if content_stored_passphrase {
+                            t!("A passphrase is saved in the encrypted vault. Leave blank to keep it.")
+                        } else { t!("The passphrase is saved in the encrypted vault.") })
+                    }
+                    3 => {
+                        form = form.child(field().label(t!("Credential").into_owned()).col_span(4)
+                            .child(Select::new(&content_credential).focus_ring(false).id("host-credential")));
+                        None
+                    }
+                    _ => Some(t!("No password: agent / default keys")),
+                };
+                let focus = content_notes.read(cx).focus_handle(cx);
+                form = form.child(field().label(t!("Group").into_owned()).col_span(8)
+                        .child(Select::new(&content_group).focus_ring(false).id("host-group")))
+                    .child(field().label(t!("Host notes").into_owned()).col_span(8)
+                        .child(crate::dialog_input::blur_on_outside_click(
+                            div().id("host-notes").test_support().track_focus(&focus)
+                                .rounded(cx.theme().radius).border_1()
+                                .border_color(form_border_color(focus.is_focused(window), cx))
+                                .child(Textarea::new(&content_notes).bordered(false).aria_label(t!("Host notes")).w_full()),
+                            focus)))
+                    .child(field().col_span(8).child(h_flex().child(
+                        Button::new("host-advanced").ghost().small()
+                            .icon(if expanded { gpui_kit::assets::IconName::ChevronDown } else { gpui_kit::assets::IconName::ChevronRight })
+                            .label(t!("Advanced settings"))
+                            .on_click(move |_, window, _| {
+                                advanced.set(!advanced.get());
+                                window.refresh();
+                            }))));
+                if expanded {
+                    form = form.child(field().label(t!("Jump host").into_owned()).col_span(8)
+                            .child(Select::new(&content_jump).focus_ring(false).id("host-jump")))
+                        .child(field().label(t!("HTTP host alias (optional)").into_owned()).col_span(8)
+                            .description(t!("Used for HTTP mappings, e.g. app.dev.localhost").into_owned())
+                            .child(form_input(&content_http_alias, window, cx, |input| input.id("host-http-alias"))));
+                }
+                if let Some(hint) = hint {
+                    form = form.child(field().col_span(8).child(div().text_xs().text_color(cx.theme().muted_foreground).child(hint)));
                 }
                 content.child(
                     div()
@@ -796,33 +796,28 @@ fn open(
                         .child(form),
                 )
             })
-            .footer(
-                DialogFooter::new()
-                    .gap_2()
-                    .child(
-                        DialogClose::new()
-                            .child(Button::new("cancel").label(t!("Cancel")).outline()),
-                    )
-                    .child(
-                        DialogAction::new()
-                            .child(Button::new("ok").label(t!("Save")).primary()),
-                    ),
-            )
-            .button_props(DialogButtonProps::default().ok_text(t!("Save")).on_ok(
+            .footer(DialogFooter::new().items_center().gap_2()
+                .child(host_probe_row(&address, &port, probe_runtime.as_ref()))
+                .child(div().flex_1())
+                .child(div().w(px(80.)).h(px(32.)).child(DialogClose::new()
+                    .child(Button::new("cancel").label(t!("Cancel")).outline())))
+                .child(div().w(px(80.)).h(px(32.)).child(DialogAction::new()
+                    .child(Button::new("ok").label(submit.clone()).primary()))))
+            .button_props(DialogButtonProps::default().ok_text(submit).on_ok(
                 move |_, window, cx| {
                     let raw_name = name.read(cx).value();
-                    let name_value = raw_name.trim().replace("\r\n", " ").replace(['\r', '\n'], " ");
                     let address_value = address.read(cx).value().trim().to_string();
                     let username_value = username.read(cx).value().trim().to_string();
-                    if name_value.is_empty() || address_value.is_empty() {
-                        window.push_notification(t!("Name and address are required."), cx);
-                        if name_value.is_empty() {
-                            name.update(cx, |input, cx| input.focus(window, cx));
-                        } else {
-                            focus_name(&address, None, window, cx);
-                        }
+                    if address_value.is_empty() {
+                        window.push_notification(t!("Enter the host address."), cx);
+                        focus_name(&address, None, window, cx);
                         return false;
                     }
+                    let name_value = if raw_name.trim().is_empty() {
+                        address_value.chars().take(HOST_NAME_LIMIT).collect()
+                    } else {
+                        raw_name.trim().replace("\r\n", " ").replace(['\r', '\n'], " ")
+                    };
                     if name_value.chars().count() > HOST_NAME_LIMIT
                         && !existing.as_ref().is_some_and(|host| host.name == name_value)
                     {
@@ -843,8 +838,7 @@ fn open(
                             return false;
                         }
                     };
-                    let selected_auth =
-                        auth.read(cx).selected_index(cx).map(|p| p.row).unwrap_or(0);
+                    let selected_auth = auth.get();
                     let login = match selected_auth {
                         0 => AuthMethod::Password,
                         1 => AuthMethod::None,
@@ -897,6 +891,8 @@ fn open(
                         && (alias.contains('.') || !wqshell_ssh::valid_http_domain(&format!("{alias}.localhost")))
                     {
                         window.push_notification(t!("Use letters, digits or hyphens for the host alias."), cx);
+                        advanced.set(true);
+                        window.refresh();
                         focus_name(&http_alias, None, window, cx);
                         return false;
                     }
@@ -909,6 +905,7 @@ fn open(
                         )
                     });
                     host.name = name_value;
+                    host.notes = notes.read(cx).value().to_string();
                     host.http_alias = (!alias.is_empty()).then_some(alias);
                     host.address = address_value;
                     host.port = port_value;

@@ -197,12 +197,21 @@ fn creates_a_host_through_the_dialog(cx: &mut TestAppContext) {
         short_name_height.set(window.find("host-name").bounds().size.height);
         assert_eq!(address.top(), port.top());
         assert!(address.right() < port.left());
-        assert!(port.size.width >= px(80.));
+        assert!(port.size.width >= px(100.));
         assert!(port.size.width < address.size.width / 3.);
         assert_eq!(window.find("host-port").value().as_deref(), Some("22"));
         assert!(username.top() > address.bottom());
         assert_eq!(username.left(), address.left());
-        assert_eq!(username.right(), port.right());
+        let password = window.find("host-password").bounds();
+        assert_eq!(username.top(), password.top());
+        assert!(username.right() < password.left());
+        assert_eq!(password.right(), port.right());
+        assert!(window.try_find("host-http-alias").is_none());
+        window.click("host-advanced", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("host-http-alias").is_some());
+        window.click("host-advanced", cx);
+        window.render_frame(cx);
 
         // Negative case: saving with empty required fields keeps the dialog open.
         window.click("ok", cx);
@@ -214,8 +223,7 @@ fn creates_a_host_through_the_dialog(cx: &mut TestAppContext) {
 
         window.click("host-name", cx);
         window.input("web-1", cx);
-        assert!(window.try_find("host-test-ping").is_some());
-        assert!(window.try_find("host-test-tcp").is_some());
+        assert!(window.try_find("host-tests").is_some());
         window.click("host-address", cx);
         window.input("10.0.0.5", cx);
         window.click("host-port", cx);
@@ -327,8 +335,7 @@ fn host_context_menu_has_no_browse_files_item(cx: &mut TestAppContext) {
             window.try_find("host-name").is_some(),
             "the second menu item is Edit, not Browse files"
         );
-        assert!(window.try_find("host-test-ping").is_some());
-        assert!(window.try_find("host-test-tcp").is_some());
+        assert!(window.try_find("host-tests").is_some());
         window.click("cancel", cx);
         window.render_frame(cx);
         release_context_menu(window, cx, &row_id);
@@ -353,11 +360,7 @@ fn host_dialog_saves_a_private_key_passphrase(cx: &mut TestAppContext) {
         window.render_frame(cx);
         open_new_host(window, cx);
         window.render_frame(cx);
-        window.click("host-auth", cx);
-        window.render_frame(cx);
-        window.press("down", cx);
-        window.press("down", cx);
-        window.press("enter", cx);
+        window.click("host-auth-key", cx);
     })
     .unwrap();
 
@@ -577,7 +580,7 @@ fn folder_context_creates_a_host_in_that_group(cx: &mut TestAppContext) {
     let parent = store.create_group("Production", None).unwrap();
     let group = store.create_group("Web", Some(&parent.id)).unwrap();
     let group_row = format!("group-{}", group.id);
-    let handle = cx.open_window(size(px(960.), px(800.)), |window, cx| {
+    let handle = cx.open_window(size(px(850.), px(600.)), |window, cx| {
         let view = cx.new(|cx| {
             Workspace::new(
                 store.clone(),
@@ -603,8 +606,8 @@ fn folder_context_creates_a_host_in_that_group(cx: &mut TestAppContext) {
     cx.run_until_parked();
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
-        window.click("host-name", cx);
-        window.input("web-1", cx);
+        window.click("host-notes", cx);
+        window.input("Production", cx);
         window.click("host-address", cx);
         window.input("server.example", cx);
         window.click("ok", cx);
@@ -613,6 +616,8 @@ fn folder_context_creates_a_host_in_that_group(cx: &mut TestAppContext) {
     cx.run_until_parked();
 
     let host = store.hosts().unwrap().pop().unwrap();
+    assert_eq!(host.name, "server.example");
+    assert_eq!(host.notes, "Production");
     assert_eq!(host.group_id.as_deref(), Some(group.id.as_str()));
     cx.update_window(handle.into(), |_, window, cx| {
         release_context_menu(window, cx, &group_row);
@@ -3190,15 +3195,18 @@ fn new_host_can_select_a_saved_key_from_login_methods(cx: &mut TestAppContext) {
         window.render_frame(cx);
         open_new_host(window, cx);
         window.render_frame(cx);
-        window.click("host-auth", cx);
-        window.render_frame(cx);
-        for _ in 0..4 {
-            window.press("down", cx);
-        }
-        window.press("enter", cx);
+        window.click("host-auth-shared", cx);
     })
     .unwrap();
 
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("host-credential", cx);
+        window.render_frame(cx);
+        window.press("down", cx);
+        window.press("enter", cx);
+        window.render_frame(cx);
+    }).unwrap();
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
         window.click("host-name", cx);
@@ -3250,18 +3258,11 @@ fn host_can_reference_a_shared_credential(cx: &mut TestAppContext) {
         open_new_host(window, cx);
         window.render_frame(cx);
 
-        // Pick "Shared credential" in the Login dropdown.
-        window.click("host-auth", cx);
-        window.render_frame(cx);
-        window.press("down", cx);
-        window.press("down", cx);
-        window.press("down", cx);
-        window.press("enter", cx);
+        window.click("host-auth-shared", cx);
         window.render_frame(cx);
     })
     .unwrap();
 
-    // The dropdown commits its selection when the window update ends.
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
         assert!(

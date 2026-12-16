@@ -4140,3 +4140,34 @@ _version: 2
 "Quick off":
   en: "Off"
   zh-CN: "已关闭"
+
+"Optional, defaults to the address":
+  en: "Optional, defaults to the address"
+  zh-CN: "可选，默认使用地址"
+"Authentication method":
+  en: "Authentication"
+  zh-CN: "认证方式"
+"No password":
+  en: "Agent / default"
+  zh-CN: "无密码"
+"Host notes":
+  en: "Notes"
+  zh-CN: "备注"
+"Advanced settings":
+  en: "Advanced settings"
+  zh-CN: "高级设置"
+"Used for HTTP mappings, e.g. app.dev.localhost":
+  en: "Used for HTTP mappings, e.g. app.dev.localhost"
+  zh-CN: "用于 HTTP 映射，例如 app.dev.localhost"
+"SSH handshake succeeded.":
+  en: "SSH handshake succeeded."
+  zh-CN: "SSH 握手成功。"
+"Checks a direct SSH handshake only. No jump host or login credentials are used.":
+  en: "Checks a direct SSH handshake only. No jump host or login credentials are used."
+  zh-CN: "仅从本机直连测试 SSH 握手，不使用跳板机或登录凭据。"
+"Shared credential tab":
+  en: "Credential"
+  zh-CN: "共享凭据"
+"Private key tab":
+  en: "Key file"
+  zh-CN: "私钥文件"

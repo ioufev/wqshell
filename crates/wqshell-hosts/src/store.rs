@@ -10,7 +10,7 @@ use crate::model::{
     ForwardRule, Group, Host,
 };
 
-const SCHEMA_VERSION: i64 = 8;
+const SCHEMA_VERSION: i64 = 9;
 pub const DIRECTORY_BOOKMARK_LIMIT: usize = 5;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -115,7 +115,7 @@ impl Store {
                 "ALTER TABLE forward_rules ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1;",
             )?;
             conn.pragma_update(None, "user_version", 3)?;
-        } else if version != 3 && version != 4 && version != 5 && version != 6 && version != 7 && version != SCHEMA_VERSION {
+        } else if !(3..=SCHEMA_VERSION).contains(&version) {
             anyhow::bail!("unsupported database schema version {version}");
         }
         if version < 4 {
@@ -163,6 +163,12 @@ impl Store {
                  CREATE INDEX credentials_sync_key ON credentials(sync_key_id);
                  CREATE TABLE sync_shared_keys (id TEXT PRIMARY KEY, name TEXT NOT NULL);",
             )?;
+            migration.pragma_update(None, "user_version", 8)?;
+            migration.commit()?;
+        }
+        if version < 9 {
+            let migration = conn.unchecked_transaction()?;
+            migration.execute_batch("ALTER TABLE hosts ADD COLUMN notes TEXT NOT NULL DEFAULT '';")?;
             migration.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             migration.commit()?;
         }
@@ -430,7 +436,7 @@ impl Store {
 
     fn read_hosts(conn: &Connection) -> Result<Vec<Host>> {
         let mut stmt = conn.prepare(
-            "SELECT id, name, group_id, address, port, username, auth_kind, auth_ref, sort_order, jump_host_id, http_alias
+            "SELECT id, name, group_id, address, port, username, auth_kind, auth_ref, sort_order, jump_host_id, http_alias, notes
              FROM hosts ORDER BY sort_order, name, id",
         )?;
         let rows = stmt.query_map([], |row| {
@@ -447,6 +453,7 @@ impl Store {
                 sort_order: row.get(8)?,
                 jump_host_id: row.get(9)?,
                 http_alias: row.get(10)?,
+                notes: row.get(11)?,
             })
         })?;
         Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
@@ -531,17 +538,17 @@ impl Store {
             rusqlite::params![host.id, host.address, host.port, host.jump_host_id],
         )?;
         conn.execute(
-            "INSERT INTO hosts (id, name, group_id, address, port, username, auth_kind, auth_ref, sort_order, jump_host_id, http_alias)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+            "INSERT INTO hosts (id, name, group_id, address, port, username, auth_kind, auth_ref, sort_order, jump_host_id, http_alias, notes)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
              ON CONFLICT(id) DO UPDATE SET
                 name = excluded.name, group_id = excluded.group_id, address = excluded.address,
                 port = excluded.port, username = excluded.username,
                 auth_kind = excluded.auth_kind, auth_ref = excluded.auth_ref,
                 sort_order = excluded.sort_order, jump_host_id = excluded.jump_host_id,
-                http_alias = excluded.http_alias",
+                http_alias = excluded.http_alias, notes = excluded.notes",
             rusqlite::params![
                 host.id, host.name, host.group_id, host.address, host.port as i64,
-                host.username, auth_kind, auth_ref, host.sort_order, host.jump_host_id, host.http_alias
+                host.username, auth_kind, auth_ref, host.sort_order, host.jump_host_id, host.http_alias, host.notes
             ],
         )?;
         Ok(())
@@ -675,6 +682,7 @@ impl Store {
                 sync::Host {
                     name: host.name,
                     http_alias: host.http_alias,
+                    notes: host.notes,
                     group_id: host.group_id,
                     sort_order: host.sort_order,
                     connection: sync::Connection {
@@ -778,6 +786,7 @@ impl Store {
                 id: id.clone(),
                 name: host.name.clone(),
                 http_alias: host.http_alias.clone(),
+                notes: host.notes.clone(),
                 group_id: host.group_id.clone(),
                 address: host.connection.address.clone(),
                 port: host.connection.port,
@@ -1762,11 +1771,31 @@ mod tests {
     }
 
     #[test]
+    fn notes_migrate_and_sync_without_changing_existing_connections() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("hosts.db");
+        let mut host = Host::new("web", "web.example", "deploy");
+        {
+            let db = Store::open(&path).unwrap();
+            db.save_host(&host).unwrap();
+            db.conn().execute_batch("ALTER TABLE hosts DROP COLUMN notes; PRAGMA user_version = 8;").unwrap();
+        }
+        let db = Store::open(&path).unwrap();
+        assert_eq!(db.host(&host.id).unwrap().unwrap(), host);
+        host.notes = "Production\n运维".into();
+        db.save_host(&host).unwrap();
+        let replica = store();
+        assert!(replica.apply_sync_snapshot(&replica.sync_snapshot().unwrap(), &db.sync_snapshot().unwrap()).unwrap());
+        assert_eq!(replica.host(&host.id).unwrap().unwrap().notes, host.notes);
+    }
+
+    #[test]
     fn host_crud_roundtrip() {
         let store = store();
         let group = store.create_group("Lab", None).unwrap();
         let mut host = Host::new("web-1", "10.0.0.5", "deploy");
         host.group_id = Some(group.id.clone());
+        host.notes = "Web server\n生产环境".into();
         host.port = 2222;
         host.auth = AuthMethod::Key {
             path: "/Users/me/.ssh/id_ed25519".into(),
