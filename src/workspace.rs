@@ -3763,10 +3763,8 @@ impl Workspace {
             },
             TabState::Sftp(_) => cx.theme().success,
         };
-        let palette = self.terminal_scheme.palette();
-        let ink = cx.theme().foreground;
-        let terminal_top = to_hsla(palette.gradient.map_or(palette.background, |g| g.top));
-        let backdrop = cx.theme().background.blend(terminal_top.opacity(0.30));
+        let ink = Hsla::from(rgb(0xffffff));
+        let backdrop = Hsla::from(rgb(0x52758a));
         visual::work_tab(active, cx)
             .when(active, |tab| tab.bg(backdrop).border_color(backdrop).text_color(ink))
             .id(ElementId::Name(format!("tab-{}", tab.id).into()))
