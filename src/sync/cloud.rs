@@ -132,6 +132,25 @@ impl<'a> Cloud<'a> {
         Ok(listing.files.pop())
     }
 
+    // Nutstore uses a bare validator; only allow a single opaque token, never a wildcard.
+    fn nutstore_tag(url: &Url, raw: &str) -> Option<String> {
+        if url.scheme() != "https"
+            || url.host_str() != Some("dav.jianguoyun.com")
+            || url.port().is_some()
+        {
+            return None;
+        }
+        let token = raw
+            .strip_prefix('"')
+            .and_then(|v| v.strip_suffix('"'))
+            .unwrap_or(raw);
+        (!token.is_empty()
+            && token
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"._-:".contains(&c)))
+        .then(|| token.to_owned())
+    }
+
     // Some DAV servers omit strong validators. Recheck the encrypted bytes on
     // both sides of PUT. Without server-side conditions this is not atomic.
     fn check_dav(
@@ -165,7 +184,8 @@ impl<'a> Cloud<'a> {
             .map(str::to_owned);
         let actual: [u8; 32] = Sha256::digest(body(response, MAX_SYNC_DOCUMENT)?).into();
         if actual != expected {
-            return Err(ConcurrentPublish.into());
+            return Err(anyhow::Error::new(ConcurrentPublish)
+                .context(t!("WebDAV file changed before upload. Please retry.").into_owned()));
         }
         Ok(modified)
     }
@@ -278,6 +298,7 @@ impl Backend for Cloud<'_> {
                 match self
                     .agent
                     .get(url.as_str())
+                    .header("Cache-Control", "no-cache")
                     .header("Authorization", basic(username, password))
                     .call()
                 {
@@ -337,10 +358,12 @@ impl Backend for Cloud<'_> {
                 self.bearer_get(&url, token)?
             }
         };
-        let tag = response
-            .headers()
-            .get("etag")
-            .and_then(|v| v.to_str().ok())
+        let raw_tag = response.headers().get("etag").and_then(|v| v.to_str().ok());
+        let nutstore_tag = match &self.service {
+            Service::WebDav { root, .. } => raw_tag.and_then(|v| Self::nutstore_tag(root, v)),
+            _ => None,
+        };
+        let tag = raw_tag
             .filter(|v| {
                 v.len() >= 2
                     && v.starts_with('"')
@@ -350,10 +373,12 @@ impl Backend for Cloud<'_> {
             .map(str::to_owned);
         let bytes = body(response, MAX_SYNC_DOCUMENT)?;
         let (revision, payload) = SyncDocument::read(&bytes)?;
-        if matches!(self.service, Service::WebDav { .. }) && tag.is_none() {
+        if matches!(self.service, Service::WebDav { .. })
+            && (tag.is_none() || nutstore_tag.is_some())
+        {
             self.dav_digest = Some(Sha256::digest(&bytes).into());
         }
-        self.remote = Remote::Present(tag);
+        self.remote = Remote::Present(nutstore_tag.or(tag));
         self.revision = revision;
         Ok(payload.into_iter().collect())
     }
@@ -378,7 +403,10 @@ impl Backend for Cloud<'_> {
                     .header("Content-Type", "application/json")
                     .header("Authorization", basic(username, password));
                 if let Some(expected) = self.dav_digest {
-                    if let Some(date) = self.check_dav(&address, username, password, expected)? {
+                    let date = self.check_dav(&address, username, password, expected)?;
+                    if let Remote::Present(Some(tag)) = &self.remote {
+                        request = request.header("If-Match", tag.as_str());
+                    } else if let Some(date) = date {
                         request = request.header("If-Unmodified-Since", date);
                     } else {
                         request = request.header("If-Match", "*");
@@ -388,7 +416,7 @@ impl Backend for Cloud<'_> {
                     request = request.header(name, value);
                 }
                 request.send(payload).map_err(|e| match e {
-                    ureq::Error::StatusCode(412) => ConcurrentPublish.into(),
+                    ureq::Error::StatusCode(412) => anyhow::Error::new(ConcurrentPublish).context(t!("WebDAV rejected the upload condition (HTTP 412). Check server version support.").into_owned()),
                     e => anyhow!(
                         "{}",
                         t!(
@@ -468,12 +496,24 @@ impl Backend for Cloud<'_> {
                 password,
             } = &self.service
         {
-            self.check_dav(
-                &root.join(SYNC_FILE)?,
-                username,
-                password,
-                Sha256::digest(payload).into(),
-            )?;
+            // A stale read after successful PUT must not cause another write.
+            let expected = Sha256::digest(payload).into();
+            for delay in [0, 350, 1000] {
+                if delay > 0 {
+                    std::thread::sleep(Duration::from_millis(delay));
+                }
+                match self.check_dav(&root.join(SYNC_FILE)?, username, password, expected) {
+                    Ok(_) => break,
+                    Err(e) if e.is::<ConcurrentPublish>() && delay < 1000 => continue,
+                    Err(e) if e.is::<ConcurrentPublish>() => anyhow::bail!(
+                        "{}",
+                        t!(
+                            "WebDAV accepted the upload but the downloaded content differs. Retry later. Do not delete the file."
+                        )
+                    ),
+                    Err(e) => return Err(e),
+                }
+            }
         }
         if let Service::GoogleDrive(token) = &self.service {
             ensure!(
@@ -609,13 +649,31 @@ mod tests {
     }
 
     #[test]
+    fn nutstore_preserves_bare_version_only_on_its_origin() {
+        let root = Url::parse("https://dav.jianguoyun.com/dav/wqshell/").unwrap();
+        for tag in ["abc-123", r#""abc-123""#] {
+            assert_eq!(Cloud::nutstore_tag(&root, tag).as_deref(), Some("abc-123"));
+        }
+        for tag in ["*", "", "a,b", r#"W/"abc""#] {
+            assert!(Cloud::nutstore_tag(&root, tag).is_none());
+        }
+        assert!(Cloud::nutstore_tag(&Url::parse("https://example.org/").unwrap(), "abc").is_none());
+    }
+
+    #[test]
     fn dav_without_strong_etag_checks_remote_bytes() {
         for (changed, modified) in [(false, true), (false, false), (true, false)] {
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
             let root = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
             let server = std::thread::spawn(move || {
                 let mut data = SyncDocument::encode(0, b"windows").unwrap();
-                for i in 0..if changed { 2 } else { 4 } {
+                for i in 0..if changed {
+                    2
+                } else if modified {
+                    5
+                } else {
+                    4
+                } {
                     let (mut socket, _) = listener.accept().unwrap();
                     let mut reader = BufReader::new(&mut socket);
                     let mut headers = String::new();
@@ -652,6 +710,12 @@ mod tests {
                         if changed && i == 1 {
                             data = SyncDocument::encode(0, b"other").unwrap();
                         }
+                        // Simulate one stale read after a successful write.
+                        let data = if i == 3 && modified {
+                            SyncDocument::encode(0, b"windows").unwrap()
+                        } else {
+                            data.clone()
+                        };
                         let extra = if modified {
                             "ETag: W/\"1\"\r\nLast-Modified: Sun, 06 Nov 1994 08:49:37 GMT\r\n"
                         } else {

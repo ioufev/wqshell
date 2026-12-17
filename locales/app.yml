@@ -4286,3 +4286,15 @@ _version: 2
 "No strong ETag was returned. Upload stopped to avoid overwriting remote changes.":
   en: "No strong ETag was returned. Upload stopped to avoid overwriting remote changes."
   zh-CN: "服务器未返回可用于版本校验的强 ETag。为避免覆盖其他设备的修改，已停止上传。"
+
+"WebDAV file changed before upload. Please retry.":
+  en: "WebDAV file changed before upload. Please retry."
+  zh-CN: "上传前检测到 WebDAV 文件内容已变化，请重试。"
+
+"WebDAV rejected the upload condition (HTTP 412). Check server version support.":
+  en: "WebDAV rejected the upload condition (HTTP 412). Check server version support."
+  zh-CN: "WebDAV 拒绝了上传条件（HTTP 412），请检查服务端版本校验支持。"
+
+"WebDAV accepted the upload but the downloaded content differs. Retry later. Do not delete the file.":
+  en: "WebDAV accepted the upload but the downloaded content differs. Retry later. Do not delete the file."
+  zh-CN: "WebDAV 已接受上传，但回读的内容不一致。请稍后重试，无需删除文件。"
