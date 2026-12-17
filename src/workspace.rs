@@ -794,12 +794,25 @@ impl Workspace {
             .build()
             .expect("cannot start the SSH runtime");
         let owner = cx.entity().downgrade();
+        let sidebar_layout = store.sidebar_layout().unwrap_or_default();
         let host_panel = cx.new(|cx| {
             let mut panel = HostPanel::new(store.clone(), secrets.clone(), window, cx);
             panel.probe_runtime = Some(runtime.handle().clone());
-            panel.hide_panel = Some(Rc::new(move |window, cx| {
+            panel.sidebar_layout = sidebar_layout;
+            panel.toggle_section = Some(Rc::new(move |monitor, window, cx| {
                 let _ = owner.update(cx, |this, cx| {
-                    this.sidebar_layout.hosts_hidden = true;
+                    let layout = &mut this.sidebar_layout;
+                    if layout.monitor_hidden || layout.hosts_hidden {
+                        layout.monitor_hidden = false;
+                        layout.hosts_hidden = false;
+                    } else {
+                        layout.monitor_hidden = monitor;
+                        layout.hosts_hidden = !monitor;
+                    }
+                    this.host_panel.update(cx, |panel, cx| {
+                        panel.sidebar_layout = *layout;
+                        cx.notify();
+                    });
                     this.save_sidebar_layout(window, cx);
                     cx.notify();
                 });
@@ -923,13 +936,16 @@ impl Workspace {
             this.host_panel.update(cx, |panel, cx| panel.reload(cx));
             cx.notify();
         }));
-        let sidebar_layout = store.sidebar_layout().unwrap_or_default();
         let workspace_split = cx.new(|_| ResizableState::default());
         subscriptions.push(cx.observe(&workspace_split, |this, split, cx| {
             if let Some(&width) = split.read(cx).sizes().first()
                 && width != this.workspace_sidebar_width
             {
                 this.workspace_sidebar_width = width;
+                this.host_panel.update(cx, |panel, cx| {
+                    panel.sidebar_layout.width = width.as_f32().round() as u32;
+                    cx.notify();
+                });
                 cx.notify();
             }
         }));
@@ -3724,23 +3740,6 @@ impl Workspace {
             }))
     }
 
-    fn host_panel_toggle(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let label = t!("Show host panel");
-        visual::status_bar(cx)
-            .id("collapsed-host-bar").test_support()
-            .justify_end().px_2()
-            .mb(px(1.)) // Match the outer bottom border of the tools panel.
-            .child(Button::new("connections-panel-toggle").small().h(px(24.))
-                .tool_action(IconName::ChevronUp, false)
-                .label(t!("Hosts / Keys"))
-                .tooltip(label.clone()).accessibility_label(label)
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.sidebar_layout.hosts_hidden = !this.sidebar_layout.hosts_hidden;
-                    this.save_sidebar_layout(window, cx);
-                    cx.notify();
-                })))
-    }
-
     fn render_terminal_layout_controls(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let fullscreen = self.terminal_fullscreen;
         let tools_hidden = self
@@ -4695,7 +4694,7 @@ impl Workspace {
                     .min_h(px(0.))
                     .child(content),
             )
-            .child(if self.sidebar_layout.sidebar_hidden {
+            .child(if self.sidebar_layout.sidebar_hidden || self.sidebar_layout.monitor_hidden {
                 self.monitor.read(cx).session_status(host, cx)
             } else {
                 visual::status_bar(cx).id("empty-session-status").test_support().into_any_element()
@@ -7616,9 +7615,13 @@ impl Render for Workspace {
                                         v_flex().flex_1().min_h_0()
                                             .when(self.sidebar_layout.hosts_hidden, |sidebar| {
                                                 sidebar.child(div().flex_1().min_h_0().child(self.monitor.clone()))
-                                                    .child(self.host_panel_toggle(cx))
+                                                    .child(self.host_panel.clone())
                                             })
-                                            .when(!self.sidebar_layout.hosts_hidden, |sidebar| {
+                                            .when(self.sidebar_layout.monitor_hidden, |sidebar| {
+                                                sidebar.child(div().id("connections-panel").test_support()
+                                                    .flex_1().min_h_0().child(self.host_panel.clone()))
+                                            })
+                                            .when(!self.sidebar_layout.hosts_hidden && !self.sidebar_layout.monitor_hidden, |sidebar| {
                                                 sidebar.child(
                                                     v_resizable("connection-sidebar-split")
                                                         .with_state(&self.sidebar_split)
@@ -8234,12 +8237,33 @@ mod tests {
             let terminal = window.find("terminal-panel").bounds();
             let status = window.find("empty-session-status").bounds();
             assert_eq!(status.size.height, px(26.));
+            let original_monitor = window.find("system-monitor").bounds();
+            let controls = ["settings", "new-host", "monitor-panel-toggle", "connections-panel-toggle"]
+                .map(|id| window.find(id).bounds());
+            assert!(controls.windows(2).all(|pair| pair[0].right() <= pair[1].left()));
+            window.click("monitor-panel-toggle", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("system-monitor").is_none());
+            assert!(window.try_find("connections-panel-toggle").is_none());
+            assert!(window.find("status-address").visible());
+            assert_eq!(window.find("connections-panel").bounds().top(), original_monitor.top());
+            window.click("monitor-panel-toggle", cx);
+            window.render_frame(cx);
+            assert_eq!(window.find("system-monitor").bounds(), original_monitor);
+            assert!(window.try_find("status-address").is_none());
             window.click("connections-panel-toggle", cx);
             window.render_frame(cx);
             let collapsed = window.find("collapsed-host-bar").bounds();
             assert_eq!(window.find("empty-session-status").bounds(), status);
             assert_eq!(collapsed.top(), status.top());
             assert_eq!(collapsed.bottom(), status.bottom());
+            assert!(window.try_find("monitor-panel-toggle").is_none());
+            assert!(window.find("settings").visible());
+            window.click("credentials-panel-tab", cx);
+            window.render_frame(cx);
+            assert!(window.find("credential-tree").visible());
+            window.click("hosts-panel-tab", cx);
+            window.click("connections-panel-toggle", cx);
             window.click("connections-panel-toggle", cx);
             window.render_frame(cx);
             window.click("connection-sidebar-toggle", cx);

@@ -258,7 +258,8 @@ pub struct HostPanel {
     groups: Vec<Group>,
     hosts: Vec<Host>,
     host_systems: HashMap<String, (String, String)>,
-    pub(crate) hide_panel: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
+    pub(crate) sidebar_layout: wqshell_hosts::SidebarLayout,
+    pub(crate) toggle_section: Option<Rc<dyn Fn(bool, &mut Window, &mut App)>>,
     pub(crate) show_host_address: bool,
     pub(crate) host_icon_color: HostIconColor,
     pub(crate) host_icon_style: HostIconStyle,
@@ -304,7 +305,8 @@ impl HostPanel {
             groups,
             hosts,
             host_systems,
-            hide_panel: None,
+            sidebar_layout: Default::default(),
+            toggle_section: None,
             show_host_address: false,
             host_icon_color: HostIconColor::default(),
             host_icon_style: HostIconStyle::default(),
@@ -1799,19 +1801,33 @@ impl HostPanel {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let active = self.page == page;
+        let restore = self
+            .sidebar_layout
+            .hosts_hidden
+            .then(|| self.toggle_section.clone())
+            .flatten();
+        let panel = cx.entity();
+        let compact = self.sidebar_layout.width < 270;
         visual::work_tab(active, cx)
+            .when(self.sidebar_layout.hosts_hidden, |tab| tab.h(px(24.)))
+            .when(compact, |tab| tab.px_1())
             .id(id)
             .test_support()
             .aria_label(label.clone())
-            .child(Icon::new(icon).xsmall().text_color(if active {
-                visual::icon(cx)
-            } else {
-                cx.theme().muted_foreground
-            }))
+            .when(!compact, |tab| {
+                tab.child(Icon::new(icon).xsmall().text_color(if active {
+                    visual::icon(cx)
+                } else {
+                    cx.theme().muted_foreground
+                }))
+            })
             .child(div().whitespace_nowrap().child(label))
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.select_page(page, window, cx);
-            }))
+            .on_click(move |_, window, cx| {
+                if let Some(restore) = &restore {
+                    restore(false, window, cx);
+                }
+                panel.update(cx, |this, cx| this.select_page(page, window, cx));
+            })
             .into_any_element()
     }
 }
@@ -1825,130 +1841,161 @@ impl Render for HostPanel {
         let hosts_active = self.page == PanelPage::Hosts;
         let blank_panel = cx.entity().clone();
 
+        let collapsed = self.sidebar_layout.hosts_hidden;
+        let monitor_hidden = self.sidebar_layout.monitor_hidden;
+        let toggle = |monitor: bool| {
+            let (id, icon, label) = match (monitor, collapsed, monitor_hidden) {
+                (true, _, true) => (
+                    "monitor-panel-toggle",
+                    IconName::ChevronDown,
+                    t!("Show system monitor"),
+                ),
+                (true, _, _) => (
+                    "monitor-panel-toggle",
+                    IconName::ChevronUp,
+                    t!("Hide system monitor"),
+                ),
+                (false, true, _) => (
+                    "connections-panel-toggle",
+                    IconName::ChevronUp,
+                    t!("Show host panel"),
+                ),
+                _ => (
+                    "connections-panel-toggle",
+                    IconName::ChevronDown,
+                    t!("Hide host panel"),
+                ),
+            };
+            let action = self.toggle_section.clone();
+            Button::new(id)
+                .small()
+                .auxiliary_tool()
+                .size(px(24.))
+                .icon(icon)
+                .tooltip(label.clone())
+                .accessibility_label(label)
+                .on_click(move |_, window, cx| {
+                    if let Some(action) = &action {
+                        action(monitor, window, cx);
+                    }
+                })
+        };
+        let toolbar = h_flex()
+            .h(px(36.))
+            .flex_none()
+            .items_end()
+            .gap_1()
+            .px_1()
+            .bg(visual::canvas(cx))
+            .when(!collapsed, |bar| {
+                bar.border_b_1().border_color(visual::divider(cx))
+            })
+            .when(collapsed, |bar| bar.h(px(24.)).w_full())
+            .child(
+                h_flex()
+                    .items_end()
+                    .gap_1()
+                    .flex_1()
+                    .min_w_0()
+                    .id("host-page-tabs")
+                    .overflow_x_scroll()
+                    .child(
+                        h_flex()
+                            .id("host-management-menu")
+                            .test_support()
+                            .flex_none()
+                            .child(self.render_page_tab(
+                                PanelPage::Hosts,
+                                t!("Hosts"),
+                                IconName::Server,
+                                "hosts-panel-tab",
+                                cx,
+                            ))
+                            .context_menu({
+                                let store = management_store.clone();
+                                let secrets = management_secrets.clone();
+                                let panel = panel_hosts.clone();
+                                move |menu, _, _| {
+                                    host_management_menu(
+                                        menu,
+                                        store.clone(),
+                                        secrets.clone(),
+                                        panel.clone(),
+                                    )
+                                }
+                            }),
+                    )
+                    .child(self.render_page_tab(
+                        PanelPage::Credentials,
+                        t!("Credentials"),
+                        IconName::KeyRound,
+                        "credentials-panel-tab",
+                        cx,
+                    )),
+            )
+            .child(
+                h_flex()
+                    .flex_none()
+                    .items_center()
+                    .gap_1()
+                    .when(!collapsed, |actions| actions.pb_0p5())
+                    .when(self.sidebar_layout.width < 270, |actions| actions.gap_0())
+                    .child(
+                        Button::new("settings")
+                            .tool()
+                            .small()
+                            .size(px(24.))
+                            .icon(IconName::Settings)
+                            .accessibility_label(t!("Settings"))
+                            .tooltip(t!("Settings"))
+                            .on_click(cx.listener(|_, _, _, cx| {
+                                cx.emit(HostPanelEvent::Settings);
+                            })),
+                    )
+                    .child(if hosts_active {
+                        Button::new("new-host")
+                            .frequent_tool(cx)
+                            .small()
+                            .size(px(24.))
+                            .icon(IconName::Plus)
+                            .accessibility_label(t!("New host or group"))
+                            .tooltip(t!("New host or group"))
+                            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                                host_creation_items(menu, create_panel.clone())
+                            })
+                            .into_any_element()
+                    } else {
+                        Button::new("new-credential")
+                            .frequent_tool(cx)
+                            .small()
+                            .size(px(24.))
+                            .icon(IconName::Plus)
+                            .accessibility_label(t!("Add credential"))
+                            .tooltip(t!("Add credential"))
+                            .on_click(move |_, window, cx| {
+                                create_panel.update(cx, |panel, cx| panel.open_new_key(window, cx));
+                            })
+                            .into_any_element()
+                    })
+                    .child(div().w(px(1.)).h(px(14.)).bg(visual::divider(cx)))
+                    .when(!collapsed, |actions| actions.child(toggle(true)))
+                    .when(!monitor_hidden, |actions| actions.child(toggle(false))),
+            );
+        if collapsed {
+            return visual::status_bar(cx)
+                .id("collapsed-host-bar")
+                .test_support()
+                .px_2()
+                .mb(px(1.))
+                .child(toolbar)
+                .into_any_element();
+        }
         v_flex()
             .size_full()
             .gap_2()
             .p_2()
             .bg(visual::sidebar(cx))
-            .child(
-                h_flex()
-                    .h(px(36.))
-                    .flex_none()
-                    .items_end()
-                    .gap_1()
-                    .px_1()
-                    .bg(visual::canvas(cx))
-                    .border_b_1()
-                    .border_color(visual::divider(cx))
-                    .child(
-                        h_flex()
-                            .items_end()
-                            .gap_1()
-                            .flex_1()
-                            .min_w_0()
-                            .id("host-page-tabs")
-                            .overflow_x_scroll()
-                            .child(
-                                h_flex()
-                                    .id("host-management-menu")
-                                    .test_support()
-                                    .flex_none()
-                                    .child(self.render_page_tab(
-                                        PanelPage::Hosts,
-                                        t!("Hosts"),
-                                        IconName::Server,
-                                        "hosts-panel-tab",
-                                        cx,
-                                    ))
-                                    .context_menu({
-                                        let store = management_store.clone();
-                                        let secrets = management_secrets.clone();
-                                        let panel = panel_hosts.clone();
-                                        move |menu, _, _| {
-                                            host_management_menu(
-                                                menu,
-                                                store.clone(),
-                                                secrets.clone(),
-                                                panel.clone(),
-                                            )
-                                        }
-                                    }),
-                            )
-                            .child(self.render_page_tab(
-                                PanelPage::Credentials,
-                                t!("Credentials"),
-                                IconName::KeyRound,
-                                "credentials-panel-tab",
-                                cx,
-                            )),
-                    )
-                    .child(
-                        h_flex()
-                            .flex_none()
-                            .items_center()
-                            .gap_1()
-                            .pb_0p5()
-                            .child(
-                                Button::new("settings")
-                                    .tool()
-                                    .small()
-                                    .size(px(24.))
-                                    .icon(IconName::Settings)
-                                    .accessibility_label(t!("Settings"))
-                                    .tooltip(t!("Settings"))
-                                    .on_click(cx.listener(|_, _, _, cx| {
-                                        cx.emit(HostPanelEvent::Settings);
-                                    })),
-                            )
-                            .child(if hosts_active {
-                                Button::new("new-host")
-                                    .frequent_tool(cx)
-                                    .small()
-                                    .size(px(24.))
-                                    .icon(IconName::Plus)
-                                    .accessibility_label(t!("New host or group"))
-                                    .tooltip(t!("New host or group"))
-                                    .dropdown_menu_with_anchor(
-                                        Anchor::TopRight,
-                                        move |menu, _, _| {
-                                            host_creation_items(menu, create_panel.clone())
-                                        },
-                                    )
-                                    .into_any_element()
-                            } else {
-                                Button::new("new-credential")
-                                    .frequent_tool(cx)
-                                    .small()
-                                    .size(px(24.))
-                                    .icon(IconName::Plus)
-                                    .accessibility_label(t!("Add credential"))
-                                    .tooltip(t!("Add credential"))
-                                    .on_click(move |_, window, cx| {
-                                        create_panel
-                                            .update(cx, |panel, cx| panel.open_new_key(window, cx));
-                                    })
-                                    .into_any_element()
-                            })
-                            .child(div().w(px(1.)).h(px(14.)).bg(visual::divider(cx)))
-                            .child(
-                                Button::new("connections-panel-toggle")
-                                    .small()
-                                    .auxiliary_tool()
-                                    .size(px(24.))
-                                    .icon(IconName::ChevronDown)
-                                    .tooltip(t!("Hide host panel"))
-                                    .accessibility_label(t!("Hide host panel"))
-                                    .on_click({
-                                        let hide = self.hide_panel.clone();
-                                        move |_, window, cx| {
-                                            if let Some(hide) = &hide {
-                                                hide(window, cx);
-                                            }
-                                        }
-                                    }),
-                            ),
-                    ),
-            )
+            .child(toolbar)
             .child(crate::dialog_input::field_input(
                 &self.search,
                 cx,
@@ -2105,6 +2152,7 @@ impl Render for HostPanel {
                             .into_any_element()
                     }),
             )
+            .into_any_element()
     }
 }
 

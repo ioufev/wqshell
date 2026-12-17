@@ -2743,8 +2743,8 @@ fn host_and_credential_tabs_manage_saved_credentials(cx: &mut TestAppContext) {
         assert!(credentials.bounds().size.width < px(136.));
         let settings = window.find("settings").bounds();
         let new_host = window.find("new-host").bounds();
-        for action in [settings, new_host] {
-            assert_eq!(action.size, size(px(28.), px(28.)));
+        for action in [settings, new_host, window.find("monitor-panel-toggle").bounds(), window.find("connections-panel-toggle").bounds()] {
+            assert_eq!(action.size, size(px(24.), px(24.)));
             assert!(action.top() >= hosts.bounds().top());
             assert!(action.bottom() <= hosts.bounds().bottom());
         }
