@@ -47,6 +47,7 @@ pub struct Cloud<'a> {
     agent: ureq::Agent,
     remote: Remote,
     revision: u64,
+    dav_digest: Option<[u8; 32]>,
     drive: Option<DriveFile>,
     create_dav_directory: bool,
 }
@@ -64,6 +65,7 @@ impl<'a> Cloud<'a> {
                 .into(),
             remote: Remote::Unread,
             revision: 0,
+            dav_digest: None,
             drive: None,
             create_dav_directory: false,
         })
@@ -128,6 +130,44 @@ impl<'a> Cloud<'a> {
             t!("Multiple wqshell-sync.json files found on Google Drive. Synchronization stopped.")
         );
         Ok(listing.files.pop())
+    }
+
+    // Some DAV servers omit strong validators. Recheck the encrypted bytes on
+    // both sides of PUT. Without server-side conditions this is not atomic.
+    fn check_dav(
+        &self,
+        url: &Url,
+        username: &str,
+        password: &str,
+        expected: [u8; 32],
+    ) -> Result<Option<String>> {
+        let response = self
+            .agent
+            .get(url.as_str())
+            .header("Authorization", basic(username, password))
+            .header("Cache-Control", "no-cache")
+            .call()
+            .map_err(|e| {
+                anyhow!(
+                    "{}",
+                    t!(
+                        "Could not download WebDAV file {path}: {error}",
+                        path = url.path(),
+                        error = http_error(e)
+                    )
+                )
+            })?;
+        let modified = response
+            .headers()
+            .get("last-modified")
+            .and_then(|v| v.to_str().ok())
+            .filter(|v| chrono::DateTime::parse_from_rfc2822(v).is_ok())
+            .map(str::to_owned);
+        let actual: [u8; 32] = Sha256::digest(body(response, MAX_SYNC_DOCUMENT)?).into();
+        if actual != expected {
+            return Err(ConcurrentPublish.into());
+        }
+        Ok(modified)
     }
 
     fn condition(&self) -> Result<(&'static str, &str)> {
@@ -227,6 +267,7 @@ impl Backend for Cloud<'_> {
     fn fetch(&mut self) -> Result<Vec<Vec<u8>>> {
         self.remote = Remote::Unread;
         self.revision = 0;
+        self.dav_digest = None;
         let response = match &self.service {
             Service::WebDav {
                 root,
@@ -307,7 +348,11 @@ impl Backend for Cloud<'_> {
                     && !v[1..v.len() - 1].contains('"')
             })
             .map(str::to_owned);
-        let (revision, payload) = SyncDocument::read(&body(response, MAX_SYNC_DOCUMENT)?)?;
+        let bytes = body(response, MAX_SYNC_DOCUMENT)?;
+        let (revision, payload) = SyncDocument::read(&bytes)?;
+        if matches!(self.service, Service::WebDav { .. }) && tag.is_none() {
+            self.dav_digest = Some(Sha256::digest(&bytes).into());
+        }
         self.remote = Remote::Present(tag);
         self.revision = revision;
         Ok(payload.into_iter().collect())
@@ -327,24 +372,32 @@ impl Backend for Cloud<'_> {
                 password,
             } => {
                 let address = root.join(SYNC_FILE)?;
-                let (name, value) = self.condition()?;
-                self.agent
+                let mut request = self
+                    .agent
                     .put(address.as_str())
                     .header("Content-Type", "application/json")
-                    .header("Authorization", basic(username, password))
-                    .header(name, value)
-                    .send(payload)
-                    .map_err(|e| match e {
-                        ureq::Error::StatusCode(412) => ConcurrentPublish.into(),
-                        e => anyhow!(
-                            "{}",
-                            t!(
-                                "Could not upload WebDAV file {path}: {error}",
-                                path = address.path(),
-                                error = http_error(e)
-                            )
-                        ),
-                    })?
+                    .header("Authorization", basic(username, password));
+                if let Some(expected) = self.dav_digest {
+                    if let Some(date) = self.check_dav(&address, username, password, expected)? {
+                        request = request.header("If-Unmodified-Since", date);
+                    } else {
+                        request = request.header("If-Match", "*");
+                    }
+                } else {
+                    let (name, value) = self.condition()?;
+                    request = request.header(name, value);
+                }
+                request.send(payload).map_err(|e| match e {
+                    ureq::Error::StatusCode(412) => ConcurrentPublish.into(),
+                    e => anyhow!(
+                        "{}",
+                        t!(
+                            "Could not upload WebDAV file {path}: {error}",
+                            path = address.path(),
+                            error = http_error(e)
+                        )
+                    ),
+                })?
             }
             Service::S3 {
                 root,
@@ -407,6 +460,21 @@ impl Backend for Cloud<'_> {
             response.status()
         );
         self.remote = Remote::Unread;
+        drop(response);
+        if self.dav_digest.take().is_some()
+            && let Service::WebDav {
+                root,
+                username,
+                password,
+            } = &self.service
+        {
+            self.check_dav(
+                &root.join(SYNC_FILE)?,
+                username,
+                password,
+                Sha256::digest(payload).into(),
+            )?;
+        }
         if let Service::GoogleDrive(token) = &self.service {
             ensure!(
                 self.drive_file(token)?.is_some(),
@@ -538,6 +606,80 @@ mod tests {
         assert!(cloud.condition().is_err());
         cloud.remote = Remote::Present(None);
         assert!(cloud.condition().is_err());
+    }
+
+    #[test]
+    fn dav_without_strong_etag_checks_remote_bytes() {
+        for (changed, modified) in [(false, true), (false, false), (true, false)] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let root = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+            let server = std::thread::spawn(move || {
+                let mut data = SyncDocument::encode(0, b"windows").unwrap();
+                for i in 0..if changed { 2 } else { 4 } {
+                    let (mut socket, _) = listener.accept().unwrap();
+                    let mut reader = BufReader::new(&mut socket);
+                    let mut headers = String::new();
+                    while !headers.ends_with("\r\n\r\n") {
+                        assert!(reader.read_line(&mut headers).unwrap() > 0);
+                    }
+                    let headers = headers.to_lowercase();
+                    if i == 2 {
+                        assert!(headers.starts_with("put /wqshell-sync.json "));
+                        assert!(headers.contains(if modified {
+                            "if-unmodified-since: sun, 06 nov 1994 08:49:37 gmt"
+                        } else {
+                            "if-match: *"
+                        }));
+                        let n = headers
+                            .lines()
+                            .find_map(|l| l.strip_prefix("content-length: "))
+                            .unwrap()
+                            .parse()
+                            .unwrap();
+                        data.resize(n, 0);
+                        reader.read_exact(&mut data).unwrap();
+                        assert_eq!(
+                            SyncDocument::read(&data).unwrap(),
+                            (2, Some(b"mac".to_vec()))
+                        );
+                        write!(
+                            socket,
+                            "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n"
+                        )
+                        .unwrap();
+                    } else {
+                        assert!(headers.starts_with("get /wqshell-sync.json "));
+                        if changed && i == 1 {
+                            data = SyncDocument::encode(0, b"other").unwrap();
+                        }
+                        let extra = if modified {
+                            "ETag: W/\"1\"\r\nLast-Modified: Sun, 06 Nov 1994 08:49:37 GMT\r\n"
+                        } else {
+                            ""
+                        };
+                        write!(socket,"HTTP/1.1 200 OK\r\n{extra}Connection: close\r\nContent-Length: {}\r\n\r\n",data.len()).unwrap();
+                        socket.write_all(&data).unwrap();
+                    }
+                }
+            });
+            let mut cloud = Cloud::new(
+                Service::WebDav {
+                    root,
+                    username: "u",
+                    password: "p",
+                },
+                &Default::default(),
+            )
+            .unwrap();
+            assert_eq!(cloud.fetch().unwrap(), vec![b"windows".to_vec()]);
+            let result = cloud.publish(git2::Oid::zero(), b"mac");
+            if changed {
+                assert!(result.unwrap_err().is::<ConcurrentPublish>());
+            } else {
+                result.unwrap();
+            }
+            server.join().unwrap();
+        }
     }
 
     #[test]
