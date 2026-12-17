@@ -2,3 +2,6 @@
 /dist
 .DS_Store
 /data
+
+# Local OAuth client IDs for release builds
+/.cargo/config.toml

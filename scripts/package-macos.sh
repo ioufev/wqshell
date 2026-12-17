@@ -2,6 +2,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT"
 export PATH="$HOME/.cargo/bin:$PATH"
 
 if [[ "$(uname -s)" != "Darwin" ]]; then

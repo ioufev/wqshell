@@ -9,7 +9,9 @@ use crate::i18n::t;
 pub fn client_id() -> Option<String> {
     std::env::var("WQSHELL_GITHUB_CLIENT_ID")
         .ok()
+        .filter(|value| !value.trim().is_empty())
         .or_else(|| option_env!("WQSHELL_GITHUB_CLIENT_ID").map(str::to_owned))
+        .map(|value| value.trim().to_owned())
         .filter(|value| !value.is_empty())
 }
 
