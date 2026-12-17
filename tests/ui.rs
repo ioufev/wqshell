@@ -4319,3 +4319,39 @@ fn connection_manager_returns_after_deselecting_a_host(cx: &mut TestAppContext) 
         assert!(window.find("host-name").visible());
     }).unwrap();
 }
+
+#[gpui_kit::test]
+fn manager_filters_linked_hosts_and_returns_home(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let store = Store::open_in_memory().unwrap();
+    let key = Credential {
+        id: "deploy".into(),
+        name: "Deploy".into(),
+        kind: CredentialKind::Key { path: "/tmp/demo-key".into() },
+    };
+    store.save_credential(&key).unwrap();
+    let mut host = Host::new("web", "example.com", "ops");
+    host.auth = AuthMethod::Credential { id: key.id };
+    store.save_host(&host).unwrap();
+    let other = Host::new("db", "db.test", "ops");
+    store.save_host(&other).unwrap();
+    let handle = cx.open_window(size(px(1240.), px(780.)), |window, cx| {
+        let workspace = cx.new(|cx| Workspace::new(store, Arc::new(MemorySecretStore::default()), window, cx));
+        Root::new(workspace, window, cx)
+    });
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        for id in ["home-manager", "credentials-panel-tab", "key-usage-deploy"] {
+            window.click(id, cx);
+            window.render_frame(cx);
+        }
+        assert!(window.find(format!("host-{}", host.id)).visible());
+        assert!(window.try_find(format!("host-{}", other.id)).is_none());
+        window.click("clear-usage", cx);
+        window.render_frame(cx);
+        assert!(window.find(format!("host-{}", other.id)).visible());
+        window.click("close-manager", cx);
+        window.render_frame(cx);
+        assert!(window.find("home-manager").visible());
+    }).unwrap();
+}

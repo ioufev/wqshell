@@ -131,6 +131,8 @@ pub struct Workspace {
     monitor: Entity<MonitorPanel>,
     recent_hosts: Vec<String>,
     home_import: bool,
+    manager_open: bool,
+    manager_panel: Entity<HostPanel>,
     manager_return: Option<usize>,
     manager_focus: FocusHandle,
     tabs: Vec<Tab>,
@@ -822,55 +824,67 @@ impl Workspace {
             panel.host_icon_style = settings.host_icon_style;
             panel
         });
+        let manager_panel = cx.new(|cx| {
+            let mut panel = HostPanel::new(store.clone(), secrets.clone(), window, cx);
+            panel.probe_runtime = Some(runtime.handle().clone());
+            panel.host_icon_color = settings.host_icon_color;
+            panel.host_icon_style = settings.host_icon_style;
+            panel.enable_manager(cx);
+            panel
+        });
         let mut subscriptions = Vec::new();
-        subscriptions.push(
-            cx.subscribe_in(
-                &host_panel,
-                window,
-                |this, _, event, window, cx| match event {
-                    HostPanelEvent::Details(host) => {
-                        let host = host.clone();
-                        let workspace = cx.entity().downgrade();
-                        window.open_dialog(cx, move |dialog, _, _| {
-                            let workspace = workspace.clone();
+        for source in [&host_panel, &manager_panel] {
+            subscriptions.push(
+                cx.subscribe_in(
+                    source,
+                    window,
+                    |this, source, event, window, cx| match event {
+                        HostPanelEvent::Details(host) => {
                             let host = host.clone();
-                            dialog.title(t!("Host details")).width(px(540.))
-                                .content(move |body, _, cx| {
-                                    body.children(workspace.update(cx, |this,cx| this.render_host_detail(&host,cx)).ok())
-                                })
-                        });
-                    }
-                    HostPanelEvent::Connect(host) => {
-                        this.open_terminal(host.clone(), cx);
-                    }
-                    HostPanelEvent::ConnectGroup(hosts) => {
-                        this.open_group_terminals(hosts, cx);
-                    }
-                    HostPanelEvent::GroupTask(name, hosts, operation) => {
-                        let store = this.store.clone();
-                        let secrets = this.secrets.clone();
-                        let prepare = Rc::new(move |host: &Host| {
-                            Self::prepare_connection(&store, &*secrets, host)
-                        });
-                        if let Err(error) = crate::group_task::open(
-                            name,
-                            hosts,
-                            *operation,
-                            this.runtime.clone(),
-                            prepare,
-                            Rc::new(Self::batch_terminal_target),
-                            cx,
-                        ) {
-                            window.push_notification(error.to_string(), cx);
+                            let workspace = cx.entity().downgrade();
+                            window.open_dialog(cx, move |dialog, _, _| {
+                                let workspace = workspace.clone();
+                                let host = host.clone();
+                                dialog.title(t!("Host details")).width(px(540.))
+                                    .content(move |body, _, cx| {
+                                        body.children(workspace.update(cx, |this,cx| this.render_host_detail(&host,cx)).ok())
+                                    })
+                            });
                         }
-                    }
-                    HostPanelEvent::Settings => this.open_settings(window, cx),
-                    HostPanelEvent::Changed => {
-                        cx.notify();
-                    }
-                },
-            ),
-        );
+                        HostPanelEvent::Connect(host) => {
+                            this.open_terminal(host.clone(), cx);
+                        }
+                        HostPanelEvent::ConnectGroup(hosts) => {
+                            this.open_group_terminals(hosts, cx);
+                        }
+                        HostPanelEvent::GroupTask(name, hosts, operation) => {
+                            let store = this.store.clone();
+                            let secrets = this.secrets.clone();
+                            let prepare = Rc::new(move |host: &Host| {
+                                Self::prepare_connection(&store, &*secrets, host)
+                            });
+                            if let Err(error) = crate::group_task::open(
+                                name,
+                                hosts,
+                                *operation,
+                                this.runtime.clone(),
+                                prepare,
+                                Rc::new(Self::batch_terminal_target),
+                                cx,
+                            ) {
+                                window.push_notification(error.to_string(), cx);
+                            }
+                        }
+                        HostPanelEvent::Settings => this.open_settings(window, cx),
+                        HostPanelEvent::Changed => {
+                            let other = if source == &this.host_panel { &this.manager_panel } else { &this.host_panel };
+                            other.update(cx, |panel,cx| panel.refresh_data(cx));
+                            cx.notify();
+                        }
+                    },
+                ),
+            );
+        }
         let workspace = cx.entity().downgrade();
         let system_host_panel = host_panel.downgrade();
         monitor.update(cx, |monitor, _| {
@@ -953,6 +967,8 @@ impl Workspace {
         Self {
             recent_hosts: store.recent_host_ids().unwrap_or_default(),
             home_import: false,
+            manager_open: false,
+            manager_panel,
             store,
             secrets,
             runtime: Arc::new(runtime),
@@ -1212,6 +1228,11 @@ impl Workspace {
                 panel.host_icon_style = next.host_icon_style;
                 cx.notify();
             }
+        });
+        self.manager_panel.update(cx, |panel,cx| {
+            panel.host_icon_color = next.host_icon_color;
+            panel.host_icon_style = next.host_icon_style;
+            cx.notify();
         });
         if cx.global::<HiddenToolTabs>().0 != next.hidden_tool_tabs {
             cx.set_global(HiddenToolTabs(next.hidden_tool_tabs.clone()));
@@ -1618,7 +1639,7 @@ impl Workspace {
             .enumerate()
             .filter_map(|(index, tab)| (tab.kind == TabKind::Terminal).then_some(index))
             .collect::<Vec<_>>();
-        if self.manager_return.is_some() && !tabs.is_empty() {
+        if self.manager_open && !tabs.is_empty() {
             if self.active_tab.is_none() {
                 self.activate_tab(if offset > 0 { tabs[0] } else { *tabs.last().unwrap() }, cx);
                 return;
@@ -2969,7 +2990,7 @@ impl Workspace {
         }
         if !self.tabs.iter().any(|t| t.kind == TabKind::Terminal) {
             self.reset_manager(cx);
-        } else if active_id.is_none() && self.manager_return.is_some() {
+        } else if active_id.is_none() && self.manager_open {
             self.active_tab = None;
         }
         if self.active_tab.is_none() {
@@ -3718,7 +3739,7 @@ impl Workspace {
     }
 
     fn sidebar_visible(&self) -> bool {
-        !self.terminal_fullscreen && !self.sidebar_layout.sidebar_hidden
+        !self.terminal_fullscreen && !self.sidebar_layout.sidebar_hidden && !self.managing()
     }
 
     fn save_sidebar_layout(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -3938,7 +3959,7 @@ impl Workspace {
             0.
         };
 
-        let show_expand = !self.terminal_fullscreen && !self.sidebar_visible();
+        let show_expand = !self.terminal_fullscreen && !self.sidebar_visible() && !self.managing();
         let leading = if show_expand { 32. } else { 0. };
         let layout_controls_width = if self.terminal_fullscreen { 44. } else { 138. };
         let panel_offset = if !self.sidebar_visible() {
@@ -3969,7 +3990,7 @@ impl Workspace {
         }
 
         let row_limit = if self.terminal_fullscreen { 1 } else { 3 };
-        let manager_width = if self.terminal_fullscreen { 0. } else if self.manager_return.is_some() { 156. } else { 32. };
+        let manager_width = if self.terminal_fullscreen { 0. } else if self.manager_open { 156. } else { 32. };
         let toolbar_width = layout_controls_width + caption_width + manager_width;
         let available = if right_tab.is_some() {
             right_offset - self.terminal_left_inset()
@@ -7453,7 +7474,8 @@ impl Render for Workspace {
                             .border_b_1()
                             .border_color(visual::divider(cx))
                             .when(self.macos_top_bar && !self.sidebar_visible() && !window.is_fullscreen(), |bar| bar.pl(px(80.)))
-                            .when(!self.sidebar_visible(), |bar| bar.child(self.sidebar_toggle(cx)))
+                            .when(!self.sidebar_visible() && !self.managing(), |bar| bar.child(self.sidebar_toggle(cx)))
+                            .when(self.managing(), |bar| bar.child(self.manager_controls(cx)))
                             .child(div().flex_1().h_full().window_control_area(WindowControlArea::Drag))
                             .child(h_flex().gap_1().px_2().items_center()
                                 .child(self.quick_popover(true, cx))
@@ -7515,7 +7537,8 @@ impl Render for Workspace {
                     && !window.has_active_dialog(cx) && this.dragged_tab.get().is_none()
                 {
                     this.home_import = false;
-                    this.host_panel.update(cx, |panel, cx| panel.clear_selection(cx));
+                    let panel = if this.managing() { &this.manager_panel } else { &this.host_panel };
+                    panel.update(cx, |panel, cx| panel.clear_selection(cx));
                     cx.notify();
                 }
                 if event.keystroke.key == "escape"
@@ -8180,6 +8203,7 @@ mod tests {
                 window.render_frame(cx);
                 assert!(window.find("tab-0").visible());
                 assert!(window.find("manager-tab").visible());
+                assert_eq!(window.try_find("manager-columns").is_some(), id != "tab-0");
                 assert_eq!(window.try_find("connection-manager").is_some(), id != "tab-0");
             }
             window.click("close-manager", cx);

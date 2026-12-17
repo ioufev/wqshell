@@ -4306,3 +4306,35 @@ _version: 2
 "Show system monitor":
   en: "Show system monitor"
   zh-CN: "显示系统监控"
+
+"Last connection":
+  en: "Last connection"
+  zh-CN: "最近连接"
+
+"Linked hosts":
+  en: "Linked hosts"
+  zh-CN: "关联主机"
+
+"Show linked hosts":
+  en: "Show linked hosts"
+  zh-CN: "查看关联主机"
+
+"Pending setup":
+  en: "Pending setup"
+  zh-CN: "待配置"
+
+"Export":
+  en: "Export"
+  zh-CN: "导出"
+
+"Export selected":
+  en: "Export selected"
+  zh-CN: "导出选中项"
+
+"{count} hosts · {groups} groups":
+  en: "%{count} hosts · %{groups} groups"
+  zh-CN: "%{count} 台主机 · %{groups} 个分组"
+
+"{count} credentials":
+  en: "%{count} credentials"
+  zh-CN: "%{count} 个凭据"

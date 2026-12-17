@@ -1,3 +1,4 @@
+mod manager;
 use crate::visual::ToolbarButton as _;
 use std::collections::{HashMap, HashSet};
 use std::io::{Read as _, Write as _};
@@ -246,12 +247,14 @@ pub(crate) fn host_system_mark(
 }
 
 enum BackupScope {
+    Selected(HashSet<String>),
     All,
     Group(String),
     Host(String),
 }
 
 pub struct HostPanel {
+    manager: Option<manager::Manager>,
     pub(crate) store: Store,
     pub(crate) secrets: Arc<dyn SecretStore>,
     pub(crate) probe_runtime: Option<tokio::runtime::Handle>,
@@ -302,6 +305,7 @@ impl HostPanel {
             store,
             secrets,
             probe_runtime: None,
+            manager: None,
             groups,
             hosts,
             host_systems,
@@ -454,16 +458,19 @@ impl HostPanel {
             out.extend(panel.hosts_in(parent));
         }
         let query = self.query(cx);
-        if !query.is_empty() {
-            return self
-                .hosts
-                .iter()
-                .filter(|h| {
-                    [&h.name, &h.address, &h.username]
-                        .iter()
-                        .any(|v| v.to_lowercase().contains(query.as_ref()))
-                })
-                .collect();
+        if !query.is_empty() || self.usage().is_some() {
+            return self.sort_hosts(
+                self.hosts
+                    .iter()
+                    .filter(|h| {
+                        self.included(h) && {
+                            [&h.name, &h.address, &h.username]
+                                .iter()
+                                .any(|v| v.to_lowercase().contains(query.as_ref()))
+                        }
+                    })
+                    .collect(),
+            );
         }
         let mut out = Vec::new();
         visit(self, None, &mut out);
@@ -540,16 +547,28 @@ impl HostPanel {
     }
 
     pub fn reload(&mut self, cx: &mut Context<Self>) {
+        self.refresh_data(cx);
+        cx.emit(HostPanelEvent::Changed);
+    }
+
+    pub(crate) fn refresh_data(&mut self, cx: &mut Context<Self>) {
+        let old_groups = self
+            .groups
+            .iter()
+            .map(|g| g.id.clone())
+            .collect::<HashSet<_>>();
         self.groups = self.store.groups().unwrap_or_default();
         self.hosts = self.store.hosts().unwrap_or_default();
         self.host_systems = self.store.host_systems().unwrap_or_default();
         self.credentials = self.store.credentials().unwrap_or_default();
         for group in &self.groups {
-            self.expanded.insert(group.id.clone());
+            if !old_groups.contains(&group.id) {
+                self.expanded.insert(group.id.clone());
+            }
         }
         self.selected
             .retain(|id| self.hosts.iter().any(|h| &h.id == id));
-        cx.emit(HostPanelEvent::Changed);
+        self.refresh_manager(cx);
         cx.notify();
     }
 
@@ -558,7 +577,7 @@ impl HostPanel {
             .or_else(dirs::home_dir)
             .unwrap_or_default();
         let filename = match scope {
-            BackupScope::All => "wqshell-connections.toml",
+            BackupScope::All | BackupScope::Selected(_) => "wqshell-connections.toml",
             BackupScope::Group(_) => "wqshell-group.toml",
             BackupScope::Host(_) => "wqshell-connection.toml",
         };
@@ -576,6 +595,7 @@ impl HostPanel {
                     };
                     let backup = match &scope {
                         BackupScope::All => store.connection_backup()?,
+                        BackupScope::Selected(ids) => store.selected_backup(ids)?,
                         BackupScope::Group(id) => store.group_backup(id)?,
                         BackupScope::Host(id) => store.host_backup(id)?,
                     };
@@ -669,10 +689,12 @@ impl HostPanel {
     }
 
     fn hosts_in(&self, group_id: Option<&str>) -> Vec<&Host> {
-        self.hosts
-            .iter()
-            .filter(|h| h.group_id.as_deref() == group_id)
-            .collect()
+        self.sort_hosts(
+            self.hosts
+                .iter()
+                .filter(|h| h.group_id.as_deref() == group_id)
+                .collect(),
+        )
     }
 
     fn hosts_in_group_tree(&self, group_id: &str) -> Vec<Host> {
@@ -978,7 +1000,7 @@ impl HostPanel {
             .id(ElementId::Name(format!("host-{}", host.id).into()))
             .test_support()
             .w_full()
-            .gap_2()
+            .when(self.manager.is_none(),|r|r.gap_2())
             .px_2()
             .py_1()
             .pl(px(8. + tree_indent + grouped_host_inset))
@@ -986,6 +1008,9 @@ impl HostPanel {
             .cursor_pointer()
             .when(selected, |this| this.bg(visual::selected(cx)))
             .hover(|this| this.bg(visual::hover(cx)))
+            .when(self.manager.is_some(), |row|row.h(px(34.)).pl_0())
+            .child(h_flex().gap_2().overflow_hidden()
+                .map(|r|if self.manager.is_some(){r.flex_none().w(px(self.col_width(0))).pl(px((8.+tree_indent+grouped_host_inset).min(self.col_width(0)-76.)))}else{r.flex_1().min_w_0()})
             .child(self.host_icon(host, cx))
             .child(
                 h_flex()
@@ -1002,7 +1027,7 @@ impl HostPanel {
                             .tooltip(move |_, cx| cx.new(|_| Tooltip::new(full_name.clone())).into())
                             .child(host.name.clone()),
                     )
-                    .when(self.show_host_address, |row| {
+                    .when(self.manager.is_none() && self.show_host_address, |row| {
                         row.child(
                             div()
                                 .id(ElementId::Name(format!("host-address-{}", host.id).into()))
@@ -1015,6 +1040,8 @@ impl HostPanel {
                     }),
             )
             .when(has_session, |row| row.child(Self::session_marker(format!("session-host-{}", host.id), cx)))
+            )
+            .when(self.manager.is_some(),|row|row.child(self.host_cells(host)))
             .when(draggable, |row| {
                 let node = ConnectionNode::Host(host.id.clone());
                 let inset = px(8. + tree_indent + grouped_host_inset);
@@ -1195,6 +1222,14 @@ impl HostPanel {
                             .truncate()
                             .child(group.name.clone()),
                     )
+                    .when(self.manager.is_some(), |row| {
+                        row.bg(visual::canvas(cx)).child(
+                            div()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(self.hosts_in_group_tree(&group.id).len().to_string()),
+                        )
+                    })
                     .when(contains_session, |row| {
                         row.child(Self::session_marker(
                             format!("session-group-{}", group.id),
@@ -1404,6 +1439,9 @@ impl HostPanel {
     fn select_page(&mut self, page: PanelPage, window: &mut Window, cx: &mut Context<Self>) {
         self.clear_selection(cx);
         self.page = page;
+        if let Some(m) = &mut self.manager {
+            m.usage = None;
+        }
         self.search.update(cx, |search, cx| {
             search.set_value("", window, cx);
             search.set_placeholder(
@@ -1419,6 +1457,7 @@ impl HostPanel {
         if page == PanelPage::Credentials {
             self.credentials = self.store.credentials().unwrap_or_default();
         }
+        self.refresh_manager(cx);
         cx.notify();
     }
 
@@ -1520,32 +1559,49 @@ impl HostPanel {
                         |drag, _, _, cx| cx.new(|_| drag.clone()),
                     )
             })
+            .when(self.manager.is_some(), |row| row.gap_0().pl_0())
             .child(
-                Icon::new(IconName::KeyRound)
-                    .small()
-                    .text_color(visual::icon(cx)),
-            )
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .gap_0p5()
+                h_flex()
+                    .gap_2()
+                    .map(|r| {
+                        if self.manager.is_some() {
+                            r.flex_none().w(px(self.col_width(0))).pl_2()
+                        } else {
+                            r.flex_1().min_w_0()
+                        }
+                    })
                     .child(
-                        div()
-                            .text_sm()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .child(credential.name.clone()),
+                        Icon::new(IconName::KeyRound)
+                            .small()
+                            .text_color(visual::icon(cx)),
                     )
                     .child(
-                        div()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .child(subtitle),
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_0p5()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .child(credential.name.clone()),
+                            )
+                            .when(self.manager.is_none(), |r| {
+                                r.child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .whitespace_nowrap()
+                                        .text_ellipsis()
+                                        .child(subtitle),
+                                )
+                            }),
                     ),
             )
+            .when(self.manager.is_some(), |row| {
+                row.child(self.key_cells(credential, cx))
+            })
             .when_some(
                 match &credential.kind {
                     CredentialKind::Key { path } => Some(path.clone()),
@@ -1640,13 +1696,14 @@ impl HostPanel {
 
     fn render_credentials(&self, cx: &mut Context<Self>) -> AnyElement {
         let query = self.query(cx).to_string();
-        let matches: Vec<_> = self
+        let mut matches: Vec<_> = self
             .credentials
             .iter()
             .filter(|credential| {
                 query.is_empty() || credential.name.to_lowercase().contains(&query)
             })
             .collect();
+        self.sort_keys(&mut matches);
         if matches.is_empty() {
             return div()
                 .p_4()
@@ -1671,7 +1728,7 @@ impl HostPanel {
 
     fn render_tree(&self, cx: &mut Context<Self>) -> AnyElement {
         let query = self.query(cx).to_string();
-        if !query.is_empty() {
+        if !query.is_empty() || self.usage().is_some() {
             let matches = self.visible_hosts(cx);
             if matches.is_empty() {
                 return div()
@@ -1807,7 +1864,7 @@ impl HostPanel {
             .then(|| self.toggle_section.clone())
             .flatten();
         let panel = cx.entity();
-        let compact = self.sidebar_layout.width < 270;
+        let compact = self.manager.is_none() && self.sidebar_layout.width < 270;
         visual::work_tab(active, cx)
             .when(self.sidebar_layout.hosts_hidden, |tab| tab.h(px(24.)))
             .when(compact, |tab| tab.px_1())
@@ -1841,6 +1898,7 @@ impl Render for HostPanel {
         let hosts_active = self.page == PanelPage::Hosts;
         let blank_panel = cx.entity().clone();
 
+        let managing = self.manager.is_some();
         let collapsed = self.sidebar_layout.hosts_hidden;
         let monitor_hidden = self.sidebar_layout.monitor_hidden;
         let toggle = |monitor: bool| {
@@ -1933,54 +1991,58 @@ impl Render for HostPanel {
                         cx,
                     )),
             )
-            .child(
-                h_flex()
-                    .flex_none()
-                    .items_center()
-                    .gap_1()
-                    .when(!collapsed, |actions| actions.pb_0p5())
-                    .when(self.sidebar_layout.width < 270, |actions| actions.gap_0())
-                    .child(
-                        Button::new("settings")
-                            .tool()
-                            .small()
-                            .size(px(24.))
-                            .icon(IconName::Settings)
-                            .accessibility_label(t!("Settings"))
-                            .tooltip(t!("Settings"))
-                            .on_click(cx.listener(|_, _, _, cx| {
-                                cx.emit(HostPanelEvent::Settings);
-                            })),
-                    )
-                    .child(if hosts_active {
-                        Button::new("new-host")
-                            .frequent_tool(cx)
-                            .small()
-                            .size(px(24.))
-                            .icon(IconName::Plus)
-                            .accessibility_label(t!("New host or group"))
-                            .tooltip(t!("New host or group"))
-                            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
-                                host_creation_items(menu, create_panel.clone())
-                            })
-                            .into_any_element()
-                    } else {
-                        Button::new("new-credential")
-                            .frequent_tool(cx)
-                            .small()
-                            .size(px(24.))
-                            .icon(IconName::Plus)
-                            .accessibility_label(t!("Add credential"))
-                            .tooltip(t!("Add credential"))
-                            .on_click(move |_, window, cx| {
-                                create_panel.update(cx, |panel, cx| panel.open_new_key(window, cx));
-                            })
-                            .into_any_element()
-                    })
-                    .child(div().w(px(1.)).h(px(14.)).bg(visual::divider(cx)))
-                    .when(!collapsed, |actions| actions.child(toggle(true)))
-                    .when(!monitor_hidden, |actions| actions.child(toggle(false))),
-            );
+            .when(!managing, |bar| {
+                bar.child(
+                    h_flex()
+                        .flex_none()
+                        .items_center()
+                        .gap_1()
+                        .when(!collapsed, |actions| actions.pb_0p5())
+                        .when(self.sidebar_layout.width < 270, |actions| actions.gap_0())
+                        .child(
+                            Button::new("settings")
+                                .tool()
+                                .small()
+                                .size(px(24.))
+                                .icon(IconName::Settings)
+                                .accessibility_label(t!("Settings"))
+                                .tooltip(t!("Settings"))
+                                .on_click(cx.listener(|_, _, _, cx| {
+                                    cx.emit(HostPanelEvent::Settings);
+                                })),
+                        )
+                        .child(if hosts_active {
+                            Button::new("new-host")
+                                .frequent_tool(cx)
+                                .small()
+                                .size(px(24.))
+                                .icon(IconName::Plus)
+                                .accessibility_label(t!("New host or group"))
+                                .tooltip(t!("New host or group"))
+                                .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                                    host_creation_items(menu, create_panel.clone())
+                                })
+                                .into_any_element()
+                        } else {
+                            Button::new("new-credential")
+                                .frequent_tool(cx)
+                                .small()
+                                .size(px(24.))
+                                .icon(IconName::Plus)
+                                .accessibility_label(t!("Add credential"))
+                                .tooltip(t!("Add credential"))
+                                .on_click(move |_, window, cx| {
+                                    create_panel
+                                        .update(cx, |panel, cx| panel.open_new_key(window, cx));
+                                })
+                                .into_any_element()
+                        })
+                        .child(div().w(px(1.)).h(px(14.)).bg(visual::divider(cx)))
+                        .when(!collapsed, |actions| actions.child(toggle(true)))
+                        .when(!monitor_hidden, |actions| actions.child(toggle(false))),
+                )
+            })
+            .when(managing, |bar| bar.child(self.manager_actions(cx)));
         if collapsed {
             return visual::status_bar(cx)
                 .id("collapsed-host-bar")
@@ -1995,20 +2057,25 @@ impl Render for HostPanel {
             .gap_2()
             .p_2()
             .bg(visual::sidebar(cx))
+            .when(managing, |p| p.p_4().bg(visual::surface(cx)))
             .child(toolbar)
-            .child(crate::dialog_input::field_input(
-                &self.search,
-                cx,
-                Input::new(&self.search)
-                    .id("host-search")
-                    .small()
-                    .cleanable(true)
-                    .prefix(
-                        Icon::new(IconName::Search)
+            .child(
+                div().when(managing, |r| r.max_w(px(380.))).child(
+                    crate::dialog_input::field_input(
+                        &self.search,
+                        cx,
+                        Input::new(&self.search)
+                            .id("host-search")
                             .small()
-                            .text_color(visual::icon(cx)),
+                            .cleanable(true)
+                            .prefix(
+                                Icon::new(IconName::Search)
+                                    .small()
+                                    .text_color(visual::icon(cx)),
+                            ),
                     ),
-            ))
+                ),
+            )
             .when(hosts_active && self.selected.len() > 1, |body| {
                 body.child(
                     h_flex()
@@ -2023,6 +2090,17 @@ impl Render for HostPanel {
                                 .text_sm()
                                 .child(t!("Selected {count} hosts", count = self.selected.len())),
                         )
+                        .when(managing, |r| {
+                            r.child(
+                                Button::new("manager-connect-selected")
+                                    .small()
+                                    .tool()
+                                    .label(t!("Connect selected hosts"))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        cx.emit(HostPanelEvent::ConnectGroup(this.chosen(cx)))
+                                    })),
+                            )
+                        })
                         .child(
                             Button::new("move-selected")
                                 .small()
@@ -2030,12 +2108,10 @@ impl Render for HostPanel {
                                 .label(t!("Move"))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     let panel = cx.entity();
-                                    host_dialog::open_move_hosts(
-                                        &this.chosen(cx),
-                                        window,
-                                        cx,
-                                        panel,
-                                    )
+                                    let hosts = this.chosen(cx);
+                                    window.defer(cx, move |w, cx| {
+                                        host_dialog::open_move_hosts(&hosts, w, cx, panel)
+                                    });
                                 })),
                         )
                         .child(
@@ -2050,108 +2126,191 @@ impl Render for HostPanel {
             })
             .child(
                 div()
-                    .id(if hosts_active {
-                        "host-tree"
+                    .id(if managing {
+                        "manager-table"
                     } else {
-                        "credential-tree"
-                    })
-                    .test_support()
-                    .when(hosts_active, |tree| {
-                        tree.track_focus(&self.tree_focus).on_key_down(cx.listener(
-                            |this, event: &KeyDownEvent, _, cx| {
-                                let key = &event.keystroke;
-                                if key.key == "a"
-                                    && (key.modifiers.platform || key.modifiers.control)
-                                {
-                                    this.selected = this
-                                        .visible_hosts(cx)
-                                        .into_iter()
-                                        .map(|h| h.id.clone())
-                                        .collect();
-                                    this.anchor = None;
-                                    cx.stop_propagation();
-                                    cx.notify();
-                                } else if key.key == "escape" {
-                                    this.clear_selection(cx);
-                                }
-                            },
-                        ))
+                        "sidebar-table"
                     })
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
-                    .child(if hosts_active {
+                    .when(managing, |d| d.overflow_x_scroll())
+                    .child(
                         v_flex()
-                            .w_full()
-                            .min_h(relative(1.))
-                            .child(self.render_tree(cx))
+                            .size_full()
+                            .when(managing, |d| {
+                                d.min_w(px(self.table_width()))
+                                    .child(self.manager_header(cx))
+                            })
                             .child(
                                 div()
-                                    .id("host-tree-blank")
-                                    .on_click(
-                                        cx.listener(|this, _, _, cx| this.clear_selection(cx)),
-                                    )
+                                    .id(if hosts_active {
+                                        "host-tree"
+                                    } else {
+                                        "credential-tree"
+                                    })
                                     .test_support()
-                                    .w_full()
+                                    .when(hosts_active, |tree| {
+                                        tree.track_focus(&self.tree_focus).on_key_down(cx.listener(
+                                            |this, event: &KeyDownEvent, window, cx| {
+                                                let key = &event.keystroke;
+                                                if this.manager.is_some()
+                                                    && matches!(key.key.as_str(), "enter" | "f2")
+                                                {
+                                                    let selected = this.chosen(cx);
+                                                    if let [host] = selected.as_slice() {
+                                                        if key.key == "enter" {
+                                                            cx.emit(HostPanelEvent::Connect(
+                                                                host.clone(),
+                                                            ));
+                                                        } else {
+                                                            let panel = cx.entity();
+                                                            let host = host.clone();
+                                                            window.defer(cx, move |w, cx| {
+                                                                host_dialog::open_for_edit(
+                                                                    &host, w, cx, panel,
+                                                                )
+                                                            });
+                                                        }
+                                                        cx.stop_propagation();
+                                                    }
+                                                    return;
+                                                }
+                                                if key.key == "a"
+                                                    && (key.modifiers.platform
+                                                        || key.modifiers.control)
+                                                {
+                                                    this.selected = this
+                                                        .visible_hosts(cx)
+                                                        .into_iter()
+                                                        .map(|h| h.id.clone())
+                                                        .collect();
+                                                    this.anchor = None;
+                                                    cx.stop_propagation();
+                                                    cx.notify();
+                                                } else if key.key == "escape" {
+                                                    this.clear_selection(cx);
+                                                }
+                                            },
+                                        ))
+                                    })
                                     .flex_1()
-                                    .min_h(px(24.))
-                                    .when(self.query(cx).is_empty(), |blank| {
-                                        let hint = cx.has_active_drag().then(|| {
-                                            div()
+                                    .min_h_0()
+                                    .overflow_y_scroll()
+                                    .child(if hosts_active {
+                                        v_flex()
+                                            .w_full()
+                                            .min_h(relative(1.))
+                                            .child(self.render_tree(cx))
+                                            .child(
+                                                div()
+                                                    .id("host-tree-blank")
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.clear_selection(cx)
+                                                    }))
+                                                    .test_support()
+                                                    .w_full()
+                                                    .flex_1()
+                                                    .min_h(px(24.))
+                                                    .when(self.query(cx).is_empty(), |blank| {
+                                                        let hint =
+                                                            cx.has_active_drag().then(|| {
+                                                                div()
                                                 .px_2()
                                                 .py_1()
                                                 .text_xs()
                                                 .text_color(cx.theme().muted_foreground)
                                                 .child(t!("Drop here to move to the top level"))
-                                        });
-                                        Self::connection_drop_target(blank.children(hint), None, cx)
-                                    })
-                                    .context_menu(move |menu, _, _| {
-                                        host_creation_items(menu, blank_panel.clone())
-                                            .separator()
-                                            .item(import_connections_item(blank_panel.clone()))
-                                            .item(export_connections_item(blank_panel.clone()))
+                                                            });
+                                                        Self::connection_drop_target(
+                                                            blank.children(hint),
+                                                            None,
+                                                            cx,
+                                                        )
+                                                    })
+                                                    .context_menu(move |menu, _, _| {
+                                                        host_creation_items(
+                                                            menu,
+                                                            blank_panel.clone(),
+                                                        )
+                                                        .separator()
+                                                        .item(import_connections_item(
+                                                            blank_panel.clone(),
+                                                        ))
+                                                        .item(export_connections_item(
+                                                            blank_panel.clone(),
+                                                        ))
+                                                    }),
+                                            )
+                                            .into_any_element()
+                                    } else {
+                                        v_flex()
+                                            .w_full()
+                                            .min_h(relative(1.))
+                                            .child(self.render_credentials(cx))
+                                            .child(
+                                                div()
+                                                    .id("credential-tree-blank")
+                                                    .test_support()
+                                                    .w_full()
+                                                    .flex_1()
+                                                    .min_h(px(24.))
+                                                    .context_menu(move |menu, _, _| {
+                                                        let panel = blank_panel.downgrade();
+                                                        let create = panel.clone();
+                                                        menu.item(
+                                                            PopupMenuItem::new(t!("New key"))
+                                                                .icon(Icon::new(IconName::Plus))
+                                                                .on_click(move |_, window, cx| {
+                                                                    let _ = create.update(
+                                                                        cx,
+                                                                        |panel, cx| {
+                                                                            panel.open_new_key(
+                                                                                window, cx,
+                                                                            )
+                                                                        },
+                                                                    );
+                                                                }),
+                                                        )
+                                                        .item(
+                                                            PopupMenuItem::new(t!(
+                                                                "Generate SSH key pair"
+                                                            ))
+                                                            .icon(Icon::new(IconName::KeyRound))
+                                                            .on_click(move |_, window, cx| {
+                                                                let _ = panel.update(
+                                                                    cx,
+                                                                    |panel, cx| {
+                                                                        panel.open_key_generator(
+                                                                            window, cx,
+                                                                        )
+                                                                    },
+                                                                );
+                                                            }),
+                                                        )
+                                                    }),
+                                            )
+                                            .into_any_element()
                                     }),
-                            )
-                            .into_any_element()
-                    } else {
-                        v_flex()
-                            .w_full()
-                            .min_h(relative(1.))
-                            .child(self.render_credentials(cx))
-                            .child(
-                                div()
-                                    .id("credential-tree-blank")
-                                    .test_support()
-                                    .w_full()
-                                    .flex_1()
-                                    .min_h(px(24.))
-                                    .context_menu(move |menu, _, _| {
-                                        let panel = blank_panel.downgrade();
-                                        let create = panel.clone();
-                                        menu.item(
-                                            PopupMenuItem::new(t!("New key"))
-                                                .icon(Icon::new(IconName::Plus))
-                                                .on_click(move |_, window, cx| {
-                                                    let _ = create.update(cx, |panel, cx| {
-                                                        panel.open_new_key(window, cx)
-                                                    });
-                                                }),
-                                        )
-                                        .item(
-                                            PopupMenuItem::new(t!("Generate SSH key pair"))
-                                                .icon(Icon::new(IconName::KeyRound))
-                                                .on_click(move |_, window, cx| {
-                                                    let _ = panel.update(cx, |panel, cx| {
-                                                        panel.open_key_generator(window, cx)
-                                                    });
-                                                }),
-                                        )
-                                    }),
-                            )
-                            .into_any_element()
-                    }),
+                            ),
+                    ),
             )
+            .when(managing, |p| {
+                p.child(
+                    visual::status_bar(cx)
+                        .px_2()
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(if hosts_active {
+                            t!(
+                                "{count} hosts · {groups} groups",
+                                count = self.hosts.len(),
+                                groups = self.groups.len()
+                            )
+                        } else {
+                            t!("{count} credentials", count = self.credentials.len())
+                        }),
+                )
+            })
             .into_any_element()
     }
 }

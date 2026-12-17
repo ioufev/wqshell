@@ -195,6 +195,10 @@ impl Store {
                  sequence INTEGER PRIMARY KEY AUTOINCREMENT,
                  host_id TEXT UNIQUE NOT NULL
              );
+             CREATE TABLE IF NOT EXISTS local_host_activity (
+                 host_id TEXT PRIMARY KEY REFERENCES hosts(id) ON DELETE CASCADE,
+                 connected_at INTEGER NOT NULL
+             );
              CREATE TABLE IF NOT EXISTS sidebar_layout (
                  id INTEGER PRIMARY KEY CHECK (id = 1),
                  sidebar_hidden INTEGER NOT NULL,
@@ -222,9 +226,16 @@ impl Store {
             .collect::<rusqlite::Result<_>>()?)
     }
 
+    pub fn last_connections(&self) -> Result<HashMap<String, i64>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare("SELECT host_id, connected_at FROM local_host_activity")?;
+        Ok(stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?)
+    }
+
     pub fn record_recent_host(&self, id: &str) -> Result<()> {
         let mut conn = self.conn();
         let tx = conn.transaction()?;
+        tx.execute("INSERT OR REPLACE INTO local_host_activity SELECT id, unixepoch() FROM hosts WHERE id=?1", [id])?;
         tx.execute(
             "INSERT OR REPLACE INTO local_recent_hosts(host_id) SELECT id FROM hosts WHERE id=?1",
             [id],
@@ -1024,6 +1035,27 @@ impl Store {
         })
     }
 
+    pub fn selected_backup(&self, ids: &HashSet<String>) -> Result<ConnectionBackup> {
+        let mut backup = self.connection_backup()?;
+        backup.hosts.retain(|h| ids.contains(&h.id));
+        anyhow::ensure!(!ids.is_empty() && backup.hosts.len() == ids.len(), "invalid host selection");
+        let mut groups = HashSet::new();
+        for host in &mut backup.hosts {
+            if host.jump_host_id.as_ref().is_some_and(|id| !ids.contains(id)) {
+                host.jump_host_id = None;
+            }
+            let mut parent = host.group_id.as_ref();
+            while let Some(id) = parent {
+                if !groups.insert(id.clone()) { break; }
+                parent = backup.groups.iter().find(|g| &g.id == id).and_then(|g| g.parent_id.as_ref());
+            }
+        }
+        backup.groups.retain(|g| groups.contains(&g.id));
+        backup.forwards.retain(|r| ids.contains(&r.host_id));
+        backup.directory_bookmarks.retain(|b| ids.contains(&b.host_id));
+        Ok(backup)
+    }
+
     pub fn group_backup(&self, root: &str) -> Result<ConnectionBackup> {
         let mut backup = self.connection_backup()?;
         anyhow::ensure!(
@@ -1739,6 +1771,24 @@ mod tests {
 
     fn store() -> Store {
         Store::open_in_memory().unwrap()
+    }
+
+    #[test]
+    fn manager_export_and_last_connection_are_scoped_to_hosts() {
+        let db = store();
+        let jump = Host::new("jump", "jump.test", "user");
+        db.save_host(&jump).unwrap();
+        let mut target = Host::new("target", "target.test", "user");
+        target.jump_host_id = Some(jump.id.clone());
+        db.save_host(&target).unwrap();
+        db.record_recent_host(&target.id).unwrap();
+        let times = db.last_connections().unwrap();
+        assert_eq!(times.len(), 1);
+        assert!(times[&target.id] > 0);
+        let backup = db.selected_backup(&HashSet::from([target.id.clone()])).unwrap();
+        assert_eq!(backup.hosts.len(), 1);
+        assert_eq!(backup.hosts[0].id, target.id);
+        assert!(backup.hosts[0].jump_host_id.is_none());
     }
 
     #[test]

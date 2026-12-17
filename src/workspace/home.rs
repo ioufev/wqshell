@@ -2,7 +2,12 @@ use super::*;
 use crate::import_dialog::{self, Source};
 
 impl Workspace {
+    pub(super) fn managing(&self) -> bool {
+        self.manager_open && self.active_tab.is_none()
+    }
+
     pub(super) fn reset_manager(&mut self, cx: &mut Context<Self>) {
+        self.manager_open = false;
         self.manager_return = None;
         self.home_import = false;
         self.host_panel
@@ -10,6 +15,12 @@ impl Workspace {
     }
 
     pub(super) fn enter_manager(&mut self, cx: &mut Context<Self>) {
+        if self.managing() {
+            return;
+        }
+        self.manager_open = true;
+        self.manager_panel
+            .update(cx, |panel, cx| panel.refresh_data(cx));
         if let Some(id) = self.active_terminal_id() {
             self.manager_return = Some(id);
         }
@@ -27,13 +38,12 @@ impl Workspace {
     }
 
     pub(super) fn close_manager(&mut self, cx: &mut Context<Self>) {
-        let Some(id) = self.manager_return.take() else {
-            return;
-        };
+        self.manager_open = false;
+        let id = self.manager_return.take();
         self.home_import = false;
         if self.active_tab.is_none() {
-            if let Some(index) = self
-                .terminal_index_by_id(id)
+            if let Some(index) = id
+                .and_then(|id| self.terminal_index_by_id(id))
                 .or_else(|| self.tabs.iter().position(|t| t.kind == TabKind::Terminal))
             {
                 self.activate_tab(index, cx);
@@ -47,7 +57,7 @@ impl Workspace {
             .flex_none()
             .items_center()
             .gap_1()
-            .when(self.manager_return.is_some(), |bar| {
+            .when(self.manager_open, |bar| {
                 bar.child(
                     visual::work_tab(self.active_tab.is_none(), cx)
                         .id("manager-tab")
@@ -86,6 +96,17 @@ impl Workspace {
     }
 
     pub(super) fn connection_manager(&self, cx: &mut Context<Self>) -> AnyElement {
+        if self.managing() {
+            return div()
+                .id("connection-manager")
+                .test_support()
+                .track_focus(&self.manager_focus)
+                .flex_1()
+                .min_h_0()
+                .min_w_0()
+                .child(self.manager_panel.clone())
+                .into_any_element();
+        }
         let panel = self.host_panel.clone();
         let sources = [
             (Some(Source::FinalShell), "conn · JSON".to_owned()),
@@ -116,20 +137,16 @@ impl Workspace {
                             .flex_1()
                             .text_xl()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(t!("Connection manager")),
+                            .child("wqshell"),
                     )
                     .child(
-                        Button::new("home-sync")
-                            .ghost()
-                            .icon(IconName::Cloud)
-                            .label(t!("Sync"))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.open_settings_section(
-                                    Some(settings_dialog::SettingsSection::Sync),
-                                    window,
-                                    cx,
-                                )
-                            })),
+                        Button::new("home-manager")
+                            .outline()
+                            .icon(IconName::Server)
+                            .label(t!("Connection manager"))
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.show_manager(window, cx)),
+                            ),
                     )
                     .child(
                         Button::new("home-new-host")
@@ -144,16 +161,28 @@ impl Workspace {
             .child(
                 h_flex()
                     .items_center()
-                    .justify_between()
+                    .gap_1()
                     .mt_2()
+                    .child(div().font_weight(FontWeight::SEMIBOLD).flex_1().child(
+                        if self.home_import {
+                            t!("Import connections")
+                        } else {
+                            t!("Recent connections")
+                        },
+                    ))
                     .child(
-                        div()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(if self.home_import {
-                                t!("Import connections")
-                            } else {
-                                t!("Recent connections")
-                            }),
+                        Button::new("home-sync")
+                            .small()
+                            .ghost()
+                            .icon(IconName::Cloud)
+                            .label(t!("Sync"))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_settings_section(
+                                    Some(settings_dialog::SettingsSection::Sync),
+                                    window,
+                                    cx,
+                                )
+                            })),
                     )
                     .child(
                         Button::new("home-import-toggle")
