@@ -104,13 +104,13 @@ pub struct Credential {
     pub kind: CredentialKind,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct DirectoryBookmark {
     pub host_id: String,
     pub path: String,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ConnectionBackup {
     pub(crate) version: u32,
     pub(crate) groups: Vec<Group>,
@@ -121,6 +121,7 @@ pub struct ConnectionBackup {
 }
 
 impl ConnectionBackup {
+    pub fn host_count(&self) -> usize { self.hosts.len() }
     pub fn group_count(&self) -> usize {
         self.groups.len()
     }

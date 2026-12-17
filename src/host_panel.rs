@@ -66,7 +66,11 @@ struct CredentialDrag {
 impl Render for CredentialDrag {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         h_flex()
-            .gap_2().px_2().py_1().rounded_md().border_1()
+            .gap_2()
+            .px_2()
+            .py_1()
+            .rounded_md()
+            .border_1()
             .border_color(visual::divider(cx))
             .bg(cx.theme().popover)
             .text_color(cx.theme().popover_foreground)
@@ -108,15 +112,20 @@ fn host_system_icon(family: &str) -> Option<Arc<RenderImage>> {
     static LINUX: OnceLock<Arc<RenderImage>> = OnceLock::new();
     let cached = &LINUX;
     let bytes = include_bytes!("../assets/host-icons/linux.png");
-    Some(cached.get_or_init(|| {
-        let mut pixels = image::load_from_memory_with_format(bytes, image::ImageFormat::Png)
-            .expect("valid embedded host system icon")
-            .into_rgba8();
-        for pixel in pixels.pixels_mut() {
-            pixel.0.swap(0, 2);
-        }
-        Arc::new(RenderImage::new([image::Frame::new(pixels)]))
-    }).clone())
+    Some(
+        cached
+            .get_or_init(|| {
+                let mut pixels =
+                    image::load_from_memory_with_format(bytes, image::ImageFormat::Png)
+                        .expect("valid embedded host system icon")
+                        .into_rgba8();
+                for pixel in pixels.pixels_mut() {
+                    pixel.0.swap(0, 2);
+                }
+                Arc::new(RenderImage::new([image::Frame::new(pixels)]))
+            })
+            .clone(),
+    )
 }
 
 fn host_mark_size(family: &str, interface_size: f32) -> Pixels {
@@ -144,28 +153,89 @@ pub(crate) fn ubuntu_badge(size: Pixels, round: bool) -> Div {
         )
 }
 
-pub(crate) fn host_system_mark(family: &str, style: HostIconStyle, tint: Hsla, size: Pixels, cx: &App) -> Option<Icon> {
+pub(crate) fn host_system_mark(
+    family: &str,
+    style: HostIconStyle,
+    tint: Hsla,
+    size: Pixels,
+    cx: &App,
+) -> Option<Icon> {
     let (file, color): (&[u8], Option<u32>) = match family {
-        "ubuntu" => (include_bytes!("../assets/host-icons/ubuntu.svg"), Some(0xe95420)),
-        "debian" => (include_bytes!("../assets/host-icons/debian-compact.svg"), Some(if cx.theme().is_dark() { 0xff6385 } else { 0xc60043 })),
+        "ubuntu" => (
+            include_bytes!("../assets/host-icons/ubuntu.svg"),
+            Some(0xe95420),
+        ),
+        "debian" => (
+            include_bytes!("../assets/host-icons/debian-compact.svg"),
+            Some(if cx.theme().is_dark() {
+                0xff6385
+            } else {
+                0xc60043
+            }),
+        ),
         "linux" => (include_bytes!("../assets/host-icons/linux-mono.svg"), None),
-        "fedora" => (include_bytes!("../assets/host-icons/fedora.svg"), Some(0x51a2da)),
-        "rhel" => (include_bytes!("../assets/host-icons/redhat.svg"), Some(0xee0000)),
-        "centos" => (include_bytes!("../assets/host-icons/centos.svg"), Some(0x7753a4)),
-        "rocky" => (include_bytes!("../assets/host-icons/rockylinux.svg"), Some(0x10b981)),
+        "fedora" => (
+            include_bytes!("../assets/host-icons/fedora.svg"),
+            Some(0x51a2da),
+        ),
+        "rhel" => (
+            include_bytes!("../assets/host-icons/redhat.svg"),
+            Some(0xee0000),
+        ),
+        "centos" => (
+            include_bytes!("../assets/host-icons/centos.svg"),
+            Some(0x7753a4),
+        ),
+        "rocky" => (
+            include_bytes!("../assets/host-icons/rockylinux.svg"),
+            Some(0x10b981),
+        ),
         "almalinux" => (include_bytes!("../assets/host-icons/almalinux.svg"), None),
-        "arch" => (include_bytes!("../assets/host-icons/archlinux.svg"), Some(0x1793d1)),
-        "alpine" => (include_bytes!("../assets/host-icons/alpinelinux.svg"), Some(0x2584ad)),
-        "suse" => (include_bytes!("../assets/host-icons/opensuse.svg"), Some(0x599a22)),
-        "gentoo" => (include_bytes!("../assets/host-icons/gentoo.svg"), Some(0x7c6f9b)),
-        "kali" => (include_bytes!("../assets/host-icons/kalilinux.svg"), Some(0x557c94)),
-        "manjaro" => (include_bytes!("../assets/host-icons/manjaro.svg"), Some(0x28a882)),
-        "raspbian" => (include_bytes!("../assets/host-icons/raspberrypi.svg"), Some(0xbc2251)),
+        "arch" => (
+            include_bytes!("../assets/host-icons/archlinux.svg"),
+            Some(0x1793d1),
+        ),
+        "alpine" => (
+            include_bytes!("../assets/host-icons/alpinelinux.svg"),
+            Some(0x2584ad),
+        ),
+        "suse" => (
+            include_bytes!("../assets/host-icons/opensuse.svg"),
+            Some(0x599a22),
+        ),
+        "gentoo" => (
+            include_bytes!("../assets/host-icons/gentoo.svg"),
+            Some(0x7c6f9b),
+        ),
+        "kali" => (
+            include_bytes!("../assets/host-icons/kalilinux.svg"),
+            Some(0x557c94),
+        ),
+        "manjaro" => (
+            include_bytes!("../assets/host-icons/manjaro.svg"),
+            Some(0x28a882),
+        ),
+        "raspbian" => (
+            include_bytes!("../assets/host-icons/raspberrypi.svg"),
+            Some(0xbc2251),
+        ),
         "macos" => (include_bytes!("../assets/host-icons/apple.svg"), None),
-        "windows" => (include_bytes!("../assets/host-icons/windows.svg"), Some(0x0078d4)),
-        "freebsd" => (include_bytes!("../assets/host-icons/freebsd.svg"), Some(0xab2b28)),
-        "openbsd" => (include_bytes!("../assets/host-icons/openbsd.svg"), Some(0xc98511)),
-        "netbsd" => (include_bytes!("../assets/host-icons/netbsd.svg"), Some(0xdf6700)),
+        "windows" => (
+            include_bytes!("../assets/host-icons/windows.svg"),
+            Some(0x0078d4),
+        ),
+        "freebsd" => (
+            include_bytes!("../assets/host-icons/freebsd.svg"),
+            Some(0xab2b28),
+        ),
+        "openbsd" => (
+            include_bytes!("../assets/host-icons/openbsd.svg"),
+            Some(0xc98511),
+        ),
+        "netbsd" => (
+            include_bytes!("../assets/host-icons/netbsd.svg"),
+            Some(0xdf6700),
+        ),
         _ => return None,
     };
     let color = match style {
@@ -195,7 +265,10 @@ pub struct HostPanel {
     credentials: Vec<Credential>,
     page: PanelPage,
     expanded: HashSet<String>,
-    selected_id: Option<String>,
+    selected: HashSet<String>,
+    anchor: Option<String>,
+    tree_focus: FocusHandle,
+    hover_group: Option<(String, Task<()>)>,
     session_host_id: Option<String>,
     search: Entity<InputState>,
     _subscriptions: Vec<Subscription>,
@@ -210,11 +283,14 @@ impl HostPanel {
     ) -> Self {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder(t!("Search hosts")));
         let mut subscriptions = Vec::new();
-        subscriptions.push(cx.subscribe_in(&search, window, |_, _, event, _, cx| {
-            if matches!(event, InputEvent::Change) {
-                cx.notify();
-            }
-        }));
+        subscriptions.push(
+            cx.subscribe_in(&search, window, |this: &mut Self, _, event, _, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.clear_selection(cx);
+                    cx.notify();
+                }
+            }),
+        );
 
         let groups = store.groups().unwrap_or_default();
         let hosts = store.hosts().unwrap_or_default();
@@ -235,7 +311,10 @@ impl HostPanel {
             credentials,
             page: PanelPage::Hosts,
             expanded,
-            selected_id: None,
+            selected: HashSet::new(),
+            anchor: None,
+            tree_focus: cx.focus_handle(),
+            hover_group: None,
             session_host_id: None,
             search,
             _subscriptions: subscriptions,
@@ -356,9 +435,106 @@ impl HostPanel {
     }
 
     pub(crate) fn clear_selection(&mut self, cx: &mut Context<Self>) {
-        if self.selected_id.take().is_some() {
+        self.anchor = None;
+        if !self.selected.is_empty() {
+            self.selected.clear();
             cx.notify();
         }
+    }
+
+    fn visible_hosts(&self, cx: &App) -> Vec<&Host> {
+        fn visit<'a>(panel: &'a HostPanel, parent: Option<&str>, out: &mut Vec<&'a Host>) {
+            for group in panel.child_groups(parent) {
+                if panel.expanded.contains(&group.id) {
+                    visit(panel, Some(&group.id), out);
+                }
+            }
+            out.extend(panel.hosts_in(parent));
+        }
+        let query = self.query(cx);
+        if !query.is_empty() {
+            return self
+                .hosts
+                .iter()
+                .filter(|h| {
+                    [&h.name, &h.address, &h.username]
+                        .iter()
+                        .any(|v| v.to_lowercase().contains(query.as_ref()))
+                })
+                .collect();
+        }
+        let mut out = Vec::new();
+        visit(self, None, &mut out);
+        out
+    }
+
+    fn chosen(&self, cx: &App) -> Vec<Host> {
+        self.visible_hosts(cx)
+            .into_iter()
+            .filter(|h| self.selected.contains(&h.id))
+            .cloned()
+            .collect()
+    }
+
+    fn select_host(&mut self, id: &str, modifiers: Modifiers, cx: &mut Context<Self>) {
+        let additive = modifiers.control || modifiers.platform;
+        if modifiers.shift
+            && let Some(anchor) = &self.anchor
+        {
+            let visible = self.visible_hosts(cx);
+            if let (Some(a), Some(b)) = (
+                visible.iter().position(|h| &h.id == anchor),
+                visible.iter().position(|h| h.id == id),
+            ) {
+                let range = visible[a.min(b)..=a.max(b)]
+                    .iter()
+                    .map(|h| h.id.clone())
+                    .collect::<Vec<_>>();
+                if !additive {
+                    self.selected.clear();
+                }
+                self.selected.extend(range);
+                cx.notify();
+                return;
+            }
+        }
+        let toggle = self.selected.contains(id) && (additive || self.selected.len() == 1);
+        if !additive {
+            self.selected.clear();
+        }
+        if toggle {
+            self.selected.remove(id);
+        } else {
+            self.selected.insert(id.to_owned());
+        }
+        self.anchor = Some(id.to_owned());
+        cx.notify();
+    }
+
+    fn batch_menu(menu: PopupMenu, panel: Entity<Self>) -> PopupMenu {
+        let connect = panel.clone();
+        let edit = panel.clone();
+        menu.item(
+            PopupMenuItem::new(t!("Connect selected hosts"))
+                .icon(Icon::new(IconName::Play))
+                .on_click(move |_, _, cx| {
+                    connect.update(cx, |p, cx| {
+                        cx.emit(HostPanelEvent::ConnectGroup(p.chosen(cx)))
+                    })
+                }),
+        )
+        .item(
+            PopupMenuItem::new(t!("Move to group…"))
+                .icon(Icon::new(IconName::Folder))
+                .on_click(move |_, window, cx| {
+                    let hosts = edit.read(cx).chosen(cx);
+                    host_dialog::open_move_hosts(&hosts, window, cx, edit.clone());
+                }),
+        )
+        .item(
+            PopupMenuItem::new(t!("Clear selection"))
+                .on_click(move |_, _, cx| panel.update(cx, |p, cx| p.clear_selection(cx))),
+        )
     }
 
     pub fn reload(&mut self, cx: &mut Context<Self>) {
@@ -369,11 +545,8 @@ impl HostPanel {
         for group in &self.groups {
             self.expanded.insert(group.id.clone());
         }
-        if let Some(id) = &self.selected_id
-            && !self.hosts.iter().any(|h| &h.id == id)
-        {
-            self.selected_id = None;
-        }
+        self.selected
+            .retain(|id| self.hosts.iter().any(|h| &h.id == id));
         cx.emit(HostPanelEvent::Changed);
         cx.notify();
     }
@@ -450,7 +623,7 @@ impl HostPanel {
                     .await
                     .map_err(anyhow::Error::from)
                     .and_then(|result| result);
-                let result = || -> anyhow::Result<Option<(usize, usize)>> {
+                let result = || -> anyhow::Result<Option<ConnectionBackup>> {
                     let Some(path) = prompt_result?.and_then(|paths| paths.into_iter().next())
                     else {
                         return Ok(None);
@@ -464,21 +637,13 @@ impl HostPanel {
                         "connection backup is larger than 4 MiB"
                     );
                     let backup: ConnectionBackup = toml::from_str(&contents)?;
-                    let groups = backup.group_count();
-                    let hosts = store.import_connections_into(backup, destination.as_deref())?;
-                    Ok(Some((hosts, groups)))
+                    Ok(Some(backup))
                 };
                 let _ = cx.update(|window, cx| match result() {
-                    Ok(Some((hosts, groups))) => {
-                        let _ = panel.update(cx, |this, cx| this.reload(cx));
-                        window.push_notification(
-                            t!(
-                                "Imported {hosts} host(s) and {groups} group(s).",
-                                hosts = hosts,
-                                groups = groups
-                            ),
-                            cx,
-                        );
+                    Ok(Some(backup)) => {
+                        if let Some(panel) = panel.upgrade() {
+                            import_dialog::restore(backup, destination, store, panel, window, cx);
+                        }
                     }
                     Ok(None) => {}
                     Err(error) => window.push_notification(
@@ -531,10 +696,10 @@ impl HostPanel {
 
     fn can_move(&self, node: &ConnectionNode, destination: Option<&str>) -> bool {
         match node {
-            ConnectionNode::Host(id) => self
-                .hosts
-                .iter()
-                .any(|host| host.id == *id && host.group_id.as_deref() != destination),
+            ConnectionNode::Host(id) => self.hosts.iter().any(|h| {
+                (h.id == *id || (self.selected.contains(id) && self.selected.contains(&h.id)))
+                    && h.group_id.as_deref() != destination
+            }),
             ConnectionNode::Group(id) => {
                 let Some(group) = self.groups.iter().find(|group| group.id == *id) else {
                     return false;
@@ -577,11 +742,24 @@ impl HostPanel {
         })
         .on_drop(cx.listener(move |this, drag: &ConnectionDrag, window, cx| {
             cx.stop_propagation();
+            this.hover_group = None;
             let target = destination.as_deref();
             if !this.can_move(&drag.node, target) {
                 return;
             }
             let result = match &drag.node {
+                ConnectionNode::Host(id)
+                    if this.selected.len() > 1 && this.selected.contains(id) =>
+                {
+                    let ids = this
+                        .chosen(cx)
+                        .into_iter()
+                        .map(|h| h.id)
+                        .collect::<Vec<_>>();
+                    this.store
+                        .move_hosts(&ids, target, None)
+                        .map(|_| this.clear_selection(cx))
+                }
                 ConnectionNode::Host(id) => this.store.move_host(id, target),
                 ConnectionNode::Group(id) => this.store.move_group(id, target),
             };
@@ -614,7 +792,10 @@ impl HostPanel {
         let allowed = move |source: &ConnectionNode, target: &ConnectionNode, cx: &App| match (
             source, target,
         ) {
-            (ConnectionNode::Host(id), ConnectionNode::Host(anchor)) => id != anchor,
+            (ConnectionNode::Host(id), ConnectionNode::Host(anchor)) => {
+                let p = panel.read(cx);
+                id != anchor && !(p.selected.len() > 1 && p.selected.contains(id))
+            }
             (ConnectionNode::Group(id), ConnectionNode::Group(anchor)) if id != anchor => {
                 let panel = panel.read(cx);
                 let parent = panel
@@ -691,6 +872,12 @@ impl HostPanel {
         if !self.expanded.remove(id) {
             self.expanded.insert(id.to_string());
         }
+        let visible: HashSet<_> = self
+            .visible_hosts(cx)
+            .into_iter()
+            .map(|h| h.id.clone())
+            .collect();
+        self.selected.retain(|id| visible.contains(id));
         cx.notify();
     }
 
@@ -765,10 +952,15 @@ impl HostPanel {
         draggable: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let selected = self.selected_id.as_deref() == Some(&host.id);
+        let selected = self.selected.contains(&host.id);
+        let multi = selected && self.selected.len() > 1;
+        let count = self.selected.len();
         let has_session = self.session_host_id.as_deref() == Some(host.id.as_str());
         let host_row = host.clone();
-        let full_name = format!("{} · {}@{}:{}", host.name, host.username, host.address, host.port);
+        let full_name = format!(
+            "{} · {}@{}:{}",
+            host.name, host.username, host.address, host.port
+        );
         let host_menu = host.clone();
         let host_edit = host.clone();
         let host_delete = host.clone();
@@ -829,21 +1021,21 @@ impl HostPanel {
                     .child(Self::reorder_zone(node.clone(), true, inset, cx))
                     .on_drag(ConnectionDrag {
                     node,
-                    name: host.name.clone(),
+                    name: if multi {format!("{} + {}",host.name,count-1)}else{host.name.clone()},
                 }, |drag, _, _, cx| cx.new(|_| drag.clone()))
             })
-            .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
-                if event.click_count() == 1 && this.selected_id.as_ref() == Some(&host_row.id) {
-                    this.clear_selection(cx);
-                    return;
-                }
-                this.selected_id = Some(host_row.id.clone());
-                if event.click_count() >= 2 {
+            .on_click(cx.listener(move |this,event:&ClickEvent,window,cx|{
+                this.tree_focus.focus(window,cx);
+                let m=event.modifiers();
+                if event.click_count()>=2 && !m.control && !m.platform && !m.shift {
+                    this.selected=HashSet::from([host_row.id.clone()]);
+                    this.anchor=Some(host_row.id.clone());
                     cx.emit(HostPanelEvent::Connect(host_row.clone()));
-                }
-                cx.notify();
+                    cx.notify();
+                }else{this.select_host(&host_row.id,m,cx);}
             }))
             .context_menu(move |menu, _, _| {
+                if multi {return Self::batch_menu(menu,panel.clone());}
                 let details = host_menu.clone();
                 let details_panel = panel.clone();
                 let activate = host_menu.clone();
@@ -911,7 +1103,7 @@ impl HostPanel {
                     .on_click({
                         let panel = panel.clone();
                         let destination = host_menu.group_id.clone();
-                        move |_, window, cx| panel.update(cx, |this, cx| this.import_connections(destination.clone(), window, cx))
+                        move |_, window, cx| import_dialog::choose_source(panel.clone(),destination.clone(),window,cx)
                     }))
                 .item(PopupMenuItem::new(t!("Export this connection…")).icon(Icon::new(IconName::Download))
                     .on_click({
@@ -943,6 +1135,7 @@ impl HostPanel {
         let child_groups = self.child_groups(Some(&group.id));
         let hosts = self.hosts_in(Some(&group.id));
 
+        let hover_id = group.id.clone();
         let group_toggle = group.clone();
         let group_rename = group.clone();
         let group_delete = group.clone();
@@ -992,7 +1185,14 @@ impl HostPanel {
                         .small()
                         .text_color(visual::folder_icon(cx)),
                     )
-                    .child(div().flex_1().min_w_0().text_sm().truncate().child(group.name.clone()))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_sm()
+                            .truncate()
+                            .child(group.name.clone()),
+                    )
                     .when(contains_session, |row| {
                         row.child(Self::session_marker(
                             format!("session-group-{}", group.id),
@@ -1006,7 +1206,8 @@ impl HostPanel {
                         },
                         |drag, _, _, cx| cx.new(|_| drag.clone()),
                     )
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.tree_focus.focus(window, cx);
                         this.toggle_group(&group_toggle.id, cx);
                     }))
                     .relative()
@@ -1021,6 +1222,46 @@ impl HostPanel {
                         true,
                         px(8. + depth as f32 * 16.),
                         cx,
+                    ))
+                    .on_drag_move(cx.listener(
+                        move |this, ev: &DragMoveEvent<ConnectionDrag>, window, cx| {
+                            if !ev.bounds.contains(&ev.event.position) {
+                                if this
+                                    .hover_group
+                                    .as_ref()
+                                    .is_some_and(|(id, _)| id == &hover_id)
+                                {
+                                    this.hover_group = None;
+                                }
+                                return;
+                            }
+                            if expanded
+                                || !matches!(ev.drag(cx).node, ConnectionNode::Host(_))
+                                || this
+                                    .hover_group
+                                    .as_ref()
+                                    .is_some_and(|(id, _)| id == &hover_id)
+                            {
+                                return;
+                            }
+                            let id = hover_id.clone();
+                            let bounds = ev.bounds;
+                            let task = cx.spawn_in(window, async move |panel, cx| {
+                                cx.background_executor()
+                                    .timer(std::time::Duration::from_millis(550))
+                                    .await;
+                                let _ = panel.update_in(cx, |p, window, cx| {
+                                    if cx.has_active_drag()
+                                        && bounds.contains(&window.mouse_position())
+                                    {
+                                        p.expanded.insert(id);
+                                        cx.notify();
+                                    }
+                                    p.hover_group = None;
+                                });
+                            });
+                            this.hover_group = Some((hover_id.clone(), task));
+                        },
                     ))
                     .map(|row| Self::connection_drop_target(row, Some(group.id.clone()), cx))
                     .context_menu(move |menu, _, cx| {
@@ -1120,9 +1361,12 @@ impl HostPanel {
                                     let panel = panel_subgroup_for_backup.clone();
                                     let id = subgroup_id.clone();
                                     move |_, window, cx| {
-                                        panel.update(cx, |this, cx| {
-                                            this.import_connections(Some(id.clone()), window, cx)
-                                        })
+                                        import_dialog::choose_source(
+                                            panel.clone(),
+                                            Some(id.clone()),
+                                            window,
+                                            cx,
+                                        )
                                     }
                                 }),
                         )
@@ -1156,6 +1400,7 @@ impl HostPanel {
     }
 
     fn select_page(&mut self, page: PanelPage, window: &mut Window, cx: &mut Context<Self>) {
+        self.clear_selection(cx);
         self.page = page;
         self.search.update(cx, |search, cx| {
             search.set_value("", window, cx);
@@ -1196,36 +1441,55 @@ impl HostPanel {
 
     fn credential_drop_zone(id: String, after: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let drop_id = id.clone();
-        div().absolute().left_2().right_2().h(relative(0.5))
+        div()
+            .absolute()
+            .left_2()
+            .right_2()
+            .h(relative(0.5))
             .border_color(gpui_kit::transparent_black())
             .when(after, |zone| zone.bottom_0().border_b_2())
             .when(!after, |zone| zone.top_0().border_t_2())
             .can_drop(move |value, _, _| {
-                value.downcast_ref::<CredentialDrag>().is_some_and(|drag| drag.id != id)
+                value
+                    .downcast_ref::<CredentialDrag>()
+                    .is_some_and(|drag| drag.id != id)
             })
             .drag_over::<CredentialDrag>(|style, _, _, cx| style.border_color(cx.theme().primary))
             .on_drop(cx.listener(move |this, drag: &CredentialDrag, window, cx| {
                 cx.stop_propagation();
                 match this.store.place_credential(&drag.id, &drop_id, after) {
                     Ok(()) => this.reload(cx),
-                    Err(error) => window.push_notification(t!(
-                        "Could not move {name}: {error}", name = &drag.name, error = error
-                    ), cx),
+                    Err(error) => window.push_notification(
+                        t!(
+                            "Could not move {name}: {error}",
+                            name = &drag.name,
+                            error = error
+                        ),
+                        cx,
+                    ),
                 }
             }))
     }
 
-    fn render_credential_row(&self, credential: &Credential, draggable: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn render_credential_row(
+        &self,
+        credential: &Credential,
+        draggable: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let edit_credential = credential.clone();
         let delete_credential = credential.clone();
         let delete_panel = cx.entity().downgrade();
         let store = self.store.clone();
         let secrets = self.secrets.clone();
         let panel = cx.entity().clone();
-        let pending_key = matches!(&credential.kind, CredentialKind::Key { path } if path.is_empty());
+        let pending_key =
+            matches!(&credential.kind, CredentialKind::Key { path } if path.is_empty());
         let subtitle = match &credential.kind {
             CredentialKind::Password => t!("Password").into_owned(),
-            CredentialKind::Key { path } if path.is_empty() => t!("Select a local private key file").into_owned(),
+            CredentialKind::Key { path } if path.is_empty() => {
+                t!("Select a local private key file").into_owned()
+            }
             CredentialKind::Key { .. } => t!("Private key configured").into_owned(),
             CredentialKind::Agent => t!("SSH agent").into_owned(),
         };
@@ -1246,10 +1510,13 @@ impl HostPanel {
                 row.relative()
                     .child(Self::credential_drop_zone(credential.id.clone(), false, cx))
                     .child(Self::credential_drop_zone(credential.id.clone(), true, cx))
-                    .on_drag(CredentialDrag {
-                        id: credential.id.clone(),
-                        name: credential.name.clone(),
-                    }, |drag, _, _, cx| cx.new(|_| drag.clone()))
+                    .on_drag(
+                        CredentialDrag {
+                            id: credential.id.clone(),
+                            name: credential.name.clone(),
+                        },
+                        |drag, _, _, cx| cx.new(|_| drag.clone()),
+                    )
             })
             .child(
                 Icon::new(IconName::KeyRound)
@@ -1403,15 +1670,7 @@ impl HostPanel {
     fn render_tree(&self, cx: &mut Context<Self>) -> AnyElement {
         let query = self.query(cx).to_string();
         if !query.is_empty() {
-            let matches: Vec<_> = self
-                .hosts
-                .iter()
-                .filter(|h| {
-                    h.name.to_lowercase().contains(&query)
-                        || h.address.to_lowercase().contains(&query)
-                        || h.username.to_lowercase().contains(&query)
-                })
-                .collect();
+            let matches = self.visible_hosts(cx);
             if matches.is_empty() {
                 return div()
                     .p_4()
@@ -1467,7 +1726,7 @@ fn import_connections_item(panel: Entity<HostPanel>) -> PopupMenuItem {
     PopupMenuItem::new(t!("Import connections…"))
         .icon(Icon::new(IconName::FileInput))
         .on_click(move |_, window, cx| {
-            panel.update(cx, |this, cx| this.import_connections(None, window, cx))
+            import_dialog::choose_source(panel.clone(), None, window, cx)
         })
 }
 
@@ -1588,7 +1847,6 @@ impl Render for HostPanel {
                             .flex_1()
                             .min_w_0()
                             .id("host-page-tabs")
-
                             .overflow_x_scroll()
                             .child(
                                 h_flex()
@@ -1622,7 +1880,7 @@ impl Render for HostPanel {
                                 IconName::KeyRound,
                                 "credentials-panel-tab",
                                 cx,
-                            ))
+                            )),
                     )
                     .child(
                         h_flex()
@@ -1672,23 +1930,29 @@ impl Render for HostPanel {
                                     .into_any_element()
                             })
                             .child(div().w(px(1.)).h(px(14.)).bg(visual::divider(cx)))
-                            .child(Button::new("connections-panel-toggle")
-                                .small().auxiliary_tool().size(px(24.))
-                                .icon(IconName::ChevronDown)
-                                .tooltip(t!("Hide host panel"))
-                                .accessibility_label(t!("Hide host panel"))
-                                .on_click({
-                                    let hide = self.hide_panel.clone();
-                                    move |_, window, cx| {
-                                        if let Some(hide) = &hide {
-                                            hide(window, cx);
+                            .child(
+                                Button::new("connections-panel-toggle")
+                                    .small()
+                                    .auxiliary_tool()
+                                    .size(px(24.))
+                                    .icon(IconName::ChevronDown)
+                                    .tooltip(t!("Hide host panel"))
+                                    .accessibility_label(t!("Hide host panel"))
+                                    .on_click({
+                                        let hide = self.hide_panel.clone();
+                                        move |_, window, cx| {
+                                            if let Some(hide) = &hide {
+                                                hide(window, cx);
+                                            }
                                         }
-                                    }
-                                })),
+                                    }),
+                            ),
                     ),
             )
-            .child(
-                crate::dialog_input::field_input(&self.search, cx, Input::new(&self.search)
+            .child(crate::dialog_input::field_input(
+                &self.search,
+                cx,
+                Input::new(&self.search)
                     .id("host-search")
                     .small()
                     .cleanable(true)
@@ -1696,8 +1960,47 @@ impl Render for HostPanel {
                         Icon::new(IconName::Search)
                             .small()
                             .text_color(visual::icon(cx)),
-                    )),
-            )
+                    ),
+            ))
+            .when(hosts_active && self.selected.len() > 1, |body| {
+                body.child(
+                    h_flex()
+                        .items_center()
+                        .gap_1()
+                        .px_1()
+                        .rounded_md()
+                        .bg(visual::selected(cx))
+                        .child(
+                            div()
+                                .flex_1()
+                                .text_sm()
+                                .child(t!("Selected {count} hosts", count = self.selected.len())),
+                        )
+                        .child(
+                            Button::new("move-selected")
+                                .small()
+                                .tool()
+                                .label(t!("Move"))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    let panel = cx.entity();
+                                    host_dialog::open_move_hosts(
+                                        &this.chosen(cx),
+                                        window,
+                                        cx,
+                                        panel,
+                                    )
+                                })),
+                        )
+                        .child(
+                            Button::new("clear-selected")
+                                .small()
+                                .tool()
+                                .icon(IconName::X)
+                                .tooltip(t!("Clear selection"))
+                                .on_click(cx.listener(|this, _, _, cx| this.clear_selection(cx))),
+                        ),
+                )
+            })
             .child(
                 div()
                     .id(if hosts_active {
@@ -1706,6 +2009,27 @@ impl Render for HostPanel {
                         "credential-tree"
                     })
                     .test_support()
+                    .when(hosts_active, |tree| {
+                        tree.track_focus(&self.tree_focus).on_key_down(cx.listener(
+                            |this, event: &KeyDownEvent, _, cx| {
+                                let key = &event.keystroke;
+                                if key.key == "a"
+                                    && (key.modifiers.platform || key.modifiers.control)
+                                {
+                                    this.selected = this
+                                        .visible_hosts(cx)
+                                        .into_iter()
+                                        .map(|h| h.id.clone())
+                                        .collect();
+                                    this.anchor = None;
+                                    cx.stop_propagation();
+                                    cx.notify();
+                                } else if key.key == "escape" {
+                                    this.clear_selection(cx);
+                                }
+                            },
+                        ))
+                    })
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
@@ -1717,7 +2041,9 @@ impl Render for HostPanel {
                             .child(
                                 div()
                                     .id("host-tree-blank")
-                                    .on_click(cx.listener(|this, _, _, cx| this.clear_selection(cx)))
+                                    .on_click(
+                                        cx.listener(|this, _, _, cx| this.clear_selection(cx)),
+                                    )
                                     .test_support()
                                     .w_full()
                                     .flex_1()
@@ -1800,14 +2126,19 @@ mod tests {
     fn cancelling_sidebar_key_edit_closes_the_dialog(cx: &mut gpui_kit::TestAppContext) {
         use gpui_kit::component::Root;
         use gpui_kit::test::TestWindowExt as _;
-        use gpui_kit::{AppContext as _, Context, Entity, IntoElement, ParentElement, Render, Window, div, px, size};
+        use gpui_kit::{
+            AppContext as _, Context, Entity, IntoElement, ParentElement, Render, Window, div, px,
+            size,
+        };
         use std::sync::Arc;
         use wqshell_hosts::MemorySecretStore;
 
         struct TestPanel(Entity<super::HostPanel>);
         impl Render for TestPanel {
             fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-                div().child(self.0.clone()).children(Root::render_dialog_layer(window, cx))
+                div()
+                    .child(self.0.clone())
+                    .children(Root::render_dialog_layer(window, cx))
             }
         }
 
@@ -1816,7 +2147,9 @@ mod tests {
         let key = Credential {
             id: "key".into(),
             name: "Deploy".into(),
-            kind: CredentialKind::Key { path: String::new() },
+            kind: CredentialKind::Key {
+                path: String::new(),
+            },
         };
         store.save_credential(&key).unwrap();
         let mut panel = None;
@@ -1829,13 +2162,16 @@ mod tests {
             Root::new(content, window, cx)
         });
         cx.update_window(handle.into(), |_, window, cx| {
-            panel.unwrap().update(cx, |panel, cx| panel.open_credential_dialog(&key, window, cx));
+            panel.unwrap().update(cx, |panel, cx| {
+                panel.open_credential_dialog(&key, window, cx)
+            });
             window.render_frame(cx);
             assert!(window.try_find("cancel-edit").is_some());
             window.click("cancel-edit", cx);
             window.render_frame(cx);
             assert!(window.try_find("credential-form").is_none());
-        }).unwrap();
+        })
+        .unwrap();
     }
 
     #[gpui_kit::test]
@@ -1851,17 +2187,21 @@ mod tests {
         cx.update(gpui_kit::init);
         let store = Store::open_in_memory().unwrap();
         let hosts: Vec<_> = [
-            ("ubuntu", "Ubuntu"), ("debian", "Debian"), ("linux", "Linux"),
-            ("rocky", "Rocky Linux"), ("freebsd", "FreeBSD"), ("windows", "Windows"),
+            ("ubuntu", "Ubuntu"),
+            ("debian", "Debian"),
+            ("linux", "Linux"),
+            ("rocky", "Rocky Linux"),
+            ("freebsd", "FreeBSD"),
+            ("windows", "Windows"),
         ]
-            .into_iter()
-            .map(|(family, label)| {
-                let host = Host::new(label, format!("{family}.test"), "user");
-                store.save_host(&host).unwrap();
-                assert!(store.remember_host_system(&host, family, label).unwrap());
-                (host, label)
-            })
-            .collect();
+        .into_iter()
+        .map(|(family, label)| {
+            let host = Host::new(label, format!("{family}.test"), "user");
+            store.save_host(&host).unwrap();
+            assert!(store.remember_host_system(&host, family, label).unwrap());
+            (host, label)
+        })
+        .collect();
 
         let mut panel_check = None;
         let handle = cx.open_window(size(px(420.), px(540.)), |window, cx| {
@@ -1901,10 +2241,70 @@ mod tests {
             for (host, _) in &hosts {
                 let badge = ElementId::Name(format!("host-os-{}", host.id).into());
                 let row = ElementId::Name(format!("host-{}", host.id).into());
-                assert!(window.find(ElementId::Name(format!("host-address-{}", host.id).into())).visible());
+                assert!(
+                    window
+                        .find(ElementId::Name(format!("host-address-{}", host.id).into()))
+                        .visible()
+                );
                 assert!(window.try_find(badge).is_none());
                 assert!(window.find(row).visible());
             }
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn select_all_and_drag_batch(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::component::Root;
+        use gpui_kit::test::TestWindowExt as _;
+        use gpui_kit::{AppContext as _, ElementId, px, size};
+        use std::sync::Arc;
+        use wqshell_hosts::MemorySecretStore;
+
+        cx.update(gpui_kit::init);
+        let store = Store::open_in_memory().unwrap();
+
+        let destination = store.create_group("Destination", None).unwrap();
+        let host = Host::new("web", "example.test", "user");
+        store.save_host(&host).unwrap();
+        store
+            .save_host(&Host::new("web2", "example2.test", "user"))
+            .unwrap();
+
+        let handle = cx.open_window(size(px(420.), px(540.)), |window, cx| {
+            let panel = cx.new(|cx| {
+                super::HostPanel::new(
+                    store.clone(),
+                    Arc::new(MemorySecretStore::default()),
+                    window,
+                    cx,
+                )
+            });
+            Root::new(panel, window, cx)
+        });
+        let row_id = |kind: &str, id: &str| ElementId::Name(format!("{kind}-{id}").into());
+        let host_id = row_id("host", &host.id);
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.click(host_id.clone(), cx);
+            window.press(
+                if cfg!(target_os = "macos") {
+                    "cmd-a"
+                } else {
+                    "ctrl-a"
+                },
+                cx,
+            );
+            window.render_frame(cx);
+            assert!(window.try_find("move-selected").is_some());
+            window.drag_to(host_id, row_id("group", &destination.id), cx);
+            assert!(
+                store
+                    .hosts()
+                    .unwrap()
+                    .iter()
+                    .all(|h| h.group_id.as_ref() == Some(&destination.id))
+            );
         })
         .unwrap();
     }
@@ -1914,8 +2314,8 @@ mod tests {
         use gpui_kit::component::Root;
         use gpui_kit::test::TestWindowExt as _;
         use gpui_kit::{AppContext as _, ElementId, px, size};
-        use wqshell_hosts::MemorySecretStore;
         use std::sync::Arc;
+        use wqshell_hosts::MemorySecretStore;
 
         cx.update(gpui_kit::init);
         let store = Store::open_in_memory().unwrap();
@@ -1990,16 +2390,16 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("connections.toml");
         let mut panel_handle = None;
-        let handle = cx.open_window(size(px(420.), px(540.)), |window, cx| {
+        let handle = cx.open_window(size(px(960.), px(720.)), |window, cx| {
             let panel = cx.new(|cx| {
-                super::HostPanel::new(
+                crate::workspace::Workspace::new(
                     store.clone(),
                     Arc::new(wqshell_hosts::MemorySecretStore::default()),
                     window,
                     cx,
                 )
             });
-            panel_handle = Some(panel.clone());
+            panel_handle = Some(panel.read(cx).host_panel());
             Root::new(panel, window, cx)
         });
         let panel = panel_handle.unwrap();
@@ -2026,6 +2426,13 @@ mod tests {
         cx.run_until_parked();
         assert!(cx.did_prompt_for_paths());
         cx.simulate_path_prompt_response(|_| Some(vec![path.clone()]));
+        cx.run_until_parked();
+        assert_eq!(store.hosts().unwrap().len(), 1);
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.click("restore-backup", cx);
+        })
+        .unwrap();
         cx.run_until_parked();
         assert_eq!(store.groups().unwrap().len(), 1);
         let hosts = store.hosts().unwrap();

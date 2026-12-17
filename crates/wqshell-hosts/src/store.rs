@@ -23,7 +23,12 @@ pub struct SidebarLayout {
 
 impl Default for SidebarLayout {
     fn default() -> Self {
-        Self { sidebar_hidden: false, hosts_hidden: false, width: 280, monitor_height: 440 }
+        Self {
+            sidebar_hidden: false,
+            hosts_hidden: false,
+            width: 280,
+            monitor_height: 440,
+        }
     }
 }
 
@@ -168,7 +173,8 @@ impl Store {
         }
         if version < 9 {
             let migration = conn.unchecked_transaction()?;
-            migration.execute_batch("ALTER TABLE hosts ADD COLUMN notes TEXT NOT NULL DEFAULT '';")?;
+            migration
+                .execute_batch("ALTER TABLE hosts ADD COLUMN notes TEXT NOT NULL DEFAULT '';")?;
             migration.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             migration.commit()?;
         }
@@ -203,13 +209,18 @@ impl Store {
     pub fn recent_host_ids(&self) -> Result<Vec<String>> {
         let conn = self.conn();
         let mut stmt = conn.prepare("SELECT host_id FROM local_recent_hosts JOIN hosts ON hosts.id = host_id ORDER BY sequence DESC LIMIT 8")?;
-        Ok(stmt.query_map([], |row| row.get(0))?.collect::<rusqlite::Result<_>>()?)
+        Ok(stmt
+            .query_map([], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?)
     }
 
     pub fn record_recent_host(&self, id: &str) -> Result<()> {
         let mut conn = self.conn();
         let tx = conn.transaction()?;
-        tx.execute("INSERT OR REPLACE INTO local_recent_hosts(host_id) SELECT id FROM hosts WHERE id=?1", [id])?;
+        tx.execute(
+            "INSERT OR REPLACE INTO local_recent_hosts(host_id) SELECT id FROM hosts WHERE id=?1",
+            [id],
+        )?;
         tx.execute("DELETE FROM local_recent_hosts WHERE host_id NOT IN (SELECT id FROM hosts)
             OR sequence NOT IN (SELECT sequence FROM local_recent_hosts ORDER BY sequence DESC LIMIT 8)", [])?;
         tx.commit()?;
@@ -236,7 +247,12 @@ impl Store {
              ON CONFLICT(id) DO UPDATE SET sidebar_hidden=excluded.sidebar_hidden,
                  hosts_hidden=excluded.hosts_hidden, width=excluded.width,
                  monitor_height=excluded.monitor_height",
-            rusqlite::params![layout.sidebar_hidden, layout.hosts_hidden, layout.width, layout.monitor_height],
+            rusqlite::params![
+                layout.sidebar_hidden,
+                layout.hosts_hidden,
+                layout.width,
+                layout.monitor_height
+            ],
         )?;
         Ok(())
     }
@@ -341,20 +357,53 @@ impl Store {
     }
 
     pub fn create_group(&self, name: &str, parent_id: Option<&str>) -> Result<Group> {
-        self.syncable_change(|conn| {
-            let sort_order = next_sort_order(conn, "groups", parent_id, "parent_id")?;
-            let group = Group {
-                id: crate::new_id(),
-                name: name.to_string(),
-                parent_id: parent_id.map(str::to_string),
-                sort_order,
-            };
-            conn.execute(
-                "INSERT INTO groups (id, name, parent_id, sort_order) VALUES (?1, ?2, ?3, ?4)",
-                rusqlite::params![group.id, group.name, group.parent_id, group.sort_order],
-            )?;
-            Ok(group)
-        })
+        self.syncable_change(|conn| Self::insert_group(conn, name, parent_id))
+    }
+
+    fn insert_group(conn: &Connection, name: &str, parent_id: Option<&str>) -> Result<Group> {
+        let sort_order = next_sort_order(conn, "groups", parent_id, "parent_id")?;
+        let group = Group {
+            id: crate::new_id(),
+            name: name.to_string(),
+            parent_id: parent_id.map(str::to_string),
+            sort_order,
+        };
+        conn.execute(
+            "INSERT INTO groups (id, name, parent_id, sort_order) VALUES (?1, ?2, ?3, ?4)",
+            rusqlite::params![group.id, group.name, group.parent_id, group.sort_order],
+        )?;
+        Ok(group)
+    }
+
+    fn resolve_destination(
+        conn: &Connection,
+        parent: Option<&str>,
+        new_name: Option<&str>,
+    ) -> Result<Option<String>> {
+        if let Some(id) = parent {
+            anyhow::ensure!(
+                conn.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM groups WHERE id=?1)",
+                    [id],
+                    |r| r.get::<_, bool>(0)
+                )?,
+                "Destination group no longer exists"
+            );
+        }
+        if let Some(name) = new_name {
+            let name = name.trim();
+            anyhow::ensure!(!name.is_empty(), "Group name cannot be empty");
+            anyhow::ensure!(
+                !conn.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM groups WHERE parent_id IS ?1 AND name=?2)",
+                    rusqlite::params![parent, name],
+                    |r| r.get::<_, bool>(0)
+                )?,
+                "Group already exists"
+            );
+            return Ok(Some(Self::insert_group(conn, name, parent)?.id));
+        }
+        Ok(parent.map(str::to_owned))
     }
 
     pub fn update_group(&self, group: &Group) -> Result<()> {
@@ -664,18 +713,20 @@ impl Store {
         }
         {
             let mut query = conn.prepare("SELECT id, name FROM sync_shared_keys")?;
-            snapshot.shared_keys = query.query_map([], |row| {
-                Ok((row.get(0)?, sync::SharedKey { name: row.get(1)? }))
-            })?.collect::<rusqlite::Result<_>>()?;
+            snapshot.shared_keys = query
+                .query_map([], |row| {
+                    Ok((row.get(0)?, sync::SharedKey { name: row.get(1)? }))
+                })?
+                .collect::<rusqlite::Result<_>>()?;
         }
         let mut query = conn.prepare(
             "SELECT credentials.id, sync_key_id FROM credentials
              JOIN sync_shared_keys ON sync_shared_keys.id = credentials.sync_key_id
              WHERE kind = 'key'",
         )?;
-        let key_ids: HashMap<String, String> =
-            query.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
-                .collect::<rusqlite::Result<_>>()?;
+        let key_ids: HashMap<String, String> = query
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
         let shared_keys: HashMap<_, _> = Self::read_credentials(conn)?
             .into_iter()
             .filter(|credential| matches!(&credential.kind, CredentialKind::Key { .. }))
@@ -789,7 +840,9 @@ impl Store {
                 }
             } else if let Some(key) = &host.connection.shared_key_id {
                 if old.is_none() || same_endpoint {
-                    AuthMethod::Credential { id: key_bindings[key].clone() }
+                    AuthMethod::Credential {
+                        id: key_bindings[key].clone(),
+                    }
                 } else {
                     AuthMethod::PendingSyncedKey { id: key.clone() }
                 }
@@ -800,7 +853,9 @@ impl Store {
                     allow_auto_bind: old.is_none() || same_endpoint,
                 }
             } else {
-                AuthMethod::Key { path: String::new() }
+                AuthMethod::Key {
+                    path: String::new(),
+                }
             };
             let mut entry = Host {
                 id: id.clone(),
@@ -897,7 +952,10 @@ impl Store {
         conn.execute("DELETE FROM sync_shared_keys", [])?;
         let mut bindings = HashMap::new();
         for (key, record) in keys {
-            conn.execute("INSERT INTO sync_shared_keys VALUES (?1, ?2)", [key, &record.name])?;
+            conn.execute(
+                "INSERT INTO sync_shared_keys VALUES (?1, ?2)",
+                [key, &record.name],
+            )?;
             let local = Self::key_binding(conn, key, &record.name)?
                 .unwrap_or_else(|| format!("sync-key-{key}"));
             conn.execute(
@@ -912,12 +970,14 @@ impl Store {
 
     fn key_binding(conn: &Connection, key: &str, name: &str) -> Result<Option<String>> {
         use rusqlite::OptionalExtension as _;
-        Ok(conn.query_row(
-            "SELECT id FROM credentials WHERE kind='key' AND sync_key_id=?1
+        Ok(conn
+            .query_row(
+                "SELECT id FROM credentials WHERE kind='key' AND sync_key_id=?1
              ORDER BY (key_path <> '') DESC, (name = ?2) DESC, id LIMIT 1",
-            [key, name],
-            |row| row.get(0),
-        ).optional()?)
+                [key, name],
+                |row| row.get(0),
+            )
+            .optional()?)
     }
 
     pub fn connection_backup(&self) -> Result<ConnectionBackup> {
@@ -1008,9 +1068,25 @@ impl Store {
 
     pub fn import_connections_into(
         &self,
-        mut backup: ConnectionBackup,
+        backup: ConnectionBackup,
         destination: Option<&str>,
     ) -> Result<usize> {
+        self.restore_into(backup, destination, None, true)
+    }
+
+    pub fn restore_into(
+        &self,
+        mut backup: ConnectionBackup,
+        destination: Option<&str>,
+        new_name: Option<&str>,
+        preserve: bool,
+    ) -> Result<usize> {
+        if !preserve {
+            backup.groups.clear();
+            for host in &mut backup.hosts {
+                host.group_id = None;
+            }
+        }
         anyhow::ensure!(backup.version == 1, "unsupported connection backup version");
         let groups = remap_links(
             backup
@@ -1026,6 +1102,8 @@ impl Store {
         )?;
         let mut conn = self.conn();
         let tx = conn.transaction()?;
+        let target = Self::resolve_destination(&tx, destination, new_name)?;
+        let destination = target.as_deref();
         tx.pragma_update(None, "defer_foreign_keys", true)?;
         for group in &backup.groups {
             tx.execute(
@@ -1085,19 +1163,35 @@ impl Store {
     }
 
     pub fn move_host(&self, id: &str, group_id: Option<&str>) -> Result<()> {
+        self.move_hosts(&[id.to_owned()], group_id, None)
+            .map(|_| ())
+    }
+
+    pub fn move_hosts(
+        &self,
+        ids: &[String],
+        parent: Option<&str>,
+        new_name: Option<&str>,
+    ) -> Result<usize> {
+        anyhow::ensure!(!ids.is_empty(), "No hosts selected");
         self.syncable_change(|conn| {
-            let current: Option<String> =
-                conn.query_row("SELECT group_id FROM hosts WHERE id = ?1", [id], |row| {
-                    row.get(0)
-                })?;
-            if current.as_deref() != group_id {
-                let order = next_sort_order(conn, "hosts", group_id, "group_id")?;
+            let target = Self::resolve_destination(conn, parent, new_name)?;
+            let mut order = next_sort_order(conn, "hosts", target.as_deref(), "group_id")?;
+            let mut count = 0;
+            for id in ids {
+                let current: Option<String> =
+                    conn.query_row("SELECT group_id FROM hosts WHERE id=?1", [id], |r| r.get(0))?;
+                if current == target {
+                    continue;
+                }
                 conn.execute(
-                    "UPDATE hosts SET group_id = ?1, sort_order = ?2 WHERE id = ?3",
-                    rusqlite::params![group_id, order, id],
+                    "UPDATE hosts SET group_id=?1, sort_order=?2 WHERE id=?3",
+                    rusqlite::params![target, order, id],
                 )?;
+                order += 1;
+                count += 1;
             }
-            Ok(())
+            Ok(count)
         })
     }
 
@@ -1129,42 +1223,68 @@ impl Store {
 
     /// Commit the selected client sessions and their folders as one sync change.
     pub fn import_sessions(&self, sessions: &[(Host, Vec<String>)]) -> Result<usize> {
+        self.import_sessions_into(sessions, None, None)
+    }
+
+    pub fn import_sessions_into(
+        &self,
+        sessions: &[(Host, Vec<String>)],
+        parent: Option<&str>,
+        new_name: Option<&str>,
+    ) -> Result<usize> {
         self.syncable_change(|conn| {
             let mut groups = Self::read_groups(conn)?;
-            let mut seen: HashSet<_> = Self::read_hosts(conn)?.into_iter()
-                .map(|h| (h.address.to_lowercase(), h.port, h.username)).collect();
-            let mut count = 0;
+            let existing = Self::read_hosts(conn)?;
+            let mut seen: HashSet<_> = existing
+                .iter()
+                .map(|h| (h.address.to_lowercase(), h.port, h.username.clone()))
+                .collect();
+            let mut ids: HashSet<_> = existing.into_iter().map(|h| h.id).collect();
+            let mut rows = Vec::new();
             for (session, path) in sessions {
-                if !seen.insert((session.address.to_lowercase(), session.port, session.username.clone())) {
+                if !seen.insert((
+                    session.address.to_lowercase(),
+                    session.port,
+                    session.username.clone(),
+                )) {
                     continue;
                 }
-                let mut parent = None;
-                for name in path {
-                    if let Some(existing) = groups.iter().find(|g| &g.name == name && g.parent_id == parent) {
-                        parent = Some(existing.id.clone());
+                anyhow::ensure!(ids.insert(session.id.clone()), "Duplicate host identifier");
+                rows.push((session, path));
+            }
+            if rows.is_empty() {
+                return Ok(0);
+            }
+            let target = Self::resolve_destination(conn, parent, new_name)?;
+            let mut jumps = Vec::new();
+            for (session, path) in &rows {
+                let mut parent = target.clone();
+                for name in path.iter() {
+                    if let Some(group) = groups
+                        .iter()
+                        .find(|g| &g.name == name && g.parent_id == parent)
+                    {
+                        parent = Some(group.id.clone());
                     } else {
-                        let group = Group {
-                            id: crate::new_id(),
-                            name: name.clone(),
-                            sort_order: next_sort_order(conn, "groups", parent.as_deref(), "parent_id")?,
-                            parent_id: parent,
-                        };
-                        conn.execute(
-                            "INSERT INTO groups (id, name, parent_id, sort_order) VALUES (?1, ?2, ?3, ?4)",
-                            rusqlite::params![group.id, group.name, group.parent_id, group.sort_order],
-                        )?;
+                        let group = Self::insert_group(conn, name, parent.as_deref())?;
                         parent = Some(group.id.clone());
                         groups.push(group);
                     }
                 }
-                let mut host = Host::new(&session.name, &session.address, &session.username);
-                host.port = session.port;
+                let mut host = (**session).clone();
                 host.sort_order = next_sort_order(conn, "hosts", parent.as_deref(), "group_id")?;
                 host.group_id = parent;
+                let jump = host.jump_host_id.take();
                 Self::write_host(conn, &host)?;
-                count += 1;
+                if jump.is_some() {
+                    host.jump_host_id = jump;
+                    jumps.push(host);
+                }
             }
-            Ok(count)
+            for host in jumps {
+                Self::write_host(conn, &host)?;
+            }
+            Ok(rows.len())
         })
     }
 
@@ -1270,10 +1390,14 @@ impl Store {
             .into_iter()
             .map(|credential| credential.id)
             .collect();
-        let source = ids.iter().position(|candidate| candidate == id)
+        let source = ids
+            .iter()
+            .position(|candidate| candidate == id)
             .context("dragged credential no longer exists")?;
         let moved = ids.remove(source);
-        let target = ids.iter().position(|candidate| candidate == anchor)
+        let target = ids
+            .iter()
+            .position(|candidate| candidate == anchor)
             .context("target credential no longer exists")?;
         ids.insert(target + usize::from(after), moved);
         {
@@ -1294,12 +1418,11 @@ impl Store {
     }
 
     fn read_credentials(conn: &Connection) -> Result<Vec<Credential>> {
-        let mut stmt =
-            conn.prepare(
-                "SELECT id, name, kind, key_path FROM credentials
+        let mut stmt = conn.prepare(
+            "SELECT id, name, kind, key_path FROM credentials
                  LEFT JOIN credential_order ON credential_id = id
                  ORDER BY position IS NULL, position, name, id",
-            )?;
+        )?;
         let rows = stmt.query_map([], |row| {
             let kind: String = row.get(2)?;
             let key_path: String = row.get(3)?;
@@ -1319,13 +1442,21 @@ impl Store {
 
     pub fn credential_sync_key_id(&self, id: &str) -> Result<Option<String>> {
         use rusqlite::OptionalExtension as _;
-        Ok(self.conn().query_row(
-            "SELECT sync_key_id FROM credentials WHERE id=?1", [id], |row| row.get(0)
-        ).optional()?.flatten())
+        Ok(self
+            .conn()
+            .query_row(
+                "SELECT sync_key_id FROM credentials WHERE id=?1",
+                [id],
+                |row| row.get(0),
+            )
+            .optional()?
+            .flatten())
     }
 
     pub fn register_credential_key_id(&self, credential: &Credential, key_id: &str) -> Result<()> {
-        let CredentialKind::Key { path } = &credential.kind else { return Ok(()) };
+        let CredentialKind::Key { path } = &credential.kind else {
+            return Ok(());
+        };
         anyhow::ensure!(crate::sync::valid_key_id(key_id), "invalid shared key ID");
         self.syncable_change(|conn| {
             let changed = conn.execute(
@@ -1334,8 +1465,10 @@ impl Store {
                 [key_id, &credential.id, &credential.name, path],
             )?;
             if changed != 0 {
-                conn.execute("INSERT OR IGNORE INTO sync_shared_keys VALUES (?1,?2)",
-                    [key_id, &credential.name])?;
+                conn.execute(
+                    "INSERT OR IGNORE INTO sync_shared_keys VALUES (?1,?2)",
+                    [key_id, &credential.name],
+                )?;
             }
             Ok(())
         })
@@ -1346,7 +1479,9 @@ impl Store {
     }
 
     pub fn save_credential_with_key_id(
-        &self, credential: &Credential, key_id: Option<&str>,
+        &self,
+        credential: &Credential,
+        key_id: Option<&str>,
     ) -> Result<()> {
         anyhow::ensure!(
             !credential.name.trim().is_empty(),
@@ -1490,8 +1625,15 @@ fn encode_auth(auth: &AuthMethod) -> (&'static str, String) {
         AuthMethod::None => ("none", String::new()),
         AuthMethod::Key { path } => ("key", path.clone()),
         AuthMethod::Credential { id } => ("credential", id.clone()),
-        AuthMethod::PendingSharedKey { name, allow_auto_bind } => (
-            if *allow_auto_bind { "sync_key" } else { "sync_key_review" },
+        AuthMethod::PendingSharedKey {
+            name,
+            allow_auto_bind,
+        } => (
+            if *allow_auto_bind {
+                "sync_key"
+            } else {
+                "sync_key_review"
+            },
             name.clone(),
         ),
     }
@@ -1499,7 +1641,9 @@ fn encode_auth(auth: &AuthMethod) -> (&'static str, String) {
 
 fn decode_auth(kind: &str, reference: &str) -> AuthMethod {
     match kind {
-        "sync_key_id_review" => AuthMethod::PendingSyncedKey { id: reference.to_owned() },
+        "sync_key_id_review" => AuthMethod::PendingSyncedKey {
+            id: reference.to_owned(),
+        },
         "password" => AuthMethod::Password,
         "none" => AuthMethod::None,
         "key" => AuthMethod::Key {
@@ -1584,6 +1728,76 @@ mod tests {
 
     fn store() -> Store {
         Store::open_in_memory().unwrap()
+    }
+
+    #[test]
+    fn move_batch_is_ordered_and_atomic() {
+        let db = store();
+        let g = db.create_group("Lab", None).unwrap();
+        let target = Some(g.id.as_str());
+        let ids: Vec<_> = ["a", "b", "c"]
+            .into_iter()
+            .map(|n| {
+                let h = Host::new(n, n, "test");
+                db.save_host(&h).unwrap();
+                h.id
+            })
+            .collect();
+        assert!(
+            db.move_hosts(&[ids[0].clone(), "missing".into()], target, Some("New"))
+                .is_err()
+        );
+        assert_eq!(db.groups().unwrap().len(), 1);
+        assert!(db.hosts().unwrap().iter().all(|h| h.group_id.is_none()));
+        db.move_hosts(&ids[..1], target, None).unwrap();
+        assert_eq!(
+            db.move_hosts(
+                &[ids[2].clone(), ids[0].clone(), ids[1].clone()],
+                target,
+                None
+            )
+            .unwrap(),
+            2
+        );
+        let mut hosts = db.hosts().unwrap();
+        hosts.sort_by_key(|h| h.sort_order);
+        assert_eq!(
+            hosts.iter().map(|h| h.name.as_str()).collect::<Vec<_>>(),
+            ["a", "c", "b"]
+        );
+        assert!(hosts.iter().all(|h| h.group_id.as_deref() == target));
+    }
+
+    #[test]
+    fn import_under_nested_destination() {
+        let db = store();
+        let g = db.create_group("Lab", None).unwrap();
+        let sessions = [
+            (Host::new("a", "a", "test"), vec!["child".into()]),
+            (Host::new("b", "b", "test"), vec![]),
+        ];
+        assert_eq!(
+            db.import_sessions_into(&sessions, Some(&g.id), Some("New"))
+                .unwrap(),
+            2
+        );
+        assert_eq!(
+            db.import_sessions_into(&sessions, None, Some("Empty"))
+                .unwrap(),
+            0
+        );
+        let groups = db.groups().unwrap();
+        assert_eq!(groups.len(), 3);
+        let new = groups.iter().find(|v| v.name == "New").unwrap();
+        let child = groups.iter().find(|v| v.name == "child").unwrap();
+        assert_eq!(new.parent_id.as_ref(), Some(&g.id));
+        assert_eq!(child.parent_id.as_ref(), Some(&new.id));
+        for h in db.hosts().unwrap() {
+            assert_eq!(
+                h.group_id.as_ref(),
+                Some(if h.name == "a" { &child.id } else { &new.id })
+            );
+        }
     }
 
     #[test]
@@ -1839,14 +2053,23 @@ mod tests {
         {
             let db = Store::open(&path).unwrap();
             db.save_host(&host).unwrap();
-            db.conn().execute_batch("ALTER TABLE hosts DROP COLUMN notes; PRAGMA user_version = 8;").unwrap();
+            db.conn()
+                .execute_batch("ALTER TABLE hosts DROP COLUMN notes; PRAGMA user_version = 8;")
+                .unwrap();
         }
         let db = Store::open(&path).unwrap();
         assert_eq!(db.host(&host.id).unwrap().unwrap(), host);
         host.notes = "Production\n运维".into();
         db.save_host(&host).unwrap();
         let replica = store();
-        assert!(replica.apply_sync_snapshot(&replica.sync_snapshot().unwrap(), &db.sync_snapshot().unwrap()).unwrap());
+        assert!(
+            replica
+                .apply_sync_snapshot(
+                    &replica.sync_snapshot().unwrap(),
+                    &db.sync_snapshot().unwrap()
+                )
+                .unwrap()
+        );
         assert_eq!(replica.host(&host.id).unwrap().unwrap().notes, host.notes);
     }
 
@@ -1911,16 +2134,23 @@ mod tests {
         let path = directory.path().join("hosts.db");
         let store = Store::open(&path).unwrap();
         let save = |store: &Store, name: &str| {
-            store.save_credential(&Credential {
-                id: name.into(),
-                name: name.into(),
-                kind: CredentialKind::Agent,
-            }).unwrap();
+            store
+                .save_credential(&Credential {
+                    id: name.into(),
+                    name: name.into(),
+                    kind: CredentialKind::Agent,
+                })
+                .unwrap();
         };
         save(&store, "Bravo");
         save(&store, "Alpha");
         let ids = |store: &Store| {
-            store.credentials().unwrap().into_iter().map(|credential| credential.id).collect::<Vec<_>>()
+            store
+                .credentials()
+                .unwrap()
+                .into_iter()
+                .map(|credential| credential.id)
+                .collect::<Vec<_>>()
         };
         assert_eq!(ids(&store), ["Alpha", "Bravo"]);
         let snapshot = store.sync_snapshot().unwrap();
@@ -1930,7 +2160,9 @@ mod tests {
         let reopened = Store::open(&path).unwrap();
         save(&reopened, "Aardvark");
         assert_eq!(ids(&reopened), ["Bravo", "Alpha", "Aardvark"]);
-        reopened.place_credential("Bravo", "Aardvark", true).unwrap();
+        reopened
+            .place_credential("Bravo", "Aardvark", true)
+            .unwrap();
         assert_eq!(ids(&reopened), ["Alpha", "Aardvark", "Bravo"]);
     }
 

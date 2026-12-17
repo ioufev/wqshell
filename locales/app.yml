@@ -1543,8 +1543,8 @@ _version: 2
   en: "Uploading with SFTP…"
   zh-CN: "正在通过 SFTP 上传…"
 "Could not move {name}: {error}":
-  en: "Could not move {name}: {error}"
-  zh-CN: "无法移动 {name}：{error}"
+  en: "Could not move %{name}: %{error}"
+  zh-CN: "无法移动 %{name}：%{error}"
 "Drop here to move to the top level":
   en: "Drop here to move to the top level"
   zh-CN: "拖到这里移至根目录"
@@ -4193,14 +4193,14 @@ _version: 2
   en: "Deselect all"
   zh-CN: "全不选"
 "Selected {chosen} / {total} · Skipped {skipped}":
-  en: "Selected {chosen} / {total} · Skipped {skipped}"
-  zh-CN: "已选 {chosen} / {total} · 已跳过 {skipped}"
+  en: "Selected %{chosen} / %{total} · Skipped %{skipped}"
+  zh-CN: "已选 %{chosen} / %{total} · 已跳过 %{skipped}"
 "Only connection details and folders are imported. Set up authentication after importing.":
   en: "Only connection details and folders are imported. Set up authentication after importing."
   zh-CN: "仅导入连接信息和分组，不导入密码或私钥。导入后请配置认证方式。"
 "Choose a source to preview connections before importing.":
-  en: "Preview third-party connections before import. Selecting a wqshell backup imports it immediately."
-  zh-CN: "第三方连接可预览并勾选。选择 wqshell 备份文件后将直接导入。"
+  en: "Preview third-party connections before import. Choose a destination before restoring a wqshell backup."
+  zh-CN: "第三方连接可预览并勾选。恢复 wqshell 备份前可选择目标分组。"
 "Connection backup":
   en: "Connection backup"
   zh-CN: "连接备份"
@@ -4214,3 +4214,63 @@ _version: 2
 "Host details":
   en: "Host details"
   zh-CN: "主机详情"
+
+"Parent group":
+  en: "Parent group"
+  zh-CN: "上级分组"
+
+"Destination group":
+  en: "Destination group"
+  zh-CN: "目标分组"
+
+"Keep source folders":
+  en: "Keep source folders"
+  zh-CN: "保留原有分组结构"
+
+"Select a destination group":
+  en: "Select a destination group"
+  zh-CN: "请选择目标分组"
+
+"Group already exists":
+  en: "Group already exists"
+  zh-CN: "同级已有同名分组"
+
+"Enter a group name":
+  en: "Enter a group name"
+  zh-CN: "请输入分组名称"
+
+"Move {count} hosts":
+  en: "Move %{count} hosts"
+  zh-CN: "移动 %{count} 台主机"
+
+"Moved {count} hosts":
+  en: "Moved %{count} hosts"
+  zh-CN: "已移动 %{count} 台主机"
+
+"Selected {count} hosts":
+  en: "Selected %{count} hosts"
+  zh-CN: "已选 %{count} 台"
+
+"Connect selected hosts":
+  en: "Connect selected hosts"
+  zh-CN: "连接选中主机"
+
+"Clear selection":
+  en: "Clear selection"
+  zh-CN: "取消选择"
+
+"Search name, address or username":
+  en: "Search name, address or username"
+  zh-CN: "搜索名称、地址或用户名"
+
+"Import {count} hosts":
+  en: "Import %{count} hosts"
+  zh-CN: "导入 %{count} 台主机"
+
+"Restore {count} hosts from backup":
+  en: "Restore %{count} hosts from backup"
+  zh-CN: "从备份恢复 %{count} 台主机"
+
+"Restore all entries, including duplicates.":
+  en: "Restore all entries, including duplicates."
+  zh-CN: "备份将完整恢复，包括重复连接。"

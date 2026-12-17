@@ -13,11 +13,13 @@ use gpui_kit::component::{
 use gpui_kit::*;
 use wqshell_hosts::{Store, ssh_config};
 
-use crate::host_dialog::jump_chain_reaches;
+use crate::host_dialog::{Destination, jump_chain_reaches};
 use crate::host_panel::HostPanel;
 use crate::i18n::t;
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 
 struct ImportModel {
+    _search: Subscription,
     candidates: Vec<ssh_config::ImportCandidate>,
     checked: Vec<bool>,
     folders: Vec<Vec<String>>,
@@ -40,13 +42,168 @@ pub fn open_path(
     cx: &mut App,
 ) {
     let result = Source::OpenSSH.read(&path);
-    show_preview(Source::OpenSSH, path, result, store, panel, window, cx);
+    show_preview(
+        Source::OpenSSH,
+        path,
+        result,
+        store,
+        panel,
+        None,
+        window,
+        cx,
+    );
+}
+
+pub(crate) fn choose_source(
+    panel: Entity<HostPanel>,
+    destination: Option<String>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let store = panel.read(cx).store.clone();
+    window.open_dialog(cx, move |dialog, _, _| {
+        let panel = panel.clone();
+        let destination = destination.clone();
+        let store = store.clone();
+        dialog
+            .title(t!("Import connections"))
+            .width(px(420.))
+            .content(move |body, _, _| {
+                body.child(
+                    v_flex().gap_2().children(
+                        [
+                            Some(Source::FinalShell),
+                            Some(Source::Xshell),
+                            Some(Source::SecureCRT),
+                            Some(Source::MobaXterm),
+                            Some(Source::OpenSSH),
+                            None,
+                        ]
+                        .into_iter()
+                        .map(|kind| {
+                            let title = kind.map(Source::label).unwrap_or("wqshell");
+                            let panel = panel.clone();
+                            let destination = destination.clone();
+                            let store = store.clone();
+                            Button::new(title).outline().label(title).on_click(
+                                move |_, window, cx| {
+                                    window.close_dialog(cx);
+                                    if let Some(source) = kind {
+                                        choose_into(
+                                            source,
+                                            store.clone(),
+                                            panel.clone(),
+                                            destination.clone(),
+                                            window,
+                                            cx,
+                                        );
+                                    } else {
+                                        panel.update(cx, |p, cx| {
+                                            p.import_connections(destination.clone(), window, cx)
+                                        });
+                                    }
+                                },
+                            )
+                        }),
+                    ),
+                )
+            })
+    });
+}
+
+pub(crate) fn restore(
+    backup: wqshell_hosts::ConnectionBackup,
+    destination: Option<String>,
+    store: Store,
+    panel: Entity<HostPanel>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let groups = match store.groups() {
+        Ok(g) => g,
+        Err(e) => return window.push_notification(e.to_string(), cx),
+    };
+    let picker = Destination::new(groups, destination.as_deref(), window, cx);
+    let backup = std::rc::Rc::new(backup);
+    window.open_dialog(cx, move |dialog, _, _| {
+        let form = picker.clone();
+        let target = picker.clone();
+        let store = store.clone();
+        let panel = panel.clone();
+        let backup = backup.clone();
+        let folders = backup.group_count() > 0;
+        dialog
+            .title(t!(
+                "Restore {count} hosts from backup",
+                count = backup.host_count()
+            ))
+            .width(px(480.))
+            .content(move |body, _, cx| {
+                body.child(form.render(folders, cx)).child(
+                    div()
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(t!("Restore all entries, including duplicates.")),
+                )
+            })
+            .footer(
+                DialogFooter::new()
+                    .gap_2()
+                    .child(
+                        DialogClose::new()
+                            .child(Button::new("cancel").label(t!("Cancel")).outline()),
+                    )
+                    .child(
+                        DialogAction::new()
+                            .child(Button::new("restore-backup").label(t!("Import")).primary()),
+                    ),
+            )
+            .button_props(DialogButtonProps::default().ok_text(t!("Import")).on_ok(
+                move |_, window, cx| {
+                    let result = target.read(cx).and_then(|(parent, name)| {
+                        store
+                            .restore_into(
+                                (*backup).clone(),
+                                parent.as_deref(),
+                                name.as_deref(),
+                                target.preserve.get(),
+                            )
+                            .map_err(|e| e.to_string())
+                    });
+                    match result {
+                        Ok(count) => {
+                            panel.update(cx, |p, cx| p.reload(cx));
+                            window.push_notification(
+                                t!("Imported {count} host(s).", count = count),
+                                cx,
+                            );
+                            true
+                        }
+                        Err(e) => {
+                            window.push_notification(e, cx);
+                            false
+                        }
+                    }
+                },
+            ))
+    });
 }
 
 pub(crate) fn choose(
     source: Source,
     store: Store,
     panel: Entity<HostPanel>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    choose_into(source, store, panel, None, window, cx);
+}
+
+pub(crate) fn choose_into(
+    source: Source,
+    store: Store,
+    panel: Entity<HostPanel>,
+    destination: Option<String>,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -71,8 +228,9 @@ pub(crate) fn choose(
             let Some(path) = path else { return };
             let input = path.clone();
             let result = executor.spawn(async move { source.read(&input) }).await;
-            let _ = cx
-                .update(|window, cx| show_preview(source, path, result, store, panel, window, cx));
+            let _ = cx.update(|window, cx| {
+                show_preview(source, path, result, store, panel, destination, window, cx)
+            });
         })
         .detach();
 }
@@ -83,6 +241,7 @@ fn show_preview(
     result: anyhow::Result<sources::Preview>,
     store: Store,
     panel: Entity<HostPanel>,
+    destination: Option<String>,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -111,24 +270,43 @@ fn show_preview(
     let candidates = ssh_config::plan_import(&data.entries, &existing);
     let skipped = skipped + candidates.iter().filter(|c| c.duplicate).count();
     let checked = candidates.iter().map(|c| !c.duplicate).collect();
-    let model = cx.new(|_| ImportModel {
+    let groups = match store.groups() {
+        Ok(g) => g,
+        Err(e) => return window.push_notification(e.to_string(), cx),
+    };
+    let picker = Destination::new(groups, destination.as_deref(), window, cx);
+    let folders = data.folders.iter().any(|path| !path.is_empty());
+    let search = cx
+        .new(|cx| InputState::new(window, cx).placeholder(t!("Search name, address or username")));
+    let model = cx.new(|cx| ImportModel {
+        _search: cx.subscribe_in(&search, window, |_, _, event, window, cx| {
+            if matches!(event, InputEvent::Change) {
+                window.refresh();
+                cx.notify();
+            }
+        }),
         candidates,
         checked,
         folders: data.folders,
     });
     let source = path.display().to_string();
 
-    window.open_dialog(cx, move |dialog, _, _| {
+    window.open_dialog(cx, move |dialog, window, cx| {
+        let list_height=(window.viewport_size().height-px(425.)).clamp(px(80.),px(300.));
         let model = model.clone();
         let store = store.clone();
         let panel = panel.clone();
         let source = source.clone();
 
+        let form=picker.clone();
+        let destination=picker.clone();
+        let search=search.clone();
         let content_model = model.clone();
         let ok_model = model.clone();
         let ok_store = store.clone();
         let ok_panel = panel.clone();
 
+        let count=model.read(cx).checked.iter().filter(|v|**v).count();
         dialog
             .title(format!("{} · {}", t!("Import connections"), kind.label()))
             .width(px(600.))
@@ -136,10 +314,13 @@ fn show_preview(
                 let state = content_model.read(cx);
                 let chosen = state.checked.iter().filter(|v| **v).count();
                 let total = state.candidates.len();
-                let all = state.candidates.iter().zip(&state.checked).all(|(c,v)| c.duplicate || *v);
+                let query=search.read(cx).value().trim().to_lowercase();
+                let matches=|h:&wqshell_hosts::Host|query.is_empty()||[&h.name,&h.address,&h.username].iter().any(|v|v.to_lowercase().contains(&query));
+                let visible=state.candidates.iter().enumerate().filter_map(|(i,c)|(!c.duplicate && matches(&c.host)).then_some(i)).collect::<Vec<_>>();
+                let all=visible.iter().all(|&i|state.checked[i]);
                 let select = content_model.clone();
                 let mut list = v_flex().id("import-list").test_support().gap_1();
-                if state.candidates.is_empty() {
+                if !state.candidates.iter().any(|c|matches(&c.host)) {
                     list = list.child(
                         div()
                             .text_sm()
@@ -148,6 +329,7 @@ fn show_preview(
                     );
                 }
                 for (index, candidate) in state.candidates.iter().enumerate() {
+                    if !matches(&candidate.host){continue;}
                     let check_model = content_model.clone();
                     let mut detail = if candidate.host.username.is_empty() {
                         format!("{}:{}", candidate.host.address, candidate.host.port)
@@ -200,14 +382,16 @@ fn show_preview(
                 }
                 content
                     .child(div().text_xs().text_color(cx.theme().muted_foreground).truncate().child(source.clone()))
+                    .child(form.render(folders,cx))
+                    .child(crate::dialog_input::field_input(&search,cx,Input::new(&search).id("import-search").cleanable(true)))
                     .child(h_flex().items_center().justify_between()
                         .child(div().text_sm().child(t!("Selected {chosen} / {total} · Skipped {skipped}", chosen=chosen, total=total, skipped=skipped)))
                         .child(Button::new("import-select-all").small().outline()
                             .label(if all { t!("Deselect all") } else { t!("Select all") })
-                            .disabled(total == 0)
+                            .disabled(visible.is_empty())
                             .on_click(move |_, window, cx| {
                                 select.update(cx, |state, cx| {
-                                    state.checked = state.candidates.iter().map(|c| !all && !c.duplicate).collect();
+                                    for &i in &visible {state.checked[i]=!all;}
                                     cx.notify();
                                 });
                                 window.refresh();
@@ -215,7 +399,7 @@ fn show_preview(
                     .child(
                     div()
                         .id("import-form")
-                        .max_h(px(300.))
+                        .max_h(list_height)
                         .overflow_y_scroll()
                         .child(list)
                     )
@@ -235,8 +419,8 @@ fn show_preview(
                     )
                     .child(
                         DialogAction::new().child(
-                            Button::new("import")
-                                .label(t!("Import"))
+                            Button::new("import").disabled(count==0)
+                                .label(t!("Import {count} hosts",count=count))
                                 .primary()
                                 .icon(IconName::FileInput),
                         ),
@@ -258,28 +442,10 @@ fn show_preview(
                         window.push_notification(t!("Select at least one host to import."), cx);
                         return false;
                     }
-                    if kind != Source::OpenSSH {
-                        let state = ok_model.read(cx);
-                        let rows = selected.into_iter().zip(state.folders.iter().zip(&state.checked)
-                            .filter(|(_, checked)| **checked).map(|(path, _)| path.clone())).collect::<Vec<_>>();
-                        return match ok_store.import_sessions(&rows) {
-                            Ok(count) => {
-                                ok_panel.update(cx, |panel, cx| panel.reload(cx));
-                                window.push_notification(t!("Imported {count} host(s).", count=count), cx);
-                                true
-                            }
-                            Err(err) => { window.push_notification(err.to_string(), cx); false }
-                        };
-                    }
-                    let result = (|| -> anyhow::Result<()> {
-                        let mut all = ok_store.hosts()?;
-                        for host in &mut selected {
-                            host.sort_order = ok_store.next_host_sort_order(None)?;
-                            ok_store.save_host(host)?;
-                            all.push(host.clone());
-                        }
-                        // Resolve ProxyJump after saving so imported hosts can
-                        // point at each other; skip self references and cycles.
+                    let (parent,name)=match destination.read(cx){Ok(pair)=>pair,Err(e)=>{window.push_notification(e,cx);return false;}};
+                    let result = (|| -> anyhow::Result<usize> {
+                        let mut all=ok_store.hosts()?;
+                        all.extend(selected.iter().cloned());
                         for (host, alias) in selected.iter_mut().zip(&jumps) {
                             let Some(alias) = alias else { continue };
                             let Some(jump_id) = ssh_config::resolve_jump(alias, &all) else {
@@ -296,16 +462,17 @@ fn show_preview(
                                 continue;
                             }
                             host.jump_host_id = Some(jump_id);
-                            ok_store.save_host(host)?;
                             if let Some(slot) = all.iter_mut().find(|h| h.id == host.id) {
                                 *slot = host.clone();
                             }
                         }
-                        Ok(())
+                        let state=ok_model.read(cx);
+                        let rows=selected.into_iter().zip(state.folders.iter().zip(&state.checked)
+                            .filter(|(_,checked)|**checked).map(|(path,_)|if destination.preserve.get(){path.clone()}else{vec![]})).collect::<Vec<_>>();
+                        ok_store.import_sessions_into(&rows,parent.as_deref(),name.as_deref())
                     })();
                     match result {
-                        Ok(()) => {
-                            let count = selected.len();
+                        Ok(count) => {
                             ok_panel.update(cx, |panel, cx| panel.reload(cx));
                             window.push_notification(t!("Imported {count} host(s).", count = count), cx);
                             true
@@ -361,6 +528,7 @@ mod preview_tests {
                     source.read(temp.path()),
                     store.clone(),
                     panel.clone().unwrap(),
+                    None,
                     window,
                     cx,
                 );

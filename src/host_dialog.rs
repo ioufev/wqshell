@@ -6,14 +6,14 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     dialog::{DialogAction, DialogButtonProps, DialogClose, DialogFooter},
     form::{field, v_form},
-    h_flex, menu::{DropdownMenu as _, PopupMenuItem},
-    input::{InputContentType, InputEvent, InputState, Textarea, TextareaState},
-    select::{Select, SelectState},
+    h_flex,
+    input::{Input, InputContentType, InputEvent, InputState, Textarea, TextareaState},
+    menu::{DropdownMenu as _, PopupMenuItem},
+    select::{SearchableVec, Select, SelectItem, SelectState},
 };
 use gpui_kit::*;
 use wqshell_hosts::{
-    AuthMethod, Group, Host, host_key_passphrase_key, host_password_key,
-    key_passphrase_key,
+    AuthMethod, Group, Host, host_key_passphrase_key, host_password_key, key_passphrase_key,
 };
 
 use crate::dialog_input::{focus_name, form_border_color, form_input};
@@ -69,46 +69,187 @@ fn group_choices(groups: &[Group], root: String) -> Vec<String> {
         .collect()
 }
 
+#[derive(Clone)]
+struct GroupOption {
+    label: SharedString,
+    id: Option<String>,
+}
+
+impl SelectItem for GroupOption {
+    type Value = Option<String>;
+    fn title(&self) -> SharedString {
+        self.label.clone()
+    }
+    fn value(&self) -> &Self::Value {
+        &self.id
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct Destination {
+    groups: std::rc::Rc<Vec<Group>>,
+    picker: Entity<SelectState<SearchableVec<GroupOption>>>,
+    name: Entity<InputState>,
+    creating: std::rc::Rc<std::cell::Cell<bool>>,
+    pub preserve: std::rc::Rc<std::cell::Cell<bool>>,
+}
+
+impl Destination {
+    pub fn new(
+        groups: Vec<Group>,
+        initial: Option<&str>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self {
+        let index = group_index(&groups, initial);
+        let picker = crate::dialog_input::new_select(window, cx, |window, cx| {
+            SelectState::new(
+                SearchableVec::new(
+                    group_choices(&groups, t!("Top level (no group)").into_owned())
+                        .into_iter()
+                        .zip(std::iter::once(None).chain(groups.iter().map(|g| Some(g.id.clone()))))
+                        .map(|(label, id)| GroupOption {
+                            label: label.into(),
+                            id,
+                        })
+                        .collect::<Vec<_>>(),
+                ),
+                Some(IndexPath::new(index)),
+                window,
+                cx,
+            )
+            .searchable(true)
+        });
+        Self {
+            groups: groups.into(),
+            picker,
+            name: cx.new(|cx| InputState::new(window, cx).placeholder(t!("Group name"))),
+            creating: Default::default(),
+            preserve: std::rc::Rc::new(std::cell::Cell::new(true)),
+        }
+    }
+
+    pub fn read(&self, cx: &App) -> Result<(Option<String>, Option<String>), String> {
+        let parent = self
+            .picker
+            .read(cx)
+            .selected_value()
+            .cloned()
+            .ok_or_else(|| t!("Select a destination group").into_owned())?;
+        let name = self
+            .creating
+            .get()
+            .then(|| self.name.read(cx).value().trim().to_string());
+        if let Some(n) = &name {
+            if n.is_empty() {
+                return Err(t!("Enter a group name").into_owned());
+            }
+            if self
+                .groups
+                .iter()
+                .any(|g| g.parent_id == parent && &g.name == n)
+            {
+                return Err(t!("Group already exists").into_owned());
+            }
+        }
+        Ok((parent, name))
+    }
+
+    pub fn render(&self, folders: bool, cx: &App) -> Div {
+        let creating = self.creating.clone();
+        let preserve = self.preserve.clone();
+        let name = self.name.clone();
+        gpui_kit::component::v_flex()
+            .gap_2()
+            .child(
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(div().text_sm().child(if creating.get() {
+                        t!("Parent group")
+                    } else {
+                        t!("Destination group")
+                    }))
+                    .child(
+                        div().flex_1().min_w_0().child(
+                            Select::new(&self.picker)
+                                .focus_ring(false)
+                                .id("move-host-group"),
+                        ),
+                    )
+                    .child(
+                        Button::new("destination-add")
+                            .small()
+                            .outline()
+                            .label(if creating.get() {
+                                t!("Cancel")
+                            } else {
+                                t!("New group")
+                            })
+                            .on_click(move |_, window, cx| {
+                                creating.set(!creating.get());
+                                if creating.get() {
+                                    name.update(cx, |input, cx| input.focus(window, cx));
+                                }
+                                window.refresh();
+                            }),
+                    ),
+            )
+            .when(self.creating.get(), |form| {
+                form.child(crate::dialog_input::field_input(
+                    &self.name,
+                    cx,
+                    Input::new(&self.name).id("destination-name"),
+                ))
+            })
+            .when(folders, |form| {
+                form.child(
+                    gpui_kit::component::checkbox::Checkbox::new("keep-folders")
+                        .checked(preserve.get())
+                        .label(t!("Keep source folders").into_owned())
+                        .on_click(move |checked, window, _| {
+                            preserve.set(*checked);
+                            window.refresh();
+                        }),
+                )
+            })
+    }
+}
+
 pub fn open_move(host: &Host, window: &mut Window, cx: &mut App, panel: Entity<HostPanel>) {
+    open_move_hosts(std::slice::from_ref(host), window, cx, panel)
+}
+
+pub(crate) fn open_move_hosts(
+    hosts: &[Host],
+    window: &mut Window,
+    cx: &mut App,
+    panel: Entity<HostPanel>,
+) {
+    let Some(first) = hosts.first() else { return };
     let store = panel.read(cx).store.clone();
     let groups = match store.groups() {
         Ok(groups) => groups,
-        Err(error) => {
-            window.push_notification(error.to_string(), cx);
-            return;
-        }
+        Err(e) => return window.push_notification(e.to_string(), cx),
     };
-    let current_group = group_index(&groups, host.group_id.as_deref());
-    let selection = crate::dialog_input::new_select(window, cx, |window, cx| {
-        SelectState::new(
-            group_choices(&groups, t!("Top level (no group)").into_owned()),
-            Some(IndexPath::new(current_group)),
-            window,
-            cx,
-        )
-        .searchable(true)
-    });
-    let id = host.id.clone();
-    let title = t!("Move {name} to group", name = &host.name).into_owned();
+    let picker = Destination::new(groups, first.group_id.as_deref(), window, cx);
+    let ids: Vec<_> = hosts.iter().map(|h| h.id.clone()).collect();
+    let title = if ids.len() == 1 {
+        t!("Move {name} to group", name = &first.name)
+    } else {
+        t!("Move {count} hosts", count = ids.len())
+    }
+    .into_owned();
     window.open_dialog(cx, move |dialog, _, _| {
-        let selection = selection.clone();
-        let picker = selection.clone();
-        let groups = groups.clone();
-        let store = store.clone();
+        let form = picker.clone();
+        let target = picker.clone();
+        let ids = ids.clone();
         let panel = panel.clone();
-        let id = id.clone();
+        let store = store.clone();
         dialog
             .title(title.clone())
-            .width(px(400.))
-            .content(move |content, _, _| {
-                content.child(
-                    v_form().child(
-                        field()
-                            .label(t!("Group").into_owned())
-                            .child(Select::new(&picker).focus_ring(false).id("move-host-group")),
-                    ),
-                )
-            })
+            .width(px(460.))
+            .content(move |body, _, cx| body.child(form.render(false, cx)))
             .footer(
                 DialogFooter::new()
                     .gap_2()
@@ -122,21 +263,27 @@ pub fn open_move(host: &Host, window: &mut Window, cx: &mut App, panel: Entity<H
             )
             .button_props(DialogButtonProps::default().ok_text(t!("Move")).on_ok(
                 move |_, window, cx| {
-                    let index = selection
-                        .read(cx)
-                        .selected_index(cx)
-                        .map_or(0, |index| index.row);
-                    let target = index
-                        .checked_sub(1)
-                        .and_then(|index| groups.get(index))
-                        .map(|group| group.id.as_str());
-                    match store.move_host(&id, target) {
-                        Ok(()) => {
-                            panel.update(cx, |panel, cx| panel.reload(cx));
+                    let result = target.read(cx).and_then(|(parent, name)| {
+                        store
+                            .move_hosts(&ids, parent.as_deref(), name.as_deref())
+                            .map_err(|e| e.to_string())
+                    });
+                    match result {
+                        Ok(count) => {
+                            panel.update(cx, |p, cx| {
+                                p.clear_selection(cx);
+                                p.reload(cx);
+                            });
+                            if ids.len() > 1 {
+                                window.push_notification(
+                                    t!("Moved {count} hosts", count = count),
+                                    cx,
+                                );
+                            }
                             true
                         }
                         Err(error) => {
-                            window.push_notification(error.to_string(), cx);
+                            window.push_notification(error, cx);
                             false
                         }
                     }
@@ -150,7 +297,9 @@ fn auth_index(auth: &AuthMethod) -> usize {
         AuthMethod::Password => 0,
         AuthMethod::None => 1,
         AuthMethod::Key { .. } => 2,
-        AuthMethod::Credential { .. } | AuthMethod::PendingSharedKey { .. } | AuthMethod::PendingSyncedKey { .. } => 3,
+        AuthMethod::Credential { .. }
+        | AuthMethod::PendingSharedKey { .. }
+        | AuthMethod::PendingSyncedKey { .. } => 3,
     }
 }
 
@@ -204,18 +353,27 @@ fn host_probe_row(
         .dropdown_caret(true)
         .disabled(runtime.is_none())
         .dropdown_menu(move |menu, _, _| {
-            [HostProbe::Ssh, HostProbe::Ping, HostProbe::Tcp].into_iter().fold(menu, |menu, kind| {
-                let address = address.clone();
-                let port = port.clone();
-                let runtime = runtime.clone();
-                menu.item(PopupMenuItem::new(probe_title(kind)).on_click(move |_, window, cx| {
-                    let Some(runtime) = &runtime else { return };
-                    if let Err(error) = open_host_probe(kind, address.read(cx).value(),
-                        port.read(cx).value(), runtime.clone(), cx) {
-                        window.push_notification(error.to_string(), cx);
-                    }
-                }))
-            })
+            [HostProbe::Ssh, HostProbe::Ping, HostProbe::Tcp]
+                .into_iter()
+                .fold(menu, |menu, kind| {
+                    let address = address.clone();
+                    let port = port.clone();
+                    let runtime = runtime.clone();
+                    menu.item(PopupMenuItem::new(probe_title(kind)).on_click(
+                        move |_, window, cx| {
+                            let Some(runtime) = &runtime else { return };
+                            if let Err(error) = open_host_probe(
+                                kind,
+                                address.read(cx).value(),
+                                port.read(cx).value(),
+                                runtime.clone(),
+                                cx,
+                            ) {
+                                window.push_notification(error.to_string(), cx);
+                            }
+                        },
+                    ))
+                })
         })
 }
 
@@ -224,7 +382,8 @@ fn probe_title(kind: HostProbe) -> String {
         HostProbe::Ssh => t!("SSH connection diagnostics"),
         HostProbe::Ping => t!("Ping"),
         HostProbe::Tcp => t!("Test TCP port"),
-    }.into_owned()
+    }
+    .into_owned()
 }
 
 fn open_host_probe(
@@ -294,7 +453,8 @@ impl ProbeWindow {
             match self.port.read(cx).value().trim().parse::<u16>() {
                 Ok(port) if port > 0 => port,
                 _ => {
-                    self.result = Some(t!("Port must be a number between 1 and 65535.").into_owned());
+                    self.result =
+                        Some(t!("Port must be a number between 1 and 65535.").into_owned());
                     cx.notify();
                     return;
                 }
@@ -309,7 +469,9 @@ impl ProbeWindow {
         let address = host.clone();
         self.runtime.spawn(async move {
             let result = match kind {
-                HostProbe::Ssh => HostProbeResult::Ssh(wqshell_ssh::check_ssh_handshake(&address, listen_port).await),
+                HostProbe::Ssh => HostProbeResult::Ssh(
+                    wqshell_ssh::check_ssh_handshake(&address, listen_port).await,
+                ),
                 HostProbe::Ping => HostProbeResult::Ping(crate::ping::run(&address).await),
                 HostProbe::Tcp => {
                     HostProbeResult::Tcp(wqshell_ssh::probe_tcp(&address, listen_port).await)
@@ -474,8 +636,11 @@ fn open(
             .placeholder(t!("Optional, defaults to the address"))
             .default_value(initial_name.clone())
     });
-    let notes = cx.new(|cx| TextareaState::new(window, cx).auto_grow(2, 4)
-        .default_value(default(|host| host.notes.clone())));
+    let notes = cx.new(|cx| {
+        TextareaState::new(window, cx)
+            .auto_grow(2, 4)
+            .default_value(default(|host| host.notes.clone()))
+    });
     let advanced = std::rc::Rc::new(std::cell::Cell::new(false));
     let http_alias = cx.new(|cx| {
         InputState::new(window, cx)
@@ -565,8 +730,9 @@ fn open(
             .and_then(|h| h.group_id.as_deref())
             .or(initial_group),
     );
-    let group =
-        crate::dialog_input::new_select(window, cx, |window, cx| SelectState::new(group_items, Some(IndexPath::new(group_index)), window, cx));
+    let group = crate::dialog_input::new_select(window, cx, |window, cx| {
+        SelectState::new(group_items, Some(IndexPath::new(group_index)), window, cx)
+    });
 
     let all_hosts = store.hosts().unwrap_or_default();
     let jump_candidates: Vec<Host> = all_hosts
@@ -588,8 +754,9 @@ fn open(
         .and_then(|id| jump_candidates.iter().position(|h| &h.id == id))
         .map(|ix| ix + 1)
         .unwrap_or(0);
-    let jump =
-        crate::dialog_input::new_select(window, cx, |window, cx| SelectState::new(jump_items, Some(IndexPath::new(jump_index)), window, cx));
+    let jump = crate::dialog_input::new_select(window, cx, |window, cx| {
+        SelectState::new(jump_items, Some(IndexPath::new(jump_index)), window, cx)
+    });
 
     let credential_placeholder = match existing.as_ref().map(|host| &host.auth) {
         Some(AuthMethod::PendingSharedKey { name, .. }) => {
