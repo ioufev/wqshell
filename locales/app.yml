@@ -4210,3 +4210,7 @@ _version: 2
 "No recent connections. Double-click a host in the sidebar or create a new one.":
   en: "No recent connections. Double-click a host in the sidebar or create a new one."
   zh-CN: "暂无最近连接。双击左侧主机或新建主机，连接成功后会显示在这里。"
+
+"Host details":
+  en: "Host details"
+  zh-CN: "主机详情"

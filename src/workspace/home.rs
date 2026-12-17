@@ -2,6 +2,89 @@ use super::*;
 use crate::import_dialog::{self, Source};
 
 impl Workspace {
+    pub(super) fn reset_manager(&mut self, cx: &mut Context<Self>) {
+        self.manager_return = None;
+        self.home_import = false;
+        self.host_panel
+            .update(cx, |panel, cx| panel.clear_selection(cx));
+    }
+
+    pub(super) fn enter_manager(&mut self, cx: &mut Context<Self>) {
+        if let Some(id) = self.active_terminal_id() {
+            self.manager_return = Some(id);
+        }
+        self.active_tab = None;
+        self.pending_focus = None;
+        self.terminal_fullscreen = false;
+        self.home_import = false;
+        self.sync_monitor(cx);
+        cx.notify();
+    }
+
+    pub(super) fn show_manager(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.enter_manager(cx);
+        self.manager_focus.focus(window, cx);
+    }
+
+    pub(super) fn close_manager(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.manager_return.take() else {
+            return;
+        };
+        self.home_import = false;
+        if self.active_tab.is_none() {
+            if let Some(index) = self
+                .terminal_index_by_id(id)
+                .or_else(|| self.tabs.iter().position(|t| t.kind == TabKind::Terminal))
+            {
+                self.activate_tab(index, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    pub(super) fn manager_controls(&self, cx: &mut Context<Self>) -> AnyElement {
+        h_flex()
+            .flex_none()
+            .items_center()
+            .gap_1()
+            .when(self.manager_return.is_some(), |bar| {
+                bar.child(
+                    visual::work_tab(self.active_tab.is_none(), cx)
+                        .id("manager-tab")
+                        .test_support()
+                        .w(px(120.))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .child(t!("Connection manager")),
+                        )
+                        .child(
+                            Button::new("close-manager")
+                                .small()
+                                .tool()
+                                .icon(IconName::X)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.close_manager(cx)
+                                })),
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| this.show_manager(window, cx))),
+                )
+            })
+            .child(
+                Button::new("new-manager")
+                    .small()
+                    .tool()
+                    .icon(IconName::Plus)
+                    .tooltip(t!("Connection manager"))
+                    .accessibility_label(t!("Connection manager"))
+                    .on_click(cx.listener(|this, _, window, cx| this.show_manager(window, cx))),
+            )
+            .into_any_element()
+    }
+
     pub(super) fn connection_manager(&self, cx: &mut Context<Self>) -> AnyElement {
         let panel = self.host_panel.clone();
         let sources = [
@@ -34,6 +117,19 @@ impl Workspace {
                             .text_xl()
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(t!("Connection manager")),
+                    )
+                    .child(
+                        Button::new("home-sync")
+                            .ghost()
+                            .icon(IconName::Cloud)
+                            .label(t!("Sync"))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_settings_section(
+                                    Some(settings_dialog::SettingsSection::Sync),
+                                    window,
+                                    cx,
+                                )
+                            })),
                     )
                     .child(
                         Button::new("home-new-host")
@@ -188,6 +284,7 @@ impl Workspace {
         };
         div()
             .id("connection-manager")
+            .track_focus(&self.manager_focus)
             .test_support()
             .flex_1()
             .min_h_0()

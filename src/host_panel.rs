@@ -29,8 +29,7 @@ use crate::{credential_dialog, group_dialog, host_dialog, i18n::t, import_dialog
 const CONNECTION_BACKUP_LIMIT: u64 = 4 * 1024 * 1024;
 
 pub enum HostPanelEvent {
-    Activate(Host),
-    Deselect,
+    Details(Host),
     Connect(Host),
     ConnectGroup(Vec<Host>),
     GroupTask(String, Vec<Host>, crate::group_task::Operation),
@@ -358,7 +357,6 @@ impl HostPanel {
 
     pub(crate) fn clear_selection(&mut self, cx: &mut Context<Self>) {
         if self.selected_id.take().is_some() {
-            cx.emit(HostPanelEvent::Deselect);
             cx.notify();
         }
     }
@@ -840,13 +838,14 @@ impl HostPanel {
                     return;
                 }
                 this.selected_id = Some(host_row.id.clone());
-                cx.emit(HostPanelEvent::Activate(host_row.clone()));
                 if event.click_count() >= 2 {
                     cx.emit(HostPanelEvent::Connect(host_row.clone()));
                 }
                 cx.notify();
             }))
             .context_menu(move |menu, _, _| {
+                let details = host_menu.clone();
+                let details_panel = panel.clone();
                 let activate = host_menu.clone();
                 let edit = host_edit.clone();
                 let delete = host_delete.clone();
@@ -862,6 +861,13 @@ impl HostPanel {
                             panel_activate.update(cx, |_, cx| {
                                 cx.emit(HostPanelEvent::Connect(activate.clone()))
                             });
+                        }),
+                )
+                .item(
+                    PopupMenuItem::new(t!("Host details"))
+                        .icon(Icon::new(IconName::Server))
+                        .on_click(move |_, _, cx| {
+                            details_panel.update(cx, |_, cx| cx.emit(HostPanelEvent::Details(details.clone())));
                         }),
                 )
                 .item(

@@ -64,6 +64,21 @@ fn open_new_host(window: &mut Window, cx: &mut gpui_kit::App) {
     window.press("enter", cx);
 }
 
+fn open_host_details(cx: &mut TestAppContext, handle: gpui_kit::WindowHandle<Root>, row: &str) {
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.right_click(row.to_owned(), cx);
+    }).unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.press("down", cx);
+        window.press("down", cx);
+        window.press("enter", cx);
+    }).unwrap();
+    cx.run_until_parked();
+}
+
 fn release_context_menu(window: &mut Window, cx: &mut gpui_kit::App, target: &str) {
     let position = window
         .find(ElementId::Name(target.to_owned().into()))
@@ -281,13 +296,9 @@ fn creates_a_host_through_the_dialog(cx: &mut TestAppContext) {
         "the password goes to the secret store, not the database"
     );
 
-    // Single-clicking the saved host opens its detail view with a Connect button.
+    // The host context menu opens details with a Connect button.
     let row_id = format!("host-{}", hosts[0].id);
-    cx.update_window(handle.into(), |_, window, cx| {
-        window.render_frame(cx);
-        window.click(row_id.clone(), cx);
-    })
-    .unwrap();
+    open_host_details(cx, handle, &row_id);
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
         assert!(
@@ -296,6 +307,11 @@ fn creates_a_host_through_the_dialog(cx: &mut TestAppContext) {
         );
     })
     .unwrap();
+    cx.update_window(handle.into(), |_, window, cx| {
+        gpui_kit::component::WindowExt::close_dialog(window, cx);
+        window.render_frame(cx);
+        release_context_menu(window, cx, &row_id);
+    }).unwrap();
 }
 
 #[gpui_kit::test]
@@ -324,6 +340,7 @@ fn host_context_menu_has_no_browse_files_item(cx: &mut TestAppContext) {
         assert!(window.try_find("popup-menu").is_some());
         window.press("down", cx);
         window.press("down", cx);
+        window.press("down", cx);
         window.press("enter", cx);
     })
     .unwrap();
@@ -333,7 +350,7 @@ fn host_context_menu_has_no_browse_files_item(cx: &mut TestAppContext) {
         window.render_frame(cx);
         assert!(
             window.try_find("host-name").is_some(),
-            "the second menu item is Edit, not Browse files"
+            "the third menu item is Edit, not Browse files"
         );
         assert!(window.try_find("host-tests").is_some());
         window.click("cancel", cx);
@@ -419,11 +436,7 @@ fn host_dialog_saves_a_private_key_passphrase(cx: &mut TestAppContext) {
         None
     );
 
-    cx.update_window(handle.into(), |_, window, cx| {
-        window.render_frame(cx);
-        window.click(format!("host-{host_id}"), cx);
-    })
-    .unwrap();
+    open_host_details(cx, handle, &format!("host-{host_id}"));
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
         window.click("edit-host", cx);
@@ -455,6 +468,10 @@ fn host_dialog_saves_a_private_key_passphrase(cx: &mut TestAppContext) {
         Some("key-secret"),
         "editing without a new passphrase keeps the saved value"
     );
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        release_context_menu(window, cx, &format!("host-{host_id}"));
+    }).unwrap();
 }
 
 #[gpui_kit::test]
@@ -653,7 +670,7 @@ fn host_context_can_move_a_host_to_the_top_level(cx: &mut TestAppContext) {
     .unwrap();
     cx.run_until_parked();
     cx.update_window(handle.into(), |_, window, cx| {
-        for _ in 0..4 {
+        for _ in 0..5 {
             window.press("down", cx);
         }
         window.press("enter", cx);
@@ -2397,8 +2414,8 @@ fn connect_without_a_secret_shows_an_error_tab(cx: &mut TestAppContext) {
         window.render_frame(cx);
         assert!(window.try_find("tab-bar").is_none(), "the tab closes");
         assert!(
-            window.try_find("connect").is_some(),
-            "the host detail returns"
+            window.try_find("connection-manager").is_some(),
+            "the manager returns"
         );
     })
     .unwrap();
@@ -2476,11 +2493,7 @@ fn forward_rules_are_managed_through_the_dialog(cx: &mut TestAppContext) {
         Root::new(view, window, cx)
     });
 
-    cx.update_window(handle.into(), |_, window, cx| {
-        window.render_frame(cx);
-        window.click(row_id.clone(), cx);
-    })
-    .unwrap();
+    open_host_details(cx, handle, &row_id);
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
         window.click("open-forwards", cx);
@@ -2539,6 +2552,10 @@ fn forward_rules_are_managed_through_the_dialog(cx: &mut TestAppContext) {
     })
     .unwrap();
     assert!(store_check.forward_rules(&host_id).unwrap().is_empty());
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        release_context_menu(window, cx, &row_id);
+    }).unwrap();
 }
 
 #[gpui_kit::test]
@@ -2630,11 +2647,7 @@ fn sftp_without_a_secret_shows_an_error_tab(cx: &mut TestAppContext) {
         Root::new(view, window, cx)
     });
 
-    cx.update_window(handle.into(), |_, window, cx| {
-        window.render_frame(cx);
-        window.click(row_id.clone(), cx);
-    })
-    .unwrap();
+    open_host_details(cx, handle, &row_id);
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
         window.click("open-sftp", cx);
@@ -2650,6 +2663,10 @@ fn sftp_without_a_secret_shows_an_error_tab(cx: &mut TestAppContext) {
         assert!(window.try_find("tab-bar").is_none(), "the tab closes");
     })
     .unwrap();
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        release_context_menu(window, cx, &row_id);
+    }).unwrap();
 }
 
 #[gpui_kit::test]
@@ -2672,11 +2689,7 @@ fn sftp_with_a_password_starts_a_connecting_tab(cx: &mut TestAppContext) {
         Root::new(view, window, cx)
     });
 
-    cx.update_window(handle.into(), |_, window, cx| {
-        window.render_frame(cx);
-        window.click(row_id.clone(), cx);
-    })
-    .unwrap();
+    open_host_details(cx, handle, &row_id);
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
         window.click("open-sftp", cx);
@@ -2692,6 +2705,10 @@ fn sftp_with_a_password_starts_a_connecting_tab(cx: &mut TestAppContext) {
         assert!(window.try_find("tab-bar").is_none(), "the tab closes");
     })
     .unwrap();
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        release_context_menu(window, cx, &row_id);
+    }).unwrap();
 }
 
 #[gpui_kit::test]
@@ -4283,18 +4300,18 @@ fn connection_manager_returns_after_deselecting_a_host(cx: &mut TestAppContext) 
             assert!(window.find(format!("home-import-{source}")).visible());
         }
     }).unwrap();
-    for back in ["back-to-connections", "host-tree-blank", row.as_str()] {
-        cx.update_window(handle.into(), |_, window, cx| {
+    cx.update_window(handle.into(), |_,window,cx| {
+        window.render_frame(cx);
+        window.click("home-import-toggle",cx);
+        for back in ["host-tree-blank", row.as_str()] {
             window.render_frame(cx);
-            assert!(window.find("connection-manager").visible());
             window.click(row.clone(), cx);
-        }).unwrap();
-        cx.update_window(handle.into(), |_, window, cx| {
             window.render_frame(cx);
-            assert!(window.find("host-details").visible());
+            assert!(window.try_find("host-details").is_none());
+            assert!(window.find("connection-manager").visible());
             window.click(back.to_owned(), cx);
-        }).unwrap();
-    }
+        }
+    }).unwrap();
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
         window.click("home-new-host", cx);

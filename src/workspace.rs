@@ -128,7 +128,8 @@ pub struct Workspace {
     monitor: Entity<MonitorPanel>,
     recent_hosts: Vec<String>,
     home_import: bool,
-    selected_host: Option<Host>,
+    manager_return: Option<usize>,
+    manager_focus: FocusHandle,
     tabs: Vec<Tab>,
     active_tab: Option<usize>,
     quick: quick_controls::QuickControls,
@@ -811,11 +812,17 @@ impl Workspace {
                 &host_panel,
                 window,
                 |this, _, event, window, cx| match event {
-                    HostPanelEvent::Deselect => { this.selected_host = None; cx.notify(); }
-                    HostPanelEvent::Activate(host) => {
-                        this.home_import = false;
-                        this.selected_host = Some(host.clone());
-                        cx.notify();
+                    HostPanelEvent::Details(host) => {
+                        let host = host.clone();
+                        let workspace = cx.entity().downgrade();
+                        window.open_dialog(cx, move |dialog, _, _| {
+                            let workspace = workspace.clone();
+                            let host = host.clone();
+                            dialog.title(t!("Host details")).width(px(540.))
+                                .content(move |body, _, cx| {
+                                    body.children(workspace.update(cx, |this,cx| this.render_host_detail(&host,cx)).ok())
+                                })
+                        });
                     }
                     HostPanelEvent::Connect(host) => {
                         this.open_terminal(host.clone(), cx);
@@ -843,9 +850,6 @@ impl Workspace {
                     }
                     HostPanelEvent::Settings => this.open_settings(window, cx),
                     HostPanelEvent::Changed => {
-                        if let Some(selected) = &this.selected_host {
-                            this.selected_host = this.store.host(&selected.id).ok().flatten();
-                        }
                         cx.notify();
                     }
                 },
@@ -914,9 +918,6 @@ impl Workspace {
         }));
         subscriptions.push(cx.observe_global::<crate::sync::ConnectionsChanged>(|this, cx| {
             this.host_panel.update(cx, |panel, cx| panel.reload(cx));
-            if let Some(host) = &this.selected_host {
-                this.selected_host = this.store.host(&host.id).ok().flatten();
-            }
             cx.notify();
         }));
         let sidebar_layout = store.sidebar_layout().unwrap_or_default();
@@ -940,7 +941,8 @@ impl Workspace {
             settings_window: None,
             window_handle: window.window_handle(),
             monitor,
-            selected_host: None,
+            manager_return: None,
+            manager_focus: cx.focus_handle(),
             tabs: Vec::new(),
             active_tab: None,
             quick: quick_controls::QuickControls::default(),
@@ -1597,6 +1599,16 @@ impl Workspace {
             .enumerate()
             .filter_map(|(index, tab)| (tab.kind == TabKind::Terminal).then_some(index))
             .collect::<Vec<_>>();
+        if self.manager_return.is_some() && !tabs.is_empty() {
+            if self.active_tab.is_none() {
+                self.activate_tab(if offset > 0 { tabs[0] } else { *tabs.last().unwrap() }, cx);
+                return;
+            }
+            if self.active_tab == (if offset > 0 { tabs.last() } else { tabs.first() }).copied() {
+                self.enter_manager(cx);
+                return;
+            }
+        }
         let Some(position) = self
             .active_tab
             .and_then(|active| tabs.iter().position(|index| *index == active))
@@ -2671,7 +2683,6 @@ impl Workspace {
             ),
         );
         if result.is_ok() {
-            self.home_import = false;
             if self.store.record_recent_host(&tab_host.id).is_ok() {
                 self.recent_hosts = self.store.recent_host_ids().unwrap_or_default();
             }
@@ -2936,6 +2947,11 @@ impl Workspace {
         };
         if closing_terminal {
             self.tool_states.remove(&tab_id);
+        }
+        if !self.tabs.iter().any(|t| t.kind == TabKind::Terminal) {
+            self.reset_manager(cx);
+        } else if active_id.is_none() && self.manager_return.is_some() {
+            self.active_tab = None;
         }
         if self.active_tab.is_none() {
             self.terminal_fullscreen = false;
@@ -3208,6 +3224,7 @@ impl Workspace {
         if let Some(next) = next {
             self.activate_tab(next, cx);
         } else {
+            self.reset_manager(cx);
             self.active_tab = None;
             self.pending_focus = None;
             self.terminal_fullscreen = false;
@@ -3944,7 +3961,8 @@ impl Workspace {
         }
 
         let row_limit = if self.terminal_fullscreen { 1 } else { 3 };
-        let toolbar_width = layout_controls_width + caption_width;
+        let manager_width = if self.terminal_fullscreen { 0. } else if self.manager_return.is_some() { 156. } else { 32. };
+        let toolbar_width = layout_controls_width + caption_width + manager_width;
         let available = if right_tab.is_some() {
             right_offset - 1.
         } else {
@@ -4073,6 +4091,9 @@ impl Workspace {
                                                 self.render_terminal_tab(index, width, cx)
                                             }),
                                     )
+                                    .when(!self.terminal_fullscreen && right_tab.is_none() && row + 1 == row_count, |line| {
+                                        line.child(self.manager_controls(cx))
+                                    })
                                     .when(windows_caption && row == 0 && right_tab.is_none(), |row| {
                                         row.child(
                                             div()
@@ -4092,6 +4113,7 @@ impl Workspace {
                     .h(px(TOP_BAR_HEIGHT))
                     .items_center()
                     .flex_none()
+                    .when(!self.terminal_fullscreen && right_tab.is_some(), |toolbar| toolbar.child(self.manager_controls(cx)))
                     .when(needs_more, |toolbar| {
                         toolbar.child(
                             Button::new("more-terminal-tabs")
@@ -4125,7 +4147,13 @@ impl Workspace {
                     .child(
                         div()
                             .w(px(layout_controls_width))
-                            .child(self.render_terminal_layout_controls(cx)),
+                            .child(if self.active_tab.is_none() {
+                                h_flex().justify_end().px_2().gap_1()
+                                    .child(self.quick_popover(true,cx))
+                                    .child(self.quick_popover(false,cx)).into_any_element()
+                            } else {
+                                self.render_terminal_layout_controls(cx).into_any_element()
+                            }),
                     ),
             )
             .when_some(right_tab, |bar, index| {
@@ -6560,17 +6588,10 @@ impl Workspace {
         let forwards_host = host.clone();
         let forwards_store = self.store.clone();
 
-        let back = self.host_panel.clone();
         v_flex()
             .id("host-details")
             .test_support()
-            .relative()
-            .child(div().absolute().top_3().left_3().child(
-                Button::new("back-to-connections").ghost().small()
-                    .icon(IconName::ArrowLeft).label(t!("Connection manager"))
-                    .on_click(move |_, _, cx| back.update(cx, |panel,cx| panel.clear_selection(cx))),
-            ))
-            .flex_1()
+            .w_full()
             .items_center()
             .justify_center()
             .gap_4()
@@ -6617,7 +6638,8 @@ impl Workspace {
                             .primary()
                             .icon(IconName::Play)
                             .label(t!("Connect"))
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                window.close_dialog(cx);
                                 this.open_terminal(connect_host.clone(), cx);
                             })),
                     )
@@ -6626,7 +6648,8 @@ impl Workspace {
                             .outline()
                             .icon(IconName::Folder)
                             .label(t!("Browse files"))
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                window.close_dialog(cx);
                                 this.browse_host_files(files_host.clone(), cx);
                             })),
                     )
@@ -6636,6 +6659,7 @@ impl Workspace {
                             .icon(IconName::Pencil)
                             .label(t!("Edit"))
                             .on_click(move |_, window, cx| {
+                                window.close_dialog(cx);
                                 crate::host_dialog::open_for_edit(
                                     &edit_host,
                                     window,
@@ -6650,6 +6674,7 @@ impl Workspace {
                             .icon(IconName::ArrowLeftRight)
                             .label(t!("Port forwarding"))
                             .on_click(cx.listener(move |_, _, window, cx| {
+                                window.close_dialog(cx);
                                 crate::forward_dialog::open(
                                     &forwards_host,
                                     forwards_store.clone(),
@@ -7425,10 +7450,7 @@ impl Render for Workspace {
                                 bar.child(windows_caption_controls(window, cx))
                             }),
                     );
-                    match &self.selected_host {
-                        Some(host) => this.child(self.render_host_detail(host, cx)),
-                        None => this.child(self.connection_manager(cx)),
-                    }
+                    this.child(self.connection_manager(cx))
                 } else {
                     this.when(self.macos_top_bar && !self.sidebar_visible(), |main| {
                         main.child(
@@ -7438,7 +7460,11 @@ impl Render for Workspace {
                         )
                     })
                     .child(self.render_tab_bar(window, cx))
-                    .child(self.render_tab_content(window, cx))
+                    .child(if self.active_tab.is_none() {
+                        self.connection_manager(cx)
+                    } else {
+                        self.render_tab_content(window, cx)
+                    })
                 }
             })
             .into_any_element();
@@ -7446,7 +7472,9 @@ impl Render for Workspace {
         let on_settings =
             cx.listener(|this, _: &OpenSettings, window, cx| this.open_settings(window, cx));
         let on_close = cx.listener(|this, _: &CloseTab, _, cx| {
-            if let Some(index) = this.active_tab {
+            if this.active_tab.is_none() {
+                this.close_manager(cx);
+            } else if let Some(index) = this.active_tab {
                 this.close_tab(index, cx);
             }
         });
@@ -7470,6 +7498,13 @@ impl Render for Workspace {
                 }),
             )
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if event.keystroke.key == "escape" && this.active_tab.is_none()
+                    && !window.has_active_dialog(cx) && this.dragged_tab.get().is_none()
+                {
+                    this.home_import = false;
+                    this.host_panel.update(cx, |panel, cx| panel.clear_selection(cx));
+                    cx.notify();
+                }
                 if event.keystroke.key == "escape"
                     && this.dragged_tab.take().is_some()
                     && cx.stop_active_drag(window)
@@ -7481,6 +7516,9 @@ impl Render for Workspace {
             .on_action(on_settings)
             .on_action(cx.listener(|this, _: &OpenHttpForwardSettings, window, cx| {
                 this.open_settings_section(Some(settings_dialog::SettingsSection::PortForwarding), window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &crate::shortcuts::OpenConnectionManager, window, cx| {
+                if !window.has_active_dialog(cx) { this.show_manager(window, cx); }
             }))
             .on_action(on_close)
             .on_action(on_next)
@@ -8089,6 +8127,54 @@ mod tests {
             window.click("tool-transfers", cx);
             window.render_frame(cx);
             assert!(window.try_find("tool-command").is_none());
+        }).unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn manager_keeps_terminal_and_returns_after_last_close(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::{AppContext as _, component::Root, test::TestWindowExt as _, px, size};
+        use wqshell_hosts::{Host, MemorySecretStore, Store};
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::shortcuts::init(cx);
+        });
+        let handle = cx.open_window(size(px(1100.), px(760.)), |window, cx| {
+            let workspace = cx.new(|cx| {
+                let mut workspace = super::Workspace::new(
+                    Store::open_in_memory().unwrap(),
+                    std::sync::Arc::new(MemorySecretStore::default()),
+                    window, cx,
+                );
+                let host = Host::new("demo", "localhost", "user");
+                let terminal = cx.new(|_| crate::terminal::Terminal::new(80, 24));
+                let view = cx.new(|cx| crate::terminal::TerminalView::new(host.clone(), terminal, cx));
+                workspace.insert_terminal_for_layout_test(host, view, cx);
+                workspace
+            });
+            Root::new(workspace, window, cx)
+        });
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            for id in ["new-manager", "new-manager", "tab-0", "manager-tab"] {
+                window.click(id, cx);
+                window.render_frame(cx);
+                assert!(window.find("tab-0").visible());
+                assert!(window.find("manager-tab").visible());
+                assert_eq!(window.try_find("connection-manager").is_some(), id != "tab-0");
+            }
+            window.click("close-manager", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("manager-tab").is_none());
+            assert!(window.find("terminal-panel").visible());
+            window.press(if cfg!(target_os = "macos") { "cmd-t" } else { "ctrl-t" }, cx);
+            window.render_frame(cx);
+            assert!(window.find("connection-manager").visible());
+            window.click("tab-0", cx);
+            window.render_frame(cx);
+            window.click("close-tab-0", cx);
+            window.render_frame(cx);
+            assert!(window.find("connection-manager").visible());
+            assert!(window.try_find("manager-tab").is_none());
         }).unwrap();
     }
 
