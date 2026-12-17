@@ -54,7 +54,8 @@ use crate::visual;
 
 const TERMINAL_OUTER_INSET: f32 = 8.;
 const TERMINAL_PANEL_GAP: f32 = 1.;
-const TAB_TOP_INSET: f32 = 4.;
+const TOOL_BAR_HEIGHT: f32 = visual::WORK_TAB_HEIGHT + 4.;
+const TAB_TOP_INSET: f32 = 6.;
 const TOP_BAR_HEIGHT: f32 = visual::WORK_TAB_HEIGHT + TAB_TOP_INSET;
 const WINDOWS_CAPTION_BUTTON_WIDTH: f32 = 46.;
 const WINDOWS_CAPTION_DRAG_WIDTH: f32 = 32.;
@@ -3825,6 +3826,8 @@ impl Workspace {
             (cx.theme().transparent, cx.theme().muted_foreground)
         };
         visual::work_tab(active, cx)
+            .rounded_tl(px(10.))
+            .rounded_tr(px(10.))
             .when(active, |tab| tab.bg(backdrop).border_color(backdrop).text_color(ink))
             .id(ElementId::Name(format!("tab-{}", tab.id).into()))
             .test_support()
@@ -4055,7 +4058,7 @@ impl Workspace {
             .items_start()
             .bg(visual::canvas(cx))
             .when(show_expand, |bar| bar.child(
-                h_flex().w(px(leading)).flex_none().justify_center().pt(px(6.))
+                h_flex().w(px(leading)).h(px(TOP_BAR_HEIGHT)).flex_none().items_center().justify_center()
                     .child(self.sidebar_toggle(cx))
             ))
             .child(
@@ -4503,7 +4506,7 @@ impl Workspace {
         h_flex()
             .id("tool-tabs")
             .test_support()
-            .h(px(TOP_BAR_HEIGHT))
+            .h(px(TOOL_BAR_HEIGHT))
             .flex_none()
             .items_end()
             .px_1()
@@ -7913,6 +7916,9 @@ mod tests {
             let left = window.find(("split-terminal-pane", 0usize)).bounds();
             let right = window.find(("split-terminal-pane", 1usize)).bounds();
             assert!(left.right() <= right.left());
+            let tab_top = window.find("tab-bar").bounds().top() + px(6.);
+            assert_eq!(window.find("tab-0").bounds().top(), tab_top);
+            assert_eq!(window.find("tab-1").bounds().top(), tab_top);
             assert!((window.find("tab-0").bounds().left() - left.left() - px(1.)).abs() <= px(2.));
             assert!((window.find("tab-1").bounds().left() - right.left()).abs() <= px(2.));
 
@@ -8273,9 +8279,9 @@ mod tests {
             check_insets(window, 8., 1.);
             window.click("connection-sidebar-toggle", cx);
             let tab_bar_height = window.find("tab-bar").bounds().size.height;
-            assert_eq!(tab_bar_height, px(36.));
+            assert_eq!(tab_bar_height, px(38.));
             let tab = window.find("tab-0").bounds();
-            assert_eq!(tab.top() - window.find("tab-bar").bounds().top(), px(4.));
+            assert_eq!(tab.top() - window.find("tab-bar").bounds().top(), px(6.));
             assert_eq!(tab.bottom(), terminal.top());
             assert_eq!(window.find("tool-command").bounds().top()
                 - window.find("tool-tabs").bounds().top(), px(4.));

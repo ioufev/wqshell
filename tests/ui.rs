@@ -1962,7 +1962,7 @@ fn same_host_sessions_keep_tool_tabs_independent(cx: &mut TestAppContext) {
         window.render_frame(cx);
         assert!(window.try_find("tab-0").is_some());
         assert!(window.try_find("tab-2").is_some());
-        assert_eq!(window.find("tab-bar").bounds().size.height, px(36.));
+        assert_eq!(window.find("tab-bar").bounds().size.height, px(38.));
         assert!(window.find("tab-0").bounds().size.width < px(130.));
         assert_eq!(window.find("tab-0").bounds().size.height, px(32.));
 
