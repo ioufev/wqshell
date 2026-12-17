@@ -3481,7 +3481,7 @@ impl Workspace {
         let store = self.store.clone();
         let secrets = self.secrets.clone();
         let settings = self.current_settings(cx);
-        let result = cx.open_window(
+        let result = cx.open_window_sync(
             WindowOptions {
                 window_min_size: Some(size(px(720.), px(480.))),
                 ..Self::window_options()
@@ -7683,9 +7683,6 @@ impl Render for Workspace {
                     )
                     .into_any_element()
             })
-            .children(Root::render_dialog_layer(window, cx))
-            .children(Root::render_sheet_layer(window, cx))
-            .children(Root::render_notification_layer(window, cx))
     }
 }
 
@@ -8003,7 +8000,7 @@ mod tests {
         let open = |cx: &mut TestAppContext, name: &'static str, x: f32| {
             let mut entity = None;
             let handle = cx.update(|cx| {
-                cx.open_window(
+                cx.open_window_sync(
                     WindowOptions {
                         window_bounds: Some(WindowBounds::Windowed(Bounds::new(
                             point(px(x), px(80.)),

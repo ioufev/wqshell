@@ -115,7 +115,7 @@ fn open_shell(
         .ok_or_else(|| anyhow::anyhow!(t!("Docker requires an active SSH session.")))?;
     let reply = writer.exec_pty(target.command("exec", &args))?;
     let settings = crate::settings::Settings::load();
-    cx.open_window(window_options(target.title()), move |_, cx| {
+    cx.open_window_sync(window_options(target.title()), move |_, cx| {
         let terminal = cx.new(|_| {
             let mut terminal = Terminal::new(80, 24);
             terminal.set_palette(settings.terminal_scheme.palette());
@@ -385,7 +385,7 @@ fn open_logs(
     title: String,
     cx: &mut App,
 ) -> anyhow::Result<()> {
-    cx.open_window(
+    cx.open_window_sync(
         window_options(format!("{title} · {}", t!("Logs"))),
         move |window, cx| {
             let view = cx.new(|cx| {

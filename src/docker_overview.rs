@@ -2729,11 +2729,10 @@ mod tests {
     struct DialogHarness(Entity<DockerOverview>);
 
     impl Render for DialogHarness {
-        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
             div()
                 .size_full()
                 .child(self.0.clone())
-                .children(Root::render_dialog_layer(window, cx))
         }
     }
     use serde_json::{Value, json};

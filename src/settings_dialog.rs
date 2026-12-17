@@ -97,7 +97,6 @@ impl Render for SettingsView {
             .size_full()
             .bg(cx.theme().background)
             .child((self.0)(window, cx, true))
-            .children(Root::render_dialog_layer(window, cx))
     }
 }
 
@@ -108,7 +107,7 @@ pub(crate) fn open_window(
     section: Rc<Cell<SettingsSection>>,
     quick_updates: QuickUpdates,
 ) -> anyhow::Result<WindowHandle<Root>> {
-    cx.open_window(
+    cx.open_window_sync(
         WindowOptions {
             titlebar: Some(TitlebarOptions {
                 title: Some(t!("Settings").into_owned().into()),
@@ -1209,7 +1208,7 @@ const LICENSE_NOTICES: &[(&str, &str)] = &[
     ("wqshell-hosts", license_text!("crates/wqshell-hosts/LICENSE")),
     ("wqshell-ssh", license_text!("crates/wqshell-ssh/LICENSE")),
     ("wqshell-sftp", license_text!("crates/wqshell-sftp/LICENSE")),
-    ("GPUI", license_text!("vendor/gpui-pre/LICENSE-APACHE")),
+    ("GPUI", license_text!("vendor/gpui/LICENSE-APACHE")),
     ("russh-sftp", license_text!("vendor/russh-sftp/LICENSE")),
     ("libgit2", license_text!("assets/licenses/libgit2-GPL2-linking-exception.txt")),
     ("OpenSSL", license_text!("assets/licenses/openssl-Apache-2.0.txt")),

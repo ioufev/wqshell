@@ -554,7 +554,7 @@ impl RemoteEditorWindow {
         };
         let title = format!("{}:{}", target.session, target.path);
         let mut tabs_handle = None;
-        let handle = cx.open_window(
+        let handle = cx.open_window_sync(
             WindowOptions {
                 titlebar: Some(TitlebarOptions {
                     title: Some(title.into()),

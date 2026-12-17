@@ -1557,9 +1557,9 @@ impl ShortcutsEditor {
                 window.push_notification(t!("Use a modifier key or F1–F12."), cx);
                 return;
             }
-            let keys = stroke.unparse();
+            let keys = stroke.unparse(cx.platform_info().os);
             let mut next = self.settings.borrow().clone();
-            if let Err(error) = shortcuts::validate(index, &keys, &next.shortcut_overrides) {
+            if let Err(error) = shortcuts::validate(cx.platform_info().os, index, &keys, &next.shortcut_overrides) {
                 window.push_notification(error, cx);
                 return;
             }
@@ -1587,7 +1587,7 @@ impl ShortcutsEditor {
         if enabled {
             let saved = next.disabled_shortcut_keys.remove(spec.id);
             let keys = saved.as_deref().unwrap_or_else(|| spec.default_keys());
-            if let Err(error) = shortcuts::validate(index, keys, &next.shortcut_overrides) {
+            if let Err(error) = shortcuts::validate(cx.platform_info().os, index, keys, &next.shortcut_overrides) {
                 window.push_notification(error, cx);
                 cx.refresh_windows();
                 return;
@@ -1684,7 +1684,7 @@ fn shortcut_groups(
                                 .map(String::as_str)
                         })
                         .unwrap_or_else(|| spec.default_keys());
-                    let stroke = Keystroke::parse(keys).ok();
+                    let stroke = Keystroke::parse_with_os(keys, cx.platform_info().os).ok();
                     let matches = query.is_empty()
                         || t!(spec.label).to_lowercase().contains(query)
                         || keys.to_lowercase().contains(query)
@@ -1865,7 +1865,7 @@ fn shortcut_row(
                 .on_click(cx.listener(move |this, _, window, cx| {
                     let mut next = this.settings.borrow().clone();
                     if let Err(error) =
-                        shortcuts::validate(index, spec.default_keys(), &next.shortcut_overrides)
+                        shortcuts::validate(cx.platform_info().os, index, spec.default_keys(), &next.shortcut_overrides)
                     {
                         window.push_notification(error, cx);
                         return;

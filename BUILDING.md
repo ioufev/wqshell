@@ -16,7 +16,7 @@ wqshell 当前自带 macOS 应用包脚本。Windows 和 Linux 的步骤生成�
 
 ## macOS
 
-在 macOS 15 或更新版本的构建机上准备 Xcode Command Line Tools 和 Rust。以同一台 Mac 构建 Apple Silicon 和 Intel 包时，安装这两个 Rust 目标即可分别执行脚本。构建机要求见上游安装指南。 [GPUI Kit 0.6.6 安装指南](https://gpui-kit.com/versions/v0.6.6/docs/installation/)
+在 macOS 15 或更新版本的构建机上准备 Xcode Command Line Tools 和 Rust。以同一台 Mac 构建 Apple Silicon 和 Intel 包时，安装这两个 Rust 目标即可分别执行脚本。构建机要求见上游安装指南。 [GPUI Kit 1.0.0 安装指南](https://gpui-kit.com/versions/v1.0.0/docs/installation/)
 
 ```sh
 xcode-select --install
@@ -47,7 +47,7 @@ open dist/wqshell-macos-arm64/wqshell.app
 
 ## Windows x64
 
-使用 Windows 10 或更新版本。安装 Visual Studio 2022 Build Tools，选择「使用 C++ 的桌面开发」工作负载，包含 MSVC 和 Windows SDK。安装 CMake 并将其加入 `PATH`。在 Visual Studio Developer PowerShell 中确认 `where.exe link` 和 `cmake --version` 可用。 [GPUI Kit 0.6.6 Windows 工具链脚本](https://github.com/longbridge/gpui-kit/blob/v0.6.6/script/install-window.ps1)
+使用 Windows 10 或更新版本。安装 Visual Studio 2022 Build Tools，选择「使用 C++ 的桌面开发」工作负载，包含 MSVC 和 Windows SDK。安装 CMake 并将其加入 `PATH`。在 Visual Studio Developer PowerShell 中确认 `where.exe link` 和 `cmake --version` 可用。 [GPUI Kit 1.0.0 Windows 工具链脚本](https://github.com/longbridge/gpui-kit/blob/v1.0.0/script/install-window.ps1)
 
 ```powershell
 rustup toolchain install stable-x86_64-pc-windows-msvc
@@ -68,7 +68,7 @@ Compress-Archive -Path .\target\release\wqshell.exe -DestinationPath .\dist\wqsh
 
 ## Linux
 
-以下依赖列表面向 Ubuntu 24.04，并参考锁定版本的上游构建脚本。其他发行版请安装对应开发包。运行 GUI 需要 Wayland 或 X11 桌面会话及可用的 Vulkan 驱动。 [GPUI Kit 0.6.6 Linux 依赖脚本](https://github.com/longbridge/gpui-kit/blob/v0.6.6/script/install-linux.sh)
+以下依赖列表面向 Ubuntu 24.04，并参考锁定版本的上游构建脚本。其他发行版请安装对应开发包。运行 GUI 需要 Wayland 或 X11 桌面会话及可用的 Vulkan 驱动。 [GPUI Kit 1.0.0 Linux 依赖脚本](https://github.com/longbridge/gpui-kit/blob/v1.0.0/script/install-linux.sh)
 
 ```sh
 sudo apt update

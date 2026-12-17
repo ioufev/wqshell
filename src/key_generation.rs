@@ -29,7 +29,7 @@ use crate::{
 };
 
 pub(crate) fn open(initial_comment: SharedString, cx: &mut App) -> anyhow::Result<()> {
-    cx.open_window(
+    cx.open_window_sync(
         WindowOptions {
             kind: WindowKind::Normal,
             is_resizable: true,

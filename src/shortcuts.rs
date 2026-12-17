@@ -152,7 +152,7 @@ pub fn apply(overrides: &BTreeMap<String, Option<String>>, cx: &mut App) {
                 predicate,
                 false,
                 None,
-                &DummyKeyboardMapper,
+                cx,
             )
             .ok()
         })
@@ -169,11 +169,12 @@ pub fn apply(overrides: &BTreeMap<String, Option<String>>, cx: &mut App) {
 }
 
 pub fn validate(
+    os: OperatingSystem,
     index: usize,
     keys: &str,
     overrides: &BTreeMap<String, Option<String>>,
 ) -> Result<(), String> {
-    let Ok(pressed) = Keystroke::parse(keys) else {
+    let Ok(pressed) = Keystroke::parse_with_os(keys, os) else {
         return Err(t!("Enter a valid key combination.").into_owned());
     };
     if keys.is_empty() || keys.chars().any(char::is_whitespace) {
@@ -185,7 +186,7 @@ pub fn validate(
         }
         if other
             .keys(overrides)
-            .and_then(|keys| Keystroke::parse(&keys).ok())
+            .and_then(|keys| Keystroke::parse_with_os(&keys, os).ok())
             == Some(pressed.clone())
         {
             return Err(t!(
@@ -206,7 +207,7 @@ mod tests {
     use std::collections::BTreeMap;
 
     use super::{SHORTCUTS, init, validate};
-    use gpui_kit::TestAppContext;
+    use gpui_kit::{OperatingSystem, TestAppContext};
 
     #[test]
     fn disabled_and_default_shortcuts_resolve_independently() {
@@ -222,12 +223,12 @@ mod tests {
     #[test]
     fn duplicate_shortcuts_are_rejected_in_the_same_context() {
         let mut overrides = BTreeMap::new();
-        assert!(validate(0, "cmd-alt-k", &overrides).is_ok());
+        assert!(validate(OperatingSystem::Mac, 0, "cmd-alt-k", &overrides).is_ok());
         overrides.insert(SHORTCUTS[1].id.to_string(), Some("cmd-alt-k".to_string()));
-        assert!(validate(1, "cmd-alt-k", &overrides).is_ok());
-        assert!(validate(1, "not a key", &overrides).is_err());
-        assert!(validate(2, "cmd-alt-k", &overrides).is_err());
-        assert!(validate(2, "alt-cmd-k", &overrides).is_err());
+        assert!(validate(OperatingSystem::Mac, 1, "cmd-alt-k", &overrides).is_ok());
+        assert!(validate(OperatingSystem::Mac, 1, "not a key", &overrides).is_err());
+        assert!(validate(OperatingSystem::Mac, 2, "cmd-alt-k", &overrides).is_err());
+        assert!(validate(OperatingSystem::Mac, 2, "alt-cmd-k", &overrides).is_err());
     }
 
     #[gpui_kit::test]

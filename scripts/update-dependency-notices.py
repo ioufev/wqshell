@@ -36,7 +36,9 @@ def release_dependencies(target):
                 pending.append(dependency["pkg"])
     return {
         package["id"]: package for package in metadata["packages"]
-        if package["id"] in visited and package["source"]
+        if package["id"] in visited and (
+            package["source"] or Path(package["manifest_path"]).is_relative_to(ROOT / "vendor")
+        )
     }
 
 

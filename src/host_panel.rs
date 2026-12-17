@@ -2342,10 +2342,9 @@ mod tests {
 
         struct TestPanel(Entity<super::HostPanel>);
         impl Render for TestPanel {
-            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
                 div()
                     .child(self.0.clone())
-                    .children(Root::render_dialog_layer(window, cx))
             }
         }
 

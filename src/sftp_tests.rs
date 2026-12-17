@@ -640,7 +640,9 @@ fn file_layout_keeps_headers_outside_the_scrolling_panes() {
         .0;
     let header_start = remote.find("remote-files-header").unwrap();
     let list_start = remote.find("\"remote-files\"").unwrap();
-    let header = &remote[header_start..list_start];
+    assert!(remote.contains("file_list_header(\"remote-files-header\", cx)"));
+    let header = source.split_once("fn file_list_header(").unwrap().1
+        .split_once("fn file_scroll_pane(").unwrap().0;
     assert!(header_start < list_start);
     assert!(header.contains(".w_full()"));
     assert!(header.contains(".bg(visual::chrome(cx))"));
@@ -714,13 +716,13 @@ fn remote_name_dialogs_accept_typing_without_clicking_the_field(cx: &mut gpui_ki
     use gpui_kit::component::Root;
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
-        AppContext as _, Context, IntoElement, ParentElement as _, Render, Window, div, px, size,
+        AppContext as _, Context, IntoElement, Render, Window, div, px, size,
     };
 
     struct Content;
     impl Render for Content {
-        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            div().children(Root::render_dialog_layer(window, cx))
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            div()
         }
     }
 

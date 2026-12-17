@@ -28,7 +28,7 @@ use gpui_kit::{
     EntityInputHandler, FocusHandle, Font, FontStyle, FontWeight, GlobalElementId, Hsla,
     InputHandler, InteractiveElement as _, IntoElement, KeyDownEvent, Modifiers, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Point, Render,
-    ScrollDelta, ScrollWheelEvent, ShapedLine, StatefulInteractiveElement as _, StrikethroughStyle, Style, Styled as _,
+    ScrollDelta, ScrollEvent, ShapedLine, StatefulInteractiveElement as _, StrikethroughStyle, Style, Styled as _,
     Subscription, Task, TestSupportExt as _, TextAlign, TextInputConfiguration, TextRun,
     UTF16Selection, UnderlineStyle, Window, div, fill, font, point, px, relative, rgb, size,
 };
@@ -467,7 +467,7 @@ impl TerminalView {
 
     fn on_scroll_wheel(
         &mut self,
-        event: &ScrollWheelEvent,
+        event: &ScrollEvent,
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -586,7 +586,7 @@ impl Render for TerminalView {
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
-            .on_scroll_wheel(cx.listener(Self::on_scroll_wheel))
+            .on_scroll(cx.listener(Self::on_scroll_wheel))
             .context_menu({
                 let view = cx.entity();
                 move |menu, _, cx| {
@@ -869,14 +869,6 @@ struct PaintState {
     row_height: Pixels,
     cell_width: Pixels,
     ime_bounds: Option<Bounds<Pixels>>,
-}
-
-impl IntoElement for TermElement {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
 }
 
 impl Element for TermElement {

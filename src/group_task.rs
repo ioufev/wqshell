@@ -389,7 +389,7 @@ pub(crate) fn open(
 ) -> anyhow::Result<()> {
     let group = group.to_owned();
     let hosts = hosts.to_vec();
-    cx.open_window(
+    cx.open_window_sync(
         WindowOptions {
             kind: WindowKind::Normal,
             is_resizable: true,

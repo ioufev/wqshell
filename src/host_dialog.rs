@@ -394,7 +394,7 @@ fn open_host_probe(
     cx: &mut App,
 ) -> anyhow::Result<()> {
     let title = probe_title(kind);
-    cx.open_window(
+    cx.open_window_sync(
         WindowOptions {
             titlebar: Some(TitlebarOptions {
                 title: Some(title.into()),

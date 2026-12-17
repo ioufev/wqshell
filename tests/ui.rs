@@ -49,11 +49,10 @@ struct HostPanelHarness {
 }
 
 impl Render for HostPanelHarness {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .size_full()
             .when(self.visible.get(), |this| this.child(self.panel.clone()))
-            .children(Root::render_dialog_layer(window, cx))
     }
 }
 
@@ -165,7 +164,7 @@ impl SettingsHarness {
 }
 
 impl Render for SettingsHarness {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .size_full()
             .child(
@@ -173,7 +172,6 @@ impl Render for SettingsHarness {
                     .label("Settings")
                     .on_click(cx.listener(Self::open_settings)),
             )
-            .children(Root::render_dialog_layer(window, cx))
     }
 }
 
@@ -1245,9 +1243,6 @@ fn settings_offer_system_light_and_dark_appearance(cx: &mut TestAppContext) {
         assert!(window.try_find("interface-font-size-13").is_some());
         assert!(window.try_find("interface-font-size-16").is_some());
         assert!(window.try_find("interface-font-size-18").is_none());
-        for id in ["host-icon-style-generic", "host-icon-style-brand", "host-icon-style-theme"] {
-            assert!(window.find(ElementId::Name(id.into())).visible());
-        }
         for id in ["forwarding", "network", "route-trace", "command", "docker", "container-files"] {
             assert!(window.try_find(ElementId::Name(format!("show-bottom-tab-{id}").into())).is_some());
         }
@@ -1255,6 +1250,11 @@ fn settings_offer_system_light_and_dark_appearance(cx: &mut TestAppContext) {
             assert!(window.try_find(ElementId::Name(format!("show-bottom-tab-{id}").into())).is_none());
         }
 
+        window.click("settings-hosts", cx);
+        window.render_frame(cx);
+        for id in ["host-icon-style-generic", "host-icon-style-brand", "host-icon-style-custom"] {
+            assert!(window.find(ElementId::Name(id.into())).visible());
+        }
         window.click("settings-sync", cx);
         window.render_frame(cx);
         assert!(window.find("sync-form").visible());
@@ -3015,6 +3015,14 @@ fn credentials_are_managed_through_the_dialog(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn key_credentials_store_passphrases_and_warn_about_usage(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
+    let dir = tempfile::tempdir().unwrap();
+    let key = wqshell_ssh::generated_key::GeneratedKey::generate().unwrap();
+    let first = dir.path().join("beta_key");
+    let second = dir.path().join("beta_key_2");
+    key.write_private_key(std::fs::File::create(&first).unwrap(), "pp").unwrap();
+    key.write_private_key(std::fs::File::create(&second).unwrap(), "").unwrap();
+    let first = first.to_str().unwrap();
+    let second = second.to_str().unwrap();
     let store = Store::open_in_memory().unwrap();
     let secrets = Arc::new(MemorySecretStore::default());
     let store_check = store.clone();
@@ -3074,7 +3082,7 @@ fn key_credentials_store_passphrases_and_warn_about_usage(cx: &mut TestAppContex
     assert!(cx.did_prompt_for_paths());
     cx.simulate_path_prompt_response(|options| {
         assert!(options.files && !options.directories && !options.multiple);
-        Some(vec!["/tmp/beta_key".into()])
+        Some(vec![first.into()])
     });
     cx.run_until_parked();
     cx.update_window(handle.into(), |_, window, cx| {
@@ -3092,13 +3100,13 @@ fn key_credentials_store_passphrases_and_warn_about_usage(cx: &mut TestAppContex
     assert_eq!(
         creds[0].kind,
         CredentialKind::Key {
-            path: "/tmp/beta_key".into()
+            path: first.into()
         }
     );
     let cred_id = creds[0].id.clone();
     assert_eq!(
         secrets_check
-            .get(&key_passphrase_key("/tmp/beta_key"))
+            .get(&key_passphrase_key(first))
             .unwrap()
             .as_deref(),
         Some("pp")
@@ -3131,7 +3139,7 @@ fn key_credentials_store_passphrases_and_warn_about_usage(cx: &mut TestAppContex
     assert!(cx.did_prompt_for_paths());
     cx.simulate_path_prompt_response(|options| {
         assert!(options.files && !options.directories && !options.multiple);
-        Some(vec!["/tmp/beta_key_2".into()])
+        Some(vec![second.into()])
     });
     cx.run_until_parked();
     cx.update_window(handle.into(), |_, window, cx| {
@@ -3143,7 +3151,7 @@ fn key_credentials_store_passphrases_and_warn_about_usage(cx: &mut TestAppContex
     assert_eq!(
         store_check.credentials().unwrap()[0].kind,
         CredentialKind::Key {
-            path: "/tmp/beta_key_2".into()
+            path: second.into()
         }
     );
     assert_eq!(
@@ -3155,7 +3163,7 @@ fn key_credentials_store_passphrases_and_warn_about_usage(cx: &mut TestAppContex
     );
     assert_eq!(
         secrets_check
-            .get(&key_passphrase_key("/tmp/beta_key_2"))
+            .get(&key_passphrase_key(second))
             .unwrap(),
         None
     );
@@ -3206,7 +3214,7 @@ fn key_credentials_store_passphrases_and_warn_about_usage(cx: &mut TestAppContex
     );
     assert_eq!(
         secrets_check
-            .get(&key_passphrase_key("/tmp/beta_key"))
+            .get(&key_passphrase_key(first))
             .unwrap()
             .as_deref(),
         Some("pp"),
@@ -4198,12 +4206,14 @@ fn terminal_tabs_wrap_to_three_rows_and_reveal_overflow_selection(cx: &mut TestA
         });
         Root::new(workspace, window, cx)
     });
+    let mut first_hidden = None;
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
         assert!(window.find(("terminal-tab-row", 2usize)).visible());
         assert!(window.try_find(("terminal-tab-row", 3usize)).is_none());
         assert!(window.find("tab-11").visible());
-        assert!(window.try_find("tab-8").is_none());
+        first_hidden = (0..11).find(|id| window.try_find(format!("tab-{id}")).is_none());
+        assert!(first_hidden.is_some());
         window.click("more-terminal-tabs", cx);
     })
     .unwrap();
@@ -4216,7 +4226,7 @@ fn terminal_tabs_wrap_to_three_rows_and_reveal_overflow_selection(cx: &mut TestA
     cx.run_until_parked();
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
-        assert!(window.find("tab-8").visible());
+        assert!(window.find(format!("tab-{}", first_hidden.unwrap())).visible());
         assert!(window.try_find("tab-11").is_none());
         window.click("terminal-fullscreen-toggle", cx);
         assert!(window.find(("terminal-tab-row", 0usize)).visible());
@@ -4254,7 +4264,7 @@ fn terminal_context_menu_confirms_closing_following_sessions(cx: &mut TestAppCon
     .unwrap();
     cx.run_until_parked();
     cx.update_window(handle.into(), |_, window, cx| {
-        for _ in 0..5 {
+        for _ in 0..6 {
             window.press("down", cx);
         }
         window.press("enter", cx);

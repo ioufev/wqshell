@@ -32,7 +32,7 @@ fn open_main_window(store: Store, secrets: Arc<EncryptedSecretStore>, cx: &mut A
                 cx.new(|cx| Root::new(view, window, cx))
             },
         )
-        .expect("failed to open window");
+        .await.expect("failed to open window");
     })
     .detach();
 }
