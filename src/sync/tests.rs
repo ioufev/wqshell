@@ -56,7 +56,7 @@ fn joining_reviews_before_applying_and_rechecks_changed_versions() {
     ));
     assert!(target.hosts().unwrap().is_empty());
     assert_eq!(
-        std::fs::read_dir(storage.path().join("wqshell-sync-v1"))
+        std::fs::read_dir(storage.path())
             .unwrap()
             .count(),
         1
@@ -244,7 +244,7 @@ fn an_upload_with_a_lost_acknowledgement_is_not_repeated() {
     store.save_host(&host).unwrap();
     let (_lock, history, device) = open_history(state.path(), None).unwrap();
     let (current, local) = capture_pending(&store, &history, &device).unwrap();
-    let mut interrupted = DisconnectAfterWrite(Folder(storage.path().to_owned(), device.clone()));
+    let mut interrupted = DisconnectAfterWrite(Folder(storage.path().to_owned(), 0));
     assert!(
         synchronize(
             &store,

@@ -6184,7 +6184,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e660451e55124f798a69a5af3f49ccfbefbd41910eefd25caf2393e1f3473ec1"
 dependencies = [
  "memchr",
- "serde",
 ]
 
 [[package]]
@@ -10202,7 +10201,6 @@ dependencies = [
  "image",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
- "quick-xml",
  "regex",
  "rusqlite",
  "rust-i18n",

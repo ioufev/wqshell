@@ -4274,3 +4274,15 @@ _version: 2
 "Restore all entries, including duplicates.":
   en: "Restore all entries, including duplicates."
   zh-CN: "备份将完整恢复，包括重复连接。"
+
+"The remote sync file changed. Please retry.":
+  en: "The remote sync file changed. Please retry."
+  zh-CN: "远端同步文件已更新，请重试。"
+
+"Multiple wqshell-sync.json files found on Google Drive. Synchronization stopped.":
+  en: "Multiple wqshell-sync.json files found on Google Drive. Synchronization stopped."
+  zh-CN: "Google Drive 中发现多个 wqshell-sync.json 文件，已停止同步。"
+
+"No strong ETag was returned. Upload stopped to avoid overwriting remote changes.":
+  en: "No strong ETag was returned. Upload stopped to avoid overwriting remote changes."
+  zh-CN: "服务器未返回可用于版本校验的强 ETag。为避免覆盖其他设备的修改，已停止上传。"

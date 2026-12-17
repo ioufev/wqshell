@@ -58,7 +58,6 @@ aes-gcm = "0.11"
 argon2 = "0.6"
 getrandom = "0.2"
 zeroize = "1"
-quick-xml = { version = "0.41", features = ["serialize"] }
 hmac = "0.13"
 url = "2.5"
 

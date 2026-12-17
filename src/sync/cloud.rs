@@ -9,13 +9,10 @@ use sha2::{Digest, Sha256};
 use ureq::{Body, http::Response};
 use url::Url;
 
-use super::backend::{Backend, DeviceDocument, MAX_SYNC_DOCUMENT};
+use super::backend::{Backend, ConcurrentPublish, MAX_SYNC_DOCUMENT, SYNC_FILE, SyncDocument};
 use crate::i18n::t;
 
 const MAX_LIST: usize = 1024 * 1024;
-const MAX_DEVICES: usize = 128;
-const MAX_DOWNLOAD: usize = 64 * 1024 * 1024;
-
 pub enum Service<'a> {
     WebDav {
         root: Url,
@@ -31,23 +28,31 @@ pub enum Service<'a> {
     GoogleDrive(&'a str),
 }
 
-struct Object {
-    name: String,
-    address: Url,
+#[derive(Deserialize, PartialEq, Eq)]
+struct DriveFile {
+    id: String,
+    version: String,
+}
+
+#[derive(Default)]
+enum Remote {
+    #[default]
+    Unread,
+    Missing,
+    Present(Option<String>),
 }
 
 pub struct Cloud<'a> {
     service: Service<'a>,
     agent: ureq::Agent,
-    device: String,
-    filename: String,
-    objects: Vec<Object>,
+    remote: Remote,
+    revision: u64,
+    drive: Option<DriveFile>,
     create_dav_directory: bool,
 }
 
 impl<'a> Cloud<'a> {
-    pub fn new(service: Service<'a>, device: &str, proxy: &super::proxy::Settings) -> Result<Self> {
-        let device = uuid::Uuid::parse_str(device)?.to_string();
+    pub fn new(service: Service<'a>, proxy: &super::proxy::Settings) -> Result<Self> {
         Ok(Self {
             service,
             agent: proxy
@@ -57,9 +62,9 @@ impl<'a> Cloud<'a> {
                 .timeout_global(Some(Duration::from_secs(30)))
                 .build()
                 .into(),
-            filename: format!("wqshell-{device}.json"),
-            device,
-            objects: Vec::new(),
+            remote: Remote::Unread,
+            revision: 0,
+            drive: None,
             create_dav_directory: false,
         })
     }
@@ -75,7 +80,7 @@ impl<'a> Cloud<'a> {
             let request = ureq::http::Request::builder()
                 .method("PROPFIND")
                 .uri(root.as_str())
-                .header("Depth", "1")
+                .header("Depth", "0")
                 .header("Authorization", &authorization)
                 .body(())?;
             Ok::<_, anyhow::Error>(self.agent.run(request))
@@ -99,142 +104,43 @@ impl<'a> Cloud<'a> {
         list()?.map_err(http_error)
     }
 
-    fn list(&self) -> Result<Vec<Object>> {
-        match &self.service {
-            Service::WebDav {
-                root,
-                username,
-                password,
-            } => {
-                #[derive(Deserialize)]
-                struct Listing {
-                    #[serde(rename = "response", default)]
-                    entries: Vec<DavEntry>,
-                }
-                #[derive(Deserialize)]
-                struct DavEntry {
-                    href: String,
-                }
-                let response = self.list_dav(root, username, password)?;
-                let bytes = body(response, MAX_LIST)?;
-                let listing: Listing = quick_xml::de::from_reader(bytes.as_slice())?;
-                let mut objects = Vec::new();
-                for entry in listing.entries {
-                    let url = root.join(&entry.href)?;
-                    // Use the configured origin and directory for authenticated requests.
-                    if url.origin() != root.origin() {
-                        continue;
-                    }
-                    let Some(filename) = url.path().strip_prefix(root.path()) else {
-                        continue;
-                    };
-                    if device_id(filename).is_some() {
-                        objects.push(Object {
-                            name: filename.to_owned(),
-                            address: url,
-                        });
-                    }
-                }
-                Ok(objects)
-            }
-            Service::S3 {
-                root,
-                region,
-                key,
-                secret,
-            } => {
-                #[derive(Deserialize)]
-                #[serde(rename_all = "PascalCase")]
-                struct Listing {
-                    #[serde(default)]
-                    is_truncated: bool,
-                    #[serde(default)]
-                    contents: Vec<S3Entry>,
-                }
-                #[derive(Deserialize)]
-                #[serde(rename_all = "PascalCase")]
-                struct S3Entry {
-                    key: String,
-                }
-                let mut bucket = root.clone();
-                let path = root.path().trim_start_matches('/');
-                ensure!(
-                    path.bytes().all(|byte| byte.is_ascii_alphanumeric()
-                        || matches!(byte, b'/' | b'.' | b'_' | b'-' | b'~')),
-                    "S3 bucket and prefix must contain only URL-safe characters"
-                );
-                let (bucket_name, prefix) = path
-                    .split_once('/')
-                    .context("S3 URL must include a bucket and prefix")?;
-                bucket.set_path(&format!("/{bucket_name}"));
-                let query = format!("list-type=2&max-keys=1000&prefix={}", encode(prefix));
-                bucket.set_query(Some(&query));
-                let bytes = body(
-                    self.s3_request("GET", &bucket, region, key, secret, None)?,
-                    MAX_LIST,
-                )?;
-                let listing: Listing = quick_xml::de::from_reader(bytes.as_slice())?;
-                ensure!(
-                    !listing.is_truncated,
-                    "use a dedicated S3 prefix with fewer objects"
-                );
-                Ok(listing
-                    .contents
-                    .into_iter()
-                    .filter_map(|entry| {
-                        let filename = entry.key.strip_prefix(prefix)?;
-                        device_id(filename).is_some()
-                            .then(|| {
-                                root.join(filename).ok().map(|address| Object {
-                                    name: filename.to_owned(),
-                                    address,
-                                })
-                            })
-                            .flatten()
-                    })
-                    .collect())
-            }
-            Service::GoogleDrive(token) => {
-                #[derive(Deserialize)]
-                #[serde(rename_all = "camelCase")]
-                struct Listing {
-                    files: Vec<DriveEntry>,
-                    next_page_token: Option<String>,
-                }
-                #[derive(Deserialize)]
-                struct DriveEntry {
-                    id: String,
-                    name: String,
-                }
-                let mut uri = Url::parse("https://www.googleapis.com/drive/v3/files")?;
-                uri.query_pairs_mut()
-                    .append_pair("spaces", "appDataFolder")
-                    .append_pair("q", "trashed = false and name contains 'wqshell-'")
-                    .append_pair("fields", "nextPageToken,files(id,name)")
-                    .append_pair("pageSize", "1000");
-                let bytes = body(self.bearer_get(&uri, token)?, MAX_LIST)?;
-                let listing: Listing = serde_json::from_slice(&bytes)?;
-                ensure!(
-                    listing.next_page_token.is_none(),
-                    "too many Google Drive sync objects"
-                );
-                listing
-                    .files
-                    .into_iter()
-                    .filter(|entry| device_id(&entry.name).is_some())
-                    .map(|entry| {
-                        let mut address = uri_without_query(
-                            "https://www.googleapis.com/drive/v3/files/",
-                            &entry.id,
-                        )?;
-                        address.set_query(Some("alt=media"));
-                        Ok(Object {
-                            name: entry.name,
-                            address,
-                        })
-                    })
-                    .collect()
-            }
+    fn drive_file(&self, token: &str) -> Result<Option<DriveFile>> {
+        let mut uri = Url::parse("https://www.googleapis.com/drive/v3/files")?;
+        uri.query_pairs_mut()
+            .append_pair("spaces", "appDataFolder")
+            .append_pair("q", &format!("trashed = false and name = '{SYNC_FILE}'"))
+            .append_pair("fields", "nextPageToken,files(id,version)")
+            .append_pair("pageSize", "1000");
+        Self::parse_drive_files(&body(self.bearer_get(&uri, token)?, MAX_LIST)?)
+    }
+
+    fn parse_drive_files(bytes: &[u8]) -> Result<Option<DriveFile>> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Listing {
+            files: Vec<DriveFile>,
+            next_page_token: Option<String>,
+        }
+        let mut listing: Listing = serde_json::from_slice(bytes)?;
+        ensure!(
+            listing.next_page_token.is_none() && listing.files.len() <= 1,
+            "{}",
+            t!("Multiple wqshell-sync.json files found on Google Drive. Synchronization stopped.")
+        );
+        Ok(listing.files.pop())
+    }
+
+    fn condition(&self) -> Result<(&'static str, &str)> {
+        match &self.remote {
+            Remote::Missing => Ok(("if-none-match", "*")),
+            Remote::Present(Some(tag)) => Ok(("if-match", tag)),
+            Remote::Present(None) => anyhow::bail!(
+                "{}",
+                t!(
+                    "No strong ETag was returned. Upload stopped to avoid overwriting remote changes."
+                )
+            ),
+            Remote::Unread => anyhow::bail!("fetch before publishing"),
         }
     }
 
@@ -246,29 +152,6 @@ impl<'a> Cloud<'a> {
             .map_err(http_error)
     }
 
-    fn download(&self, object: &Object) -> Result<Vec<u8>> {
-        let address = &object.address;
-        let response = match &self.service {
-            Service::WebDav {
-                username, password, ..
-            } => self
-                .agent
-                .get(address.as_str())
-                .header("Authorization", basic(username, password))
-                .call()
-                .map_err(http_error)?,
-            Service::S3 {
-                region,
-                key,
-                secret,
-                ..
-            } => self.s3_request("GET", address, region, key, secret, None)?,
-            Service::GoogleDrive(token) => self.bearer_get(address, token)?,
-        };
-        let id = device_id(&object.name).context("invalid sync file name")?;
-        DeviceDocument::decode(id, &body(response, MAX_SYNC_DOCUMENT)?)
-    }
-
     fn s3_request(
         &self,
         method: &str,
@@ -277,15 +160,19 @@ impl<'a> Cloud<'a> {
         key: &str,
         secret: &str,
         payload: Option<&[u8]>,
-    ) -> Result<Response<Body>> {
+    ) -> Result<Option<Response<Body>>> {
         let host = &url[url::Position::BeforeHost..url::Position::AfterPort];
         let now = Utc::now();
         let date = now.format("%Y%m%d").to_string();
         let time = now.format("%Y%m%dT%H%M%SZ").to_string();
         let hash = hex(&Sha256::digest(payload.unwrap_or_default()));
-        let signed = "host;x-amz-content-sha256;x-amz-date";
+        let condition = payload.map(|_| self.condition()).transpose()?;
+        let (extra, headers) = condition
+            .map(|(k, v)| (format!("{k}:{v}\n"), format!("{k};")))
+            .unwrap_or_default();
+        let signed = format!("host;{headers}x-amz-content-sha256;x-amz-date");
         let request = format!(
-            "{method}\n{}\n{}\nhost:{host}\nx-amz-content-sha256:{hash}\nx-amz-date:{time}\n\n{signed}\n{hash}",
+            "{method}\n{}\n{}\nhost:{host}\n{extra}x-amz-content-sha256:{hash}\nx-amz-date:{time}\n\n{signed}\n{hash}",
             url.path(),
             url.query().unwrap_or_default()
         );
@@ -309,50 +196,129 @@ impl<'a> Cloud<'a> {
             .header("x-amz-date", &time)
             .header("x-amz-content-sha256", &hash)
             .header("Authorization", authorization);
-        match payload {
-            Some(payload) => self.agent.run(request.header("Content-Type", "application/json").body(payload)?),
-            None => self.agent.run(request.body(())?),
+        if let (Some((name, value)), Some(data)) = (condition, payload) {
+            self.agent
+                .run(
+                    request
+                        .header(name, value)
+                        .header("Content-Type", "application/json")
+                        .body(data)?,
+                )
+                .map(Some)
+                .map_err(write_error)
+        } else {
+            match self.agent.run(request.body(())?) {
+                Ok(response) => Ok(Some(response)),
+                Err(ureq::Error::StatusCode(404)) => Ok(None),
+                Err(e) => Err(http_error(e)),
+            }
         }
-        .map_err(http_error)
+    }
+}
+
+fn write_error(error: ureq::Error) -> anyhow::Error {
+    match error {
+        ureq::Error::StatusCode(412 | 409) => ConcurrentPublish.into(),
+        e => http_error(e),
     }
 }
 
 impl Backend for Cloud<'_> {
     fn fetch(&mut self) -> Result<Vec<Vec<u8>>> {
-        self.objects = match &self.service {
-            Service::WebDav { root, .. } => self.list().map_err(|error| anyhow!(
-                "{}",
-                t!("Could not list WebDAV folder {path}: {error}", path = root.path(), error = format!("{error:#}"))
-            ))?,
-            _ => self.list()?,
-        };
-        ensure!(
-            self.objects.len() <= MAX_DEVICES,
-            "too many synchronization devices"
-        );
-        let mut total = 0;
-        self.objects
-            .iter()
-            .map(|object| {
-                let data = self.download(object).map_err(|error| {
-                    if matches!(self.service, Service::WebDav { .. }) {
-                        anyhow!("{}", t!("Could not download WebDAV file {path}: {error}", path = object.address.path(), error = format!("{error:#}")))
-                    } else {
-                        error
+        self.remote = Remote::Unread;
+        self.revision = 0;
+        let response = match &self.service {
+            Service::WebDav {
+                root,
+                username,
+                password,
+            } => {
+                let url = root.join(SYNC_FILE)?;
+                match self
+                    .agent
+                    .get(url.as_str())
+                    .header("Authorization", basic(username, password))
+                    .call()
+                {
+                    Ok(response) => response,
+                    Err(ureq::Error::StatusCode(404)) => {
+                        let folder = self.list_dav(root, username, password).map_err(|error| {
+                            anyhow!(
+                                "{}",
+                                t!(
+                                    "Could not list WebDAV folder {path}: {error}",
+                                    path = root.path(),
+                                    error = format!("{error:#}")
+                                )
+                            )
+                        })?;
+                        ensure!(
+                            folder.status().is_success(),
+                            "WebDAV HTTP {}",
+                            folder.status()
+                        );
+                        self.remote = Remote::Missing;
+                        return Ok(vec![]);
                     }
-                })?;
-                total += data.len();
-                ensure!(
-                    total <= MAX_DOWNLOAD,
-                    "synchronization history downloads are too large"
-                );
-                Ok(data)
+                    Err(e) => {
+                        return Err(anyhow!(
+                            "{}",
+                            t!(
+                                "Could not download WebDAV file {path}: {error}",
+                                path = url.path(),
+                                error = http_error(e)
+                            )
+                        ));
+                    }
+                }
+            }
+            Service::S3 {
+                root,
+                region,
+                key,
+                secret,
+            } => match self.s3_request("GET", &root.join(SYNC_FILE)?, region, key, secret, None)? {
+                Some(response) => response,
+                None => {
+                    self.remote = Remote::Missing;
+                    return Ok(vec![]);
+                }
+            },
+            Service::GoogleDrive(token) => {
+                self.drive = self.drive_file(token)?;
+                let Some(file) = &self.drive else {
+                    self.remote = Remote::Missing;
+                    return Ok(vec![]);
+                };
+                let mut url =
+                    uri_without_query("https://www.googleapis.com/drive/v3/files/", &file.id)?;
+                url.set_query(Some("alt=media"));
+                self.bearer_get(&url, token)?
+            }
+        };
+        let tag = response
+            .headers()
+            .get("etag")
+            .and_then(|v| v.to_str().ok())
+            .filter(|v| {
+                v.len() >= 2
+                    && v.starts_with('"')
+                    && v.ends_with('"')
+                    && !v[1..v.len() - 1].contains('"')
             })
-            .collect()
+            .map(str::to_owned);
+        let (revision, payload) = SyncDocument::read(&body(response, MAX_SYNC_DOCUMENT)?)?;
+        self.remote = Remote::Present(tag);
+        self.revision = revision;
+        Ok(payload.into_iter().collect())
     }
 
     fn publish(&mut self, _: git2::Oid, payload: &[u8]) -> Result<()> {
-        let document = DeviceDocument::encode(&self.device, payload)?;
+        ensure!(
+            !matches!(self.remote, Remote::Unread),
+            "fetch before publishing"
+        );
+        let document = SyncDocument::encode(self.revision, payload)?;
         let payload = document.as_slice();
         let response = match &self.service {
             Service::WebDav {
@@ -360,56 +326,64 @@ impl Backend for Cloud<'_> {
                 username,
                 password,
             } => {
-                let address = root.join(&self.filename)?;
+                let address = root.join(SYNC_FILE)?;
+                let (name, value) = self.condition()?;
                 self.agent
                     .put(address.as_str())
                     .header("Content-Type", "application/json")
                     .header("Authorization", basic(username, password))
+                    .header(name, value)
                     .send(payload)
-                    .map_err(http_error)
-                    .map_err(|error| anyhow!(
-                        "{}",
-                        t!("Could not upload WebDAV file {path}: {error}", path = address.path(), error = error)
-                    ))?
+                    .map_err(|e| match e {
+                        ureq::Error::StatusCode(412) => ConcurrentPublish.into(),
+                        e => anyhow!(
+                            "{}",
+                            t!(
+                                "Could not upload WebDAV file {path}: {error}",
+                                path = address.path(),
+                                error = http_error(e)
+                            )
+                        ),
+                    })?
             }
             Service::S3 {
                 root,
                 region,
                 key,
                 secret,
-            } => self.s3_request(
-                "PUT",
-                &root.join(&self.filename)?,
-                region,
-                key,
-                secret,
-                Some(payload),
-            )?,
+            } => self
+                .s3_request(
+                    "PUT",
+                    &root.join(SYNC_FILE)?,
+                    region,
+                    key,
+                    secret,
+                    Some(payload),
+                )?
+                .context("missing S3 upload response")?,
             Service::GoogleDrive(token) => {
-                if let Some(object) = self
-                    .objects
-                    .iter()
-                    .find(|object| object.name == self.filename)
-                {
-                    let id = object
-                        .address
-                        .path_segments()
-                        .and_then(|mut items| items.next_back())
-                        .context("missing Drive file ID")?;
+                if self.drive_file(token)? != self.drive {
+                    return Err(ConcurrentPublish.into());
+                }
+                if let Some(file) = &self.drive {
+                    let id = &file.id;
                     let mut url = Url::parse(&format!(
                         "https://www.googleapis.com/upload/v3/drive/files/{id}"
                     ))?;
                     url.set_query(Some("uploadType=media"));
-                    self.agent
-                        .patch(url.as_str())
+                    let mut update = self.agent.patch(url.as_str());
+                    if let Remote::Present(Some(tag)) = &self.remote {
+                        update = update.header("If-Match", tag.as_str());
+                    }
+                    update
                         .header("Authorization", format!("Bearer {token}"))
                         .header("Content-Type", "application/json")
                         .send(payload)
-                        .map_err(http_error)?
+                        .map_err(write_error)?
                 } else {
                     let boundary = format!("wqshell-{}", wqshell_hosts::new_id());
                     let metadata =
-                        serde_json::json!({ "name": self.filename, "parents": ["appDataFolder"] });
+                        serde_json::json!({ "name": SYNC_FILE, "parents": ["appDataFolder"] });
                     let mut multipart = format!("--{boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n{metadata}\r\n--{boundary}\r\nContent-Type: application/json\r\n\r\n").into_bytes();
                     multipart.extend_from_slice(payload);
                     multipart.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
@@ -432,6 +406,13 @@ impl Backend for Cloud<'_> {
             "sync provider returned HTTP {}",
             response.status()
         );
+        self.remote = Remote::Unread;
+        if let Service::GoogleDrive(token) = &self.service {
+            ensure!(
+                self.drive_file(token)?.is_some(),
+                "Google Drive could not verify the sync file"
+            );
+        }
         Ok(())
     }
 }
@@ -472,11 +453,6 @@ fn uri_without_query(base: &str, id: &str) -> Result<Url> {
     Ok(uri)
 }
 
-fn device_id(filename: &str) -> Option<&str> {
-    let id = filename.strip_prefix("wqshell-")?.strip_suffix(".json")?;
-    (uuid::Uuid::parse_str(id).ok()?.to_string() == id).then_some(id)
-}
-
 fn body(response: Response<Body>, limit: usize) -> Result<Vec<u8>> {
     ensure!(
         response.status().is_success(),
@@ -496,19 +472,6 @@ fn body(response: Response<Body>, limit: usize) -> Result<Vec<u8>> {
 fn basic(username: &str, password: &str) -> String {
     let pair = zeroize::Zeroizing::new(format!("{username}:{password}"));
     format!("Basic {}", STANDARD.encode(pair.as_bytes()))
-}
-
-fn encode(value: &str) -> String {
-    let mut result = String::new();
-    for byte in value.bytes() {
-        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
-            result.push(char::from(byte));
-        } else {
-            use std::fmt::Write as _;
-            let _ = write!(result, "%{byte:02X}");
-        }
-    }
-    result
 }
 
 fn mac(key: &[u8], input: &[u8]) -> hmac::digest::Output<Hmac<Sha256>> {
@@ -543,42 +506,55 @@ mod tests {
     use super::*;
 
     #[test]
-    fn device_document_requires_matching_identity_and_encrypted_payload() {
-        let id = wqshell_hosts::new_id();
-        assert_eq!(device_id(&format!("wqshell-{id}.json")), Some(id.as_str()));
-        assert!(device_id(&format!("wqshell-sync-v1-{id}.bin")).is_none());
-        for name in ["wqshell-sync.json", "wqshell-other.json", "notes.json"] {
-            assert_eq!(device_id(name), None);
-        }
-        let bytes = DeviceDocument::encode(&id, b"ciphertext").unwrap();
-        let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(json["deviceId"], id);
-        assert_eq!(json["encryption"]["encoding"], "base64");
-        assert!(json["updatedAt"].is_string());
-        assert!(DeviceDocument::decode(&wqshell_hosts::new_id(), &bytes).is_err());
-        for (key, value) in [
-            ("encrypted", serde_json::json!(false)),
-            ("version", serde_json::json!(2)),
-            ("payload", serde_json::json!("invalid!")),
-            ("encryption", serde_json::Value::Null),
-        ] {
-            let mut bad = json.clone();
-            bad[key] = value;
-            assert!(DeviceDocument::decode(&id, &serde_json::to_vec(&bad).unwrap()).is_err());
-        }
+    fn drive_requires_unique_file() {
+        assert!(
+            Cloud::parse_drive_files(br#"{"files":[]}"#)
+                .unwrap()
+                .is_none()
+        );
+        let file = Cloud::parse_drive_files(br#"{"files":[{"id":"a","version":"42"}]}"#)
+            .unwrap()
+            .unwrap();
+        assert_eq!(file.version, "42");
+        assert!(
+            Cloud::parse_drive_files(
+                br#"{"files":[{"id":"a","version":"42"},{"id":"b","version":"7"}]}"#
+            )
+            .is_err()
+        );
     }
 
     #[test]
-    fn webdav_and_s3_use_the_same_device_file_contract() {
+    fn cannot_overwrite_without_version() {
+        let mut cloud = Cloud::new(
+            Service::WebDav {
+                root: Url::parse("https://example.test/").unwrap(),
+                username: "test",
+                password: "test",
+            },
+            &Default::default(),
+        )
+        .unwrap();
+        assert!(cloud.condition().is_err());
+        cloud.remote = Remote::Present(None);
+        assert!(cloud.condition().is_err());
+    }
+
+    #[test]
+    fn webdav_and_s3_share_one_conditional_document() {
         for (s3, create_directory) in [(false, false), (true, false), (false, true)] {
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
             let address = listener.local_addr().unwrap();
-            let device = "12345678-1234-1234-1234-123456789abc";
-            let name = format!("wqshell-{device}.json");
-            let expected_name = name.clone();
             let server = std::thread::spawn(move || {
-                let mut uploaded = String::from_utf8(DeviceDocument::encode(device, b"old ciphertext").unwrap()).unwrap();
-                for request_id in 0..(if create_directory { 7 } else { 5 }) {
+                let mut uploaded = String::new();
+                let preflight = if s3 {
+                    0
+                } else if create_directory {
+                    3
+                } else {
+                    1
+                };
+                for request_id in 0..(4 + preflight) {
                     let (mut socket, _) = listener.accept().unwrap();
                     socket
                         .set_read_timeout(Some(Duration::from_secs(5)))
@@ -592,6 +568,7 @@ mod tests {
                         .collect::<Vec<_>>()
                         .join(" ");
                     let mut authorization = String::new();
+                    let mut condition = String::new();
                     let mut length = 0;
                     loop {
                         line.clear();
@@ -600,6 +577,9 @@ mod tests {
                             break;
                         }
                         if let Some((header, value)) = line.split_once(':') {
+                            if header.to_lowercase().starts_with("if-") {
+                                condition = format!("{}: {}", header.to_lowercase(), value.trim());
+                            }
                             if header.eq_ignore_ascii_case("authorization") {
                                 authorization = value.trim().to_owned();
                             }
@@ -610,7 +590,7 @@ mod tests {
                     }
                     let mut payload = vec![0; length];
                     request.read_exact(&mut payload).unwrap();
-                    let path = format!("/bucket/prefix/{expected_name}");
+                    let path = "/bucket/prefix/wqshell-sync.json";
                     if s3 {
                         assert!(authorization.starts_with("AWS4-HMAC-SHA256 Credential=access/"));
                     } else {
@@ -620,49 +600,45 @@ mod tests {
                             "{request_id} {target}"
                         );
                     }
-                    let step = request_id as i32 - if create_directory { 2 } else { 0 };
-                    let (status, response) = match step {
-                        -2 => {
+                    let (status, response) = match request_id {
+                        0 => {
+                            assert_eq!(target, format!("GET {path}"));
+                            ("404 Not Found", String::new())
+                        }
+                        1 if create_directory => {
                             assert_eq!(target, "PROPFIND /bucket/prefix/");
                             ("404 Not Found", String::new())
                         }
-                        -1 => {
+                        2 if create_directory => {
                             assert_eq!(target, "MKCOL /bucket/prefix/");
                             ("201 Created", String::new())
                         }
-                        0 | 3 if s3 => {
-                            assert_eq!(
-                                target,
-                                "GET /bucket?list-type=2&max-keys=1000&prefix=prefix%2F"
-                            );
-                            (
-                                "200 OK",
-                                format!(
-                                    "<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>prefix/{expected_name}</Key></Contents></ListBucketResult>"
-                                ),
-                            )
-                        }
-                        0 | 3 => {
+                        i if i <= preflight => {
                             assert_eq!(target, "PROPFIND /bucket/prefix/");
-                            (
-                                "207 Multi-Status",
-                                format!(
-                                    "<d:multistatus xmlns:d=\"DAV:\"><d:response><d:href>{path}</d:href></d:response></d:multistatus>"
-                                ),
-                            )
+                            ("207 Multi-Status", String::new())
                         }
-                        1 | 4 => {
+                        i if i == preflight + 1 => {
+                            assert_eq!(target, format!("PUT {path}"));
+                            assert_eq!(condition, "if-none-match: *");
+                            assert_eq!(
+                                SyncDocument::read(&payload).unwrap(),
+                                (1, Some(b"new ciphertext".to_vec()))
+                            );
+                            uploaded = String::from_utf8(payload).unwrap();
+                            ("201 Created", String::new())
+                        }
+                        i if i == preflight + 2 => {
                             assert_eq!(target, format!("GET {path}"));
                             ("200 OK", uploaded.clone())
                         }
                         _ => {
-                            assert_eq!(target, format!("PUT /bucket/prefix/wqshell-{device}.json"));
-                            assert_eq!(DeviceDocument::decode(device, &payload).unwrap(), b"new ciphertext");
-                            uploaded = String::from_utf8(payload).unwrap();
-                            ("201 Created", String::new())
+                            assert_eq!(target, format!("PUT {path}"));
+                            assert_eq!(condition, "if-match: \"v1\"");
+                            assert_eq!(SyncDocument::read(&payload).unwrap().0, 2);
+                            ("412 Precondition Failed", String::new())
                         }
                     };
-                    write!(socket, "HTTP/1.1 {status}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{response}", response.len()).unwrap();
+                    write!(socket,"HTTP/1.1 {status}\r\nETag: \"v1\"\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{response}",response.len()).unwrap();
                 }
             });
             let root = Url::parse(&format!("http://{address}/bucket/prefix/")).unwrap();
@@ -680,13 +656,19 @@ mod tests {
                     password: "secret",
                 }
             };
-            let mut cloud = Cloud::new(service, device, &Default::default()).unwrap();
+            let mut cloud = Cloud::new(service, &Default::default()).unwrap();
             if create_directory {
                 cloud = cloud.create_missing_dav_directory();
             }
-            assert_eq!(cloud.fetch().unwrap(), vec![b"old ciphertext".to_vec()]);
+            assert!(cloud.fetch().unwrap().is_empty());
             cloud.publish(git2::Oid::zero(), b"new ciphertext").unwrap();
             assert_eq!(cloud.fetch().unwrap(), vec![b"new ciphertext".to_vec()]);
+            assert!(
+                cloud
+                    .publish(git2::Oid::zero(), b"next")
+                    .unwrap_err()
+                    .is::<ConcurrentPublish>()
+            );
             server.join().unwrap();
         }
     }

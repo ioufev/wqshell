@@ -152,6 +152,6 @@ MCP 工具 `inspect_host` 与 CLI 共用诊断实现，接收 `host`、`operatio
 - **WebDAV**：新配置默认推荐坚果云，预填服务器地址，使用账号邮箱和第三方应用密码。其他 WebDAV 服务可填写已存在的 HTTPS 文件夹和对应凭据。 [生成坚果云应用密码](https://help.jianguoyun.com/?p=2064)
 - **S3**：输入路径式 HTTPS 地址，例如 `https://s3.example.com/my-bucket/wqshell/`，然后填写区域和密钥。同步凭据需要该前缀的列出、获取和写入权限。
 
-WebDAV（含坚果云）、S3 和 Google Drive 使用每台设备独立的 `wqshell-<UUID>.json`，GitHub Gist 沿用 `wqshell-sync.json`。设备文件中的 UUID、更新时间和加密参数可见，`payload` 为经过 Base64 编码的密文。请勿手动改名或编辑。仅支持 JSON 格式。旧版二进制同步文件会被忽略，请使用保有完整本地配置的设备先执行一次同步。
+GitHub Gist、WebDAV（含坚果云）、S3 和 Google Drive 统一使用 `wqshell-sync.json`。版本号、更新时间和加密参数可见，`payload` 为经过 Base64 编码的密文。旧版设备文件不会被读取或删除。升级时，请先用保有完整本地配置的设备创建同步，再让其他设备加入。
 
 wqshell 在本地 Git 裸仓库中保存配置历史，上传前使用 Argon2id 派生密钥并用 AES-256-GCM 加密 Git 数据。同步历史的恢复动作会生成新版本。首次引入同步后，Windows 原生编译还需要 Perl 和 NASM，以便构建静态链接的 OpenSSL。

@@ -145,10 +145,7 @@ pub(super) fn run_for_setup(
     let (current, local) = capture_pending(store, &history, &device)?;
     let mut backend: Box<dyn Backend> = match location {
         #[cfg(test)]
-        Location::Folder(path) => Box::new(backend::Folder(
-            path.join("wqshell-sync-v1"),
-            device.clone(),
-        )),
+        Location::Folder(path) => Box::new(backend::Folder(path.to_owned(), 0)),
         Location::Gist(id) => Box::new(backend::Gist::with_proxy(id, &token, proxy.clone())?),
         Location::WebDav { address, username } => {
             let root = cloud::root(address)?;
@@ -163,7 +160,6 @@ pub(super) fn run_for_setup(
                 });
             let backend = cloud::Cloud::new(
                 cloud::Service::WebDav { root, username, password: &token },
-                &device,
                 &proxy,
             )?;
             Box::new(if create_directory { backend.create_missing_dav_directory() } else { backend })
@@ -179,12 +175,10 @@ pub(super) fn run_for_setup(
                 key: access_key,
                 secret: &token,
             },
-            &device,
             &proxy,
         )?),
         Location::GoogleDrive => Box::new(cloud::Cloud::new(
             cloud::Service::GoogleDrive(&token),
-            &device,
             &proxy,
         )?),
     };

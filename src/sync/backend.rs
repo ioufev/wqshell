@@ -1,7 +1,11 @@
 use std::time::Duration;
 
 #[cfg(test)]
-use std::{fs, io::{Read, Write}, path::PathBuf};
+use std::{
+    fs,
+    io::{Read, Write},
+    path::PathBuf,
+};
 
 use anyhow::{Context, Result, anyhow, ensure};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -10,14 +14,12 @@ use serde::{Deserialize, Serialize};
 
 use super::crypto::MAX_ENVELOPE;
 
-const GIST_FILE: &str = "wqshell-sync.json";
+pub(super) const SYNC_FILE: &str = "wqshell-sync.json";
 const SYNC_FORMAT: &str = "wqshell-sync";
 const SYNC_VERSION: u32 = 1;
 const MAX_BASE64_PAYLOAD: usize = MAX_ENVELOPE.div_ceil(3) * 4;
 pub(super) const MAX_SYNC_DOCUMENT: usize = MAX_BASE64_PAYLOAD + 4096;
 const BRANCH: &str = "refs/heads/sync";
-#[cfg(test)]
-const MAX_FILES: usize = 800;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Location {
@@ -41,7 +43,9 @@ pub struct ConcurrentPublish;
 
 impl std::fmt::Display for ConcurrentPublish {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("the remote Gist changed during synchronization")
+        f.write_str(&crate::i18n::t!(
+            "The remote sync file changed. Please retry."
+        ))
     }
 }
 
@@ -53,48 +57,35 @@ pub trait Backend {
 }
 
 #[cfg(test)]
-pub struct Folder(pub PathBuf, pub String);
+pub struct Folder(pub PathBuf, pub u64);
 
 #[cfg(test)]
 impl Backend for Folder {
     fn fetch(&mut self) -> Result<Vec<Vec<u8>>> {
         fs::create_dir_all(&self.0)?;
-        let mut paths = Vec::new();
-        for entry in fs::read_dir(&self.0)? {
-            let entry = entry?;
-            let name = entry.file_name();
-            if name
-                .to_str()
-                .and_then(|name| name.strip_suffix(".wqshell"))
-                .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok())
-                && entry.file_type()?.is_file()
-            {
-                paths.push(entry.path());
-            }
-            ensure!(paths.len() <= MAX_FILES, "too many synchronization files");
-        }
-        paths.sort_unstable();
-        let mut total = 0;
-        paths
-            .into_iter()
-            .map(|path| {
-                let file = fs::File::open(path)?;
+        let bytes = match fs::File::open(self.0.join(SYNC_FILE)) {
+            Ok(file) => {
                 let mut bytes = Vec::new();
-                file.take(MAX_ENVELOPE as u64 + 1).read_to_end(&mut bytes)?;
-                total += bytes.len();
-                ensure!(
-                    bytes.len() <= MAX_ENVELOPE && total <= 64 * 1024 * 1024,
-                    "synchronization directory is too large"
-                );
-                Ok(bytes)
-            })
-            .collect()
+                file.take(MAX_SYNC_DOCUMENT as u64 + 1)
+                    .read_to_end(&mut bytes)?;
+                bytes
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                self.1 = 0;
+                return Ok(vec![]);
+            }
+            Err(e) => return Err(e.into()),
+        };
+        let (revision, payload) = SyncDocument::read(&bytes)?;
+        self.1 = revision;
+        Ok(payload.into_iter().collect())
     }
 
     fn publish(&mut self, _: git2::Oid, payload: &[u8]) -> Result<()> {
-        let path = self.0.join(format!("{}.wqshell", self.1));
+        let path = self.0.join(SYNC_FILE);
+        let document = SyncDocument::encode(self.1, payload)?;
         let mut temp = tempfile::NamedTempFile::new_in(&self.0)?;
-        temp.write_all(payload)?;
+        temp.write_all(&document)?;
         temp.as_file().sync_all()?;
         temp.persist(path)?;
         Ok(())
@@ -119,7 +110,7 @@ impl Default for EncryptionMetadata {
 }
 
 #[derive(Deserialize, Serialize)]
-struct GistDocument {
+pub(super) struct SyncDocument {
     format: String,
     version: u32,
     #[serde(default)]
@@ -130,7 +121,21 @@ struct GistDocument {
     payload: Option<String>,
 }
 
-impl GistDocument {
+impl SyncDocument {
+    pub(super) fn encode(previous: u64, payload: &[u8]) -> Result<Vec<u8>> {
+        ensure!(
+            !payload.is_empty() && payload.len() <= MAX_ENVELOPE,
+            "invalid encrypted sync payload size"
+        );
+        let revision = previous
+            .checked_add(1)
+            .context("sync revision is too large")?;
+        Ok(serde_json::to_vec_pretty(&Self::new(
+            revision,
+            Some(payload),
+        ))?)
+    }
+
     fn new(revision: u64, bytes: Option<&[u8]>) -> Self {
         Self {
             format: SYNC_FORMAT.into(),
@@ -142,20 +147,27 @@ impl GistDocument {
         }
     }
 
-    fn read(bytes: &[u8]) -> Result<(u64, Option<Vec<u8>>)> {
-        ensure!(bytes.len() <= MAX_SYNC_DOCUMENT, "Gist sync document is too large");
-        let document: Self = serde_json::from_slice(bytes).context("invalid wqshell Gist JSON")?;
+    pub(super) fn read(bytes: &[u8]) -> Result<(u64, Option<Vec<u8>>)> {
+        ensure!(
+            bytes.len() <= MAX_SYNC_DOCUMENT,
+            "sync document is too large"
+        );
+        let document: Self = serde_json::from_slice(bytes).context("invalid wqshell sync JSON")?;
         ensure!(
             document.format == SYNC_FORMAT
                 && document.version == SYNC_VERSION
                 && document.encryption == EncryptionMetadata::default(),
-            "unsupported wqshell Gist format or encryption"
+            "unsupported wqshell sync format or encryption"
         );
         ensure!(
             (document.revision > 0) == document.payload.is_some(),
-            "invalid Gist sync revision or missing encrypted payload"
+            "invalid sync revision or missing encrypted payload"
         );
-        let payload = document.payload.as_deref().map(decode_payload).transpose()?;
+        let payload = document
+            .payload
+            .as_deref()
+            .map(decode_payload)
+            .transpose()?;
         Ok((document.revision, payload))
     }
 }
@@ -165,49 +177,14 @@ fn decode_payload(encoded: &str) -> Result<Vec<u8>> {
         !encoded.is_empty() && encoded.len() <= MAX_BASE64_PAYLOAD,
         "invalid encrypted sync payload size"
     );
-    let bytes = STANDARD.decode(encoded).context("invalid sync Base64 payload")?;
-    ensure!(bytes.len() <= MAX_ENVELOPE, "encrypted sync history is too large");
+    let bytes = STANDARD
+        .decode(encoded)
+        .context("invalid sync Base64 payload")?;
+    ensure!(
+        bytes.len() <= MAX_ENVELOPE,
+        "encrypted sync history is too large"
+    );
     Ok(bytes)
-}
-
-// The device ID routes uploads. Only the authenticated Git history determines merge order.
-#[derive(Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct DeviceDocument {
-    format: String,
-    version: u32,
-    device_id: String,
-    updated_at: String,
-    encrypted: bool,
-    encryption: EncryptionMetadata,
-    payload: String,
-}
-
-impl DeviceDocument {
-    pub(super) fn encode(device: &str, payload: &[u8]) -> Result<Vec<u8>> {
-        ensure!(!payload.is_empty() && payload.len() <= MAX_ENVELOPE, "invalid sync payload size");
-        Ok(serde_json::to_vec_pretty(&Self {
-            format: SYNC_FORMAT.into(),
-            version: SYNC_VERSION,
-            device_id: device.to_owned(),
-            updated_at: chrono::Utc::now().to_rfc3339(),
-            encrypted: true,
-            encryption: EncryptionMetadata::default(),
-            payload: STANDARD.encode(payload),
-        })?)
-    }
-
-    pub(super) fn decode(device: &str, bytes: &[u8]) -> Result<Vec<u8>> {
-        ensure!(bytes.len() <= MAX_SYNC_DOCUMENT, "sync document is too large");
-        let doc: Self = serde_json::from_slice(bytes).context("invalid wqshell sync JSON")?;
-        ensure!(doc.device_id == device, "sync device ID does not match file name");
-        ensure!(
-            doc.format == SYNC_FORMAT && doc.version == SYNC_VERSION && doc.encrypted
-                && doc.encryption == EncryptionMetadata::default(),
-            "unsupported wqshell sync format or encryption"
-        );
-        decode_payload(&doc.payload)
-    }
 }
 
 pub struct Gist<'a> {
@@ -334,11 +311,13 @@ impl<'a> Gist<'a> {
                 .read_json()?;
             let last = items.len() < 100;
             for item in items {
-                if !item.public && item.files.contains_key(GIST_FILE) {
+                if !item.public && item.files.contains_key(SYNC_FILE) {
                     ensure!(
                         found.is_none(),
                         "{}",
-                        crate::i18n::t!("Multiple wqshell sync Gists found. Keep only the one you want to use, then retry.")
+                        crate::i18n::t!(
+                            "Multiple wqshell sync Gists found. Keep only the one you want to use, then retry."
+                        )
                     );
                     found = Some(item.id);
                 }
@@ -367,7 +346,7 @@ impl<'a> Gist<'a> {
             .timeout_global(Some(Duration::from_secs(20)))
             .build()
             .into();
-        let content = serde_json::to_string_pretty(&GistDocument::new(0, None))?;
+        let content = serde_json::to_string_pretty(&SyncDocument::new(0, None))?;
         let result: Created = agent
             .post("https://api.github.com/gists")
             .header("User-Agent", "wqshell")
@@ -376,7 +355,7 @@ impl<'a> Gist<'a> {
             .send_json(serde_json::json!({
                 "description": "wqshell encrypted configuration",
                 "public": false,
-                "files": {(GIST_FILE): {"content": content}}
+                "files": {(SYNC_FILE): {"content": content}}
             }))
             .map_err(|error| match error {
                 ureq::Error::StatusCode(status) => {
@@ -460,9 +439,11 @@ impl Backend for Gist<'_> {
         })?;
         let commit = self.repo.find_reference(BRANCH)?.peel_to_commit()?;
         let tree = commit.tree()?;
-        let entry = tree.get_name(GIST_FILE).context("Gist is missing wqshell-sync.json")?;
+        let entry = tree
+            .get_name(SYNC_FILE)
+            .context("Gist is missing wqshell-sync.json")?;
         let blob = self.repo.find_blob(entry.id())?;
-        let (revision, payload) = GistDocument::read(blob.content())?;
+        let (revision, payload) = SyncDocument::read(blob.content())?;
         self.branch = Some(branch);
         self.revision = revision;
         Ok(payload.into_iter().collect())
@@ -474,19 +455,10 @@ impl Backend for Gist<'_> {
             .as_deref()
             .context("fetch the Gist before publishing")?;
         let parent = self.repo.find_reference(BRANCH)?.peel_to_commit()?;
-        ensure!(
-            !payload.is_empty() && payload.len() <= MAX_ENVELOPE,
-            "invalid encrypted Gist payload size"
-        );
-        let revision = self
-            .revision
-            .checked_add(1)
-            .context("Gist sync revision is too large")?;
-        let document = GistDocument::new(revision, Some(payload));
-        let content = serde_json::to_vec_pretty(&document)?;
+        let content = SyncDocument::encode(self.revision, payload)?;
         let parent_tree = parent.tree()?;
         let mut builder = self.repo.treebuilder(Some(&parent_tree))?;
-        builder.insert(GIST_FILE, self.repo.blob(&content)?, 0o100644)?;
+        builder.insert(SYNC_FILE, self.repo.blob(&content)?, 0o100644)?;
         let tree = self.repo.find_tree(builder.write()?)?;
         let signature = git2::Signature::now("wqshell", "sync@wqshell.invalid")?;
         self.repo.commit(
@@ -528,7 +500,7 @@ impl Backend for Gist<'_> {
                 error,
             ));
         }
-        self.revision = revision;
+        self.revision += 1;
         Ok(())
     }
 }
@@ -610,11 +582,14 @@ mod gist_document_tests {
     #[test]
     fn validates_the_gist_format_and_encrypted_payload() {
         let empty = br#"{"format":"wqshell-sync","version":1}"#;
-        assert_eq!(GistDocument::read(empty).unwrap(), (0, None));
+        assert_eq!(SyncDocument::read(empty).unwrap(), (0, None));
 
-        let document = GistDocument::new(7, Some(b"ciphertext"));
+        let document = SyncDocument::new(7, Some(b"ciphertext"));
         let json = serde_json::to_vec(&document).unwrap();
-        assert_eq!(GistDocument::read(&json).unwrap(), (7, Some(b"ciphertext".to_vec())));
+        assert_eq!(
+            SyncDocument::read(&json).unwrap(),
+            (7, Some(b"ciphertext".to_vec()))
+        );
 
         for (key, value) in [
             ("version", serde_json::json!(2)),
@@ -624,7 +599,10 @@ mod gist_document_tests {
         ] {
             let mut json: serde_json::Value = serde_json::from_slice(&json).unwrap();
             json[key] = value;
-            assert!(GistDocument::read(&serde_json::to_vec(&json).unwrap()).is_err(), "{key}");
+            assert!(
+                SyncDocument::read(&serde_json::to_vec(&json).unwrap()).is_err(),
+                "{key}"
+            );
         }
     }
 }
