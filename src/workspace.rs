@@ -52,6 +52,8 @@ use crate::terminal::{Terminal, TerminalStatus, TerminalView};
 use crate::terminal::{background, highlight::HighlightSet};
 use crate::visual;
 
+const TERMINAL_OUTER_INSET: f32 = 8.;
+const TERMINAL_PANEL_GAP: f32 = 1.;
 const TAB_TOP_INSET: f32 = 4.;
 const TOP_BAR_HEIGHT: f32 = visual::WORK_TAB_HEIGHT + TAB_TOP_INSET;
 const WINDOWS_CAPTION_BUTTON_WIDTH: f32 = 46.;
@@ -3694,6 +3696,10 @@ impl Workspace {
         }
     }
 
+    fn terminal_left_inset(&self) -> f32 {
+        if self.sidebar_visible() { TERMINAL_PANEL_GAP } else { TERMINAL_OUTER_INSET }
+    }
+
     fn sidebar_visible(&self) -> bool {
         !self.terminal_fullscreen && !self.sidebar_layout.sidebar_hidden
     }
@@ -3964,16 +3970,16 @@ impl Workspace {
         let manager_width = if self.terminal_fullscreen { 0. } else if self.manager_return.is_some() { 156. } else { 32. };
         let toolbar_width = layout_controls_width + caption_width + manager_width;
         let available = if right_tab.is_some() {
-            right_offset - 1.
+            right_offset - self.terminal_left_inset()
         } else {
-            width - toolbar_width - 9.
+            width - toolbar_width - self.terminal_left_inset() - TERMINAL_OUTER_INSET
         } - leading;
         let columns =
             |width: f32| (((width + TAB_GAP) / (TAB_MIN_WIDTH + TAB_GAP)).floor() as usize).max(1);
         let needs_more = indices.len() > columns(available) * row_limit;
         let more_width = if needs_more { MORE_WIDTH } else { 0. };
         let available = (available - if right_tab.is_none() { more_width } else { 0. }).max(1.);
-        let right_space = width - right_offset - 8.;
+        let right_space = width - right_offset - TERMINAL_OUTER_INSET;
         let right_first_row = right_space - toolbar_width - more_width >= TAB_MIN_WIDTH;
         let right_width = (right_space
             - if right_first_row { toolbar_width + more_width } else { 0. })
@@ -4058,8 +4064,8 @@ impl Workspace {
                     .min_w_0()
                     .flex_1()
                     .gap_1()
-                    .pl(px(1.))
-                    .pr_2()
+                    .pl(px(self.terminal_left_inset()))
+                    .pr(px(TERMINAL_OUTER_INSET))
                     .relative()
                     .pt(px(TAB_TOP_INSET))
                     .when(windows_caption, |strip| {
@@ -4175,6 +4181,7 @@ impl Workspace {
     fn render_session_terminals(
         &mut self,
         active: usize,
+        bottom_inset: f32,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -4182,7 +4189,7 @@ impl Workspace {
         let host = self.tabs[active].host.clone();
         let Some(split) = self.terminal_splits.iter().find(|split| split.tabs.contains(&active_id))
         else {
-            return self.render_terminal_panel(Some(active), &host, window, cx);
+            return self.render_terminal_panel(Some(active), &host, bottom_inset, window, cx);
         };
         let [left, right] = split.tabs;
         let divider = split.divider.clone();
@@ -4212,7 +4219,7 @@ impl Workspace {
             let workspace = workspace.clone();
             let index = self.terminal_index_by_id(id).expect("split tab is present");
             let host = self.tabs[index].host.clone();
-            let panel = self.render_terminal_panel(Some(index), &host, window, cx);
+            let panel = self.render_terminal_panel(Some(index), &host, bottom_inset, window, cx);
             panes = panes.child(
                 resizable_panel()
                     .size(half_width)
@@ -4275,9 +4282,12 @@ impl Workspace {
         };
         let host = tab.host.clone();
         let tab_id = tab.id;
-        let terminal = self.render_session_terminals(active, window, cx);
+        let tools_hidden = self.terminal_fullscreen
+            || self.tool_states.get(&tab_id).is_some_and(|state| state.tools_hidden);
+        let bottom_inset = if tools_hidden { TERMINAL_OUTER_INSET } else { TERMINAL_PANEL_GAP };
+        let terminal = self.render_session_terminals(active, bottom_inset, window, cx);
         let state = self.tool_states.entry(tab_id).or_default();
-        let content = if self.terminal_fullscreen || state.tools_hidden {
+        let content = if tools_hidden {
             terminal
         } else {
             let active_tool = state.active;
@@ -4322,6 +4332,7 @@ impl Workspace {
         &mut self,
         index: Option<usize>,
         host: &Host,
+        bottom_inset: f32,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -4450,8 +4461,8 @@ impl Workspace {
                 .into_any_element(),
             TabState::Open(view) => {
                 let split = self.terminal_splits.iter().find(|split| split.tabs.contains(&tab.id));
-                let left_margin = if split.is_some_and(|split| split.tabs[1] == tab.id) { 0. } else { 1. };
-                let right_margin = if split.is_some_and(|split| split.tabs[0] == tab.id) { 0. } else { 8. };
+                let left_margin = if split.is_some_and(|split| split.tabs[1] == tab.id) { 0. } else { self.terminal_left_inset() };
+                let right_margin = if split.is_some_and(|split| split.tabs[0] == tab.id) { 0. } else { TERMINAL_OUTER_INSET };
                 if self.active_tab == Some(index) && self.pending_focus == Some(tab.id) {
                     let focus_handle = view.read(cx).focus_handle().clone();
                     focus_handle.focus(window, cx);
@@ -4473,7 +4484,7 @@ impl Workspace {
                             .overflow_hidden()
                             .pl(px(left_margin))
                             .pr(px(right_margin))
-                            .pb(px(1.))
+                            .pb(px(bottom_inset))
                             .child(view.clone()),
                     )
                     .into_any_element()
@@ -8250,6 +8261,17 @@ mod tests {
             assert!(window.try_find("status-address").is_none());
             assert!(window.find("empty-session-status").visible());
             let previous_tools = window.find("tools-panel").bounds().size.height;
+            let check_insets = |window: &mut gpui_kit::Window, left, bottom| {
+                let screen = window.find("terminal-screen").bounds();
+                let view = window.find("terminal-view").bounds();
+                assert_eq!(view.left() - screen.left(), px(left));
+                assert_eq!(screen.right() - view.right(), px(8.));
+                assert_eq!(screen.bottom() - view.bottom(), px(bottom));
+            };
+            check_insets(window, 1., 1.);
+            window.click("connection-sidebar-toggle", cx);
+            check_insets(window, 8., 1.);
+            window.click("connection-sidebar-toggle", cx);
             let tab_bar_height = window.find("tab-bar").bounds().size.height;
             assert_eq!(tab_bar_height, px(36.));
             let tab = window.find("tab-0").bounds();
@@ -8277,6 +8299,7 @@ mod tests {
             );
             assert!(window.try_find("connection-sidebar").is_none());
             assert!(window.try_find("tools-panel").is_none());
+            check_insets(window, 8., 8.);
             assert!(window.try_find("tab-0").is_some());
             assert_eq!(window.find("tab-bar").bounds().size.height, tab_bar_height);
             assert!(window.find("terminal-panel").bounds().size.width > terminal.size.width);
@@ -8293,6 +8316,7 @@ mod tests {
             assert!(window.try_find("command-panel").is_some());
 
             window.click("terminal-tools-toggle", cx);
+            check_insets(window, 1., 8.);
             assert!(window.try_find("tools-panel").is_none());
             assert_eq!(
                 window.find("connection-sidebar").bounds().size.width,
