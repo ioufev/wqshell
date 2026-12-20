@@ -42,13 +42,28 @@ if [ -r /etc/os-release ]; then
 elif command -v sw_vers >/dev/null 2>&1; then
   printf 'os_name=%s %s\n' "$(sw_vers -productName)" "$(sw_vers -productVersion)"
 fi
-model=''
-if [ -r /sys/devices/virtual/dmi/id/product_name ]; then
-  model=$(cat /sys/devices/virtual/dmi/id/product_name 2>/dev/null)
+if [ "$(uname -s)" = Linux ]; then
+  for dmi in /sys/class/dmi/id /sys/devices/virtual/dmi/id; do
+    if [ -r "$dmi/product_name" ]; then
+      printf 'model=%s\n' "$(cat "$dmi/product_name" 2>/dev/null)"
+      break
+    fi
+  done
+  for tree in /sys/firmware/devicetree/base/model /proc/device-tree/model; do
+    if [ -r "$tree" ]; then
+      printf 'model=%s\n' "$(tr -d '\000' < "$tree" 2>/dev/null)"
+      break
+    fi
+  done
+  for dmi in /sys/class/dmi/id /sys/devices/virtual/dmi/id; do
+    if [ -r "$dmi/board_name" ]; then
+      printf 'board_model=%s\n' "$(cat "$dmi/board_name" 2>/dev/null)"
+      break
+    fi
+  done
 elif command -v sysctl >/dev/null 2>&1; then
-  model=$(sysctl -n hw.model 2>/dev/null)
+  printf 'model=%s\n' "$(sysctl -n hw.model 2>/dev/null)"
 fi
-printf 'model=%s\n' "$model"
 cpu_model=''
 if command -v lscpu >/dev/null 2>&1; then
   cpu_model=$(lscpu 2>/dev/null | awk -F: '/Model name/ {sub(/^[ \t]+/, "", $2); print $2; exit}')
@@ -338,6 +353,7 @@ struct SystemMetrics {
     os_id: Option<String>,
     os_id_like: Option<String>,
     model: Option<String>,
+    board_model: Option<String>,
     cpu_model: Option<String>,
     cores: Option<u64>,
     arch: Option<String>,
@@ -1845,6 +1861,7 @@ fn parse_metrics(output: &str) -> anyhow::Result<SystemMetrics> {
     let mut os_id = None;
     let mut os_id_like = None;
     let mut model = None;
+    let mut board_model = None;
     let mut cpu_model = None;
     let mut cores = None;
     let mut arch = None;
@@ -1870,7 +1887,8 @@ fn parse_metrics(output: &str) -> anyhow::Result<SystemMetrics> {
             "os_name" => os_name = optional_string(value),
             "os_id" => os_id = optional_string(value),
             "os_id_like" => os_id_like = optional_string(value),
-            "model" => model = optional_string(value),
+            "model" if model.is_none() => model = hardware_name(value),
+            "board_model" => board_model = hardware_name(value),
             "cpu_model" => cpu_model = optional_string(value),
             "cores" if !value.is_empty() => {
                 cores = Some(value.parse::<u64>().context("invalid CPU core count")?)
@@ -1994,6 +2012,7 @@ fn parse_metrics(output: &str) -> anyhow::Result<SystemMetrics> {
         os_id,
         os_id_like,
         model,
+        board_model,
         cpu_model,
         cores,
         arch,
@@ -2008,6 +2027,16 @@ fn parse_metrics(output: &str) -> anyhow::Result<SystemMetrics> {
         processes,
         process_clock: process_clock.filter(|_| !process_truncated),
     })
+}
+
+fn hardware_name(value: &str) -> Option<String> {
+    let value = value.trim();
+    match value.to_ascii_lowercase().as_str() {
+        "" | "none" | "n/a" | "unknown" | "not specified" | "default string"
+        | "system product name" | "base board product name" | "to be filled by o.e.m."
+        | "to be filled by oem" => None,
+        _ => Some(value.to_owned()),
+    }
 }
 
 fn optional_string(value: &str) -> Option<String> {
@@ -2133,6 +2162,8 @@ impl SystemInfo {
         }
         if let Some(model) = &metrics.model {
             hardware.rows.push((t!("Machine model", locale = locale), model.clone()));
+        } else if let Some(board) = &metrics.board_model {
+            hardware.rows.push((t!("Motherboard model", locale = locale), board.clone()));
         }
         let mut runtime = InfoGroup {
             icon: IconName::Activity,
@@ -2538,6 +2569,22 @@ mod tests {
         assert_eq!(metrics.interfaces[0].received, 1_048_576);
         assert_eq!(metrics.interfaces[0].sent, 2_097_152);
         assert_eq!(metrics.interfaces[1].name, "eth1");
+    }
+
+    #[test]
+    fn hardware_model_uses_board_only_when_system_identity_is_missing() {
+        let info = |fields: &str| {
+            let input = format!("hostname=nas\nos=Linux 6.1\nos_name=Debian\nuptime=60\nload=1 2 3\n{fields}");
+            SystemInfo::new(&parse_metrics(&input).unwrap(), "localhost", "en").copy_text()
+        };
+        let board = info("model=To Be Filled By O.E.M.\nboard_model=X570\n");
+        assert!(board.contains("Motherboard model: X570"));
+        assert!(!board.contains("Machine model"));
+        let tree = info("model=Default string\nmodel=Rock Pi\nboard_model=X570\n");
+        assert!(tree.contains("Machine model: Rock Pi"));
+        assert!(!tree.contains("X570"));
+        assert!(info("model=NAS\nmodel=Rock Pi\n").contains("Machine model: NAS"));
+        assert!(!info("model=\nboard_model=Unknown\n").contains("model:"));
     }
 
     #[test]
