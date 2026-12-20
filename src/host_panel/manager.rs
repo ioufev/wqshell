@@ -4,6 +4,8 @@ use wqshell_hosts::AuthMethod;
 
 #[derive(Clone)]
 struct ColumnDrag(usize);
+const HOSTS_WIDTHS: [f32; 8] = [214., 155., 68., 112., 140., 135., 118., 152.];
+const KEYS_WIDTHS: [f32; 5] = [225., 156., 143., 125., 158.];
 
 pub(super) struct Manager {
     widths: [Vec<f32>; 2],
@@ -18,8 +20,8 @@ impl HostPanel {
     pub(crate) fn enable_manager(&mut self, cx: &mut Context<Self>) {
         self.manager = Some(Manager {
             widths: [
-                vec![214., 155., 68., 112., 140., 135., 118., 152.],
-                vec![225., 156., 143., 125., 158.],
+                crate::columns::load("hosts", HOSTS_WIDTHS).to_vec(),
+                crate::columns::load("keys", KEYS_WIDTHS).to_vec(),
             ],
             sort: [None, None],
             recent: HashMap::new(),
@@ -336,6 +338,10 @@ impl HostPanel {
                                 m.widths[page][i] = (ev.event.position.x - ev.bounds.left())
                                     .as_f32()
                                     .clamp(if i == 0 { 150. } else { 60. }, 900.);
+                                crate::columns::save(
+                                    ["hosts", "keys"][page],
+                                    m.widths[page].clone(),
+                                );
                                 cx.notify();
                             }
                         },
@@ -347,6 +353,22 @@ impl HostPanel {
                             .cursor(CursorStyle::ResizeLeftRight)
                             .w(px(8.))
                             .h(px(18.))
+                            .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
+                                if ev.click_count() == 2
+                                    && let Some(m) = &mut this.manager
+                                {
+                                    m.widths[page][i] = if page == 0 {
+                                        HOSTS_WIDTHS[i]
+                                    } else {
+                                        KEYS_WIDTHS[i]
+                                    };
+                                    crate::columns::save(
+                                        ["hosts", "keys"][page],
+                                        m.widths[page].clone(),
+                                    );
+                                    cx.notify();
+                                }
+                            }))
                             .on_drag(ColumnDrag(i), |_, _, _, cx| cx.new(|_| Empty))
                             .child(div().ml(px(3.)).h_full().w(px(1.)).bg(visual::divider(cx))),
                     ),
@@ -355,12 +377,7 @@ impl HostPanel {
         bar
     }
     pub(super) fn manager_actions(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut actions = h_flex()
-            .id("manager-actions")
-            .test_support()
-            .flex_none()
-            .gap_2()
-            .overflow_x_scroll();
+        let mut actions = gpui_kit::component::toolbar::Toolbar::new("manager-tools").small();
         if self.page == PanelPage::Hosts {
             let panel = cx.entity();
             let group = panel.clone();
@@ -452,7 +469,12 @@ impl HostPanel {
                         .on_click(cx.listener(|this, _, w, cx| this.open_new_key(w, cx))),
                 );
         }
-        actions
+        h_flex()
+            .id("manager-actions")
+            .test_support()
+            .flex_none()
+            .overflow_x_scroll()
+            .child(actions)
     }
     pub(super) fn table_width(&self) -> f32 {
         self.manager.as_ref().map_or(0., |m| {

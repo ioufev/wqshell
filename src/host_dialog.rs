@@ -411,7 +411,7 @@ fn open_host_probe(
         move |window, cx| {
             let view = cx.new(|cx| {
                 let address = cx.new(|cx| InputState::new(window, cx).default_value(host));
-                let port = cx.new(|cx| InputState::new(window, cx).default_value(port));
+                let port = cx.new(|cx| InputState::new(window, cx).min(1.).max(65535.).default_value(port));
                 focus_name(&address, None, window, cx);
                 ProbeWindow {
                     kind,
@@ -561,9 +561,7 @@ impl Render for ProbeWindow {
                         form.child(
                             field()
                                 .label(t!("Port").into_owned())
-                                .child(form_input(&self.port, window, cx, |input| {
-                                    input.id("probe-port").disabled(self.running)
-                                })),
+                                .child(port_field("probe-port", &self.port, self.running, cx)),
                         )
                     }),
             )
@@ -680,7 +678,7 @@ fn open(
             .default_value(default(|h| h.address.clone()))
     });
     let port = cx.new(|cx| {
-        InputState::new(window, cx).placeholder("22").default_value(
+        InputState::new(window, cx).min(1.).max(65535.).placeholder("22").default_value(
             existing
                 .as_ref()
                 .map(|h| h.port.to_string())
@@ -881,7 +879,7 @@ fn open(
                     .child(field().label(t!("Address").into_owned()).required(true).col_span(6)
                         .child(form_input(&content_address, window, cx, |input| input.id("host-address"))))
                     .child(field().label(t!("Port").into_owned()).col_span(2)
-                        .child(form_input(&content_port, window, cx, |input| input.id("host-port"))))
+                        .child(port_field("host-port", &content_port, false, cx)))
                     .child(field().label(t!("Authentication method").into_owned()).col_span(8)
                         .child(h_flex().w_full().gap_1().children([
                             (0, "host-auth-password", t!("Password")),
@@ -1135,4 +1133,12 @@ fn open(
             });
         }
     });
+}
+
+fn port_field(id: &'static str, state: &Entity<InputState>, disabled: bool, cx: &App) -> impl IntoElement {
+    let focus = state.read(cx).focus_handle(cx);
+    crate::dialog_input::blur_on_outside_click(
+        div().id(id).test_support().aria_value(state.read(cx).value()).track_focus(&focus).w_full(), focus,
+    ).child(gpui_kit::component::input::NumberInput::new(state)
+        .accessibility_label(t!("Port")).disabled(disabled).stepper(false).w_full())
 }

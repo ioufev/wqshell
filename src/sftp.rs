@@ -2358,11 +2358,11 @@ impl SftpView {
                     }))
             })
             .child(
-                h_flex()
+                gpui_kit::component::toolbar::Toolbar::new("sftp-tools").small()
                     .flex_none()
                     .items_center()
                     .gap_0p5()
-                    .child(div().w(px(1.)).h(px(16.)).mx_1().bg(visual::divider(cx)))
+                    .content(div().w(px(1.)).h(px(16.)).mx_1().bg(visual::divider(cx)))
                     .child(
                         Button::new("sftp-up")
                             .frequent_toolbar_icon(cx)
@@ -2391,13 +2391,13 @@ impl SftpView {
                             .on_click(cx.listener(|this, _, _, cx| this.go_home(cx))),
                     )
                     .when(self.remote.loading, |bar| {
-                        bar.child(
+                        bar.content(
                             Icon::new(IconName::LoaderCircle)
                                 .small()
                                 .text_color(cx.theme().muted_foreground),
                         )
                     })
-                    .child(div().w(px(1.)).h(px(16.)).mx_1().bg(visual::divider(cx)))
+                    .content(div().w(px(1.)).h(px(16.)).mx_1().bg(visual::divider(cx)))
                     .child(
                         Button::new("sftp-upload")
                             .frequent_toolbar_icon(cx)
@@ -2427,7 +2427,7 @@ impl SftpView {
                             .disabled(!can_download)
                             .on_click(cx.listener(|this, _, _, cx| this.choose_download(cx))),
                     )
-                    .child(render_transfer_popover(
+                    .content(render_transfer_popover(
                         self.transfers.clone(),
                         self.download_directory.clone(),
                         self.change_download_directory.clone(),

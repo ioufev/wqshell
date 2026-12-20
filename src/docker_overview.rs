@@ -260,6 +260,9 @@ fn state_counts(rows: &[Summary]) -> [usize; 3] {
 
 #[derive(Clone)]
 struct DockerColumnDrag(usize);
+const CONTAINERS_WIDTHS: [f32; 4] = [190., 160., 170., 190.];
+const IMAGES_WIDTHS: [f32; 5] = [190., 110., 125., 220., 95.];
+
 
 const SUMMARY_TEMPLATE: &str = r#"{{json .}}{{printf "	"}}{{json (.Label "com.docker.compose.project")}}{{printf "	"}}{{json (.Label "com.docker.compose.service")}}{{printf "	"}}{{json (.Label "com.docker.compose.project.working_dir")}}{{printf "	"}}{{json (.Label "com.docker.compose.project.config_files")}}"#;
 
@@ -415,8 +418,8 @@ impl DockerOverview {
             running_only: false,
             show_images: false,
             images: None,
-            container_widths: [190., 160., 170., 190.],
-            image_widths: [190., 110., 125., 220., 95.],
+            container_widths: crate::columns::load("containers", CONTAINERS_WIDTHS),
+            image_widths: crate::columns::load("images", IMAGES_WIDTHS),
             expanded_launch: false,
             busy: false,
             changing: false,
@@ -898,16 +901,7 @@ impl DockerOverview {
                                 .gap_2()
                                 .child(technical(mirror.clone().into()).flex_1().min_w_0())
                                 .child(
-                                    Button::new(("copy-docker-registry-mirror", index))
-                                        .small()
-                                        .auxiliary_tool()
-                                        .icon(IconName::Copy)
-                                        .tooltip(t!("Copy"))
-                                        .on_click(move |_, _, cx| {
-                                            cx.write_to_clipboard(ClipboardItem::new_string(
-                                                address.clone(),
-                                            ));
-                                        }),
+                                    gpui_kit::component::clipboard::Clipboard::new(("copy-docker-registry-mirror", index)).small().tooltip(t!("Copy")).value(address),
                                 )
                         },
                     )),
@@ -1307,14 +1301,7 @@ impl DockerOverview {
             ))
             .when(reference != "—", |row| {
                 row.child(
-                    Button::new("copy-docker-image-reference")
-                        .xsmall()
-                        .auxiliary_tool()
-                        .icon(IconName::Copy)
-                        .tooltip(t!("Copy"))
-                        .on_click(move |_, _, cx| {
-                            cx.write_to_clipboard(ClipboardItem::new_string(reference.clone()));
-                        }),
+                    gpui_kit::component::clipboard::Clipboard::new("copy-docker-image-reference").small().tooltip(t!("Copy")).value(reference),
                 )
             });
         content.child(
@@ -1889,6 +1876,7 @@ impl DockerOverview {
                         widths[index] = ((drag.event.position.x - drag.bounds.left()).as_f32()
                             - left)
                             .clamp(72., 720.);
+                        crate::columns::save(if this.show_images {"images"} else {"containers"}, widths.to_vec());
                         cx.notify();
                     }
                 }),
@@ -1923,6 +1911,17 @@ impl DockerOverview {
                                     .h_full()
                                     .flex_none()
                                     .cursor(CursorStyle::ResizeLeftRight)
+                                    .on_click(cx.listener(move |this, ev: &gpui_kit::ClickEvent, _, cx| {
+                                        if ev.click_count() != 2 { return; }
+                                        if this.show_images {
+                                            this.image_widths[index] = IMAGES_WIDTHS[index];
+                                            crate::columns::save("images", this.image_widths.to_vec());
+                                        } else {
+                                            this.container_widths[index] = CONTAINERS_WIDTHS[index];
+                                            crate::columns::save("containers", this.container_widths.to_vec());
+                                        }
+                                        cx.notify();
+                                    }))
                                     .on_drag(DockerColumnDrag(index), |_, _, _, cx| {
                                         cx.new(|_| Empty)
                                     })

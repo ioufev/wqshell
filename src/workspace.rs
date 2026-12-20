@@ -1,5 +1,6 @@
 mod quick_controls;
 mod home;
+mod network_table;
 
 use crate::visual::ToolbarButton as _;
 use std::{
@@ -599,7 +600,7 @@ struct SocketInfo {
     received: u64,
 }
 
-#[derive(Default)]
+#[derive(Default, PartialEq)]
 struct NetworkGroup {
     protocol: String,
     pid: u32,
@@ -610,6 +611,20 @@ struct NetworkGroup {
     connections: usize,
     sent: u64,
     received: u64,
+}
+
+struct ProcessWidths([Option<Pixels>; 5]);
+
+impl ProcessWidths {
+    fn save(&self) {
+        crate::columns::save("processes", self.0.iter().map(|w| w.unwrap_or_default().as_f32()).collect());
+    }
+}
+
+impl Default for ProcessWidths {
+    fn default() -> Self {
+        Self(crate::columns::load("processes", [0.; 5]).map(|w| (w > 0.).then_some(px(w))))
+    }
 }
 
 #[derive(Default)]
@@ -628,8 +643,8 @@ struct ToolState {
     history_subscription: Option<Subscription>,
     process_rows: Vec<ProcessInfo>,
     process_sort: ProcessSortState,
-    process_column_widths: [Option<Pixels>; 5],
-    network_column_widths: [Option<Pixels>; 9],
+    process_column_widths: ProcessWidths,
+    network_table: Option<Entity<network_table::State>>,
     process_filter: Option<Entity<InputState>>,
     process_filter_subscription: Option<Subscription>,
     process_refresh: Option<Task<()>>,
@@ -652,8 +667,6 @@ struct ToolState {
 
 struct ProcessColumnDrag(usize);
 
-#[derive(Clone)]
-struct NetworkColumnDrag(usize);
 
 #[derive(Clone)]
 struct SessionTabDrag {
@@ -4314,6 +4327,9 @@ impl Workspace {
             terminal
         } else {
             let active_tool = state.active;
+            if active_tool == ToolKind::Network && state.network_table.is_none() {
+                state.network_table = Some(network_table::create(window, cx));
+            }
             let split = state
                 .session_split
                 .get_or_insert_with(|| cx.new(|_| ResizableState::default()))
@@ -5881,7 +5897,7 @@ impl Workspace {
         };
         let compact = !state.process_overview_visible;
         let (cpu, memory) = self.monitor.read(cx).process_summary();
-        let widths = &state.process_column_widths;
+        let widths = &state.process_column_widths.0;
         let min_width =
             ProcessSort::COLUMNS
                 .iter()
@@ -5981,11 +5997,12 @@ impl Workspace {
                                                 {
                                                     let width =
                                                         drag.event.position.x - drag.bounds.left();
-                                                    state.process_column_widths[index] =
+                                                    state.process_column_widths.0[index] =
                                                         Some(width.clamp(
                                                             column.minimum_width(),
                                                             px(1000.),
                                                         ));
+                                                    state.process_column_widths.save();
                                                     cx.notify();
                                                 }
                                             },
@@ -6030,6 +6047,13 @@ impl Workspace {
                                                 .bottom_0()
                                                 .w(px(8.))
                                                 .cursor(gpui_kit::CursorStyle::ResizeLeftRight)
+                                                .on_click(cx.listener(move |this, ev: &gpui_kit::ClickEvent, _, cx| {
+                                                    if ev.click_count() == 2 && let Some(state) = this.tool_states.get_mut(&tab_id) {
+                                                        state.process_column_widths.0[index] = None;
+                                                        state.process_column_widths.save();
+                                                        cx.notify();
+                                                    }
+                                                }))
                                                 .on_drag(ProcessColumnDrag(index), |_, _, _, cx| {
                                                     cx.new(|_| Empty)
                                                 })
@@ -6293,25 +6317,6 @@ impl Workspace {
         let Some(state) = self.tool_states.get(&tab_id) else {
             return div().into_any_element();
         };
-        let defaults = [88., 100., 120., 48., 88., 64., 88., 82., 82.];
-        let widths = std::array::from_fn::<_, 9, _>(|index| {
-            state.network_column_widths[index].unwrap_or(px(defaults[index]))
-        });
-        let table_width = widths.iter().copied().fold(px(80.), |sum, width| sum + width);
-        let cell = |index: usize| {
-            div().w(widths[index]).flex_none().whitespace_nowrap().text_ellipsis()
-        };
-        let columns = [
-            ("network-pid-header", t!("PID")),
-            ("network-name-header", t!("Name")),
-            ("network-address-header", t!("Listen IP")),
-            ("network-port-header", t!("Port")),
-            ("network-protocol-header", t!("Protocol")),
-            ("network-remote-ips-header", t!("Remote IPs")),
-            ("network-connections-header", t!("Connections")),
-            ("network-uploaded-header", t!("Uploaded")),
-            ("network-downloaded-header", t!("Downloaded")),
-        ];
         let filter = state
             .network_filter
             .as_ref()
@@ -6350,193 +6355,19 @@ impl Workspace {
                 })
                 .into_any_element()
         } else {
-            v_flex()
-                .min_w(table_width)
-                .h_full()
-                .child(
-                    h_flex()
-                        .id("network-table-header")
-                        .test_support()
-                        .h(px(30.))
-                        .flex_none()
-                        .items_center()
-                        .gap(px(8.))
-                        .px(px(8.))
-                        .bg(visual::canvas(cx))
-                        .border_b_1()
-                        .border_color(visual::divider(cx))
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .children(columns.into_iter().enumerate().map(|(index, (id, label))| {
-                            div()
-                                .id(id)
-                                .test_support()
-                                .relative()
-                                .w(widths[index])
-                                .flex_none()
-                                .on_drag_move(cx.listener(
-                                    move |this, drag: &DragMoveEvent<NetworkColumnDrag>, _, cx| {
-                                        if drag.drag(cx).0 == index
-                                            && let Some(state) = this.tool_states.get_mut(&tab_id)
-                                        {
-                                            let width = drag.event.position.x - drag.bounds.left();
-                                            state.network_column_widths[index] =
-                                                Some(width.clamp(px(40.), px(1000.)));
-                                            cx.notify();
-                                        }
-                                    },
-                                ))
-                                .child(cell(index).child(label))
-                                .child(
-                                    div()
-                                        .id(("network-column-divider", index))
-                                        .test_support()
-                                        .absolute()
-                                        .right(px(-4.))
-                                        .top_0()
-                                        .bottom_0()
-                                        .w(px(8.))
-                                        .cursor(gpui_kit::CursorStyle::ResizeLeftRight)
-                                        .on_drag(NetworkColumnDrag(index), |_, _, _, cx| {
-                                            cx.new(|_| Empty)
-                                        })
-                                        .child(
-                                            div().ml(px(3.)).w(px(1.)).h_full()
-                                                .bg(visual::subtle_divider(cx)),
-                                        ),
-                                )
-                        })),
-                )
-                .child(
-                    div()
-                        .id("network-rows")
-                        .test_support()
-                        .flex_1()
-                        .min_h(px(0.))
-                        .overflow_y_scroll()
-                        .children(groups.into_iter().enumerate().map(|(index, group)| {
-                            let local = group.local.clone();
-                            let process = group.process.clone();
-                            let remote_hosts = group
-                                .remote_hosts
-                                .iter()
-                                .cloned()
-                                .collect::<Vec<_>>()
-                                .join(", ");
-                            h_flex()
-                                .id(ElementId::Name(format!("network-row-{index}").into()))
-                                .test_support()
-                                .h(px(28.))
-                                .flex_none()
-                                .items_center()
-                                .gap(px(8.))
-                                .px(px(8.))
-                                .text_sm()
-                                .border_b_1()
-                                .border_color(visual::subtle_divider(cx))
-                                .child(cell(0).child(if group.pid == 0 {
-                                    "—".into()
-                                } else {
-                                    group.pid.to_string()
-                                }))
-                                .child(cell(1).child(
-                                    if group.process.is_empty() {
-                                        "—".to_string()
-                                    } else {
-                                        group.process.clone()
-                                    },
-                                ))
-                                .child(
-                                    cell(2)
-                                        .font(font(cx.theme().mono_font_family.clone()))
-                                        .text_ellipsis()
-                                        .child(socket_host(&group.local).to_string()),
-                                )
-                                .child(
-                                    cell(3)
-                                        .font(font(cx.theme().mono_font_family.clone()))
-                                        .child(socket_port(&group.local).to_string()),
-                                )
-                                .child(cell(4).child(group.protocol.to_uppercase()))
-                                .child(
-                                    cell(5)
-                                        .text_color(cx.theme().muted_foreground)
-                                        .child(group.remote_hosts.len().to_string()),
-                                )
-                                .child(
-                                    cell(6)
-                                        .child(group.connections.to_string()),
-                                )
-                                .child(cell(7).child(if group.sent == 0 {
-                                    "—".into()
-                                } else {
-                                    format_bytes(group.sent)
-                                }))
-                                .child(cell(8).child(if group.received == 0 {
-                                    "—".into()
-                                } else {
-                                    format_bytes(group.received)
-                                }))
-                                .context_menu({
-                                    let remote_hosts = remote_hosts.clone();
-                                    move |menu, _, _| {
-                                        menu.item(
-                                            PopupMenuItem::new(t!("Copy local address"))
-                                                .icon(Icon::new(IconName::Copy))
-                                                .on_click({
-                                                    let local = local.clone();
-                                                    move |_, _, cx| {
-                                                        cx.write_to_clipboard(
-                                                            gpui_kit::ClipboardItem::new_string(
-                                                                local.clone(),
-                                                            ),
-                                                        )
-                                                    }
-                                                }),
-                                        )
-                                        .item(
-                                            PopupMenuItem::new(t!("Copy remote address"))
-                                                .icon(Icon::new(IconName::Copy))
-                                                .on_click({
-                                                    let remote_hosts = remote_hosts.clone();
-                                                    move |_, _, cx| {
-                                                        cx.write_to_clipboard(
-                                                            gpui_kit::ClipboardItem::new_string(
-                                                                remote_hosts.clone(),
-                                                            ),
-                                                        )
-                                                    }
-                                                }),
-                                        )
-                                        .item(
-                                            PopupMenuItem::new(t!("Copy process"))
-                                                .icon(Icon::new(IconName::Copy))
-                                                .on_click({
-                                                    let process = process.clone();
-                                                    move |_, _, cx| {
-                                                        cx.write_to_clipboard(
-                                                            gpui_kit::ClipboardItem::new_string(
-                                                                process.clone(),
-                                                            ),
-                                                        )
-                                                    }
-                                                }),
-                                        )
-                                    }
-                                })
-                                .into_any_element()
-                        })),
-                )
+            let table = state.network_table.as_ref().expect("network table initialized");
+            table.update(cx, |table, cx| {
+                if table.delegate().rows != groups {
+                    table.delegate_mut().rows = groups;
+                    cx.notify();
+                }
+            });
+            div().id("network-table-header").test_support().size_full()
+                .child(gpui_kit::component::table::DataTable::new(table).small().bordered(false))
                 .into_any_element()
         };
-        div()
-            .id("network-table")
-            .test_support()
-            .flex_1()
-            .min_h(px(0.))
-            .overflow_x_scroll()
-            .child(content)
-            .into_any_element()
+        div().id("network-table").test_support().flex_1().min_h_0().min_w_0()
+            .child(content).into_any_element()
     }
 
     fn render_process_sort_button(

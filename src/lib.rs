@@ -37,3 +37,5 @@ mod sync;
 pub mod terminal;
 mod visual;
 pub mod workspace;
+
+mod columns;

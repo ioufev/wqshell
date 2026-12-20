@@ -232,24 +232,20 @@ fn build_settings(
         cx,
     );
     let dialog_window = window.window_handle();
-    let icon_hex = cx.new(|cx| InputState::new(window, cx)
-        .default_value(format!("#{:06X}", settings.host_icon_color.rgb())));
+    use gpui_kit::component::color_picker::{ColorPickerState, ColorPickerEvent, ColorSelect};
+    let icon_picker = cx.new(|cx| ColorPickerState::new(window, cx)
+        .default_value(rgb(settings.host_icon_color.rgb())));
     {
         let settings = extended_settings.clone();
         let change = on_extended_change.clone();
-        subscriptions.borrow_mut().push(cx.subscribe(&icon_hex, move |input, event, cx| {
-            if matches!(event, InputEvent::Change) {
-                let value = input.read(cx).value();
-                let _ = cx.update_window(dialog_window, |_, window, cx| {
-                    if let Some(hex) = crate::settings::parse_hex_color(value.trim()) {
-                        let mut next = settings.borrow().clone();
-                        if next.host_icon_color.rgb() != hex {
-                            next.host_icon_color = HostIconColor::Hex(hex);
-                            change(next, window, cx);
-                        }
-                    }
-                    cx.refresh_windows();
-                });
+        subscriptions.borrow_mut().push(cx.subscribe(&icon_picker, move |_, event, cx| {
+            if let ColorPickerEvent::Change(Some(color)) = event {
+                let hex = u32::from(color.to_rgb()) >> 8;
+                let mut next = settings.borrow().clone();
+                if next.host_icon_color.rgb() != hex {
+                    next.host_icon_color = HostIconColor::Hex(hex);
+                    let _ = cx.update_window(dialog_window, |_, window, cx| change(next, window, cx));
+                }
             }
         }));
     }
@@ -562,45 +558,12 @@ fn build_settings(
                                         .child(preference_row(t!("Show host address"), address))
                                         .child(preference_row(t!("Host icons"), icon_styles))
                                         .when(current_icon_style == HostIconStyle::Custom, |page| {
-                                            let selected = extended_settings.borrow().host_icon_color;
-                                            let colors = [
-                                                (HostIconColor::Blue, t!("Blue")),
-                                                (HostIconColor::Cyan, t!("Cyan")),
-                                                (HostIconColor::Green, t!("Green")),
-                                                (HostIconColor::Purple, t!("Purple")),
-                                                (HostIconColor::Orange, t!("Orange")),
-                                                (HostIconColor::Red, t!("Red")),
-                                                (HostIconColor::Gray, t!("Gray")),
-                                            ];
-                                            let valid = crate::settings::parse_hex_color(icon_hex.read(cx).value().trim()).is_some();
-                                            page.child(preference_row(t!("Icon color"), h_flex().gap_2().children(
-                                                colors.into_iter().map(|(color, label)| {
-                                                    let settings = extended_settings.clone();
-                                                    let change = on_extended_change.clone();
-                                                    let input = icon_hex.clone();
-                                                    let ink = rgb(color.rgb());
-                                                    div()
-                                                        .id(ElementId::Name(format!("host-icon-{color:?}").into()))
-                                                        .aria_label(label)
-                                                        .size(px(24.)).rounded_full().border_2()
-                                                        .border_color(if selected.rgb() == color.rgb() { ink.into() } else { transparent_black() })
-                                                        .p(px(2.)).cursor_pointer()
-                                                        .child(div().size_full().rounded_full().bg(ink))
-                                                        .on_click(move |_, window, cx| {
-                                                            let mut next = settings.borrow().clone();
-                                                            next.host_icon_color = color;
-                                                            change(next, window, cx);
-                                                            input.update(cx, |field, cx| field.set_value(format!("#{:06X}", color.rgb()), window, cx));
-                                                        })
-                                                })
-                                            )))
-                                            .child(preference_row("HEX", h_flex().gap_2().items_center()
-                                                .child(crate::dialog_input::validated_preference(
-                                                    &icon_hex, cx, Input::new(&icon_hex).id("host-icon-hex"), valid,
-                                                ).w(px(116.)))
-                                                .child(div().size(px(20.)).rounded_full().bg(rgb(selected.rgb())))))
-                                            .when(!valid, |page| page.child(div().text_sm().text_color(cx.theme().danger)
-                                                .child(t!("Use a six-digit hex color, for example #e14646."))))
+                                            let colors = [HostIconColor::Blue, HostIconColor::Cyan, HostIconColor::Green,
+                                                HostIconColor::Purple, HostIconColor::Orange, HostIconColor::Red, HostIconColor::Gray];
+                                            page.child(preference_row(t!("Icon color"),
+                                                ColorSelect::new(&icon_picker)
+                                                    .accessibility_label(t!("Icon color"))
+                                                    .featured_colors(colors.map(|c| rgb(c.rgb()).into()).to_vec())))
                                         })
                                         .into_any_element()
                                 }

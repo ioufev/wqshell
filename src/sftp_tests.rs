@@ -596,7 +596,7 @@ fn file_layout_keeps_headers_outside_the_scrolling_panes() {
     let path_input_position = path_bar.find(".id(\"sftp-path-input\")").unwrap();
     assert!(path_bar[..path_input_position].contains("Input::new("));
     let path_field = &path_bar[path_input_position..]
-        .split_once(".child(\n                h_flex()")
+        .split_once("Toolbar::new(\"sftp-tools\")")
         .unwrap()
         .0;
     assert!(path_field.contains(".h(px(32.))"));

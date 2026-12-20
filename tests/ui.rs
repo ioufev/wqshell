@@ -2186,28 +2186,17 @@ fn shell_tabs_switch_host_scoped_tool_tabs(cx: &mut TestAppContext) {
             );
         });
         window.render_frame(cx);
-        assert!(window.try_find("network-row-0").is_some());
+        assert!(window.try_find("network-row-0-0").is_some());
         assert!(window.try_find("network-table-header").is_some());
-        assert_eq!(
-            window.find("network-connections-header").bounds().size.width,
-            px(88.)
-        );
-        assert_eq!(
-            window.find("network-protocol-header").bounds().size.width,
-            px(88.)
-        );
-
         let pid = window.find("network-pid-header").bounds();
-        assert_eq!(pid.size.width, px(88.));
-        let divider = window.find(("network-column-divider", 0usize)).bounds().center();
+        let name = window.find("network-name-header").bounds();
+        assert_eq!(name.left() - pid.left(), px(104.));
+        assert_eq!(window.find("network-protocol-header").bounds().size.width,
+                   window.find("network-connections-header").bounds().size.width);
+        let divider = point((pid.right() + name.left()) / 2., pid.center().y);
         window.drag(divider, point(divider.x + px(36.), divider.y), cx);
         window.render_frame(cx);
-        let resized_pid = window.find("network-pid-header").bounds();
-        assert!(resized_pid.size.width > pid.size.width + px(24.));
-        assert_eq!(
-            window.find("network-name-header").bounds().left(),
-            resized_pid.right() + px(8.)
-        );
+        assert!(window.find("network-name-header").bounds().left() > name.left() + px(24.));
 
         window.click("tool-route-trace", cx);
         window.render_frame(cx);
