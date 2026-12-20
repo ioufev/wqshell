@@ -4386,3 +4386,24 @@ _version: 2
 "List view":
   en: List
   zh-CN: 列表
+"Ubuntu icon":
+  en: Ubuntu icon
+  zh-CN: Ubuntu 图标
+"Ubuntu mark":
+  en: Symbol
+  zh-CN: 透明橙标
+"Ubuntu classic":
+  en: Classic
+  zh-CN: 经典橙白
+"Ubuntu heritage":
+  en: Tricolor
+  zh-CN: 复古三色
+"Ubuntu circle":
+  en: Circle
+  zh-CN: 现代圆标
+"Ubuntu soft":
+  en: Soft
+  zh-CN: 浅橙圆底
+"Ubuntu square":
+  en: Square
+  zh-CN: 圆角方标

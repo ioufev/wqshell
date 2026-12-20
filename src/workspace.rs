@@ -866,6 +866,7 @@ impl Workspace {
             panel.show_host_address = settings.show_host_address;
             panel.host_icon_color = settings.host_icon_color;
             panel.host_icon_style = settings.host_icon_style;
+            panel.ubuntu_icon = settings.ubuntu_icon;
             panel
         });
         let manager_panel = cx.new(|cx| {
@@ -873,6 +874,7 @@ impl Workspace {
             panel.probe_runtime = Some(runtime.handle().clone());
             panel.host_icon_color = settings.host_icon_color;
             panel.host_icon_style = settings.host_icon_style;
+            panel.ubuntu_icon = settings.ubuntu_icon;
             panel.enable_manager(cx);
             panel
         });
@@ -1083,6 +1085,7 @@ impl Workspace {
             show_host_address: self.host_panel.read(cx).show_host_address,
             host_icon_color: self.host_panel.read(cx).host_icon_color,
             host_icon_style: self.host_panel.read(cx).host_icon_style,
+            ubuntu_icon: self.host_panel.read(cx).ubuntu_icon,
             terminal_scheme: self.terminal_scheme,
             terminal_font: self.terminal_font.clone(),
             terminal_cjk_font: self.terminal_cjk_font.clone(),
@@ -1269,16 +1272,19 @@ impl Workspace {
             if panel.show_host_address != next.show_host_address
                 || panel.host_icon_color != next.host_icon_color
                 || panel.host_icon_style != next.host_icon_style
+                || panel.ubuntu_icon != next.ubuntu_icon
             {
                 panel.show_host_address = next.show_host_address;
                 panel.host_icon_color = next.host_icon_color;
                 panel.host_icon_style = next.host_icon_style;
+                panel.ubuntu_icon = next.ubuntu_icon;
                 cx.notify();
             }
         });
         self.manager_panel.update(cx, |panel,cx| {
             panel.host_icon_color = next.host_icon_color;
             panel.host_icon_style = next.host_icon_style;
+            panel.ubuntu_icon = next.ubuntu_icon;
             cx.notify();
         });
         cx.set_global(MinimizeOnClose(next.minimize_on_close));

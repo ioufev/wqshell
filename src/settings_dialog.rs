@@ -21,7 +21,7 @@ use gpui_kit::*;
 
 use crate::i18n::{Language, t};
 use crate::settings::{
-    Appearance, HostIconColor, HostIconStyle, MAX_TERMINAL_FONT_SIZE, MAX_TERMINAL_LINE_HEIGHT, MIN_TERMINAL_FONT_SIZE,
+    Appearance, HostIconColor, HostIconStyle, UbuntuIcon, MAX_TERMINAL_FONT_SIZE, MAX_TERMINAL_LINE_HEIGHT, MIN_TERMINAL_FONT_SIZE,
     MIN_TERMINAL_LINE_HEIGHT, Settings, installed_chinese_fonts, installed_monospace_fonts,
 };
 use crate::settings_pages::{self, BackgroundEditor, HighlightRulesEditor, ShortcutsEditor};
@@ -559,6 +559,11 @@ fn build_settings(
                                         .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(t!("Hosts")))
                                         .child(preference_row(t!("Show host address"), address))
                                         .child(preference_row(t!("Host icons"), icon_styles))
+                                        .when(current_icon_style == HostIconStyle::Brand, |page| {
+                                            page.child(ubuntu_icon_choices(
+                                                extended_settings.clone(), on_extended_change.clone(), cx,
+                                            ))
+                                        })
                                         .when(current_icon_style == HostIconStyle::Custom, |page| {
                                             let colors = [HostIconColor::Blue, HostIconColor::Cyan, HostIconColor::Green,
                                                 HostIconColor::Purple, HostIconColor::Orange, HostIconColor::Red, HostIconColor::Gray];
@@ -935,6 +940,54 @@ impl SelectItem for LanguageOption {
     fn value(&self) -> &Language {
         &self.0
     }
+}
+
+fn ubuntu_icon_choices(
+    settings: Rc<RefCell<Settings>>,
+    change: Rc<ExtendedCallback>,
+    cx: &App,
+) -> impl IntoElement {
+    let selected = settings.borrow().ubuntu_icon;
+    let options = [
+        ("ubuntu-mark", UbuntuIcon::Mark, t!("Ubuntu mark")),
+        ("ubuntu-classic", UbuntuIcon::Classic, t!("Ubuntu classic")),
+        ("ubuntu-heritage", UbuntuIcon::Heritage, t!("Ubuntu heritage")),
+        ("ubuntu-circle", UbuntuIcon::Circle, t!("Ubuntu circle")),
+        ("ubuntu-soft", UbuntuIcon::Soft, t!("Ubuntu soft")),
+        ("ubuntu-square", UbuntuIcon::Square, t!("Ubuntu square")),
+    ];
+    v_flex()
+        .gap_2()
+        .mt_2()
+        .child(div().font_weight(FontWeight::MEDIUM).child(t!("Ubuntu icon")))
+        .child(div().grid().grid_cols(3).gap_2().w_full().children(
+            options.into_iter().map(|(id, style, label)| {
+                let state = settings.clone();
+                let change = change.clone();
+                let active = selected == style;
+                h_flex()
+                    .id(id)
+                    .test_support()
+                    .min_w_0()
+                    .h(px(54.))
+                    .px_3()
+                    .gap_2()
+                    .rounded_lg()
+                    .border_1()
+                    .border_color(visual::divider(cx))
+                    .cursor_pointer()
+                    .hover(|row| row.bg(visual::hover(cx)))
+                    .when(active, |row| row.bg(visual::selected(cx)).border_color(cx.theme().primary))
+                    .child(crate::host_panel::ubuntu_host_icon(style, px(26.), cx))
+                    .child(div().flex_1().min_w_0().text_sm().truncate().child(label))
+                    .when(active, |row| row.child(Icon::new(IconName::Check).small().text_color(cx.theme().primary)))
+                    .on_click(move |_, window, cx| {
+                        let mut next = state.borrow().clone();
+                        next.ubuntu_icon = style;
+                        change(next, window, cx);
+                    })
+            }),
+        ))
 }
 
 fn general_page(

@@ -300,6 +300,18 @@ impl Default for TerminalVisuals {
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+pub enum UbuntuIcon {
+    #[default]
+    Mark,
+    Classic,
+    Heritage,
+    Circle,
+    Soft,
+    Square,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum HostIconStyle {
     #[default]
     Brand,
@@ -359,6 +371,8 @@ pub struct SettingsExtras {
     pub host_icon_color: HostIconColor,
     #[serde(default)]
     pub host_icon_style: HostIconStyle,
+    #[serde(default)]
+    pub ubuntu_icon: UbuntuIcon,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub hidden_tool_tabs: BTreeSet<String>,
     #[serde(default)]
@@ -390,6 +404,7 @@ pub struct Settings {
     pub minimize_on_close: bool,
     pub host_icon_color: HostIconColor,
     pub host_icon_style: HostIconStyle,
+    pub ubuntu_icon: UbuntuIcon,
     pub hidden_tool_tabs: BTreeSet<String>,
     pub terminal_scheme: TerminalScheme,
     pub terminal_font: String,
@@ -418,6 +433,7 @@ impl Default for Settings {
             minimize_on_close: false,
             host_icon_color: HostIconColor::default(),
             host_icon_style: HostIconStyle::default(),
+            ubuntu_icon: UbuntuIcon::default(),
             hidden_tool_tabs: BTreeSet::new(),
             terminal_scheme: TerminalScheme::default(),
             terminal_font: default_terminal_font().to_string(),
@@ -510,6 +526,7 @@ impl Settings {
         settings.minimize_on_close = extras.minimize_on_close;
         settings.host_icon_color = extras.host_icon_color;
         settings.host_icon_style = extras.host_icon_style;
+        settings.ubuntu_icon = extras.ubuntu_icon;
         settings.hidden_tool_tabs = extras.hidden_tool_tabs;
         settings.cursor_style = extras.cursor_style;
         settings.cursor_blinking = extras.cursor_blinking;
@@ -603,6 +620,7 @@ impl Settings {
             minimize_on_close: self.minimize_on_close,
             host_icon_color: self.host_icon_color,
             host_icon_style: self.host_icon_style,
+            ubuntu_icon: self.ubuntu_icon,
             hidden_tool_tabs: self.hidden_tool_tabs,
             cursor_style: self.cursor_style,
             cursor_blinking: self.cursor_blinking,
@@ -905,6 +923,7 @@ mod tests {
             file_icon_theme: crate::file_icons::FileIconTheme::Monochrome,
             show_host_address: true,
             minimize_on_close: true,
+            ubuntu_icon: UbuntuIcon::Heritage,
             host_icon_color: HostIconColor::Hex(0x123abc),
             host_icon_style: HostIconStyle::Custom,
             hidden_tool_tabs: BTreeSet::from(["network".into(), "docker".into()]),

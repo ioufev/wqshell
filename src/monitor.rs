@@ -2298,7 +2298,7 @@ impl SystemInfo {
         use crate::dialog_input::selectable_text;
         let system = &self.groups[0].rows;
         let logo = if self.family == "ubuntu" {
-            crate::host_panel::ubuntu_badge(px(46.), true)
+            crate::host_panel::ubuntu_host_icon(crate::settings::UbuntuIcon::Circle, px(46.), cx)
         } else {
             div().child(
                 crate::host_panel::host_system_mark(

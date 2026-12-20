@@ -24,7 +24,7 @@ use wqshell_hosts::{
     host_key_passphrase_key, host_password_key,
 };
 
-use crate::settings::{HostIconColor, HostIconStyle};
+use crate::settings::{HostIconColor, HostIconStyle, UbuntuIcon};
 use crate::{credential_dialog, group_dialog, host_dialog, i18n::t, import_dialog, visual};
 
 const CONNECTION_BACKUP_LIMIT: u64 = 4 * 1024 * 1024;
@@ -137,27 +137,8 @@ fn host_mark_size(family: &str, interface_size: f32) -> Pixels {
     px(base + (interface_size.round().clamp(13., 16.) - 14.) * 0.5)
 }
 
-/// Use the compact monochrome mark in the sidebar and the full logo in the overview.
-pub(crate) fn ubuntu_badge(size: Pixels, round: bool) -> Div {
-    let (artwork, mark_size, radius) = if round {
-        (include_bytes!("../assets/host-icons/ubuntu.svg").as_slice(), size * 0.74, size * 0.5)
-    } else {
-        let mark = px((size.as_f32() * 11. / 16.).round());
-        (include_bytes!("../assets/host-icons/ubuntu-mono.svg").as_slice(), mark, size * 0.25)
-    };
-    h_flex()
-        .size(size)
-        .rounded(radius)
-        .bg(rgb(0xe95420))
-        .justify_center()
-        .items_center()
-        .child(
-            Icon::default()
-                .data(artwork)
-                .size(mark_size)
-                .text_color(rgb(0xffffff)),
-        )
-}
+mod ubuntu;
+pub(crate) use ubuntu::ubuntu_host_icon;
 
 pub(crate) fn host_system_mark(
     family: &str,
@@ -271,6 +252,7 @@ pub struct HostPanel {
     pub(crate) show_host_address: bool,
     pub(crate) host_icon_color: HostIconColor,
     pub(crate) host_icon_style: HostIconStyle,
+    pub(crate) ubuntu_icon: UbuntuIcon,
     credentials: Vec<Credential>,
     page: PanelPage,
     expanded: HashSet<String>,
@@ -319,6 +301,7 @@ impl HostPanel {
             show_host_address: false,
             host_icon_color: HostIconColor::default(),
             host_icon_style: HostIconStyle::default(),
+            ubuntu_icon: UbuntuIcon::default(),
             credentials,
             page: PanelPage::Hosts,
             expanded,
@@ -392,7 +375,7 @@ impl HostPanel {
         };
         let size = host_mark_size(family, interface_size);
         let content = if family == "ubuntu" && self.host_icon_style == HostIconStyle::Brand {
-            ubuntu_badge(size, false).into_any_element()
+            ubuntu_host_icon(self.ubuntu_icon, size, cx).into_any_element()
         } else if self.host_icon_style == HostIconStyle::Brand
             && let Some(image) = host_system_icon(family)
         {

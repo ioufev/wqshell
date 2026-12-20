@@ -3617,6 +3617,27 @@ fn extended_settings_pages_apply_and_persist_changes(cx: &mut TestAppContext) {
         window.click("close-action-false", cx);
         window.render_frame(cx);
         assert!(!settings.borrow().minimize_on_close);
+        window.click("settings-hosts", cx);
+        window.render_frame(cx);
+        use wqshell::settings::UbuntuIcon;
+        for (id, choice) in [
+            ("ubuntu-classic", UbuntuIcon::Classic),
+            ("ubuntu-heritage", UbuntuIcon::Heritage),
+            ("ubuntu-circle", UbuntuIcon::Circle),
+            ("ubuntu-soft", UbuntuIcon::Soft),
+            ("ubuntu-square", UbuntuIcon::Square),
+            ("ubuntu-mark", UbuntuIcon::Mark),
+        ] {
+            assert!(window.find(id).visible());
+            window.click(id, cx);
+            window.render_frame(cx);
+            assert_eq!(settings.borrow().ubuntu_icon, choice);
+        }
+        window.click("host-icon-style-generic", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("ubuntu-mark").is_none());
+        window.click("host-icon-style-brand", cx);
+        window.render_frame(cx);
         window.click("settings-transfers", cx);
         window.render_frame(cx);
         assert!(window.try_find("settings-transfers-page").is_some());
