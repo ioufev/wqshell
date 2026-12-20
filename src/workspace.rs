@@ -184,6 +184,9 @@ impl Global for SessionScheme {}
 struct HiddenToolTabs(BTreeSet<String>);
 impl gpui_kit::Global for HiddenToolTabs {}
 
+struct MinimizeOnClose(bool);
+impl gpui_kit::Global for MinimizeOnClose {}
+
 pub(crate) fn http_mapping_port(cx: &App) -> u16 {
     cx.try_global::<HttpMappingPort>()
         .map_or(wqshell_ssh::DEFAULT_HTTP_FORWARD_PORT, |value| value.0)
@@ -806,6 +809,16 @@ impl Workspace {
         if cx.try_global::<HttpMappingPort>().is_none() {
             cx.set_global(HttpMappingPort(settings.http_forward_port));
         }
+        if cx.try_global::<MinimizeOnClose>().is_none() {
+            cx.set_global(MinimizeOnClose(settings.minimize_on_close));
+        }
+        window.on_window_should_close(cx, |window, cx| {
+            if cx.global::<MinimizeOnClose>().0 {
+                window.minimize_window();
+                return false;
+            }
+            true
+        });
         if cx.try_global::<HiddenToolTabs>().is_none() {
             cx.set_global(HiddenToolTabs(settings.hidden_tool_tabs.clone()));
         }
@@ -1063,6 +1076,7 @@ impl Workspace {
             language: self.language,
             appearance: self.appearance,
             interface_font_size: (cx.theme().font_size.as_f32() * 0.875).round() as u32,
+            minimize_on_close: cx.global::<MinimizeOnClose>().0,
             show_host_address: self.host_panel.read(cx).show_host_address,
             host_icon_color: self.host_panel.read(cx).host_icon_color,
             host_icon_style: self.host_panel.read(cx).host_icon_style,
@@ -1264,6 +1278,7 @@ impl Workspace {
             panel.host_icon_style = next.host_icon_style;
             cx.notify();
         });
+        cx.set_global(MinimizeOnClose(next.minimize_on_close));
         if cx.global::<HiddenToolTabs>().0 != next.hidden_tool_tabs {
             cx.set_global(HiddenToolTabs(next.hidden_tool_tabs.clone()));
         }

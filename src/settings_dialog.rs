@@ -516,6 +516,8 @@ fn build_settings(
                                     selected_appearance.get(),
                                     selected_appearance.clone(),
                                     change_appearance.clone(),
+                                    extended_settings.clone(),
+                                    on_extended_change.clone(),
                                     cx,
                                 ),
                                 SettingsSection::Hosts => {
@@ -940,6 +942,8 @@ fn general_page(
     selected: Appearance,
     selected_state: Rc<Cell<Appearance>>,
     change_appearance: Rc<AppearanceCallback>,
+    settings: Rc<RefCell<Settings>>,
+    change: Rc<ExtendedCallback>,
     cx: &mut App,
 ) -> AnyElement {
     let appearance = ButtonGroup::new("settings-appearance-options")
@@ -990,6 +994,25 @@ fn general_page(
             ),
         ))
         .child(preference_row(t!("Appearance"), appearance))
+        .child(preference_row(
+            t!("When closing the main window"),
+            ButtonGroup::new("settings-close-action")
+                .small().outline().w(px(228.))
+                .children([(false, t!("Close")), (true, t!("Minimize window"))]
+                    .into_iter().map(|(minimize, label)| {
+                        let state = settings.clone();
+                        let change = change.clone();
+                        preference_segment(
+                            format!("close-action-{minimize}"),
+                            settings.borrow().minimize_on_close == minimize,
+                            cx,
+                        ).label(label).on_click(move |_, window, cx| {
+                            let mut next = state.borrow().clone();
+                            next.minimize_on_close = minimize;
+                            change(next, window, cx);
+                        })
+                    })),
+        ))
         .into_any_element()
 }
 

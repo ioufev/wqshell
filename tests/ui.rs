@@ -3610,6 +3610,13 @@ fn extended_settings_pages_apply_and_persist_changes(cx: &mut TestAppContext) {
     cx.run_until_parked();
 
     cx.update_window(handle.into(), |_, window, cx| {
+        assert!(!settings.borrow().minimize_on_close);
+        window.click("close-action-true", cx);
+        window.render_frame(cx);
+        assert!(settings.borrow().minimize_on_close);
+        window.click("close-action-false", cx);
+        window.render_frame(cx);
+        assert!(!settings.borrow().minimize_on_close);
         window.click("settings-transfers", cx);
         window.render_frame(cx);
         assert!(window.try_find("settings-transfers-page").is_some());

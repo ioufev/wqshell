@@ -4351,3 +4351,22 @@ _version: 2
 "{count} credentials":
   en: "%{count} credentials"
   zh-CN: "%{count} 个凭据"
+
+"When closing the main window":
+  en: On close
+  zh-CN: 关闭主窗口时
+"Save image on server":
+  en: Save image on server
+  zh-CN: 导出镜像到服务器
+"Stop export":
+  en: Stop export
+  zh-CN: 停止导出
+"Export stopped":
+  en: Export stopped
+  zh-CN: 已停止导出
+"Download the archive from Files.":
+  en: Download the archive from Files.
+  zh-CN: 导出后可在文件页下载。
+"Archive already exists":
+  en: Archive already exists
+  zh-CN: 同名文件已存在，请更换目录或移走已有文件

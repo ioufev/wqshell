@@ -354,6 +354,8 @@ pub struct SettingsExtras {
     #[serde(default)]
     pub show_host_address: bool,
     #[serde(default)]
+    pub minimize_on_close: bool,
+    #[serde(default)]
     pub host_icon_color: HostIconColor,
     #[serde(default)]
     pub host_icon_style: HostIconStyle,
@@ -385,6 +387,7 @@ pub struct Settings {
     pub appearance: Appearance,
     pub interface_font_size: u32,
     pub show_host_address: bool,
+    pub minimize_on_close: bool,
     pub host_icon_color: HostIconColor,
     pub host_icon_style: HostIconStyle,
     pub hidden_tool_tabs: BTreeSet<String>,
@@ -412,6 +415,7 @@ impl Default for Settings {
             appearance: Appearance::default(),
             interface_font_size: 14,
             show_host_address: false,
+            minimize_on_close: false,
             host_icon_color: HostIconColor::default(),
             host_icon_style: HostIconStyle::default(),
             hidden_tool_tabs: BTreeSet::new(),
@@ -503,6 +507,7 @@ impl Settings {
         }
         settings.file_icon_theme = extras.file_icon_theme;
         settings.show_host_address = extras.show_host_address;
+        settings.minimize_on_close = extras.minimize_on_close;
         settings.host_icon_color = extras.host_icon_color;
         settings.host_icon_style = extras.host_icon_style;
         settings.hidden_tool_tabs = extras.hidden_tool_tabs;
@@ -595,6 +600,7 @@ impl Settings {
             http_forward_port: Some(self.http_forward_port),
             file_icon_theme: self.file_icon_theme,
             show_host_address: self.show_host_address,
+            minimize_on_close: self.minimize_on_close,
             host_icon_color: self.host_icon_color,
             host_icon_style: self.host_icon_style,
             hidden_tool_tabs: self.hidden_tool_tabs,
@@ -898,6 +904,7 @@ mod tests {
             ask_download_destination: true,
             file_icon_theme: crate::file_icons::FileIconTheme::Monochrome,
             show_host_address: true,
+            minimize_on_close: true,
             host_icon_color: HostIconColor::Hex(0x123abc),
             host_icon_style: HostIconStyle::Custom,
             hidden_tool_tabs: BTreeSet::from(["network".into(), "docker".into()]),

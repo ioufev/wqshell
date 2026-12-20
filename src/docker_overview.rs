@@ -1,7 +1,7 @@
 //! Read-only Docker instance and container inspection for a terminal session.
 
 use crate::visual::ToolbarButton as _;
-use std::{collections::HashSet, io::Write as _, path::PathBuf, rc::Rc};
+use std::{collections::HashSet, rc::Rc};
 
 use anyhow::{Context as _, ensure};
 use gpui_kit::assets::IconName;
@@ -362,6 +362,7 @@ pub(crate) struct DockerOverview {
     expanded_launch: bool,
     busy: bool,
     changing: bool,
+    export: Option<(String, String)>,
     error: Option<String>,
     request: u64,
     list_scroll: ScrollHandle,
@@ -423,6 +424,7 @@ impl DockerOverview {
             expanded_launch: false,
             busy: false,
             changing: false,
+            export: None,
             error: None,
             request: 0,
             list_scroll: ScrollHandle::new(),
@@ -2004,49 +2006,116 @@ impl DockerOverview {
         if self.busy || self.access.read(cx).elevated() {
             return;
         }
-        let Some(save) = self.image_command("save", &reference) else {
-            return;
-        };
         let Some(inspect) = self.image_command("inspect --format '{{.Id}}'", &reference) else {
             return;
         };
+        let docker = self.instances[self.active].0.command();
+        let changed = shell_quote(&t!("The image reference changed. Refresh and try again."));
+        let check = format!(
+            "identity=$({inspect}) || exit; if [ \"$identity\" != {} ]; then printf '%s\\n' {changed} >&2; exit 1; fi",
+            shell_quote(&expected_id),
+        );
+        let name = format!("{}.tar", reference.replace(['/', ':', '@', '\\'], "_"));
+        let input = cx.new(|cx| InputState::new(window, cx).default_value("/tmp"));
+        let view = cx.entity().downgrade();
+        window.open_alert_dialog(cx, move |alert, _, cx| {
+            let field = input.clone();
+            let view = view.clone();
+            let save = format!("{docker} image save -- {}", shell_quote(&reference));
+            let check = check.clone();
+            let name = name.clone();
+            alert.title(t!("Save image on server"))
+                .description(v_flex().gap_2()
+                    .child(t!("Remote directory"))
+                    .child(crate::dialog_input::field_input(&input, cx, Input::new(&input).small()))
+                    .child(name.clone())
+                    .child(t!("Download the archive from Files.")))
+                .button_props(DialogButtonProps::default()
+                    .show_cancel(true)
+                    .cancel_text(t!("Cancel"))
+                    .ok_text(t!("Export image"))
+                    .on_ok(move |_, window, cx| {
+                        let value = field.read(cx).value();
+                        let dir = value.trim();
+                        if !dir.starts_with('/') || dir.chars().any(char::is_control) {
+                            window.push_notification(t!("Enter an absolute remote directory."), cx);
+                            return false;
+                        }
+                        let dir = dir.trim_end_matches('/');
+                        let dest = format!("{dir}/{name}");
+                        let work = format!("{dir}/.wqshell-{}", uuid::Uuid::new_v4());
+                        let cmd = format!("{check}; sh -c {} export {} {} {} {save}",
+                            shell_quote(include_str!("docker_export.sh")), shell_quote(&dest),
+                            shell_quote(&work), shell_quote(&t!("Archive already exists")));
+                        let _ = view.update(cx, |this, cx| {
+                            this.start_export(cmd, dest, work, window, cx);
+                        });
+                        true
+                    }))
+        });
+    }
+
+    fn start_export(&mut self, command: String, dest: String, work: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy || self.access.read(cx).elevated() { return; }
         let Some(writer) = self.terminal.read(cx).session_writer() else {
             window.push_notification(t!("Docker requires an active SSH session."), cx);
             return;
         };
-        let changed = shell_quote(&t!("The image reference changed. Refresh and try again."));
-        let command = format!(
-            "identity=$({inspect}) || exit; if [ \"$identity\" != {} ]; then printf '%s\\n' {changed} >&2; exit 1; fi; {save}",
-            shell_quote(&expected_id),
-        );
-        let directory = dirs::download_dir()
-            .or_else(dirs::home_dir)
-            .unwrap_or_else(|| PathBuf::from("."));
-        let name = reference.replace(['/', ':', '@', '\\'], "_");
-        let chooser = cx.prompt_for_new_path(&directory, Some(&format!("{name}.tar")));
         self.busy = true;
+        self.export = Some((dest.clone(), String::new()));
         cx.notify();
         cx.spawn_in(window, async move |view, cx| {
             let result = async {
-                let Some(path) = chooser.await?? else {
-                    return Ok(false);
-                };
-                let stream = writer.stream_stdout(command)?;
-                let _ = view.update_in(cx, |this, _, cx| {
-                    this.changing = true;
-                    cx.notify();
-                });
-                cx.background_executor()
-                    .spawn(save_image_archive(path, stream))
-                    .await?;
-                Ok::<_, anyhow::Error>(true)
-            }
-            .await;
+                let mut stream = writer.stream_stdout(command)?;
+                let mut output = Vec::new();
+                let mut ready = false;
+                while let Some(chunk) = stream.recv().await {
+                    output.extend(chunk?);
+                    if !ready && output.ends_with(b"ready\n") {
+                        ready = true;
+                        view.update_in(cx, |this, _, cx| {
+                            this.export = Some((dest.clone(), work.clone()));
+                            cx.notify();
+                        })?;
+                    }
+                }
+                ensure!(output.ends_with(b"saved\n") || output.ends_with(b"stopped\n"),
+                    "{}", t!("Docker returned an empty image archive."));
+                Ok::<_, anyhow::Error>(output.ends_with(b"saved\n"))
+            }.await;
             let _ = view.update_in(cx, |this, window, cx| {
-                this.finish_image_transfer(result, t!("Image exported"), window, cx);
+                this.busy = false;
+                this.export = None;
+                let message = match result {
+                    Ok(true) => format!("{} · {dest}", t!("Image exported")),
+                    Ok(false) => t!("Export stopped").to_string(),
+                    Err(e) => format!("{} · {dest} · {e}", t!("Export image")),
+                };
+                window.push_notification(message, cx);
+                cx.notify();
             });
-        })
-        .detach();
+        }).detach();
+    }
+
+    fn stop_export(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((_, work)) = &self.export else { return };
+        if work.is_empty() { return; }
+        let Some(writer) = self.terminal.read(cx).session_writer() else {
+            window.push_notification(t!("Docker requires an active SSH session."), cx);
+            return;
+        };
+        let reply = writer.exec(format!("rmdir {}", shell_quote(&format!("{work}/running"))));
+        let work = work.clone();
+        cx.spawn_in(window, async move |view, cx| {
+            let result = async { reply?.await? }.await;
+            if let Err(error) = result {
+                let _ = view.update_in(cx, |this, window, cx| {
+                    if this.export.as_ref().is_some_and(|(_, active)| active == &work) {
+                        window.push_notification(error.to_string(), cx);
+                    }
+                });
+            }
+        }).detach();
     }
 
     fn finish_image_transfer(
@@ -2375,30 +2444,6 @@ fn compose_action(
         })
 }
 
-async fn save_image_archive(
-    path: PathBuf,
-    mut stream: tokio::sync::mpsc::Receiver<anyhow::Result<Vec<u8>>>,
-) -> anyhow::Result<()> {
-    let parent = path
-        .parent()
-        .context("image archive destination has no parent")?;
-    let mut file = tempfile::NamedTempFile::new_in(parent)?;
-    let mut written = 0;
-    while let Some(event) = stream.recv().await {
-        let bytes = event?;
-        file.write_all(&bytes)?;
-        written += bytes.len() as u64;
-    }
-    ensure!(
-        written > 0,
-        "{}",
-        t!("Docker returned an empty image archive.")
-    );
-    file.as_file().sync_all()?;
-    file.persist_noclobber(path)?;
-    Ok(())
-}
-
 impl Render for DockerOverview {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let target = cx.entity().downgrade();
@@ -2576,6 +2621,14 @@ impl Render for DockerOverview {
                             .on_click(cx.listener(|this, _, window, cx| this.refresh(window, cx))),
                     ),
             )
+            .when_some(self.export.clone(), |view, (dest, work)| {
+                view.child(h_flex().px_2().py_1().gap_2()
+                    .child(div().flex_1().min_w_0().truncate()
+                        .child(format!("{} · {dest}", t!("Export image"))))
+                    .child(Button::new("docker-stop-export").small()
+                        .label(t!("Stop export")).disabled(work.is_empty())
+                        .on_click(cx.listener(|this, _, window, cx| this.stop_export(window, cx)))))
+            })
             .when(self.changing, |view| {
                 view.child(
                     div()
@@ -2812,43 +2865,25 @@ esac
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn archive_export_publishes_only_complete_transfers() {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .build()
-            .unwrap();
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("image.tar");
-        let (sender, stream) = tokio::sync::mpsc::channel(4);
-        sender.try_send(Ok(vec![0, 255, 1])).unwrap();
-        sender
-            .try_send(Err(anyhow::anyhow!("connection lost")))
-            .unwrap();
-        drop(sender);
-        assert!(
-            runtime
-                .block_on(super::save_image_archive(path.clone(), stream))
-                .is_err()
-        );
-        assert!(!path.exists());
-        assert_eq!(directory.path().read_dir().unwrap().count(), 0);
-
-        let (sender, stream) = tokio::sync::mpsc::channel(4);
-        sender.try_send(Ok(vec![0, 255, 1])).unwrap();
-        drop(sender);
-        runtime
-            .block_on(super::save_image_archive(path.clone(), stream))
-            .unwrap();
-        assert_eq!(std::fs::read(&path).unwrap(), [0, 255, 1]);
-        let (sender, stream) = tokio::sync::mpsc::channel(4);
-        sender.try_send(Ok(vec![2])).unwrap();
-        drop(sender);
-        assert!(
-            runtime
-                .block_on(super::save_image_archive(path.clone(), stream))
-                .is_err()
-        );
-        assert_eq!(std::fs::read(path).unwrap(), [0, 255, 1]);
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("my image.tar");
+        let work = dir.path().join(".staging");
+        let run = |script: &str| Command::new("sh")
+            .args(["-c", include_str!("docker_export.sh"), "export"])
+            .arg(&dest).arg(&work).args(["exists", "sh", "-c", script])
+            .output().unwrap();
+        assert!(!run("printf partial; exit 2").status.success());
+        assert!(!dest.exists() && !work.exists());
+        let stop = run(&format!("rmdir '{}/running'; exec sleep 5", work.display()));
+        assert!(String::from_utf8_lossy(&stop.stdout).contains("stopped"));
+        assert!(!dest.exists() && !work.exists());
+        assert!(run("printf original").status.success());
+        assert!(!run("printf replacement").status.success());
+        assert_eq!(std::fs::read(dest).unwrap(), b"original");
+        assert!(!work.exists());
     }
 
     #[test]
