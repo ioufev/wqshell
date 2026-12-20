@@ -339,11 +339,29 @@ fn log_styles(
     runs
 }
 
+#[derive(Clone, Copy)]
+struct LogResize {
+    window: AnyWindowHandle,
+    horizontal: bool,
+    vertical: bool,
+}
+
+fn log_resize_edge(id: &'static str, horizontal: bool, vertical: bool, window: &Window) -> impl IntoElement {
+    let drag = LogResize { window: window.window_handle(), horizontal, vertical };
+    div().id(id).absolute().right_0().bottom_0()
+        .when(horizontal && vertical, |d| d.size(px(14.)).cursor(CursorStyle::ResizeUpLeftDownRight)
+            .child(gpui_kit::component::Icon::new(IconName::Grip).xsmall()))
+        .when(horizontal && !vertical, |d| d.w(px(6.)).h_full().cursor(CursorStyle::ResizeLeftRight))
+        .when(vertical && !horizontal, |d| d.h(px(6.)).w_full().cursor(CursorStyle::ResizeUpDown))
+        .on_drag(drag, |_, _, _, cx| cx.new(|_| Empty))
+}
+
 struct LogView {
     target: Target,
     compose: Option<(crate::docker_compose::Project, String)>,
     tail: usize,
     follow: bool,
+    wrap: bool,
     filter: Entity<InputState>,
     _filter_subscription: Subscription,
     lines: VecDeque<LogLine>,
@@ -386,7 +404,13 @@ fn open_logs(
     cx: &mut App,
 ) -> anyhow::Result<()> {
     cx.open_window_sync(
-        window_options(format!("{title} · {}", t!("Logs"))),
+        WindowOptions {
+            is_resizable: true,
+            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                None, size(px(1040.), px(640.)), cx,
+            ))),
+            ..window_options(format!("{title} · {}", t!("Logs")))
+        },
         move |window, cx| {
             let view = cx.new(|cx| {
                 let filter =
@@ -406,6 +430,7 @@ fn open_logs(
                     compose,
                     tail: 200,
                     follow: false,
+                    wrap: true,
                     filter,
                     _filter_subscription: subscription,
                     lines: VecDeque::new(),
@@ -615,8 +640,37 @@ impl LogView {
     }
 }
 
+// Expand tabs only for painting. ANSI/search ranges use UTF-8 byte offsets.
+fn log_display_text(text: &str, styles: &mut [(Range<usize>, HighlightStyle)]) -> String {
+    if !text.contains('\t') {
+        return text.to_owned();
+    }
+    let mut result = String::with_capacity(text.len());
+    let mut extra = Vec::new();
+    let mut col = 0;
+    for (offset, ch) in text.char_indices() {
+        if ch == '\t' {
+            let spaces = 4 - col % 4;
+            result.push_str(&"    "[..spaces]);
+            col += spaces;
+            extra.push((offset, result.len() - offset - 1));
+        } else {
+            result.push(ch);
+            col += 1;
+        }
+    }
+    let translate = |i| {
+        let n = extra.partition_point(|&(pos, _)| pos < i);
+        i + if n == 0 { 0 } else { extra[n - 1].1 }
+    };
+    for (range, _) in styles {
+        *range = translate(range.start)..translate(range.end);
+    }
+    result
+}
+
 impl Render for LogView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 
         let matcher = log_matcher(&self.filter.read(cx).value());
@@ -631,16 +685,19 @@ impl Render for LogView {
                     .is_none_or(|matcher| matcher.is_match(&line.text))
             })
             .map(|line| {
-                let styles = log_styles(
+                let mut styles = log_styles(
                     line,
                     &self.palette,
                     &self.highlights,
                     matcher.as_ref(),
                     cx.theme().warning.opacity(0.38),
                 );
+                let text = log_display_text(&line.text, &mut styles);
                 div()
+                    .flex_none()
+                    .when(!self.wrap, |d| d.whitespace_nowrap())
                     .min_h(px(self.font_size as f32))
-                    .child(StyledText::new(line.text.clone()).with_highlights(styles))
+                    .child(StyledText::new(text).with_highlights(styles))
             })
             .collect();
         let follow_label = if self.follow {
@@ -650,6 +707,17 @@ impl Render for LogView {
         };
         v_flex()
             .size_full()
+            .relative()
+            .on_drag_move(|event: &DragMoveEvent<LogResize>, window, cx| {
+                let drag = event.drag(cx);
+                if drag.window != window.window_handle() || window.is_fullscreen() || window.is_maximized() {
+                    return;
+                }
+                let mut next = window.viewport_size();
+                if drag.horizontal { next.width = (event.event.position.x + px(4.)).max(px(560.)); }
+                if drag.vertical { next.height = (event.event.position.y + px(4.)).max(px(360.)); }
+                window.resize(next);
+            })
             .min_h_0()
             .gap_2()
             .p_2()
@@ -704,6 +772,15 @@ impl Render for LogView {
                         )
                         .w(px(240.))
                         .min_w_0(),
+                    )
+                    .child(
+                        Button::new("docker-log-wrap")
+                            .small().auxiliary_tool().icon(IconName::TextWrap)
+                            .tooltip(t!("Word wrap")).toggled(self.wrap)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.wrap = !this.wrap;
+                                cx.notify();
+                            })),
                     )
                     .child(
                         Button::new("docker-log-end")
@@ -775,17 +852,37 @@ impl Render for LogView {
                     .overflow_hidden()
                     .bg(to_hsla(self.palette.background))
                     .text_color(to_hsla(self.palette.foreground))
-                    .child(crate::sftp::file_scroll_pane(
-                        "docker-log-output",
-                        &self.scroll,
-                        v_flex()
-                            .w_full()
+                    .child({
+                        let content = v_flex()
                             .p_3()
                             .font_family(self.font_family.clone())
                             .text_size(px(self.font_size as f32))
-                            .children(matches),
-                    )),
+                            .children(matches);
+                        if self.wrap {
+                            crate::sftp::file_scroll_pane(
+                                "docker-log-output",
+                                &self.scroll,
+                                content.w_full(),
+                            ).into_any_element()
+                        } else {
+                            use gpui_kit::component::scroll::{ScrollableElement as _, ScrollbarAxis};
+                            h_flex()
+                                .id("docker-log-output")
+                                .size_full()
+                                .items_start()
+                                .overflow_scroll()
+                                .track_scroll(&self.scroll)
+                                .child(content.min_w_full().flex_none())
+                                .scrollbar(&self.scroll, ScrollbarAxis::Both)
+                                .into_any_element()
+                        }
+                    }),
             )
+            .when(!window.is_maximized() && !window.is_fullscreen(), |view| {
+                view.child(log_resize_edge("log-right", true, false, window))
+                    .child(log_resize_edge("log-bottom", false, true, window))
+                    .child(log_resize_edge("log-corner", true, true, window))
+            })
     }
 }
 
@@ -799,6 +896,18 @@ mod tests {
         settings::HighlightRule,
         terminal::{highlight::HighlightSet, theme::to_hsla},
     };
+
+    #[test]
+    fn log_tabs_preserve_original_and_highlight_offsets() {
+        let mut parser: Processor = Processor::new();
+        let mut ansi = LogAnsi::default();
+        parser.advance(&mut ansi, "\t例\tERROR".as_bytes());
+        let mut styles = vec![(5..10, gpui_kit::HighlightStyle::default())];
+        let text = super::log_display_text(&ansi.line.text, &mut styles);
+        assert_eq!(ansi.line.text, "\t例\tERROR");
+        assert_eq!(text, "    例   ERROR");
+        assert_eq!(&text[styles[0].0.clone()], "ERROR");
+    }
 
     #[test]
     fn log_styles_keep_ansi_priority_and_layer_search_over_unicode_keywords() {

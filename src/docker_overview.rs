@@ -2697,6 +2697,7 @@ impl Render for DockerOverview {
                     .flex_1()
                     .min_h_0()
                     .overflow_x_scroll()
+                    .restrict_scroll_to_axis()
                     .child(
                         v_flex()
                             .w_full()
@@ -3038,6 +3039,28 @@ esac
                 .center();
             window.drag(divider, point(divider.x + px(40.), divider.y), cx);
             assert!(state.read(cx).container_widths[0] > 200.);
+            window.render_frame(cx);
+            let original = state.read(cx).container_widths;
+            state.update(cx, |view, cx| {
+                view.container_widths[0] = 720.;
+                cx.notify();
+            });
+            window.render_frame(cx);
+            let divider_id = ("docker-column-divider", 0usize);
+            let before = window.find(divider_id).bounds().left();
+            use gpui_kit::{InputEvent as _, ScrollDelta, ScrollEvent};
+            let wheel = ScrollEvent {
+                position: window.find("docker-table").bounds().center(),
+                delta: ScrollDelta::Pixels(point(px(0.), px(-60.))),
+                ..Default::default()
+            };
+            window.dispatch_event(wheel.to_platform_input(), cx);
+            window.render_frame(cx);
+            assert_eq!(window.find(divider_id).bounds().left(), before);
+            state.update(cx, |view, cx| {
+                view.container_widths = original;
+                cx.notify();
+            });
             window.render_frame(cx);
             window.click("docker-instance-details", cx);
             window.render_frame(cx);

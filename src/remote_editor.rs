@@ -140,6 +140,11 @@ impl RemoteTextEditor {
                 .soft_wrap(true)
                 .default_value(initial_text);
             if language == "log" {
+                editor = editor
+                    .tab_size(gpui_kit::component::input::TabSize { tab_size: 4, hard_tabs: true })
+                    .wrapping_indent(gpui_kit::component::input::WrappingIndent::Same)
+                    .indent_guides(true)
+                    .folding(true);
                 editor.set_highlighter_factory(
                     Rc::new(|_| Some(Box::new(LogHighlighter::default()))),
                     cx,
@@ -1312,8 +1317,31 @@ impl InputHighlighter for LogHighlighter {
         runs
     }
 
-    fn fold_ranges(&self, _: &Rope) -> Vec<FoldRange> {
-        Vec::new()
+    fn fold_ranges(&self, text: &Rope) -> Vec<FoldRange> {
+        // Only offer folds for contiguous indented continuations. A new record
+        // or blank line ends the block and must remain visible when folded.
+        let mut ranges = Vec::new();
+        let mut header = None;
+        let mut end = 0;
+        for (index, line) in text.iter_lines().enumerate() {
+            let mut chars = line.chars();
+            let first = chars.find(|c| !matches!(c, ' ' | '\t'));
+            let blank = matches!(first, None | Some('\n' | '\r'));
+            if !blank && matches!(line.chars().next(), Some(' ' | '\t')) {
+                end = index;
+                continue;
+            }
+            if let Some(start) = header.take() && end > start {
+                ranges.push(FoldRange::new(start, end));
+            }
+            if !blank {
+                header = Some(index);
+            }
+        }
+        if let Some(start) = header && end > start {
+            ranges.push(FoldRange::new(start, end));
+        }
+        ranges
     }
 }
 
@@ -1385,6 +1413,14 @@ mod tests {
         assert_eq!(language_for_name("/etc/nginx/conf.d/data.json"), "json");
         assert_eq!(language_for_name("settings.YAML"), "yaml");
         assert_eq!(language_for_name("README"), "plaintext");
+    }
+
+    #[test]
+    fn log_fold_ranges_preserve_indented_frames_and_separate_entries() {
+        use super::{FoldRange, InputHighlighter, LogHighlighter, Rope};
+        let text = Rope::from_str("ERROR 错误\n\tat main\n    at run\nINFO next\n\nWARN end\n\tlast");
+        let ranges = LogHighlighter::default().fold_ranges(&text);
+        assert_eq!(ranges, vec![FoldRange::new(0, 2), FoldRange::new(5, 6)]);
     }
 
     #[test]
