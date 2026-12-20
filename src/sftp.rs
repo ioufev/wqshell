@@ -348,7 +348,7 @@ const TREE_MIN: f32 = 140.;
 const TREE_MAX: f32 = 520.;
 
 #[derive(Clone)]
-struct TreeDivider;
+struct TreeDivider(EntityId);
 
 fn tree_drag_width(pointer: f32, available: f32) -> f32 {
     // The layout also caps the visible width to half the pane after a window resize.
@@ -357,6 +357,57 @@ fn tree_drag_width(pointer: f32, available: f32) -> f32 {
 
 #[derive(Clone)]
 struct FileDivider(usize);
+
+pub(crate) fn saved_tree_width(key: &str) -> f32 {
+    crate::columns::load(key, [TREE_DEFAULT])[0].clamp(TREE_MIN, TREE_MAX)
+}
+
+pub(crate) fn file_tree_split<V: 'static>(
+    key: &'static str,
+    divider_id: &'static str,
+    tree: impl IntoElement,
+    width: fn(&mut V) -> &mut f32,
+    cx: &mut Context<V>,
+) -> Div {
+    let owner = cx.entity().entity_id();
+    h_flex()
+        .flex_1()
+        .min_h_0()
+        .overflow_hidden()
+        .on_drag_move(cx.listener(move |view, event: &DragMoveEvent<TreeDivider>, _, cx| {
+            if event.drag(cx).0 != owner {
+                return;
+            }
+            let next = tree_drag_width(
+                (event.event.position.x - event.bounds.left()).as_f32(),
+                event.bounds.size.width.as_f32(),
+            );
+            let current = width(view);
+            if *current != next {
+                *current = next;
+                crate::columns::save(key, vec![next]);
+                cx.notify();
+            }
+        }))
+        .child(tree)
+        .child(
+            div().id(divider_id).test_support()
+                .group("file-tree-resize")
+                .w(px(7.)).mx(px(-3.)).h_full().flex_none()
+                .cursor(CursorStyle::ResizeLeftRight)
+                .on_drag(TreeDivider(owner), |_, _, _, cx| cx.new(|_| Empty))
+                .on_click(cx.listener(move |view, event: &ClickEvent, _, cx| {
+                    if event.click_count() == 2 {
+                        *width(view) = TREE_DEFAULT;
+                        crate::columns::save(key, vec![TREE_DEFAULT]);
+                        cx.notify();
+                    }
+                }))
+                .child(div().ml(px(3.)).w(px(1.)).h_full()
+                    .bg(visual::divider(cx))
+                    .group_hover("file-tree-resize", |line| line.bg(cx.theme().primary))),
+        )
+}
 
 // Two outer paddings plus five gaps. Freeze the flexible name column on
 // the first resize so it cannot absorb the movement of a later divider.
@@ -451,7 +502,7 @@ impl SftpView {
             file_widths: crate::columns::load("files", FILE_WIDTHS),
             tree: None,
             tree_scroll: ScrollHandle::new(),
-            tree_width: crate::columns::load("file-tree", [TREE_DEFAULT])[0].clamp(TREE_MIN, TREE_MAX),
+            tree_width: saved_tree_width("file-tree"),
             home_path: None,
             status: None,
             listing_request: 0,
@@ -3416,39 +3467,13 @@ impl Render for SftpView {
             .bg(visual::surface(cx))
             .child(self.render_path_bar(cx))
             .child(
-                h_flex()
-                    .flex_1()
-                    .min_h(px(0.))
-                    .overflow_hidden()
-                    .on_drag_move(cx.listener(|view, event: &DragMoveEvent<TreeDivider>, _, cx| {
-                        let width = tree_drag_width(
-                            (event.event.position.x - event.bounds.left()).as_f32(),
-                            event.bounds.size.width.as_f32(),
-                        );
-                        if view.tree_width != width {
-                            view.tree_width = width;
-                            crate::columns::save("file-tree", vec![width]);
-                            cx.notify();
-                        }
-                    }))
-                    .child(self.render_tree(cx))
-                    .child(
-                        div().id("file-tree-divider").test_support()
-                            .group("file-tree-resize")
-                            .w(px(7.)).mx(px(-3.)).h_full().flex_none()
-                            .cursor(CursorStyle::ResizeLeftRight)
-                            .on_drag(TreeDivider, |_, _, _, cx| cx.new(|_| Empty))
-                            .on_click(cx.listener(|view, event: &ClickEvent, _, cx| {
-                                if event.click_count() == 2 {
-                                    view.tree_width = TREE_DEFAULT;
-                                    crate::columns::save("file-tree", vec![TREE_DEFAULT]);
-                                    cx.notify();
-                                }
-                            }))
-                            .child(div().ml(px(3.)).w(px(1.)).h_full()
-                                .bg(visual::divider(cx))
-                                .group_hover("file-tree-resize", |line| line.bg(cx.theme().primary))),
-                    )
+                file_tree_split(
+                    "file-tree",
+                    "file-tree-divider",
+                    self.render_tree(cx),
+                    |view: &mut Self| &mut view.tree_width,
+                    cx,
+                )
                     .child(self.render_remote_list(cx)),
             )
             .child(self.render_status(window, cx))

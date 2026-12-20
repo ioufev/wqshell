@@ -231,6 +231,7 @@ pub(crate) struct ContainerFiles {
     entries: Vec<Entry>,
     scroll: ScrollHandle,
     tree_scroll: ScrollHandle,
+    tree_width: f32,
     directories: HashMap<String, Vec<String>>,
     expanded: HashSet<String>,
     selected_entry: Option<String>,
@@ -387,6 +388,7 @@ impl ContainerFiles {
             entries: Vec::new(),
             scroll: ScrollHandle::new(),
             tree_scroll: ScrollHandle::new(),
+            tree_width: crate::sftp::saved_tree_width("container-tree"),
             directories: HashMap::new(),
             expanded: HashSet::new(),
             selected_entry: None,
@@ -1521,27 +1523,28 @@ impl Render for ContainerFiles {
                 .map(|(index, entry)| self.file_row(index, entry, cx))
                 .collect::<Vec<_>>();
             view = view.child(
-                h_flex()
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_hidden()
-                    .child(
-                        v_flex()
-                            .id("container-tree-pane")
-                            .test_support()
-                            .w(px(220.))
-                            .h_full()
-                            .min_h_0()
-                            .flex_none()
-                            .bg(visual::sidebar(cx))
-                            .border_r_1()
-                            .border_color(visual::divider(cx))
-                            .child(file_scroll_pane(
-                                "container-tree",
-                                &self.tree_scroll,
-                                v_flex().children(tree),
-                            )),
-                    )
+                crate::sftp::file_tree_split(
+                    "container-tree",
+                    "container-tree-divider",
+                    v_flex()
+                        .id("container-tree-pane")
+                        .test_support()
+                        .w(px(self.tree_width))
+                        .max_w(relative(0.5))
+                        .min_w_0()
+                        .h_full()
+                        .min_h_0()
+                        .flex_none()
+                        .overflow_hidden()
+                        .bg(visual::sidebar(cx))
+                        .child(file_scroll_pane(
+                            "container-tree",
+                            &self.tree_scroll,
+                            v_flex().children(tree),
+                        )),
+                    |view: &mut Self| &mut view.tree_width,
+                    cx,
+                )
                     .child(
                         v_flex()
                             .id("container-files-table")
@@ -1890,6 +1893,14 @@ ln -s missing "/tmp/a 'folder/broken"
             assert!(tree.right() <= header.left());
             assert_eq!(header.size.height, px(32.));
             assert!(window.try_find("container-path-input").is_some());
+            for (target, expected) in [(360., 360.), (800., 520.), (50., 140.), (220., 220.)] {
+                let start = window.find("container-tree-divider").bounds().center();
+                window.drag(start, gpui_kit::point(tree.left() + px(target), start.y), cx);
+                window.render_frame(cx);
+                let pane = window.find("container-tree-pane").bounds();
+                assert_eq!(pane.size.width, px(expected));
+                assert_eq!(window.find("container-files-table").bounds().left(), pane.right() + px(1.));
+            }
         })
         .unwrap();
     }
