@@ -343,6 +343,18 @@ pub type OpenFolderInTerminal = Arc<dyn Fn(&str, &mut Window, &mut App) + Send +
 const FILE_WIDTHS: [f32; 6] = [0., 72., 56., 132., 100., 120.];
 const FILE_MIN: [f32; 6] = [100., 52., 44., 80., 72., 72.];
 
+const TREE_DEFAULT: f32 = 220.;
+const TREE_MIN: f32 = 140.;
+const TREE_MAX: f32 = 520.;
+
+#[derive(Clone)]
+struct TreeDivider;
+
+fn tree_drag_width(pointer: f32, available: f32) -> f32 {
+    // The layout also caps the visible width to half the pane after a window resize.
+    pointer.round().clamp(TREE_MIN, (available * 0.5).clamp(TREE_MIN, TREE_MAX))
+}
+
 #[derive(Clone)]
 struct FileDivider(usize);
 
@@ -388,6 +400,7 @@ pub struct SftpView {
     file_widths: [f32; 6],
     tree: Option<TreeNode>,
     tree_scroll: ScrollHandle,
+    tree_width: f32,
     home_path: Option<String>,
     status: Option<String>,
     listing_request: u64,
@@ -438,6 +451,7 @@ impl SftpView {
             file_widths: crate::columns::load("files", FILE_WIDTHS),
             tree: None,
             tree_scroll: ScrollHandle::new(),
+            tree_width: crate::columns::load("file-tree", [TREE_DEFAULT])[0].clamp(TREE_MIN, TREE_MAX),
             home_path: None,
             status: None,
             listing_request: 0,
@@ -2724,7 +2738,9 @@ impl SftpView {
         };
 
         v_flex()
-            .w(px(220.))
+            .w(px(self.tree_width))
+            .max_w(relative(0.5))
+            .min_w_0()
             .h_full()
             .min_h(px(0.))
             .flex_none()
@@ -3404,8 +3420,35 @@ impl Render for SftpView {
                     .flex_1()
                     .min_h(px(0.))
                     .overflow_hidden()
+                    .on_drag_move(cx.listener(|view, event: &DragMoveEvent<TreeDivider>, _, cx| {
+                        let width = tree_drag_width(
+                            (event.event.position.x - event.bounds.left()).as_f32(),
+                            event.bounds.size.width.as_f32(),
+                        );
+                        if view.tree_width != width {
+                            view.tree_width = width;
+                            crate::columns::save("file-tree", vec![width]);
+                            cx.notify();
+                        }
+                    }))
                     .child(self.render_tree(cx))
-                    .child(div().w(px(1.)).h_full().bg(visual::divider(cx)))
+                    .child(
+                        div().id("file-tree-divider").test_support()
+                            .group("file-tree-resize")
+                            .w(px(7.)).mx(px(-3.)).h_full().flex_none()
+                            .cursor(CursorStyle::ResizeLeftRight)
+                            .on_drag(TreeDivider, |_, _, _, cx| cx.new(|_| Empty))
+                            .on_click(cx.listener(|view, event: &ClickEvent, _, cx| {
+                                if event.click_count() == 2 {
+                                    view.tree_width = TREE_DEFAULT;
+                                    crate::columns::save("file-tree", vec![TREE_DEFAULT]);
+                                    cx.notify();
+                                }
+                            }))
+                            .child(div().ml(px(3.)).w(px(1.)).h_full()
+                                .bg(visual::divider(cx))
+                                .group_hover("file-tree-resize", |line| line.bg(cx.theme().primary))),
+                    )
                     .child(self.render_remote_list(cx)),
             )
             .child(self.render_status(window, cx))

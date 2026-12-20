@@ -1040,3 +1040,13 @@ fn file_dividers_keep_previous_columns_stable() {
     resize_file_column(&mut widths, 0, 1264., -10.);
     assert_eq!(widths[0], 100.);
 }
+
+#[test]
+fn tree_drag_reserves_space_for_the_file_list() {
+    use super::tree_drag_width;
+    assert_eq!(tree_drag_width(-20., 1000.), 140.);
+    assert_eq!(tree_drag_width(326.4, 1000.), 326.);
+    assert_eq!(tree_drag_width(800., 840.), 420.);
+    assert_eq!(tree_drag_width(1250., 1800.), 520.);
+    assert_eq!(tree_drag_width(300., 200.), 140.);
+}
