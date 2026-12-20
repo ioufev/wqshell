@@ -217,6 +217,23 @@ impl Terminal {
         )
     }
 
+    // Alacritty returns inclusive bounds. The view uses an exclusive end column.
+    fn word_range(&self, mut at: Point) -> (Point, Point) {
+        let term = self.term.lock();
+        at.line = at.line.clamp(term.topmost_line(), term.bottommost_line());
+        at.column.0 = at.column.0.min(term.columns() - 1);
+        if term.grid()[at].flags.contains(Flags::WIDE_CHAR_SPACER) {
+            at.column.0 = at.column.0.saturating_sub(1);
+        }
+        if term.semantic_escape_chars().contains(term.grid()[at].c) {
+            return (at, Point::new(at.line, Column(at.column.0 + 1)));
+        }
+        let start = term.semantic_search_left(at);
+        let mut end = term.semantic_search_right(at);
+        end.column.0 += 1;
+        (start, end)
+    }
+
     pub fn selected_text(&self, start: Point, end: Point) -> Option<String> {
         let (start, end) = normalize_selection(start, end)?;
         let term = self.term.lock();
@@ -242,14 +259,17 @@ impl Terminal {
             for column in first..last {
                 let cell = &row[Column(column)];
                 if !cell.flags.intersects(
-                    alacritty_terminal::term::cell::Flags::WIDE_CHAR_SPACER
-                        | alacritty_terminal::term::cell::Flags::HIDDEN,
+                    Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER | Flags::HIDDEN,
                 ) {
                     row_text.push(cell.c);
                     if let Some(zerowidth) = cell.zerowidth() {
                         row_text.extend(zerowidth);
                     }
                 }
+            }
+            if last == term.columns() && row[Column(last - 1)].flags.contains(Flags::WRAPLINE) {
+                text.push_str(&row_text);
+                continue;
             }
             text.push_str(row_text.trim_end_matches(' '));
             if line != end.line.0 {
@@ -460,6 +480,20 @@ mod tests {
     }
 
     #[test]
+    fn words_and_soft_wraps_in_scrollback() {
+        let mut terminal = Terminal::new(10, 3);
+        terminal.feed(b"run 192.168.0.1 now\r\nnext\r\nlast");
+        let (start, end) = terminal.word_range(Point::new(Line(-1), Column(6)));
+        assert_eq!(terminal.selected_text(start, end).as_deref(), Some("192.168.0.1"));
+        assert_eq!(terminal.selected_text(Point::new(Line(1), Column(4)), start).as_deref(),
+                   Some("192.168.0.1 now\nnext"));
+        let mut wide = Terminal::new(20, 3);
+        wide.feed("中文 log-file.txt".as_bytes());
+        let (start, end) = wide.word_range(Point::new(Line(0), Column(1)));
+        assert_eq!(wide.selected_text(start, end).as_deref(), Some("中文"));
+    }
+
+    #[test]
     fn copies_selection_in_either_direction() {
         let mut terminal = Terminal::new(20, 3);
         terminal.feed(b"hello world\r\nsecond line");
@@ -499,7 +533,7 @@ mod tests {
         let (start, end) = terminal.select_all_range();
         assert_eq!(
             terminal.selected_text(start, end).as_deref(),
-            Some("$ abcdef\nghijk")
+            Some("$ abcdefghijk")
         );
     }
 

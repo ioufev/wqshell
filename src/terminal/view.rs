@@ -65,6 +65,9 @@ pub struct TerminalView {
     ime_bounds: Option<Bounds<Pixels>>,
     selection: Option<(GridPoint, GridPoint)>,
     selection_toolbar: Option<Point<Pixels>>,
+    drag: Option<SelectionDrag>,
+    selection_scroll: Option<Task<()>>,
+    scroll_remainder: f32,
     pasted_command: Option<(GridPoint, String)>,
     paint_metrics: Option<(Bounds<Pixels>, Pixels, Pixels)>,
     visuals: TerminalVisuals,
@@ -76,6 +79,23 @@ pub struct TerminalView {
     highlights: Rc<HighlightSet>,
     notification_history: NotificationHistory,
     _subscription: Subscription,
+}
+
+struct SelectionDrag {
+    anchor: (GridPoint, GridPoint),
+    words: bool,
+    position: Point<Pixels>,
+}
+
+fn edge_scroll(bounds: Bounds<Pixels>, row: Pixels, y: Pixels) -> i32 {
+    let band = (row * 0.5).min(bounds.size.height * 0.25);
+    if y < bounds.top() + band {
+        1 + (((bounds.top() - y) / row) as i32).clamp(0, 5)
+    } else if y > bounds.bottom() - band {
+        -1 - (((y - bounds.bottom()) / row) as i32).clamp(0, 5)
+    } else {
+        0
+    }
 }
 
 impl TerminalView {
@@ -99,6 +119,9 @@ impl TerminalView {
             ime_bounds: None,
             selection: None,
             selection_toolbar: None,
+            drag: None,
+            selection_scroll: None,
+            scroll_remainder: 0.,
             pasted_command: None,
             paint_metrics: None,
             visuals: settings.terminal_visuals,
@@ -129,9 +152,11 @@ impl TerminalView {
     }
 
     pub(crate) fn reset_session_input(&mut self) {
+        self.scroll_remainder = 0.;
         self.marked_text.clear();
         self.marked_selection = 0..0;
         self.pasted_command = None;
+        self.stop_drag();
         self.selection = None;
         self.selection_toolbar = None;
         self.notification_history = NotificationHistory::default();
@@ -244,6 +269,7 @@ impl TerminalView {
         self.terminal
             .update(cx, |terminal, _| terminal.send_input(bytes));
         self.pasted_command = None;
+        self.stop_drag();
         self.selection = None;
         self.selection_toolbar = None;
         self.focus(window, cx);
@@ -266,6 +292,7 @@ impl TerminalView {
     fn send_text(&mut self, text: &str, cx: &mut Context<Self>) {
         if !text.is_empty() {
             self.pasted_command = None;
+            self.stop_drag();
             self.selection = None;
             let bytes = text.as_bytes().to_vec();
             self.terminal
@@ -309,6 +336,7 @@ impl TerminalView {
     }
 
     fn select_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.stop_drag();
         let range = self.terminal.read(cx).select_all_range();
         self.selection = Some(range);
         self.focus(window, cx);
@@ -319,6 +347,7 @@ impl TerminalView {
         self.terminal
             .update(cx, |terminal, _| terminal.clear_screen());
         self.pasted_command = None;
+        self.stop_drag();
         self.selection = None;
         self.focus(window, cx);
         cx.notify();
@@ -326,9 +355,7 @@ impl TerminalView {
 
     fn grid_point(&self, position: Point<Pixels>, cx: &App) -> Option<GridPoint> {
         let (bounds, cell_width, row_height) = self.paint_metrics?;
-        if !bounds.contains(&position) {
-            return None;
-        }
+
         let terminal = self.terminal.read(cx);
         let term = terminal.term().lock();
         let column = (((position.x - bounds.left()) / cell_width).floor() as usize)
@@ -336,7 +363,7 @@ impl TerminalView {
         let row = (((position.y - bounds.top()) / row_height).floor() as usize)
             .min(term.screen_lines().saturating_sub(1));
         Some(GridPoint::new(
-            alacritty_terminal::index::Line(row as i32),
+            alacritty_terminal::index::Line(row as i32 - term.grid().display_offset() as i32),
             Column(column),
         ))
     }
@@ -351,51 +378,94 @@ impl TerminalView {
             return;
         }
         self.selection_toolbar = None;
+        self.stop_drag();
         self.selection = None;
         cx.notify();
         self.focus(window, cx);
-        let Some(mut point) = self.grid_point(event.position, cx) else {
-            return;
+        let Some(point) = self.grid_point(event.position, cx) else { return };
+        let words = event.click_count == 2;
+        let anchor = if words {
+            self.terminal.read(cx).word_range(point)
+        } else {
+            (point, point)
         };
-        point.line -= self
-            .terminal
-            .read(cx)
-            .term()
-            .lock()
-            .renderable_content()
-            .display_offset as i32;
-        self.selection = Some((point, point));
+        self.selection = Some(anchor);
+        self.drag = Some(SelectionDrag { anchor, words, position: event.position });
         cx.stop_propagation();
         cx.notify();
     }
 
-    fn on_mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if event.pressed_button != Some(MouseButton::Left) || self.selection_toolbar.is_some() {
-            return;
-        }
-        let Some(mut point) = self.grid_point(event.position, cx) else {
-            return;
-        };
-        point.line -= self
-            .terminal
-            .read(cx)
-            .term()
-            .lock()
-            .renderable_content()
-            .display_offset as i32;
-        if let Some((_, head)) = &mut self.selection {
-            *head = point;
+    fn stop_drag(&mut self) {
+        self.drag = None;
+        self.selection_scroll = None;
+    }
+
+    fn extend_drag(&mut self, cx: &mut Context<Self>) {
+        let Some(drag) = &self.drag else { return };
+        let Some(mut at) = self.grid_point(drag.position, cx) else { return };
+        let (start, end) = drag.anchor;
+        let range = if drag.words {
+            let (left, right) = self.terminal.read(cx).word_range(at);
+            (start.min(left), end.max(right))
         } else {
-            self.selection = Some((point, point));
+            if let Some((bounds, width, _)) = self.paint_metrics {
+                let col = (drag.position.x - bounds.left()) / width;
+                if col >= at.column.0 as f32 + 0.5 {
+                    at.column.0 += 1;
+                }
+            }
+            (start, at)
+        };
+        if self.selection != Some(range) {
+            self.selection = Some(range);
+            cx.notify();
         }
-        cx.stop_propagation();
-        cx.notify();
+    }
+
+    fn on_mouse_move(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+        let Some(drag) = &mut self.drag else { return };
+        if event.pressed_button != Some(MouseButton::Left) {
+            self.stop_drag();
+            return;
+        }
+        drag.position = event.position;
+        self.extend_drag(cx);
+        let Some((bounds, _, row)) = self.paint_metrics else { return };
+        if edge_scroll(bounds, row, event.position.y) == 0 {
+            self.selection_scroll = None;
+        } else if self.selection_scroll.is_none() {
+            self.selection_scroll = Some(cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(Duration::from_millis(60)).await;
+                    if this.update(cx, |view, cx| {
+                        let Some(drag) = &view.drag else { return };
+                        let Some((bounds, _, row)) = view.paint_metrics else { return };
+                        let lines = edge_scroll(bounds, row, drag.position.y);
+                        if lines != 0 {
+                            view.scroll_selection(lines, cx);
+                        }
+                    }).is_err() { break; }
+                }
+            }));
+        }
+    }
+
+    fn scroll_selection(&mut self, lines: i32, cx: &mut Context<Self>) {
+        self.terminal.update(cx, |terminal, cx| {
+            let before = terminal.term().lock().grid().display_offset();
+            terminal.scroll(lines);
+            if terminal.term().lock().grid().display_offset() != before {
+                cx.notify();
+            }
+        });
+        self.extend_drag(cx);
     }
 
     fn on_mouse_up(&mut self, event: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if event.button != MouseButton::Left {
+        if event.button != MouseButton::Left || self.drag.is_none() {
             return;
         }
+        self.stop_drag();
         if self.selection.is_some_and(|(start, end)| start != end)
             && self
                 .selected_text(cx)
@@ -403,7 +473,7 @@ impl TerminalView {
             && let Some((bounds, _, row_height)) = self.paint_metrics
         {
             let x = event.position.x - bounds.left() + px(TERMINAL_PADDING_X);
-            let y = event.position.y - bounds.top() + px(TERMINAL_PADDING_Y);
+            let y = (event.position.y - bounds.top()).clamp(px(0.), bounds.size.height) + px(TERMINAL_PADDING_Y);
             let max_x = (bounds.size.width + px(TERMINAL_PADDING_X - 80.)).max(px(0.));
             let below = y + row_height;
             let top = if below + px(32.) > bounds.size.height + px(TERMINAL_PADDING_Y) {
@@ -458,6 +528,7 @@ impl TerminalView {
     fn send_key_input(&mut self, bytes: Vec<u8>, cx: &mut Context<Self>) {
         self.cursor_visible = true;
         self.pasted_command = None;
+        self.stop_drag();
         self.selection = None;
         self.selection_toolbar = None;
         self.terminal
@@ -471,18 +542,20 @@ impl TerminalView {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let lines = match event.delta {
-            ScrollDelta::Lines(delta) => delta.y.round() as i32,
-            ScrollDelta::Pixels(delta) => (delta.y.as_f32()
-                / (self.font_size as f32 * self.line_height as f32 / 100.))
-                .trunc() as i32,
+        // Trackpads often send deltas smaller than one row.
+        self.scroll_remainder += match event.delta {
+            ScrollDelta::Lines(delta) => delta.y,
+            ScrollDelta::Pixels(delta) => delta.y.as_f32()
+                / (self.font_size as f32 * self.line_height as f32 / 100.).max(1.),
         };
+        let lines = self.scroll_remainder.trunc() as i32;
+        self.scroll_remainder -= lines as f32;
         if lines != 0 {
             self.selection_toolbar = None;
-            self.terminal.update(cx, |terminal, cx| {
-                terminal.scroll(lines);
-                cx.notify();
-            });
+            if let Some(drag) = &mut self.drag {
+                drag.position = event.position;
+            }
+            self.scroll_selection(lines, cx);
         }
     }
 }
@@ -584,7 +657,7 @@ impl Render for TerminalView {
                 }),
             )
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
-            .on_mouse_move(cx.listener(Self::on_mouse_move))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_scroll(cx.listener(Self::on_scroll_wheel))
             .context_menu({
@@ -801,6 +874,7 @@ impl EntityInputHandler for TerminalView {
 
     fn paste(&mut self, item: ClipboardItem, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(text) = item.text() {
+            self.stop_drag();
             self.selection = None;
             self.send_paste(text, cx);
         }
@@ -1259,6 +1333,15 @@ impl Element for TermElement {
             cx,
         );
         let view = self.view.clone();
+        // Track the originating pane even when dragging beyond its hitbox.
+        let target = view.downgrade();
+        window.on_mouse_event::<MouseMoveEvent>(move |event, phase, _, cx| {
+            if phase.capture() && let Some(view) = target.upgrade()
+                && view.read(cx).drag.is_some()
+            {
+                view.update(cx, |view, cx| view.on_mouse_move(event, cx));
+            }
+        });
         let ime_bounds = state.ime_bounds;
         let bounds = terminal_content_bounds(window.pixel_snap_bounds(bounds));
         view.update(cx, |view, _| {
@@ -1579,6 +1662,58 @@ impl InputHandler for RepeatingKeys {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui_kit::test]
+    fn double_click_and_drag_to_history(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::{AppContext as _, InputEvent as _, test::TestWindowExt as _};
+        cx.update(gpui_kit::init);
+        let terminal = cx.new(|_| Terminal::new(80, 24));
+        let handle = cx.open_window(size(px(800.), px(480.)), |_, cx| {
+            TerminalView::new(Host::new("server", "localhost", "user"), terminal.clone(), cx)
+        });
+        let pos = point(px(38.), px(22.));
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            terminal.update(cx, |t, cx| {
+                for i in 0..100 {
+                    t.feed(format!("hello {i}\r\n").as_bytes());
+                }
+                cx.notify();
+            });
+            window.render_frame(cx);
+            let click = |count, position| MouseDownEvent {
+                button: MouseButton::Left, click_count: count, position, ..Default::default()
+            }.to_platform_input();
+            window.dispatch_event(click(2, pos), cx);
+            window.dispatch_event(MouseUpEvent {
+                button: MouseButton::Left, position: pos, ..Default::default()
+            }.to_platform_input(), cx);
+            window.press("cmd-c", cx);
+            assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()).as_deref(), Some("hello"));
+            window.dispatch_event(click(1, point(px(100.), px(400.))), cx);
+            window.dispatch_event(MouseMoveEvent {
+                pressed_button: Some(MouseButton::Left), position: point(px(24.), px(1.)), ..Default::default()
+            }.to_platform_input(), cx);
+        }).unwrap();
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_millis(180));
+        cx.run_until_parked();
+        cx.update_window(handle.into(), |_, window, cx| {
+            assert!(terminal.read(cx).term().lock().grid().display_offset() > 0);
+            window.dispatch_event(MouseUpEvent {
+                button: MouseButton::Left, position: point(px(24.), px(1.)), ..Default::default()
+            }.to_platform_input(), cx);
+            window.press("cmd-c", cx);
+            let text = cx.read_from_clipboard().and_then(|item| item.text()).unwrap();
+            let offset = terminal.read(cx).term().lock().grid().display_offset();
+            assert!(text.starts_with("hello ") && text.lines().count() > 10);
+            assert!(text.lines().count() > offset);
+        }).unwrap();
+        let stopped = terminal.read_with(cx, |t, _| t.term().lock().grid().display_offset());
+        cx.executor().advance_clock(Duration::from_millis(180));
+        cx.run_until_parked();
+        assert_eq!(terminal.read_with(cx, |t, _| t.term().lock().grid().display_offset()), stopped);
+    }
 
     #[gpui_kit::test]
     fn batch_output_hides_details_in_alternate_screen(cx: &mut gpui_kit::TestAppContext) {
