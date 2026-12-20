@@ -303,7 +303,7 @@ impl DockerAccess {
                     )
                     .ok()
             }
-            None => terminal.exec(command),
+            None => terminal.session_writer()?.exec_with_diagnostics(command, true).ok(),
         }
     }
 

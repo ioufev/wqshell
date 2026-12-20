@@ -102,6 +102,7 @@ enum Command {
     },
     Exec {
         command: String,
+        separate_stderr: bool,
         reply: oneshot::Sender<anyhow::Result<String>>,
     },
     ExecSudo {
@@ -189,6 +190,7 @@ impl Session {
         self.cmd_tx
             .send(Command::Exec {
                 command,
+                separate_stderr: false,
                 reply: reply_tx,
             })
             .map_err(|_| anyhow!("the session is closed"))?;
@@ -213,10 +215,20 @@ impl SessionWriter {
         &self,
         command: String,
     ) -> anyhow::Result<oneshot::Receiver<anyhow::Result<String>>> {
+        self.exec_with_diagnostics(command, false)
+    }
+
+    /// Keep warnings out of structured stdout and report bounded diagnostics on failure.
+    pub fn exec_with_diagnostics(
+        &self,
+        command: String,
+        separate_stderr: bool,
+    ) -> anyhow::Result<oneshot::Receiver<anyhow::Result<String>>> {
         let (reply_tx, reply_rx) = oneshot::channel();
         self.cmd_tx
             .send(Command::Exec {
                 command,
+                separate_stderr,
                 reply: reply_tx,
             })
             .map_err(|_| anyhow!("the session is closed"))?;
@@ -1033,6 +1045,7 @@ pub async fn exec_once(
 async fn exec_command<H: client::Handler<Error = anyhow::Error> + 'static>(
     handle: &Handle<H>,
     command: String,
+    separate_stderr: bool,
 ) -> anyhow::Result<String> {
     tokio::time::timeout(Duration::from_secs(10), async {
         let mut channel = handle
@@ -1044,9 +1057,14 @@ async fn exec_command<H: client::Handler<Error = anyhow::Error> + 'static>(
             .await
             .context("the server rejected the monitoring command")?;
         let mut output = Vec::new();
+        let mut stderr = Vec::new();
         let mut exit_status = None;
         while let Some(message) = channel.wait().await {
             match message {
+                ChannelMsg::ExtendedData { data, .. } if separate_stderr => {
+                    let left = 4096usize.saturating_sub(stderr.len());
+                    stderr.extend_from_slice(&data[..left.min(data.len())]);
+                }
                 ChannelMsg::Data { data } | ChannelMsg::ExtendedData { data, .. } => {
                     output.extend_from_slice(&data);
                 }
@@ -1064,6 +1082,13 @@ async fn exec_command<H: client::Handler<Error = anyhow::Error> + 'static>(
         let _ = channel.eof().await;
         let _ = channel.close().await;
         if let Some(status) = exit_status.filter(|status| *status != 0) {
+            if separate_stderr {
+                let detail = String::from_utf8_lossy(&stderr);
+                if let Some(line) = detail.lines().map(str::trim).find(|line| !line.is_empty()) {
+                    bail!("{line} (exit {status})");
+                }
+                bail!("Remote command failed (exit {status})");
+            }
             bail!("the monitoring command exited with status {status}");
         }
         Ok(String::from_utf8_lossy(&output).into_owned())
@@ -1315,10 +1340,10 @@ async fn pump<H: client::Handler<Error = anyhow::Error> + 'static>(
                     let result = stop_forward(&handle, &forwards, id, &mut forward_tasks).await;
                     let _ = reply.send(result);
                 }
-                Some(Command::Exec { command, reply }) => {
+                Some(Command::Exec { command, separate_stderr, reply }) => {
                     let handle = Arc::clone(&handle);
                     tokio::spawn(async move {
-                        let _ = reply.send(exec_command(&handle, command).await);
+                        let _ = reply.send(exec_command(&handle, command, separate_stderr).await);
                     });
                 }
                 Some(Command::ExecSudo { command, password, reply }) => {

@@ -144,6 +144,32 @@ fn docker_exec(engine: Engine, container: &Container, script: &str, args: &[&str
     command
 }
 
+// Probe before emitting records so a failed GNU option never leaves a partial
+// listing mixed with the portable one. BusyBox stat does not expand \\0.
+const LIST_DIRECTORY: &str = r#"
+set -e
+cd -P "$1" || exit 1
+if find . -maxdepth 0 -printf '' >/dev/null 2>&1; then
+    exec find . -mindepth 1 -maxdepth 1 -printf '%y\0%f\0%s\0%T@\0%M\0%u\0%g\0'
+fi
+[ -r . ] && [ -x . ] || { echo "Permission denied: $1" >&2; exit 1; }
+command -v stat >/dev/null || { echo "Container requires find -printf or stat" >&2; exit 1; }
+for file in ./* ./.[!.]* ./..?*; do
+    [ -e "$file" ] || [ -L "$file" ] || continue
+    meta=$(stat -c '%s %Y %A %U %G' "$file") || exit 1
+    set -f
+    set -- $meta
+    set +f
+    case "$3" in
+        d*) kind=d ;;
+        l*) kind=l ;;
+        -*) kind=f ;;
+        *) kind=${3%"${3#?}"} ;;
+    esac
+    printf '%s\0%s\0%s\0%s\0%s\0%s\0%s\0' "$kind" "${file#./}" "$1" "$2" "$3" "$4" "$5"
+done
+"#;
+
 #[derive(Clone)]
 struct ContainerDelete {
     engine: Engine,
@@ -408,9 +434,10 @@ impl ContainerFiles {
         }
         self.pending_container = None;
         let command = format!(
-            "set -e; test \"$({} info --format '{{{{.ID}}}}')\" = {}; {}",
+            "set -e; id=$({} info --format '{{{{.ID}}}}'); test \"$id\" = {} || {{ echo {} >&2; exit 1; }}; {}",
             engine.command(),
             shell_quote(&instance_id),
+            shell_quote(&t!("The Docker instance changed. Refresh and try again.")),
             engine.containers_command("{{json .}}"),
         );
         self.run(command, window, cx, move |this, output, window, cx| {
@@ -597,12 +624,7 @@ impl ContainerFiles {
             return;
         }
         let engine = self.engines[self.engine].0;
-        let find = format!(
-            "{} exec {} find -H {} -mindepth 1 -maxdepth 1 -printf '%y\\0%f\\0%s\\0%T@\\0%M\\0%u\\0%g\\0'",
-            engine.command(),
-            shell_quote(&container.id),
-            shell_quote(&path)
-        );
+        let find = docker_exec(engine, container, LIST_DIRECTORY, &[&path]);
         let command = if navigate {
             let mounts = format!(
                 "{} inspect --format '{{{{json .Mounts}}}}' {}",
@@ -1588,6 +1610,39 @@ mod tests {
             "drwxr-xr-x\x00root\x00root\x00",
         ))
         .unwrap()
+    }
+
+    #[test]
+    #[ignore = "requires Docker with alpine:3.22 and debian:trixie-slim"]
+    fn docker_directory_listing_supports_busybox_and_gnu() {
+        use std::process::Command;
+        for image in ["alpine:3.22", "debian:trixie-slim"] {
+            let script = format!(r#"set -e
+mkdir -p "/tmp/a 'folder/sub"
+printf 'abc' > "/tmp/a 'folder/.hidden file"
+ln -s missing "/tmp/a 'folder/broken"
+{}"#, super::LIST_DIRECTORY);
+            let run = |path: &str| Command::new("docker")
+                .args(["run", "--rm", "--pull=never", image, "sh", "-c", &script, "sh", path])
+                .output().unwrap();
+            let result = run("/tmp/a 'folder");
+            assert!(result.status.success(), "{image}: {}", String::from_utf8_lossy(&result.stderr));
+            let rows = parse_entries(std::str::from_utf8(&result.stdout).unwrap()).unwrap();
+            assert_eq!(rows.len(), 3);
+            assert_eq!(rows[0].kind, "d");
+            assert_eq!(rows[1].name, ".hidden file");
+            assert_eq!(rows[1].size, Some(3));
+            assert!(rows[1].modified.is_some());
+            assert_eq!(rows[1].owner, "root");
+            assert_eq!(rows[2].kind, "l");
+            let root = run("/");
+            assert!(root.status.success());
+            assert!(parse_entries(std::str::from_utf8(&root.stdout).unwrap()).unwrap()
+                .iter().any(|entry| entry.name == "tmp" && entry.kind == "d"));
+            let missing = run("/no-such-directory");
+            assert!(!missing.status.success());
+            assert!(!missing.stderr.is_empty());
+        }
     }
 
     #[test]
