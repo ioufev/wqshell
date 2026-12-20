@@ -8100,6 +8100,41 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn home_tracks_detected_host_icon(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::{AppContext as _, component::Root, test::TestWindowExt as _, px, size};
+        use wqshell_hosts::{Host, MemorySecretStore, Store};
+        cx.update(gpui_kit::init);
+        let store = Store::open_in_memory().unwrap();
+        let host = Host::new("demo", "localhost", "ubuntu");
+        store.save_host(&host).unwrap();
+        store.record_recent_host(&host.id).unwrap();
+        let mut panel = None;
+        let handle = cx.open_window(size(px(1030.), px(680.)), |window, cx| {
+            let workspace = cx.new(|cx| super::Workspace::new(
+                store, std::sync::Arc::new(MemorySecretStore::default()), window, cx,
+            ));
+            panel = Some(workspace.read(cx).host_panel());
+            Root::new(workspace, window, cx)
+        });
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.find("home-heading").visible());
+            panel.unwrap().update(cx, |panel, cx| {
+                panel.remember_system(&host, "ubuntu", "Ubuntu 24.04 LTS", cx);
+            });
+        }).unwrap();
+        cx.run_until_parked();
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            let recent = window.find(format!("recent-os-{}", host.id));
+            let sidebar = window.find(format!("host-os-{}", host.id));
+            assert_eq!(recent.label(), Some("Ubuntu 24.04 LTS"));
+            assert_eq!(recent.label(), sidebar.label());
+            assert_eq!(recent.bounds().size, sidebar.bounds().size);
+        }).unwrap();
+    }
+
+    #[gpui_kit::test]
     fn manager_keeps_terminal_and_returns_after_last_close(cx: &mut gpui_kit::TestAppContext) {
         use gpui_kit::{AppContext as _, component::Root, test::TestWindowExt as _, px, size};
         use wqshell_hosts::{Host, MemorySecretStore, Store};

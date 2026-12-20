@@ -62,13 +62,7 @@ impl Workspace {
                         .id("manager-tab")
                         .test_support()
                         .w(px(120.))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .child(t!("Home")),
-                        )
+                        .child(div().flex_1().min_w_0().truncate().child(t!("Home")))
                         .child(
                             Button::new("close-manager")
                                 .small()
@@ -107,119 +101,121 @@ impl Workspace {
             (Some(Source::OpenSSH), "~/.ssh/config".to_owned()),
             (None, format!("{} · .toml", t!("Connection backup"))),
         ];
-        let content = v_flex()
-            .w_full()
-            .max_w(px(680.))
-            .gap_3()
-            .child(
-                h_flex()
-                    .items_center()
-                    .gap_3()
-                    .child(
-                        div().p_2().rounded_lg().bg(visual::selected(cx))
-                            .child(Icon::new(IconName::Terminal).size(px(24.)).text_color(cx.theme().primary)),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .text_xl()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("wqshell"),
-                    )
-                    .child(
-                        Button::new("home-manager")
-                            .outline()
-                            .icon(IconName::Server)
-                            .label(t!("Connection manager"))
-                            .on_click(
-                                cx.listener(|this, _, window, cx| {
-                                    let panel = this.manager_panel.clone();
-                                    panel.update(cx, |panel, cx| panel.refresh_data(cx));
-                                    window.open_dialog(cx, move |dialog, window, _| {
-                                        let panel = panel.clone();
-                                        let size = window.viewport_size();
-                                        dialog.title(t!("Connection manager"))
-                                            .width((size.width - px(56.)).min(px(1180.)))
-                                            .content(move |body, _, _| body.child(
-                                                div().id("manager-dialog").test_support()
-                                                    .h((size.height - px(160.)).min(px(700.)))
-                                                    .w_full().child(panel.clone())
-                                            ))
-                                    });
-                                }),
-                            ),
-                    )
-                    .child(
-                        Button::new("home-new-host")
-                            .primary()
-                            .icon(IconName::Plus)
-                            .label(t!("New host"))
-                            .on_click(move |_, window, cx| {
-                                crate::host_dialog::open_new(window, cx, panel.clone())
-                            }),
-                    ),
-            )
-            .child(
-                h_flex()
-                    .items_center()
-                    .gap_1()
-                    .mt_2()
-                    .child(div().font_weight(FontWeight::SEMIBOLD).flex_1().child(
-                        if self.home_import {
+        let content = v_flex().w_full().max_w(px(680.)).gap_3().child(
+            h_flex()
+                .items_center()
+                .gap_3()
+                .child(
+                    div()
+                        .id("home-heading")
+                        .test_support()
+                        .flex_1()
+                        .min_w_0()
+                        .text_xl()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(if self.home_import {
                             t!("Import connections")
                         } else {
                             t!("Recent connections")
-                        },
-                    ))
-                    .when(!self.home_import && !self.recent_hosts.is_empty(), |row| row.child(
-                        Button::new("clear-recent").small().ghost().icon(IconName::Trash)
-                            .label(t!("Clear recent connections"))
-                            .accessibility_label(t!("Clear recent connections"))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                match this.store.clear_recent_hosts() {
-                                    Ok(()) => {
-                                        this.recent_hosts.clear();
-                                        this.manager_panel.update(cx, |panel, cx| panel.refresh_data(cx));
-                                        cx.notify();
-                                    }
-                                    Err(error) => window.push_notification(error.to_string(), cx),
+                        }),
+                )
+                .child(
+                    Button::new("home-manager")
+                        .outline()
+                        .icon(IconName::Server)
+                        .label(t!("Connection manager"))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            let panel = this.manager_panel.clone();
+                            panel.update(cx, |panel, cx| panel.refresh_data(cx));
+                            window.open_dialog(cx, move |dialog, window, _| {
+                                let panel = panel.clone();
+                                let size = window.viewport_size();
+                                dialog
+                                    .title(t!("Connection manager"))
+                                    .width((size.width - px(56.)).min(px(1180.)))
+                                    .content(move |body, _, _| {
+                                        body.child(
+                                            div()
+                                                .id("manager-dialog")
+                                                .test_support()
+                                                .h((size.height - px(160.)).min(px(700.)))
+                                                .w_full()
+                                                .child(panel.clone()),
+                                        )
+                                    })
+                            });
+                        })),
+                )
+                .child(
+                    Button::new("home-new-host")
+                        .primary()
+                        .icon(IconName::Plus)
+                        .label(t!("New host"))
+                        .on_click(move |_, window, cx| {
+                            crate::host_dialog::open_new(window, cx, panel.clone())
+                        }),
+                ),
+        );
+        let footer = h_flex()
+            .w_full()
+            .items_center()
+            .gap_1()
+            .text_color(cx.theme().muted_foreground)
+            .child(
+                Button::new("home-sync")
+                    .small()
+                    .ghost()
+                    .icon(IconName::Cloud)
+                    .label(t!("Sync"))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.open_settings_section(
+                            Some(settings_dialog::SettingsSection::Sync),
+                            window,
+                            cx,
+                        )
+                    })),
+            )
+            .child(
+                Button::new("home-import-toggle")
+                    .small()
+                    .ghost()
+                    .icon(if self.home_import {
+                        IconName::ArrowLeft
+                    } else {
+                        IconName::FileInput
+                    })
+                    .label(if self.home_import {
+                        t!("Back")
+                    } else {
+                        t!("Import connections")
+                    })
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.home_import = !this.home_import;
+                        cx.notify();
+                    })),
+            )
+            .child(div().flex_1())
+            .when(!self.home_import && !self.recent_hosts.is_empty(), |row| {
+                row.child(
+                    Button::new("clear-recent")
+                        .small()
+                        .ghost()
+                        .icon(IconName::Trash)
+                        .label(t!("Clear recent connections"))
+                        .accessibility_label(t!("Clear recent connections"))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            match this.store.clear_recent_hosts() {
+                                Ok(()) => {
+                                    this.recent_hosts.clear();
+                                    this.manager_panel
+                                        .update(cx, |panel, cx| panel.refresh_data(cx));
+                                    cx.notify();
                                 }
-                            }))
-                    ))
-                    .child(
-                        Button::new("home-sync")
-                            .small()
-                            .ghost()
-                            .icon(IconName::Cloud)
-                            .label(t!("Sync"))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.open_settings_section(
-                                    Some(settings_dialog::SettingsSection::Sync),
-                                    window,
-                                    cx,
-                                )
-                            })),
-                    )
-                    .child(
-                        Button::new("home-import-toggle")
-                            .small()
-                            .ghost()
-                            .icon(if self.home_import {
-                                IconName::ArrowLeft
-                            } else {
-                                IconName::FileInput
-                            })
-                            .label(if self.home_import {
-                                t!("Back")
-                            } else {
-                                t!("Import connections")
-                            })
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.home_import = !this.home_import;
-                                cx.notify();
-                            })),
-                    ),
-            );
+                                Err(error) => window.push_notification(error.to_string(), cx),
+                            }
+                        })),
+                )
+            });
         let content = if self.home_import {
             content
                 .child(
@@ -310,7 +306,7 @@ impl Workspace {
                 .iter()
                 .filter_map(|id| hosts.saved_host(id))
                 .collect::<Vec<_>>();
-            content.child(div().grid().grid_cols(2).gap_2().w_full()
+            content.child(div().grid().grid_cols(if recent.len() > 1 { 2 } else { 1 }).gap_2().w_full()
                 .when(recent.is_empty(), |list| list.child(div().col_span_full().p_6()
                     .rounded_lg().bg(visual::surface(cx)).text_sm().text_color(cx.theme().muted_foreground)
                     .child(t!("No recent connections. Double-click a host in the sidebar or create a new one."))))
@@ -320,10 +316,10 @@ impl Workspace {
                         format!("{}@{}:{}", host.username, host.address, host.port)
                     } else { host.username.clone() };
                     h_flex().id(ElementId::Name(format!("recent-{}",host.id).into())).test_support()
-                        .min_w_0().items_center().gap_3().p_3().cursor_pointer()
+                        .min_w_0().items_center().gap_3().px_4().py_3().cursor_pointer()
                         .rounded_lg().border_1().border_color(visual::divider(cx)).bg(visual::surface(cx))
                         .hover(|row| row.bg(visual::hover(cx)).border_color(cx.theme().primary.opacity(0.45)))
-                        .child(div().p_2().rounded_md().bg(visual::selected(cx)).child(hosts.host_icon(&host, cx)))
+                        .child(hosts.recent_host_icon(&host, cx))
                         .child(v_flex().gap_1().flex_1().min_w_0()
                             .child(div().truncate().text_sm().font_weight(FontWeight::MEDIUM).child(host.name.clone()))
                             .child(div().truncate().text_xs().text_color(cx.theme().muted_foreground).child(subtitle)))
@@ -344,7 +340,7 @@ impl Workspace {
                     .items_center()
                     .justify_center()
                     .p_6()
-                    .child(content),
+                    .child(content.child(footer)),
             )
             .into_any_element()
     }

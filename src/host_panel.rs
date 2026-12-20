@@ -342,6 +342,7 @@ impl HostPanel {
             Ok(true) => {
                 self.host_systems
                     .insert(host.id.clone(), (family.into(), label.into()));
+                cx.emit(HostPanelEvent::Changed);
                 cx.notify();
             }
             Ok(false) => {}
@@ -349,7 +350,15 @@ impl HostPanel {
         }
     }
 
-    pub(crate) fn host_icon(&self, host: &Host, cx: &App) -> AnyElement {
+    pub(crate) fn recent_host_icon(&self, host: &Host, cx: &App) -> AnyElement {
+        self.render_host_icon(host, "recent-os", cx)
+    }
+
+    fn host_icon(&self, host: &Host, cx: &App) -> AnyElement {
+        self.render_host_icon(host, "host-os", cx)
+    }
+
+    fn render_host_icon(&self, host: &Host, prefix: &str, cx: &App) -> AnyElement {
         let interface_size = cx.theme().font_size.as_f32() * 0.875;
         let tint = if self.host_icon_style == HostIconStyle::Custom {
             rgb(self.host_icon_color.rgb()).into()
@@ -398,7 +407,7 @@ impl HostPanel {
         };
         let label = label.clone();
         h_flex()
-            .id(SharedString::from(format!("host-os-{}", host.id)))
+            .id(SharedString::from(format!("{prefix}-{}", host.id)))
             .test_support()
             .aria_label(label.clone())
             .justify_center()
