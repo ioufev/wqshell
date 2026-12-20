@@ -1158,9 +1158,18 @@ _version: 2
 "Transfer list":
   en: Transfer list
   zh-CN: 传输列表
-"Clear finished transfers":
-  en: Clear completed
-  zh-CN: 清除已完成
+"Clear transfer history":
+  en: Clear history
+  zh-CN: 清除记录
+"Remove from history":
+  en: Remove from history
+  zh-CN: 移除此记录
+"Moved to {path}":
+  en: "Moved to {path}"
+  zh-CN: "已移动到 {path}"
+"Move blocked by existing file {path}":
+  en: "Move failed. A file or folder already exists at {path}."
+  zh-CN: "移动失败，目标已存在同名文件或文件夹：{path}"
 "Transfer completed":
   en: Completed
   zh-CN: 已完成

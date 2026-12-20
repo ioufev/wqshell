@@ -102,9 +102,8 @@ fn transfer_log_keeps_progress_and_completion_with_the_owning_transfer() {
     let failed = log.begin("failed.txt".into(), "web-1".into(), false, 0, None);
     log.finish(failed, None, Some("failed".into()), false);
     let active = log.begin("active.txt".into(), "web-1".into(), true, 0, None);
-    log.clear_completed();
-    assert_eq!(log.history.len(), 1);
-    assert_eq!(log.history[0].name, "failed.txt");
+    log.clear_history();
+    assert!(log.history.is_empty());
     assert_eq!(
         log.active.as_ref().map(|transfer| transfer.id),
         Some(active)
@@ -314,13 +313,13 @@ fn toolbar_matches_finalshell_order_and_leaves_mutations_to_context_menus() {
         "IconName::ArrowUp",
         "IconName::RefreshCw",
         "IconName::House",
-        "IconName::Upload",
+        "IconName::CloudUpload",
         "IconName::FolderInput",
-        "IconName::Download",
+        "IconName::CloudDownload",
     ] {
         assert!(
             toolbar.contains(icon),
-            "missing shell-rs toolbar icon {icon}"
+            "missing transfer toolbar icon {icon}"
         );
     }
     let popover = source
@@ -638,11 +637,11 @@ fn file_layout_keeps_headers_outside_the_scrolling_panes() {
         .split_once("fn render_status")
         .unwrap()
         .0;
-    let header_start = remote.find("remote-files-header").unwrap();
+    let header_start = remote.find("self.remote_header(cx)").unwrap();
     let list_start = remote.find("\"remote-files\"").unwrap();
-    assert!(remote.contains("file_list_header(\"remote-files-header\", cx)"));
-    let header = source.split_once("fn file_list_header(").unwrap().1
-        .split_once("fn file_scroll_pane(").unwrap().0;
+    assert!(remote.contains(".overflow_x_scrollbar()"));
+    let header = source.split_once("fn remote_header(").unwrap().1
+        .split_once("fn render_remote_list(").unwrap().0;
     assert!(header_start < list_start);
     assert!(header.contains(".w_full()"));
     assert!(header.contains(".bg(visual::chrome(cx))"));
@@ -998,10 +997,46 @@ fn transfer_toolbar_popover_uses_live_session_history(cx: &mut gpui_kit::TestApp
                 .is_some()
         );
 
+        log.update(cx, |log, cx| {
+            let id = log.begin("failed".into(), "host".into(), true, 0, None);
+            log.finish(id, None, Some("permission denied".into()), false);
+            cx.notify();
+        });
+        window.render_frame(cx);
+        window.click(("remove-transfer", 1usize), cx);
+        window.render_frame(cx);
+        assert_eq!(log.read(cx).history.len(), 1);
+        assert!(log.read(cx).history[0].error.is_some());
         window.click("clear-transfer-history", cx);
         window.render_frame(cx);
         assert!(window.try_find(("open-downloaded-file", 0usize)).is_none());
         assert!(log.read(cx).history.is_empty());
     })
     .unwrap();
+}
+
+#[test]
+fn remote_drag_accepts_only_distinct_destinations_outside_source() {
+    use super::move_destination;
+    assert_eq!(move_destination("/a/log", "log", "/b").as_deref(), Some("/b/log"));
+    assert_eq!(move_destination("/a/log", "log", "/").as_deref(), Some("/log"));
+    assert_eq!(move_destination("/a/log", "log", "/a/logs").as_deref(), Some("/a/logs/log"));
+    for path in ["/a", "/a/log", "/a/log/child", ""] {
+        assert!(move_destination("/a/log", "log", path).is_none());
+    }
+    assert!(move_destination("/a/log", "..", "/b").is_none());
+}
+
+#[test]
+fn file_dividers_keep_previous_columns_stable() {
+    use super::{FILE_WIDTHS, resize_file_column};
+    let mut widths = FILE_WIDTHS;
+    resize_file_column(&mut widths, 1, 936., 520.);
+    assert_eq!(widths[0], 400.);
+    assert_eq!(widths[1], 100.);
+    resize_file_column(&mut widths, 0, 964., 712.);
+    assert_eq!(widths[0], 700.);
+    assert_eq!(widths[1], 100.);
+    resize_file_column(&mut widths, 0, 1264., -10.);
+    assert_eq!(widths[0], 100.);
 }
