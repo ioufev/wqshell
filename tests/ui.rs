@@ -4292,6 +4292,7 @@ fn connection_manager_returns_after_deselecting_a_host(cx: &mut TestAppContext) 
     store.record_recent_host(&host.id).unwrap();
     assert_eq!(store.recent_host_ids().unwrap(), vec![host.id.clone()]);
     let row = format!("host-{}", host.id);
+    let saved = store.clone();
     let handle = cx.open_window(size(px(1050.), px(750.)), |window, cx| {
         let workspace = cx.new(|cx| Workspace::new(store, Arc::new(MemorySecretStore::default()), window, cx));
         Root::new(workspace, window, cx)
@@ -4299,6 +4300,12 @@ fn connection_manager_returns_after_deselecting_a_host(cx: &mut TestAppContext) 
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
         assert!(window.find(format!("recent-{}",host.id)).visible());
+        window.click("clear-recent", cx);
+        window.render_frame(cx);
+        assert!(window.try_find(format!("recent-{}",host.id)).is_none());
+        assert!(saved.recent_host_ids().unwrap().is_empty());
+        assert!(saved.last_connections().unwrap().contains_key(&host.id));
+        assert!(window.find(row.clone()).visible());
         assert!(window.try_find("home-import-FinalShell").is_none());
         window.click("home-import-toggle",cx);
         window.render_frame(cx);
@@ -4347,16 +4354,21 @@ fn manager_filters_linked_hosts_and_returns_home(cx: &mut TestAppContext) {
     });
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
-        for id in ["home-manager", "credentials-panel-tab", "key-usage-deploy"] {
+        for id in ["home-manager", "manager-keys-tab", "manager-grid", "key-usage-deploy"] {
             window.click(id, cx);
             window.render_frame(cx);
         }
-        assert!(window.find(format!("host-{}", host.id)).visible());
-        assert!(window.try_find(format!("host-{}", other.id)).is_none());
+        assert!(window.find(format!("manager-host-{}", host.id)).visible());
+        assert!(window.try_find(format!("manager-host-{}", other.id)).is_none());
         window.click("clear-usage", cx);
         window.render_frame(cx);
-        assert!(window.find(format!("host-{}", other.id)).visible());
-        window.click("close-manager", cx);
+        assert!(window.find(format!("manager-host-{}", other.id)).visible());
+        assert!(window.try_find("manager-columns").is_none());
+        assert!(window.find(format!("manager-host-{}", host.id)).visible());
+        window.click("manager-list", cx);
+        window.render_frame(cx);
+        assert!(window.find("manager-columns").visible());
+        gpui_kit::component::WindowExt::close_dialog(window, cx);
         window.render_frame(cx);
         assert!(window.find("home-manager").visible());
     }).unwrap();

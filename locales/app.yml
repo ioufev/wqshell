@@ -4370,3 +4370,19 @@ _version: 2
 "Archive already exists":
   en: Archive already exists
   zh-CN: 同名文件已存在，请更换目录或移走已有文件
+
+"Home":
+  en: Home
+  zh-CN: 首页
+"New tab":
+  en: New tab
+  zh-CN: 新标签页
+"Clear recent connections":
+  en: Clear recent
+  zh-CN: 清除最近连接
+"Grid view":
+  en: Grid
+  zh-CN: 网格
+"List view":
+  en: List
+  zh-CN: 列表

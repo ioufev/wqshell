@@ -366,7 +366,7 @@ impl HostPanel {
         }
     }
 
-    fn host_icon(&self, host: &Host, cx: &App) -> AnyElement {
+    pub(crate) fn host_icon(&self, host: &Host, cx: &App) -> AnyElement {
         let interface_size = cx.theme().font_size.as_f32() * 0.875;
         let tint = if self.host_icon_style == HostIconStyle::Custom {
             rgb(self.host_icon_color.rgb()).into()
@@ -1002,7 +1002,7 @@ impl HostPanel {
         let grouped_host_inset = if depth > 0 { 12. } else { 0. };
 
         h_flex()
-            .id(ElementId::Name(format!("host-{}", host.id).into()))
+            .id(ElementId::Name(format!("{}host-{}", if self.manager.is_some() { "manager-" } else { "" }, host.id).into()))
             .test_support()
             .w_full()
             .when(self.manager.is_none(),|r|r.gap_2())
@@ -1013,15 +1013,19 @@ impl HostPanel {
             .cursor_pointer()
             .when(selected, |this| this.bg(visual::selected(cx)))
             .hover(|this| this.bg(visual::hover(cx)))
-            .when(self.manager.is_some(), |row|row.h(px(34.)).pl_0())
+            .when(self.manager.is_some() && !self.grid_mode(), |row|row.h(px(34.)).pl_0())
+            .when(self.grid_mode(), |r| r.min_w_0().h(px(68.)).px_3()
+                .border_1().border_color(visual::divider(cx)).rounded_lg()
+                .when(!selected, |r| r.bg(visual::surface(cx))))
             .child(h_flex().gap_2().overflow_hidden()
-                .map(|r|if self.manager.is_some(){r.flex_none().w(px(self.col_width(0))).pl(px((8.+tree_indent+grouped_host_inset).min(self.col_width(0)-76.)))}else{r.flex_1().min_w_0()})
+                .map(|r|if self.manager.is_some() && !self.grid_mode(){r.flex_none().w(px(self.col_width(0))).pl(px((8.+tree_indent+grouped_host_inset).min(self.col_width(0)-76.)))}else{r.flex_1().min_w_0()})
             .child(self.host_icon(host, cx))
             .child(
                 h_flex()
                     .flex_1()
                     .min_w_0()
                     .gap_2()
+                    .when(self.grid_mode(), |r| r.flex_col().items_start().gap_1())
                     .overflow_hidden()
                     .child(
                         div()
@@ -1032,6 +1036,9 @@ impl HostPanel {
                             .tooltip(move |_, cx| cx.new(|_| Tooltip::new(full_name.clone())).into())
                             .child(host.name.clone()),
                     )
+                    .when(self.grid_mode(), |r| r.child(div().w_full().truncate().text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(format!("{}@{}:{}", host.username, host.address, host.port))))
                     .when(self.manager.is_none() && self.show_host_address, |row| {
                         row.child(
                             div()
@@ -1046,7 +1053,7 @@ impl HostPanel {
             )
             .when(has_session, |row| row.child(Self::session_marker(format!("session-host-{}", host.id), cx)))
             )
-            .when(self.manager.is_some(),|row|row.child(self.host_cells(host)))
+            .when(self.manager.is_some() && !self.grid_mode(),|row|row.child(self.host_cells(host)))
             .when(draggable, |row| {
                 let node = ConnectionNode::Host(host.id.clone());
                 let inset = px(8. + tree_indent + grouped_host_inset);
@@ -1190,6 +1197,7 @@ impl HostPanel {
 
         v_flex()
             .w_full()
+            .when(self.grid_mode(), |group| group.col_span_full())
             .child(
                 h_flex()
                     .id(ElementId::Name(format!("group-{}", group.id).into()))
@@ -1437,7 +1445,11 @@ impl HostPanel {
                         )
                     }),
             )
-            .children(children)
+            .map(|group| if self.grid_mode() && !children.is_empty() {
+                group.child(self.item_layout().children(children))
+            } else {
+                group.children(children)
+            })
             .into_any_element()
     }
 
@@ -1552,6 +1564,8 @@ impl HostPanel {
             .rounded_md()
             .cursor_pointer()
             .hover(|this| this.bg(visual::hover(cx)))
+            .when(self.grid_mode(), |row| row.min_w_0().h(px(68.)).px_3().rounded_lg()
+                .bg(visual::surface(cx)).border_1().border_color(visual::divider(cx)))
             .when(draggable, |row| {
                 row.relative()
                     .child(Self::credential_drop_zone(credential.id.clone(), false, cx))
@@ -1564,12 +1578,12 @@ impl HostPanel {
                         |drag, _, _, cx| cx.new(|_| drag.clone()),
                     )
             })
-            .when(self.manager.is_some(), |row| row.gap_0().pl_0())
+            .when(self.manager.is_some() && !self.grid_mode(), |row| row.gap_0().pl_0())
             .child(
                 h_flex()
                     .gap_2()
                     .map(|r| {
-                        if self.manager.is_some() {
+                        if self.manager.is_some() && !self.grid_mode() {
                             r.flex_none().w(px(self.col_width(0))).pl_2()
                         } else {
                             r.flex_1().min_w_0()
@@ -1592,7 +1606,7 @@ impl HostPanel {
                                     .text_ellipsis()
                                     .child(credential.name.clone()),
                             )
-                            .when(self.manager.is_none(), |r| {
+                            .when(self.manager.is_none() || self.grid_mode(), |r| {
                                 r.child(
                                     div()
                                         .text_xs()
@@ -1721,8 +1735,7 @@ impl HostPanel {
                 })
                 .into_any_element();
         }
-        v_flex()
-            .w_full()
+        self.item_layout()
             .children(
                 matches
                     .into_iter()
@@ -1743,8 +1756,7 @@ impl HostPanel {
                     .child(t!("No matching hosts."))
                     .into_any_element();
             }
-            return v_flex()
-                .w_full()
+            return self.item_layout()
                 .children(
                     matches
                         .into_iter()
@@ -1768,7 +1780,7 @@ impl HostPanel {
                 .child(t!("No hosts yet. Click “New host” to add one."))
                 .into_any_element();
         }
-        v_flex().w_full().children(rows).into_any_element()
+        self.item_layout().children(rows).into_any_element()
     }
 }
 
@@ -1904,6 +1916,10 @@ impl Render for HostPanel {
         let blank_panel = cx.entity().clone();
 
         let managing = self.manager.is_some();
+        if let Some(manager) = &mut self.manager {
+            manager.columns = if _window.viewport_size().width < px(930.) { 2 } else { 3 };
+        }
+        let table = managing && !self.grid_mode();
         let collapsed = self.sidebar_layout.hosts_hidden;
         let monitor_hidden = self.sidebar_layout.monitor_hidden;
         let toggle = |monitor: bool| {
@@ -1971,7 +1987,7 @@ impl Render for HostPanel {
                                 PanelPage::Hosts,
                                 t!("Hosts"),
                                 IconName::Server,
-                                "hosts-panel-tab",
+                                if managing { "manager-hosts-tab" } else { "hosts-panel-tab" },
                                 cx,
                             ))
                             .context_menu({
@@ -1992,7 +2008,7 @@ impl Render for HostPanel {
                         PanelPage::Credentials,
                         t!("Credentials"),
                         IconName::KeyRound,
-                        "credentials-panel-tab",
+                        if managing { "manager-keys-tab" } else { "credentials-panel-tab" },
                         cx,
                     )),
             )
@@ -2138,11 +2154,11 @@ impl Render for HostPanel {
                     })
                     .flex_1()
                     .min_h_0()
-                    .when(managing, |d| d.overflow_x_scroll())
+                    .when(table, |d| d.overflow_x_scroll().restrict_scroll_to_axis())
                     .child(
                         v_flex()
                             .size_full()
-                            .when(managing, |d| {
+                            .when(table, |d| {
                                 d.min_w(px(self.table_width()))
                                     .child(self.manager_header(cx))
                             })

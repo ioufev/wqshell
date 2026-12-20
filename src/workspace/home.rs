@@ -2,27 +2,26 @@ use super::*;
 use crate::import_dialog::{self, Source};
 
 impl Workspace {
-    pub(super) fn managing(&self) -> bool {
-        self.manager_open && self.active_tab.is_none()
+    pub(super) fn showing_home_tab(&self) -> bool {
+        self.home_tab_open && self.active_tab.is_none()
     }
 
-    pub(super) fn reset_manager(&mut self, cx: &mut Context<Self>) {
-        self.manager_open = false;
-        self.manager_return = None;
+    pub(super) fn reset_home(&mut self, cx: &mut Context<Self>) {
+        self.home_tab_open = false;
+        self.home_return = None;
         self.home_import = false;
         self.host_panel
             .update(cx, |panel, cx| panel.clear_selection(cx));
     }
 
-    pub(super) fn enter_manager(&mut self, cx: &mut Context<Self>) {
-        if self.managing() {
+    pub(super) fn enter_home(&mut self, cx: &mut Context<Self>) {
+        if self.showing_home_tab() {
             return;
         }
-        self.manager_open = true;
-        self.manager_panel
-            .update(cx, |panel, cx| panel.refresh_data(cx));
+        self.home_tab_open = true;
+        self.recent_hosts = self.store.recent_host_ids().unwrap_or_default();
         if let Some(id) = self.active_terminal_id() {
-            self.manager_return = Some(id);
+            self.home_return = Some(id);
         }
         self.active_tab = None;
         self.pending_focus = None;
@@ -32,14 +31,14 @@ impl Workspace {
         cx.notify();
     }
 
-    pub(super) fn show_manager(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.enter_manager(cx);
-        self.manager_focus.focus(window, cx);
+    pub(super) fn show_home(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.enter_home(cx);
+        self.home_focus.focus(window, cx);
     }
 
-    pub(super) fn close_manager(&mut self, cx: &mut Context<Self>) {
-        self.manager_open = false;
-        let id = self.manager_return.take();
+    pub(super) fn close_home(&mut self, cx: &mut Context<Self>) {
+        self.home_tab_open = false;
+        let id = self.home_return.take();
         self.home_import = false;
         if self.active_tab.is_none() {
             if let Some(index) = id
@@ -52,12 +51,12 @@ impl Workspace {
         cx.notify();
     }
 
-    pub(super) fn manager_controls(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn home_controls(&self, cx: &mut Context<Self>) -> AnyElement {
         h_flex()
             .flex_none()
             .items_center()
             .gap_1()
-            .when(self.manager_open, |bar| {
+            .when(self.home_tab_open, |bar| {
                 bar.child(
                     visual::work_tab(self.active_tab.is_none(), cx)
                         .id("manager-tab")
@@ -68,7 +67,7 @@ impl Workspace {
                                 .flex_1()
                                 .min_w_0()
                                 .truncate()
-                                .child(t!("Connection manager")),
+                                .child(t!("Home")),
                         )
                         .child(
                             Button::new("close-manager")
@@ -77,10 +76,10 @@ impl Workspace {
                                 .icon(IconName::X)
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     cx.stop_propagation();
-                                    this.close_manager(cx)
+                                    this.close_home(cx)
                                 })),
                         )
-                        .on_click(cx.listener(|this, _, window, cx| this.show_manager(window, cx))),
+                        .on_click(cx.listener(|this, _, window, cx| this.show_home(window, cx))),
                 )
             })
             .child(
@@ -88,25 +87,14 @@ impl Workspace {
                     .small()
                     .tool()
                     .icon(IconName::Plus)
-                    .tooltip(t!("Connection manager"))
-                    .accessibility_label(t!("Connection manager"))
-                    .on_click(cx.listener(|this, _, window, cx| this.show_manager(window, cx))),
+                    .tooltip(t!("New tab"))
+                    .accessibility_label(t!("New tab"))
+                    .on_click(cx.listener(|this, _, window, cx| this.show_home(window, cx))),
             )
             .into_any_element()
     }
 
-    pub(super) fn connection_manager(&self, cx: &mut Context<Self>) -> AnyElement {
-        if self.managing() {
-            return div()
-                .id("connection-manager")
-                .test_support()
-                .track_focus(&self.manager_focus)
-                .flex_1()
-                .min_h_0()
-                .min_w_0()
-                .child(self.manager_panel.clone())
-                .into_any_element();
-        }
+    pub(super) fn render_home(&self, cx: &mut Context<Self>) -> AnyElement {
         let panel = self.host_panel.clone();
         let sources = [
             (Some(Source::FinalShell), "conn · JSON".to_owned()),
@@ -121,16 +109,15 @@ impl Workspace {
         ];
         let content = v_flex()
             .w_full()
-            .max_w(px(620.))
+            .max_w(px(680.))
             .gap_3()
             .child(
                 h_flex()
                     .items_center()
                     .gap_3()
                     .child(
-                        Icon::new(IconName::Server)
-                            .size(px(24.))
-                            .text_color(cx.theme().primary),
+                        div().p_2().rounded_lg().bg(visual::selected(cx))
+                            .child(Icon::new(IconName::Terminal).size(px(24.)).text_color(cx.theme().primary)),
                     )
                     .child(
                         div()
@@ -145,7 +132,21 @@ impl Workspace {
                             .icon(IconName::Server)
                             .label(t!("Connection manager"))
                             .on_click(
-                                cx.listener(|this, _, window, cx| this.show_manager(window, cx)),
+                                cx.listener(|this, _, window, cx| {
+                                    let panel = this.manager_panel.clone();
+                                    panel.update(cx, |panel, cx| panel.refresh_data(cx));
+                                    window.open_dialog(cx, move |dialog, window, _| {
+                                        let panel = panel.clone();
+                                        let size = window.viewport_size();
+                                        dialog.title(t!("Connection manager"))
+                                            .width((size.width - px(56.)).min(px(1180.)))
+                                            .content(move |body, _, _| body.child(
+                                                div().id("manager-dialog").test_support()
+                                                    .h((size.height - px(160.)).min(px(700.)))
+                                                    .w_full().child(panel.clone())
+                                            ))
+                                    });
+                                }),
                             ),
                     )
                     .child(
@@ -169,6 +170,21 @@ impl Workspace {
                         } else {
                             t!("Recent connections")
                         },
+                    ))
+                    .when(!self.home_import && !self.recent_hosts.is_empty(), |row| row.child(
+                        Button::new("clear-recent").small().ghost().icon(IconName::Trash)
+                            .label(t!("Clear recent connections"))
+                            .accessibility_label(t!("Clear recent connections"))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                match this.store.clear_recent_hosts() {
+                                    Ok(()) => {
+                                        this.recent_hosts.clear();
+                                        this.manager_panel.update(cx, |panel, cx| panel.refresh_data(cx));
+                                        cx.notify();
+                                    }
+                                    Err(error) => window.push_notification(error.to_string(), cx),
+                                }
+                            }))
                     ))
                     .child(
                         Button::new("home-sync")
@@ -294,26 +310,30 @@ impl Workspace {
                 .iter()
                 .filter_map(|id| hosts.saved_host(id))
                 .collect::<Vec<_>>();
-            content.child(v_flex().border_1().border_color(visual::divider(cx)).rounded_lg()
-                .when(recent.is_empty(), |list| list.child(div().p_6().text_sm().text_color(cx.theme().muted_foreground)
+            content.child(div().grid().grid_cols(2).gap_2().w_full()
+                .when(recent.is_empty(), |list| list.child(div().col_span_full().p_6()
+                    .rounded_lg().bg(visual::surface(cx)).text_sm().text_color(cx.theme().muted_foreground)
                     .child(t!("No recent connections. Double-click a host in the sidebar or create a new one."))))
-                .children(recent.into_iter().enumerate().map(|(index,host)| {
+                .children(recent.into_iter().map(|host| {
                     let host = host.clone();
+                    let subtitle = if hosts.show_host_address {
+                        format!("{}@{}:{}", host.username, host.address, host.port)
+                    } else { host.username.clone() };
                     h_flex().id(ElementId::Name(format!("recent-{}",host.id).into())).test_support()
-                        .items_center().gap_3().px_3().py_2().cursor_pointer()
-                        .when(index>0, |row| row.border_t_1().border_color(visual::divider(cx)))
-                        .hover(|row| row.bg(visual::hover(cx)))
-                        .child(Icon::new(IconName::Terminal).small().text_color(cx.theme().primary))
-                        .child(div().min_w_0().flex_1().truncate().text_sm().child(host.name.clone()))
-                        .child(div().max_w(relative(0.45)).truncate().text_xs().text_color(cx.theme().muted_foreground)
-                            .child(if hosts.show_host_address {format!("{}@{}:{}",host.username,host.address,host.port)} else {host.username.clone()}))
-                        .child(div().text_sm().text_color(cx.theme().primary).child(t!("Connect")))
+                        .min_w_0().items_center().gap_3().p_3().cursor_pointer()
+                        .rounded_lg().border_1().border_color(visual::divider(cx)).bg(visual::surface(cx))
+                        .hover(|row| row.bg(visual::hover(cx)).border_color(cx.theme().primary.opacity(0.45)))
+                        .child(div().p_2().rounded_md().bg(visual::selected(cx)).child(hosts.host_icon(&host, cx)))
+                        .child(v_flex().gap_1().flex_1().min_w_0()
+                            .child(div().truncate().text_sm().font_weight(FontWeight::MEDIUM).child(host.name.clone()))
+                            .child(div().truncate().text_xs().text_color(cx.theme().muted_foreground).child(subtitle)))
+                        .child(Icon::new(IconName::ChevronRight).small().text_color(cx.theme().muted_foreground))
                         .on_click(cx.listener(move |this,_,_,cx| this.open_terminal(host.clone(),cx)))
                 })))
         };
         div()
             .id("connection-manager")
-            .track_focus(&self.manager_focus)
+            .track_focus(&self.home_focus)
             .test_support()
             .flex_1()
             .min_h_0()

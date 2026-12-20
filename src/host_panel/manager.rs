@@ -8,6 +8,8 @@ const HOSTS_WIDTHS: [f32; 8] = [214., 155., 68., 112., 140., 135., 118., 152.];
 const KEYS_WIDTHS: [f32; 5] = [225., 156., 143., 125., 158.];
 
 pub(super) struct Manager {
+    pub(super) grid: bool,
+    pub(super) columns: u16,
     widths: [Vec<f32>; 2],
     sort: [Option<(usize, bool)>; 2],
     recent: HashMap<String, i64>,
@@ -19,6 +21,8 @@ pub(super) struct Manager {
 impl HostPanel {
     pub(crate) fn enable_manager(&mut self, cx: &mut Context<Self>) {
         self.manager = Some(Manager {
+            grid: false,
+            columns: 3,
             widths: [
                 crate::columns::load("hosts", HOSTS_WIDTHS).to_vec(),
                 crate::columns::load("keys", KEYS_WIDTHS).to_vec(),
@@ -235,13 +239,7 @@ impl HostPanel {
     pub(super) fn key_cells(&self, c: &Credential, cx: &mut Context<Self>) -> impl IntoElement {
         let id = c.id.clone();
         let count = self.key_value(c, 3);
-        h_flex()
-            .flex_none()
-            .child(self.cell(1, self.key_value(c, 1)))
-            .child(self.cell(2, self.key_value(c, 2)))
-            .child(
-                div().w(px(self.col_width(3))).flex_none().child(
-                    Button::new(SharedString::from(format!("key-usage-{id}")))
+        let usage = Button::new(SharedString::from(format!("key-usage-{id}")))
                         .small()
                         .ghost()
                         .label(count)
@@ -251,7 +249,17 @@ impl HostPanel {
                             if let Some(m) = &mut this.manager {
                                 m.usage = Some(id.clone());
                             }
-                        })),
+                        }));
+        if self.grid_mode() {
+            return h_flex().flex_none().child(usage);
+        }
+        h_flex()
+            .flex_none()
+            .child(self.cell(1, self.key_value(c, 1)))
+            .child(self.cell(2, self.key_value(c, 2)))
+            .child(
+                div().w(px(self.col_width(3))).flex_none().child(
+                    usage,
                 ),
             )
             .child(
@@ -376,8 +384,33 @@ impl HostPanel {
         }
         bar
     }
+    pub(super) fn grid_mode(&self) -> bool {
+        self.manager.as_ref().is_some_and(|m| m.grid)
+    }
+
+    pub(super) fn item_layout(&self) -> Div {
+        if let Some(manager) = self.manager.as_ref().filter(|m| m.grid) {
+            div().grid().grid_cols(manager.columns).gap_2().w_full().py_1()
+        } else {
+            v_flex().w_full()
+        }
+    }
+
     pub(super) fn manager_actions(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let mut actions = gpui_kit::component::toolbar::Toolbar::new("manager-tools").small();
+        for (id, grid, label) in [
+            ("manager-list", false, t!("List view")),
+            ("manager-grid", true, t!("Grid view")),
+        ] {
+            actions = actions.child(Button::new(id).small().outline().label(label)
+                .toggled(self.grid_mode() == grid)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(manager) = &mut this.manager {
+                        manager.grid = grid;
+                        cx.notify();
+                    }
+                })));
+        }
         if self.page == PanelPage::Hosts {
             let panel = cx.entity();
             let group = panel.clone();

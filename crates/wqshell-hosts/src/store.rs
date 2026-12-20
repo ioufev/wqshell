@@ -218,6 +218,11 @@ impl Store {
         })
     }
 
+    pub fn clear_recent_hosts(&self) -> Result<()> {
+        self.conn().execute("DELETE FROM local_recent_hosts", [])?;
+        Ok(())
+    }
+
     pub fn recent_host_ids(&self) -> Result<Vec<String>> {
         let conn = self.conn();
         let mut stmt = conn.prepare("SELECT host_id FROM local_recent_hosts JOIN hosts ON hosts.id = host_id ORDER BY sequence DESC LIMIT 8")?;

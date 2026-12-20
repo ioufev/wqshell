@@ -13,7 +13,7 @@ actions!(
     [
         OpenSettings,
         OpenHttpForwardSettings,
-        OpenConnectionManager,
+        OpenHomeTab,
         CloseTab,
         NextTab,
         PreviousTab,
@@ -55,12 +55,12 @@ pub const SHORTCUTS: [ShortcutSpec; 8] = [
     },
     ShortcutSpec {
         id: "connection-manager",
-        label: "Connection manager",
+        label: "New tab",
         group: "Tabs",
         context: Some(WORKSPACE_CONTEXT),
         mac: "cmd-t",
         other: "ctrl-t",
-        action: || Box::new(OpenConnectionManager),
+        action: || Box::new(OpenHomeTab),
     },
     ShortcutSpec {
         id: "next-tab",

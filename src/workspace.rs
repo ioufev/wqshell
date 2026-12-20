@@ -132,10 +132,10 @@ pub struct Workspace {
     monitor: Entity<MonitorPanel>,
     recent_hosts: Vec<String>,
     home_import: bool,
-    manager_open: bool,
+    home_tab_open: bool,
     manager_panel: Entity<HostPanel>,
-    manager_return: Option<usize>,
-    manager_focus: FocusHandle,
+    home_return: Option<usize>,
+    home_focus: FocusHandle,
     tabs: Vec<Tab>,
     active_tab: Option<usize>,
     quick: quick_controls::QuickControls,
@@ -896,9 +896,11 @@ impl Workspace {
                             });
                         }
                         HostPanelEvent::Connect(host) => {
+                            if source == &this.manager_panel { window.close_dialog(cx); }
                             this.open_terminal(host.clone(), cx);
                         }
                         HostPanelEvent::ConnectGroup(hosts) => {
+                            if source == &this.manager_panel { window.close_dialog(cx); }
                             this.open_group_terminals(hosts, cx);
                         }
                         HostPanelEvent::GroupTask(name, hosts, operation) => {
@@ -1011,7 +1013,7 @@ impl Workspace {
         Self {
             recent_hosts: store.recent_host_ids().unwrap_or_default(),
             home_import: false,
-            manager_open: false,
+            home_tab_open: false,
             manager_panel,
             store,
             secrets,
@@ -1020,8 +1022,8 @@ impl Workspace {
             settings_window: None,
             window_handle: window.window_handle(),
             monitor,
-            manager_return: None,
-            manager_focus: cx.focus_handle(),
+            home_return: None,
+            home_focus: cx.focus_handle(),
             tabs: Vec::new(),
             active_tab: None,
             quick: quick_controls::QuickControls::default(),
@@ -1685,13 +1687,13 @@ impl Workspace {
             .enumerate()
             .filter_map(|(index, tab)| (tab.kind == TabKind::Terminal).then_some(index))
             .collect::<Vec<_>>();
-        if self.manager_open && !tabs.is_empty() {
+        if self.home_tab_open && !tabs.is_empty() {
             if self.active_tab.is_none() {
                 self.activate_tab(if offset > 0 { tabs[0] } else { *tabs.last().unwrap() }, cx);
                 return;
             }
             if self.active_tab == (if offset > 0 { tabs.last() } else { tabs.first() }).copied() {
-                self.enter_manager(cx);
+                self.enter_home(cx);
                 return;
             }
         }
@@ -3053,8 +3055,8 @@ impl Workspace {
             self.tool_states.remove(&tab_id);
         }
         if !self.tabs.iter().any(|t| t.kind == TabKind::Terminal) {
-            self.reset_manager(cx);
-        } else if active_id.is_none() && self.manager_open {
+            self.reset_home(cx);
+        } else if active_id.is_none() && self.home_tab_open {
             self.active_tab = None;
         }
         if self.active_tab.is_none() {
@@ -3328,7 +3330,7 @@ impl Workspace {
         if let Some(next) = next {
             self.activate_tab(next, cx);
         } else {
-            self.reset_manager(cx);
+            self.reset_home(cx);
             self.active_tab = None;
             self.pending_focus = None;
             self.terminal_fullscreen = false;
@@ -3803,7 +3805,7 @@ impl Workspace {
     }
 
     fn sidebar_visible(&self) -> bool {
-        !self.terminal_fullscreen && !self.sidebar_layout.sidebar_hidden && !self.managing()
+        !self.terminal_fullscreen && !self.sidebar_layout.sidebar_hidden
     }
 
     fn save_sidebar_layout(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -4023,7 +4025,7 @@ impl Workspace {
             0.
         };
 
-        let show_expand = !self.terminal_fullscreen && !self.sidebar_visible() && !self.managing();
+        let show_expand = !self.terminal_fullscreen && !self.sidebar_visible();
         let leading = if show_expand { 32. } else { 0. };
         let layout_controls_width = if self.terminal_fullscreen { 44. } else { 138. };
         let panel_offset = if !self.sidebar_visible() {
@@ -4054,8 +4056,8 @@ impl Workspace {
         }
 
         let row_limit = if self.terminal_fullscreen { 1 } else { 3 };
-        let manager_width = if self.terminal_fullscreen { 0. } else if self.manager_open { 156. } else { 32. };
-        let toolbar_width = layout_controls_width + caption_width + manager_width;
+        let home_width = if self.terminal_fullscreen { 0. } else if self.home_tab_open { 156. } else { 32. };
+        let toolbar_width = layout_controls_width + caption_width + home_width;
         let available = if right_tab.is_some() {
             right_offset - self.terminal_left_inset()
         } else {
@@ -4190,7 +4192,7 @@ impl Workspace {
                                             }),
                                     )
                                     .when(!self.terminal_fullscreen && right_tab.is_none() && row + 1 == row_count, |line| {
-                                        line.child(self.manager_controls(cx))
+                                        line.child(self.home_controls(cx))
                                     })
                                     .when(windows_caption && row == 0 && right_tab.is_none(), |row| {
                                         row.child(
@@ -4211,7 +4213,7 @@ impl Workspace {
                     .h(px(TOP_BAR_HEIGHT))
                     .items_center()
                     .flex_none()
-                    .when(!self.terminal_fullscreen && right_tab.is_some(), |toolbar| toolbar.child(self.manager_controls(cx)))
+                    .when(!self.terminal_fullscreen && right_tab.is_some(), |toolbar| toolbar.child(self.home_controls(cx)))
                     .when(needs_more, |toolbar| {
                         toolbar.child(
                             Button::new("more-terminal-tabs")
@@ -7361,8 +7363,8 @@ impl Render for Workspace {
                             .border_b_1()
                             .border_color(visual::divider(cx))
                             .when(self.macos_top_bar && !self.sidebar_visible() && !window.is_fullscreen(), |bar| bar.pl(px(80.)))
-                            .when(!self.sidebar_visible() && !self.managing(), |bar| bar.child(self.sidebar_toggle(cx)))
-                            .when(self.managing(), |bar| bar.child(self.manager_controls(cx)))
+                            .when(!self.sidebar_visible(), |bar| bar.child(self.sidebar_toggle(cx)))
+                            .when(self.showing_home_tab(), |bar| bar.child(self.home_controls(cx)))
                             .child(div().flex_1().h_full().window_control_area(WindowControlArea::Drag))
                             .child(h_flex().gap_1().px_2().items_center()
                                 .child(self.quick_popover(true, cx))
@@ -7372,7 +7374,7 @@ impl Render for Workspace {
                                 bar.child(windows_caption_controls(window, cx))
                             }),
                     );
-                    this.child(self.connection_manager(cx))
+                    this.child(self.render_home(cx))
                 } else {
                     this.when(self.macos_top_bar && !self.sidebar_visible(), |main| {
                         main.child(
@@ -7383,7 +7385,7 @@ impl Render for Workspace {
                     })
                     .child(self.render_tab_bar(window, cx))
                     .child(if self.active_tab.is_none() {
-                        self.connection_manager(cx)
+                        self.render_home(cx)
                     } else {
                         self.render_tab_content(window, cx)
                     })
@@ -7395,7 +7397,7 @@ impl Render for Workspace {
             cx.listener(|this, _: &OpenSettings, window, cx| this.open_settings(window, cx));
         let on_close = cx.listener(|this, _: &CloseTab, _, cx| {
             if this.active_tab.is_none() {
-                this.close_manager(cx);
+                this.close_home(cx);
             } else if let Some(index) = this.active_tab {
                 this.close_tab(index, cx);
             }
@@ -7424,7 +7426,7 @@ impl Render for Workspace {
                     && !window.has_active_dialog(cx) && this.dragged_tab.get().is_none()
                 {
                     this.home_import = false;
-                    let panel = if this.managing() { &this.manager_panel } else { &this.host_panel };
+                    let panel = &this.host_panel;
                     panel.update(cx, |panel, cx| panel.clear_selection(cx));
                     cx.notify();
                 }
@@ -7440,8 +7442,8 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &OpenHttpForwardSettings, window, cx| {
                 this.open_settings_section(Some(settings_dialog::SettingsSection::PortForwarding), window, cx);
             }))
-            .on_action(cx.listener(|this, _: &crate::shortcuts::OpenConnectionManager, window, cx| {
-                if !window.has_active_dialog(cx) { this.show_manager(window, cx); }
+            .on_action(cx.listener(|this, _: &crate::shortcuts::OpenHomeTab, window, cx| {
+                if !window.has_active_dialog(cx) { this.show_home(window, cx); }
             }))
             .on_action(on_close)
             .on_action(on_next)
@@ -8121,7 +8123,7 @@ mod tests {
                 window.render_frame(cx);
                 assert!(window.find("tab-0").visible());
                 assert!(window.find("manager-tab").visible());
-                assert_eq!(window.try_find("manager-columns").is_some(), id != "tab-0");
+                assert!(window.try_find("manager-columns").is_none());
                 assert_eq!(window.try_find("connection-manager").is_some(), id != "tab-0");
             }
             window.click("close-manager", cx);
