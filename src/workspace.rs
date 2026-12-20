@@ -705,42 +705,59 @@ impl TabDropLayout {
 }
 
 const TAB_MIN_WIDTH: f32 = 96.;
-const TAB_MAX_WIDTH: f32 = 240.;
 const TAB_GAP: f32 = 4.;
 
-fn fit_tab_row(
-    preferred: &[(usize, f32)],
-    available: f32,
+type TabRows = Vec<Vec<(usize, Pixels)>>;
+
+// Pack in tab order. Only the inactive titles share a width ceiling.
+fn pack_tabs(
+    tabs: &[(usize, f32)],
     active: Option<usize>,
-) -> Vec<(usize, Pixels)> {
-    let width = (available - TAB_GAP * preferred.len().saturating_sub(1) as f32).max(1.);
-    let min = TAB_MIN_WIDTH.min(width);
-    let extra = (width - min * preferred.len() as f32).max(0.);
-    let active_extra = preferred
-        .iter()
-        .find(|(index, _)| Some(*index) == active)
-        .map_or(0., |(_, preferred)| (preferred - min).max(0.).min(extra));
-    let other_extra = preferred
-        .iter()
-        .filter(|(index, _)| Some(*index) != active)
-        .map(|(_, preferred)| (preferred - min).max(0.))
-        .sum::<f32>();
-    let scale = if other_extra > 0. {
-        ((extra - active_extra) / other_extra).min(1.)
-    } else {
-        0.
-    };
-    preferred
-        .iter()
-        .map(|&(index, preferred)| {
-            let extra = if Some(index) == active {
-                active_extra
-            } else {
-                (preferred - min).max(0.) * scale
-            };
-            (index, px(min + extra))
-        })
-        .collect()
+    available: f32,
+    limit: usize,
+    cap: f32,
+) -> Option<TabRows> {
+    let mut rows = TabRows::new();
+    let mut remaining = 0.;
+    for &(index, natural) in tabs {
+        let width = if Some(index) == active { natural } else { natural.min(cap) }.min(available);
+        if width > remaining {
+            if rows.len() == limit {
+                return None;
+            }
+            rows.push(Vec::new());
+            remaining = available;
+        }
+        rows.last_mut().unwrap().push((index, px(width)));
+        remaining -= width + TAB_GAP;
+    }
+    Some(rows)
+}
+
+fn terminal_tab_rows(
+    tabs: &[(usize, f32)],
+    active: Option<usize>,
+    available: f32,
+    limit: usize,
+) -> Option<TabRows> {
+    let pack = |cap| pack_tabs(tabs, active, available, limit, cap);
+    if let Some(rows) = pack(available) {
+        return Some(rows);
+    }
+    // Find the largest common cap that fits. Short names keep their natural width.
+    let mut low = TAB_MIN_WIDTH;
+    let mut high = available.ceil();
+    let mut best = pack(low)?;
+    while high - low > 1. {
+        let mid = ((high + low) / 2.).floor();
+        if let Some(rows) = pack(mid) {
+            low = mid;
+            best = rows;
+        } else {
+            high = mid;
+        }
+    }
+    Some(best)
 }
 
 struct MovedSession {
@@ -4010,36 +4027,6 @@ impl Workspace {
         } else {
             width - toolbar_width - self.terminal_left_inset() - TERMINAL_OUTER_INSET
         } - leading;
-        let columns =
-            |width: f32| (((width + TAB_GAP) / (TAB_MIN_WIDTH + TAB_GAP)).floor() as usize).max(1);
-        let needs_more = indices.len() > columns(available) * row_limit;
-        let more_width = if needs_more { MORE_WIDTH } else { 0. };
-        let available = (available - if right_tab.is_none() { more_width } else { 0. }).max(1.);
-        let right_space = width - right_offset - TERMINAL_OUTER_INSET;
-        let right_first_row = right_space - toolbar_width - more_width >= TAB_MIN_WIDTH;
-        let right_width = (right_space
-            - if right_first_row { toolbar_width + more_width } else { 0. })
-            .max(1.);
-        let columns = columns(available);
-        let visible_count = indices.len().min(columns * row_limit);
-        let (visible, hidden) = indices.split_at(visible_count);
-        let mut visible = visible.to_vec();
-        let mut hidden = hidden.to_vec();
-        if right_tab.is_none()
-            && let Some(active) = self.active_tab
-            && let Some(hidden_index) = hidden.iter().position(|&index| index == active)
-            && let Some(last_visible) = visible.last_mut()
-        {
-            std::mem::swap(last_visible, &mut hidden[hidden_index]);
-            hidden.sort_unstable();
-        }
-        let more = hidden
-            .into_iter()
-            .map(|index| {
-                let tab = &self.tabs[index];
-                (tab.id, tab.host.name.clone())
-            })
-            .collect::<Vec<_>>();
         let text = window.text_style();
         let text_system = window.text_system();
         let font_size = window.rem_size() * 0.875;
@@ -4057,14 +4044,51 @@ impl Workspace {
                 .shape_line(label.clone().into(), font_size, &[run], None)
                 .width();
             // Padding, connection indicator and close button.
-            (width.as_f32().ceil() + 66.).clamp(TAB_MIN_WIDTH, TAB_MAX_WIDTH)
+            (width.as_f32().ceil() + 40. + window.rem_size().as_f32() * 1.75).max(TAB_MIN_WIDTH)
         };
-        let preferred = visible
-            .iter()
-            .map(|&index| (index, preferred_width(index)))
+        let active = left_tab.or(self.active_tab);
+        let available = available.max(1.);
+        // Avoid shaping names beyond what could fit even at minimum width.
+        let capacity = (((available + TAB_GAP) / (TAB_MIN_WIDTH + TAB_GAP)).floor() as usize)
+            .max(1) * row_limit;
+        let mut visible = indices.iter().copied().take(capacity)
+            .map(|index| (index, preferred_width(index)))
+            .collect::<Vec<_>>();
+        if let Some(index) = active
+            && indices[visible.len()..].contains(&index)
+        {
+            visible.pop();
+            visible.push((index, preferred_width(index)));
+        }
+        let layout = |tabs: &[(usize, f32)], width| terminal_tab_rows(tabs, active, width, row_limit);
+        let initial = (visible.len() == indices.len()).then(|| layout(&visible, available)).flatten();
+        let needs_more = initial.is_none();
+        let more_width = if needs_more { MORE_WIDTH } else { 0. };
+        let rows = initial.unwrap_or_else(|| {
+            let width = (available - if right_tab.is_none() { more_width } else { 0. }).max(1.);
+            loop {
+                if let Some(rows) = layout(&visible, width) {
+                    break rows;
+                }
+                // Keep the focused tab accessible without changing the stored order.
+                let last = visible.iter().rposition(|(i, _)| Some(*i) != active).unwrap();
+                visible.remove(last);
+            }
+        });
+        let right_space = width - right_offset - TERMINAL_OUTER_INSET;
+        let right_first_row = right_space - toolbar_width - more_width >= TAB_MIN_WIDTH;
+        let right_width = (right_space
+            - if right_first_row { toolbar_width + more_width } else { 0. })
+            .max(1.);
+        let mut shown = visible.iter().map(|&(i, _)| i).peekable();
+        let more = indices.into_iter().filter(|index| shown.next_if_eq(index).is_none())
+            .map(|index| {
+                let tab = &self.tabs[index];
+                (tab.id, tab.host.name.clone())
+            })
             .collect::<Vec<_>>();
         let minimum_rows = if right_tab.is_some() && !right_first_row { 2 } else { 1 };
-        let row_count = visible.len().div_ceil(columns).max(minimum_rows);
+        let row_count = rows.len().max(minimum_rows);
         let workspace = cx.entity().downgrade();
         let drop_layout = self.tab_drop_layout.clone();
         h_flex()
@@ -4099,7 +4123,7 @@ impl Workspace {
                     .id("terminal-tabs-scroll")
                     .min_w_0()
                     .flex_1()
-                    .gap_1()
+                    .gap(px(TAB_GAP))
                     .pl(px(self.terminal_left_inset()))
                     .pr(px(TERMINAL_OUTER_INSET))
                     .relative()
@@ -4117,18 +4141,16 @@ impl Workspace {
                         )
                     })
                     .children(
-                        preferred
-                            .chunks(columns)
+                        rows.into_iter()
                             .enumerate()
-                            .map(|(row, preferred)| {
+                            .map(|(row, tabs)| {
                                 h_flex()
                                     .id(("terminal-tab-row", row))
                                     .test_support()
-                                    .gap_1()
+                                    .gap(px(TAB_GAP))
                                     .h(px(ROW_HEIGHT))
                                     .children(
-                                        fit_tab_row(preferred, available, self.active_tab)
-                                            .into_iter()
+                                        tabs.into_iter()
                                             .map(|(index, width)| {
                                                 self.render_terminal_tab(index, width, cx)
                                             }),
@@ -7519,6 +7541,40 @@ impl Render for Workspace {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn tab_rows_wrap_before_shrinking_and_expand_after_closing() {
+        let names = [(0, 300.), (1, 300.), (2, 300.), (3, 300.)];
+        let full = super::terminal_tab_rows(&names[..3], Some(0), 480., 3).unwrap();
+        assert_eq!(full.len(), 3);
+        assert!(full.iter().flatten().all(|(_, w)| w.as_f32() == 300.));
+        for active in 0..4 {
+            let rows = super::terminal_tab_rows(&names, Some(active), 480., 3).unwrap();
+            assert_eq!(rows.iter().flatten().map(|x| x.0).collect::<Vec<_>>(), [0, 1, 2, 3]);
+            for row in rows {
+                let width = row.iter().map(|(_, w)| w.as_f32()).sum::<f32>()
+                    + (row.len() - 1) as f32 * super::TAB_GAP;
+                assert!(width <= 480.);
+                for (index, w) in row {
+                    assert_eq!(w.as_f32() == 300., index == active);
+                }
+            }
+        }
+        let closed = super::terminal_tab_rows(&names[..2], Some(1), 640., 3).unwrap();
+        assert_eq!(closed.len(), 1);
+        assert_eq!(closed[0][0].1.as_f32(), 300.);
+    }
+
+    #[test]
+    fn tab_rows_respect_narrow_windows_and_fullscreen() {
+        let tabs = [(0, 200.), (1, 800.)];
+        assert!(super::terminal_tab_rows(&tabs, Some(1), 320., 1).is_none());
+        let rows = super::terminal_tab_rows(&tabs, Some(1), 320., 3).unwrap();
+        assert_eq!(rows[1][0].1.as_f32(), 320.);
+        let rows = super::terminal_tab_rows(&tabs, Some(0), 320., 1).unwrap();
+        assert_eq!(rows[0][0].1.as_f32(), 200.);
+        assert_eq!(rows[0][1].1.as_f32(), 116.);
+    }
+
     use std::time::Duration;
 
     use super::{

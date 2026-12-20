@@ -2060,7 +2060,7 @@ fn shell_tabs_switch_host_scoped_tool_tabs(cx: &mut TestAppContext) {
         let long_tab = window.find("tab-2").bounds();
         assert!(window.try_find(format!("session-host-{beta_id}")).is_some());
         assert!(short_tab.size.width < long_tab.size.width);
-        assert!(long_tab.size.width <= px(240.));
+        assert!(long_tab.size.width > px(240.));
         assert!(window.find("close-tab-2").bounds().right() <= long_tab.right());
         assert!(window.try_find("tab-1").is_none());
         assert!(window.try_find("tab-3").is_none());
