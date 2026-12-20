@@ -31,6 +31,43 @@ use crate::visual;
 const LATENCY_COMMAND: &str = "printf wqshell-latency";
 const PROCESS_MEMORY_COLUMN_WIDTH: f32 = 74.;
 const PROCESS_CPU_COLUMN_WIDTH: f32 = 54.;
+// Keep one SSH channel open. Each sample covers the entire preceding interval.
+const CPU_STREAM: &str = r#"
+while read -r tag user nice system idle wait irq soft steal rest < /proc/stat; do
+  [ "$tag" = cpu ] || break
+  printf '%s %s %s %s %s %s %s %s\n' "$user" "$nice" "$system" "$idle" "$wait" "$irq" "$soft" "${steal:-0}" || break
+  sleep 1 || break
+done
+"#;
+
+#[derive(Default)]
+struct CpuSampler {
+    previous: Option<(u64, u64)>,
+    pending: Vec<u8>,
+}
+
+impl CpuSampler {
+    fn feed(&mut self, bytes: &[u8]) -> Option<f32> {
+        self.pending.extend_from_slice(bytes);
+        let mut latest = None;
+        while let Some(end) = self.pending.iter().position(|&b| b == b'\n') {
+            let line = self.pending.drain(..=end).collect::<Vec<_>>();
+            let Ok(text) = std::str::from_utf8(&line) else { continue };
+            let Ok(fields) = text.split_whitespace().map(str::parse::<u64>).collect::<Result<Vec<_>, _>>() else { continue };
+            if fields.len() != 8 { continue; }
+            let Some(total) = fields.iter().copied().try_fold(0u64, u64::checked_add) else { continue };
+            let idle = fields[3];
+            if let Some((prev, prev_idle)) = self.previous.replace((total, idle))
+                && total > prev && idle >= prev_idle && idle - prev_idle <= total - prev
+            {
+                latest = Some(100. * ((total - prev) - (idle - prev_idle)) as f32 / (total - prev) as f32);
+            }
+        }
+        if self.pending.len() > 512 { self.pending.clear(); }
+        latest
+    }
+}
+
 const MONITOR_COMMAND: &str = r#"
 export LC_ALL=C
 printf 'hostname=%s\n' "$(hostname 2>/dev/null || uname -n)"
@@ -438,7 +475,10 @@ pub struct MonitorPanel {
     request: u64,
     last_network: HashMap<String, (Instant, u64, u64)>,
     network_history: HashMap<String, VecDeque<NetworkSample>>,
-    resource_history: VecDeque<[Option<f32>; 3]>,
+    resource_history: VecDeque<[Option<f32>; 2]>,
+    cpu_history: VecDeque<Option<f32>>,
+    cpu_stream: Option<Task<()>>,
+    cpu_updated: Option<Instant>,
     interface_select: Option<Entity<SelectState<Vec<String>>>>,
     interface_subscription: Option<Subscription>,
     interface_trigger_focus: Option<FocusHandle>,
@@ -461,6 +501,9 @@ impl MonitorPanel {
             last_network: HashMap::new(),
             network_history: HashMap::new(),
             resource_history: VecDeque::new(),
+            cpu_history: VecDeque::new(),
+            cpu_stream: None,
+            cpu_updated: None,
             mount_path_fraction: 0.23,
             interface_select: None,
             interface_subscription: None,
@@ -483,6 +526,7 @@ impl MonitorPanel {
                     },
                 );
             }
+            self.record_cpu(metrics.cpu);
             self.record_resource_sample(&metrics);
             self.report_metrics_system(&metrics, cx);
             self.metrics = Some(metrics);
@@ -598,6 +642,9 @@ impl MonitorPanel {
         self.last_network.clear();
         self.network_history.clear();
         self.resource_history.clear();
+        self.cpu_history.clear();
+        self.cpu_updated = None;
+        self.cpu_stream = None;
         self.interface_select = None;
         self.interface_subscription = None;
         self.interface_trigger_focus = None;
@@ -609,6 +656,37 @@ impl MonitorPanel {
         }
     }
 
+    fn record_cpu(&mut self, cpu: Option<f32>) {
+        self.cpu_history.push_back(cpu);
+        if self.cpu_history.len() > 40 {
+            self.cpu_history.pop_front();
+        }
+    }
+
+    fn start_cpu_stream(&mut self, generation: u64, cx: &mut Context<Self>) {
+        let Some(writer) = self.terminal.as_ref().and_then(|t| t.read(cx).session_writer()) else { return };
+        let Ok(mut stream) = writer.stream_stdout(CPU_STREAM.to_owned()) else { return };
+        self.cpu_stream = Some(cx.spawn(async move |this, cx| {
+            let mut sampler = CpuSampler::default();
+            while let Some(Ok(chunk)) = stream.recv().await {
+                let Some(cpu) = sampler.feed(&chunk) else { continue };
+                let active = this.update(cx, |this, cx| {
+                    if this.terminal.as_ref().is_none_or(|t| t.read(cx).session_generation() != generation) {
+                        return false;
+                    }
+                    if let Some(metrics) = &mut this.metrics {
+                        metrics.cpu = Some(cpu);
+                        this.cpu_updated = Some(Instant::now());
+                        this.record_cpu(Some(cpu));
+                        cx.notify();
+                    }
+                    true
+                });
+                if !matches!(active, Ok(true)) { break; }
+            }
+        }));
+    }
+
     fn record_resource_sample(&mut self, metrics: &SystemMetrics) {
         let usage = |value: Option<(u64, u64)>| {
             value
@@ -616,7 +694,7 @@ impl MonitorPanel {
                 .map(|(used, total)| percentage(used, total))
         };
         self.resource_history
-            .push_back([metrics.cpu, usage(metrics.memory), usage(metrics.swap)]);
+            .push_back([usage(metrics.memory), usage(metrics.swap)]);
         if self.resource_history.len() > 40 {
             self.resource_history.pop_front();
         }
@@ -697,19 +775,19 @@ impl MonitorPanel {
                     .and_then(|m| m.cpu)
                     .map(|value| (format!("{value:.0}"), "%".into())),
                 visual::icon(cx),
-                history(0),
+                self.cpu_history.iter().copied().collect(),
             ),
             (
                 t!("Memory"),
                 memory(metrics.and_then(|m| m.memory)),
                 visual::usage_amber_meter(),
-                history(1),
+                history(0),
             ),
             (
                 t!("Swap"),
                 memory(metrics.and_then(|m| m.swap)),
                 cx.theme().muted_foreground,
-                history(2),
+                history(1),
             ),
             (
                 t!("Network"),
@@ -901,6 +979,18 @@ impl MonitorPanel {
                             .then_some(this.metrics.as_ref())
                             .flatten();
                         update_process_activity(&mut metrics, previous);
+                        let live = this.process_generation == Some(generation)
+                            && this.cpu_updated.is_some_and(|at| at.elapsed() < Duration::from_secs(3));
+                        if live {
+                            metrics.cpu = this.metrics.as_ref().and_then(|m| m.cpu);
+                        } else {
+                            this.cpu_updated = None;
+                            this.cpu_stream = None;
+                            this.record_cpu(metrics.cpu);
+                            if metrics.os.starts_with("Linux") {
+                                this.start_cpu_stream(generation, cx);
+                            }
+                        }
                         this.process_generation = Some(generation);
                         this.record_resource_sample(&metrics);
                         this.report_metrics_system(&metrics, cx);
@@ -2569,6 +2659,16 @@ mod tests {
         assert_eq!(metrics.interfaces[0].received, 1_048_576);
         assert_eq!(metrics.interfaces[0].sent, 2_097_152);
         assert_eq!(metrics.interfaces[1].name, "eth1");
+    }
+
+    #[test]
+    fn cpu_stream_handles_chunk_boundaries_and_counter_resets() {
+        let mut sampler = CpuSampler::default();
+        assert_eq!(sampler.feed(b"100 0 0 900 0 0 0 0\n125 0"), None);
+        assert_eq!(sampler.feed(b" 0 975 0 0 0 0\n"), Some(25.));
+        assert_eq!(sampler.feed(b"bad\n0 0 0 0 0 0 0 0\n"), None);
+        assert_eq!(sampler.feed(b"100 0 0 0 0 0 0 0\n100 0 0 100 0 0 0 0\n"), Some(0.));
+        assert_eq!(sampler.feed(b"200 0 0 100 0 0 0 0\n"), Some(100.));
     }
 
     #[test]
