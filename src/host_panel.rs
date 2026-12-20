@@ -137,19 +137,24 @@ fn host_mark_size(family: &str, interface_size: f32) -> Pixels {
     px(base + (interface_size.round().clamp(13., 16.) - 14.) * 0.5)
 }
 
-/// Canonical's Circle of Friends, with the orange tile used by ubuntu.com
-/// at sidebar sizes and a circular badge in the system overview.
+/// Use the compact monochrome mark in the sidebar and the full logo in the overview.
 pub(crate) fn ubuntu_badge(size: Pixels, round: bool) -> Div {
+    let (artwork, mark_size, radius) = if round {
+        (include_bytes!("../assets/host-icons/ubuntu.svg").as_slice(), size * 0.74, size * 0.5)
+    } else {
+        let mark = px((size.as_f32() * 11. / 16.).round());
+        (include_bytes!("../assets/host-icons/ubuntu-mono.svg").as_slice(), mark, size * 0.25)
+    };
     h_flex()
         .size(size)
-        .rounded(size * if round { 0.5 } else { 0.21 })
+        .rounded(radius)
         .bg(rgb(0xe95420))
         .justify_center()
         .items_center()
         .child(
             Icon::default()
-                .data(include_bytes!("../assets/host-icons/ubuntu.svg").as_slice())
-                .size(size * if round { 0.74 } else { 0.80 })
+                .data(artwork)
+                .size(mark_size)
                 .text_color(rgb(0xffffff)),
         )
 }
