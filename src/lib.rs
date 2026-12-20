@@ -39,3 +39,6 @@ mod visual;
 pub mod workspace;
 
 mod columns;
+
+#[cfg(windows)]
+mod windows_tray;

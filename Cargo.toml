@@ -98,3 +98,7 @@ gpui-pre-macros = { path = "vendor/gpui-pre-macros" }
 gpui-macros = { path = "vendor/gpui-macros" }
 gpui = { path = "vendor/gpui" }
 russh-sftp = { path = "vendor/russh-sftp" }
+
+[target.'cfg(windows)'.dependencies]
+raw-window-handle = "0.6"
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_LibraryLoader", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }

@@ -1050,8 +1050,8 @@ fn general_page(
         .child(preference_row(
             t!("When closing the main window"),
             ButtonGroup::new("settings-close-action")
-                .small().outline().w(px(228.))
-                .children([(false, t!("Close")), (true, t!("Minimize window"))]
+                .small().outline().w(px(if cfg!(windows) { 280. } else { 228. }))
+                .children([(false, t!("Close")), (true, if cfg!(windows) { t!("Minimize to tray") } else { t!("Minimize window") })]
                     .into_iter().map(|(minimize, label)| {
                         let state = settings.clone();
                         let change = change.clone();

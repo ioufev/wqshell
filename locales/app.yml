@@ -4407,3 +4407,7 @@ _version: 2
 "Ubuntu square":
   en: Square
   zh-CN: 圆角方标
+
+"Minimize to tray":
+  en: Minimize to tray
+  zh-CN: 最小化到托盘

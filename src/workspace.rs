@@ -810,11 +810,21 @@ impl Workspace {
         if cx.try_global::<HttpMappingPort>().is_none() {
             cx.set_global(HttpMappingPort(settings.http_forward_port));
         }
-        if cx.try_global::<MinimizeOnClose>().is_none() {
+        let primary = cx.try_global::<MinimizeOnClose>().is_none();
+        if primary {
             cx.set_global(MinimizeOnClose(settings.minimize_on_close));
         }
-        window.on_window_should_close(cx, |window, cx| {
+        window.on_window_should_close(cx, move |window, cx| {
             if cx.global::<MinimizeOnClose>().0 {
+                #[cfg(windows)]
+                {
+                    if !primary {
+                        return true;
+                    }
+                    if crate::windows_tray::hide(window, cx) {
+                        return false;
+                    }
+                }
                 window.minimize_window();
                 return false;
             }
