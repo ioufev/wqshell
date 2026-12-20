@@ -391,6 +391,7 @@ pub struct SftpView {
     home_path: Option<String>,
     status: Option<String>,
     listing_request: u64,
+    pending_archive: Option<String>,
     tree_request: u64,
     change_download_directory: Option<ChangeDownloadDirectory>,
     open_folder_in_terminal: Option<OpenFolderInTerminal>,
@@ -440,6 +441,7 @@ impl SftpView {
             home_path: None,
             status: None,
             listing_request: 0,
+            pending_archive: None,
             tree_request: 0,
             change_download_directory: None,
             open_folder_in_terminal: None,
@@ -557,6 +559,9 @@ impl SftpView {
                 );
                 self.remote.error = Some(format!("{err:#}"));
             }
+        }
+        if let Some(path) = self.pending_archive.take() {
+            self.reveal_archive(path, cx);
         }
         cx.notify();
     }
@@ -787,6 +792,16 @@ impl SftpView {
         self.path_input_path = Some(path);
     }
 
+    pub(crate) fn reveal_archive(&mut self, path: String, cx: &mut Context<Self>) {
+        let Some(dir) = parent_path(&path) else { return };
+        self.pending_archive = Some(path);
+        if self.home_path.is_some() || !self.remote.loading {
+            self.remote.loading = true;
+            self.load_remote(dir, cx);
+            cx.notify();
+        }
+    }
+
     pub(crate) fn submit_path(&mut self, path: String, cx: &mut Context<Self>) {
         crate::logging::info(
             "sftp",
@@ -914,7 +929,12 @@ impl SftpView {
                 let tree_path = path.clone();
                 let tree_entries = entries.clone();
                 self.remote.entries = entries;
-                self.remote.selected = None;
+                self.remote.selected = self.pending_archive.take().and_then(|archive| {
+                    self.remote.entries.iter().position(|entry| entry.path == archive)
+                });
+                if let Some(index) = self.remote.selected {
+                    self.remote_scroll.set_offset(point(px(0.), px(-28. * index.saturating_sub(2) as f32)));
+                }
                 self.remote.error = None;
                 reveal_tree_path(&mut self.tree, &path);
                 self.rebuild_remote_tree(tree_path, tree_entries, cx);
@@ -931,6 +951,7 @@ impl SftpView {
                     );
                     return;
                 }
+                self.pending_archive = None;
                 crate::logging::error(
                     "sftp",
                     format!(

@@ -665,6 +665,7 @@ struct ToolState {
     tunnels: HashMap<String, TunnelState>,
     reconnect_tunnels: Option<BTreeSet<String>>,
     reconnect_files_path: Option<String>,
+    pending_archive: Option<String>,
     resume_file_transfer: bool,
 }
 
@@ -1844,8 +1845,22 @@ impl Workspace {
                         }
                     });
                 });
+                let workspace = cx.entity().downgrade();
+                let reveal = Rc::new(move |path: String, window: &mut Window, cx: &mut App| {
+                    let _ = workspace.update(cx, |this, cx| {
+                        if !this.tabs.iter().any(|tab| tab.id == tab_id) { return; }
+                        this.activate_tool(tab_id, ToolKind::Files, window, cx);
+                        if let Some(index) = this.files_tab_index(tab_id)
+                            && let TabState::Sftp(view) = &this.tabs[index].state
+                        {
+                            view.update(cx, |view, cx| view.reveal_archive(path, cx));
+                        } else {
+                            this.tool_states.entry(tab_id).or_default().pending_archive = Some(path);
+                        }
+                    });
+                });
                 state.docker = Some(cx.new(|cx| {
-                    crate::docker_overview::DockerOverview::new(terminal, access, host, open_files, window, cx)
+                    crate::docker_overview::DockerOverview::new(terminal, access, host, open_files, reveal, window, cx)
                 }));
             }
             if kind == ToolKind::Transfers {
@@ -2887,6 +2902,7 @@ impl Workspace {
                     .get_or_insert_with(|| cx.new(|_| TransferLog::default()))
                     .clone();
                 let previous_path = state.reconnect_files_path.take();
+                let archive = state.pending_archive.take();
                 let resume = std::mem::take(&mut state.resume_file_transfer);
                 let view = cx.new(|cx| {
                     SftpView::new(
@@ -2907,6 +2923,9 @@ impl Workspace {
                         cx,
                     );
                 });
+                if let Some(path) = archive {
+                    view.update(cx, |view, cx| view.reveal_archive(path, cx));
+                }
                 Self::bind_files_workspace(&view, terminal_id, cx.entity().downgrade(), cx);
                 tab.state = TabState::Sftp(view.clone());
                 if resume {

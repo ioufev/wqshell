@@ -337,6 +337,108 @@ fn details_command(engine: Engine, instance: &str, id: &str) -> String {
     )
 }
 
+struct ExportDirectory {
+    terminal: Entity<Terminal>,
+    input: Entity<InputState>,
+    folders: Vec<String>,
+    error: Option<String>,
+    loading: bool,
+    expanded: bool,
+    scroll: ScrollHandle,
+}
+
+fn folder_listing(path: &str) -> String {
+    format!(r#"cd {} || exit 1
+ls -a . >/dev/null || exit 1
+for dir in ./* ./.[!.]* ./..?*; do
+    if [ -d "$dir" ]; then printf '%s\000' "${{dir#./}}"; fi
+done"#, shell_quote(path))
+}
+
+impl ExportDirectory {
+    fn browse(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self.loading { return; }
+        if !path.starts_with('/') || path.chars().any(char::is_control) {
+            window.push_notification(t!("Enter an absolute remote directory."), cx);
+            return;
+        }
+        let Some(writer) = self.terminal.read(cx).session_writer() else {
+            window.push_notification(t!("Docker requires an active SSH session."), cx);
+            return;
+        };
+        self.input.update(cx, |input, cx| input.set_value(path.clone(), window, cx));
+        self.expanded = true;
+        self.loading = true;
+        self.error = None;
+        self.folders.clear();
+        self.scroll.set_offset(point(px(0.), px(0.)));
+        cx.notify();
+        cx.spawn(async move |view, cx| {
+            let result = async {
+                let mut stream = writer.stream_stdout(folder_listing(&path))?;
+                let mut bytes = Vec::new();
+                while let Some(data) = stream.recv().await {
+                    bytes.extend(data?);
+                }
+                Ok::<_, anyhow::Error>(bytes.split(|b| *b == 0)
+                    .filter_map(|entry| std::str::from_utf8(entry).ok())
+                    .filter(|name| !name.is_empty() && !name.chars().any(char::is_control))
+                    .map(str::to_owned).collect())
+            }.await;
+            let _ = view.update(cx, |this, cx| {
+                this.loading = false;
+                match result {
+                    Ok(folders) => this.folders = folders,
+                    Err(e) => this.error = Some(e.to_string()),
+                }
+                cx.notify();
+            });
+        }).detach();
+    }
+}
+
+impl Render for ExportDirectory {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let path = self.input.read(cx).value().to_string();
+        let root = path.trim_end_matches('/');
+        let parent = root.rsplit_once('/').map(|(p, _)| p).filter(|p| !p.is_empty()).unwrap_or("/").to_owned();
+        v_flex().gap_1().w_full()
+            .child(h_flex().gap_2()
+                .child(div().flex_1().min_w_0().child(crate::dialog_input::field_input(
+                    &self.input, cx, Input::new(&self.input).small().disabled(self.expanded))))
+                .child(Button::new("export-browse").small().icon(IconName::FolderOpen)
+                    .label(if self.expanded { t!("Select folder") } else { t!("Choose folder") })
+                    .disabled(self.loading)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        if this.expanded {
+                            this.expanded = false;
+                            cx.notify();
+                        } else {
+                            let value = this.input.read(cx).value();
+                            let path = value.trim();
+                            this.browse(if path.is_empty() { "/".into() } else { path.into() }, window, cx);
+                        }
+                    }))))
+            .when(self.expanded, |panel| panel
+                .child(Button::new("export-up").small().label(t!("Parent directory"))
+                    .disabled(root.is_empty() || self.loading)
+                    .on_click(cx.listener(move |this, _, window, cx| this.browse(parent.clone(), window, cx))))
+                .child(v_flex().id("export-folders").h(px(160.)).overflow_y_scroll().track_scroll(&self.scroll)
+                    .when(self.loading, |list| list.child(Icon::new(IconName::LoaderCircle)))
+                    .when_some(self.error.clone(), |list, err| list.child(err))
+                    .when(!self.loading && self.error.is_none() && self.folders.is_empty(), |list| list.child(t!("(empty)")))
+                    .children(self.folders.iter().enumerate().map(|(i, name)| {
+                        let next = format!("{root}/{name}");
+                        h_flex().id(("export-dir", i)).h(px(28.)).flex_none().gap_2().px_2()
+                            .cursor_pointer().hover(|row| row.bg(cx.theme().accent))
+                            .child(Icon::new(IconName::Folder).small())
+                            .child(div().truncate().child(name.clone()))
+                            .on_click(cx.listener(move |this, _, window, cx| this.browse(next.clone(), window, cx)))
+                    }))))
+    }
+}
+
+type RevealArchive = Rc<dyn Fn(String, &mut Window, &mut App)>;
 type OpenFiles = Rc<dyn Fn(Engine, String, String, &mut Window, &mut App)>;
 
 pub(crate) struct DockerOverview {
@@ -368,6 +470,7 @@ pub(crate) struct DockerOverview {
     list_scroll: ScrollHandle,
     detail_scroll: ScrollHandle,
     open_files: OpenFiles,
+    reveal_archive: RevealArchive,
 }
 
 impl DockerOverview {
@@ -376,6 +479,7 @@ impl DockerOverview {
         access: Entity<DockerAccess>,
         host: wqshell_hosts::Host,
         open_files: OpenFiles,
+        reveal_archive: RevealArchive,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -430,6 +534,7 @@ impl DockerOverview {
             list_scroll: ScrollHandle::new(),
             detail_scroll: ScrollHandle::new(),
             open_files,
+            reveal_archive,
         };
         view.refresh(window, cx);
         view
@@ -2017,8 +2122,17 @@ impl DockerOverview {
         );
         let name = format!("{}.tar", reference.replace(['/', ':', '@', '\\'], "_"));
         let input = cx.new(|cx| InputState::new(window, cx).default_value("/tmp"));
+        let picker = cx.new(|_| ExportDirectory {
+            terminal: self.terminal.clone(),
+            input: input.clone(),
+            folders: Vec::new(),
+            error: None,
+            loading: false,
+            expanded: false,
+            scroll: ScrollHandle::new(),
+        });
         let view = cx.entity().downgrade();
-        window.open_alert_dialog(cx, move |alert, _, cx| {
+        window.open_alert_dialog(cx, move |alert, _, _| {
             let field = input.clone();
             let view = view.clone();
             let save = format!("{docker} image save -- {}", shell_quote(&reference));
@@ -2027,7 +2141,7 @@ impl DockerOverview {
             alert.title(t!("Save image on server"))
                 .description(v_flex().gap_2()
                     .child(t!("Remote directory"))
-                    .child(crate::dialog_input::field_input(&input, cx, Input::new(&input).small()))
+                    .child(picker.clone())
                     .child(name.clone())
                     .child(t!("Download the archive from Files.")))
                 .button_props(DialogButtonProps::default()
@@ -2087,7 +2201,12 @@ impl DockerOverview {
                 this.busy = false;
                 this.export = None;
                 let message = match result {
-                    Ok(true) => format!("{} · {dest}", t!("Image exported")),
+                    Ok(true) => {
+                        let reveal = this.reveal_archive.clone();
+                        let path = dest.clone();
+                        window.defer(cx, move |window, cx| reveal(path, window, cx));
+                        format!("{} · {dest}", t!("Image exported"))
+                    }
                     Ok(false) => t!("Export stopped").to_string(),
                     Err(e) => format!("{} · {dest} · {e}", t!("Export image")),
                 };
@@ -2867,6 +2986,22 @@ esac
 
     #[cfg(unix)]
     #[test]
+    fn export_directory_lists_only_folders_and_quotes_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().join("user's folder");
+        std::fs::create_dir(&base).unwrap();
+        std::fs::create_dir(base.join("镜像 1")).unwrap();
+        std::fs::create_dir(base.join(".hidden")).unwrap();
+        std::fs::write(base.join("file.tar"), b"file").unwrap();
+        let output = Command::new("sh")
+            .arg("-c").arg(super::folder_listing(base.to_str().unwrap()))
+            .output().unwrap();
+        assert!(output.status.success());
+        assert_eq!(output.stdout, "镜像 1\0.hidden\0".as_bytes());
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn archive_export_publishes_only_complete_transfers() {
         let dir = tempfile::tempdir().unwrap();
         let dest = dir.path().join("my image.tar");
@@ -3036,7 +3171,7 @@ esac
                     assert_eq!(instance, "test");
                     assert_eq!(container, "container-id");
                     callback.set(true);
-                }), window, cx);
+                }), Rc::new(|_, _, _| {}), window, cx);
                 view.instances = parse_instances(&instance()).unwrap();
                 view.rows = parse_summaries(&rows()).unwrap();
                 view.images = Some(vec![serde_json::from_value(json!({
