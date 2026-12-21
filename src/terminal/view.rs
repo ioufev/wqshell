@@ -68,7 +68,7 @@ pub struct TerminalView {
     drag: Option<SelectionDrag>,
     selection_scroll: Option<Task<()>>,
     scroll_remainder: f32,
-    pasted_command: Option<(GridPoint, String)>,
+    pasted_command: std::cell::RefCell<Option<PasteEcho>>,
     paint_metrics: Option<(Bounds<Pixels>, Pixels, Pixels)>,
     visuals: TerminalVisuals,
     background_image: Option<std::sync::Arc<gpui_kit::RenderImage>>,
@@ -122,7 +122,7 @@ impl TerminalView {
             drag: None,
             selection_scroll: None,
             scroll_remainder: 0.,
-            pasted_command: None,
+            pasted_command: Default::default(),
             paint_metrics: None,
             visuals: settings.terminal_visuals,
             background_image: None,
@@ -155,7 +155,7 @@ impl TerminalView {
         self.scroll_remainder = 0.;
         self.marked_text.clear();
         self.marked_selection = 0..0;
-        self.pasted_command = None;
+        *self.pasted_command.get_mut() = None;
         self.stop_drag();
         self.selection = None;
         self.selection_toolbar = None;
@@ -268,7 +268,7 @@ impl TerminalView {
         })?;
         self.terminal
             .update(cx, |terminal, _| terminal.send_input(bytes));
-        self.pasted_command = None;
+        *self.pasted_command.get_mut() = None;
         self.stop_drag();
         self.selection = None;
         self.selection_toolbar = None;
@@ -291,7 +291,6 @@ impl TerminalView {
 
     fn send_text(&mut self, text: &str, cx: &mut Context<Self>) {
         if !text.is_empty() {
-            self.pasted_command = None;
             self.stop_drag();
             self.selection = None;
             let bytes = text.as_bytes().to_vec();
@@ -309,16 +308,16 @@ impl TerminalView {
     }
 
     fn send_paste(&mut self, command: String, cx: &mut Context<Self>) {
-        let (mode, cursor) = {
+        let (mode, cursor, history) = {
             let term = self.terminal.read(cx).term().lock();
-            (*term.mode(), term.renderable_content().cursor.point)
+            (*term.mode(), term.renderable_content().cursor.point, term.history_size())
         };
         let bytes = encode_paste(&command, mode);
-        self.pasted_command = (mode.contains(TermMode::BRACKETED_PASTE)
+        *self.pasted_command.get_mut() = (mode.contains(TermMode::BRACKETED_PASTE)
             && !mode.contains(TermMode::ALT_SCREEN)
             && !command.is_empty()
-            && !command.chars().any(char::is_control))
-        .then_some((cursor, command));
+            && !command.chars().any(|c| c.is_control() && !matches!(c, '\t' | '\n' | '\r')))
+        .then(|| PasteEcho::new(cursor, history, command));
         self.terminal
             .update(cx, |terminal, _| terminal.send_input(bytes));
     }
@@ -346,7 +345,7 @@ impl TerminalView {
     fn clear_screen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.terminal
             .update(cx, |terminal, _| terminal.clear_screen());
-        self.pasted_command = None;
+        *self.pasted_command.get_mut() = None;
         self.stop_drag();
         self.selection = None;
         self.focus(window, cx);
@@ -527,7 +526,6 @@ impl TerminalView {
 
     fn send_key_input(&mut self, bytes: Vec<u8>, cx: &mut Context<Self>) {
         self.cursor_visible = true;
-        self.pasted_command = None;
         self.stop_drag();
         self.selection = None;
         self.selection_toolbar = None;
@@ -1063,25 +1061,26 @@ impl Element for TermElement {
         let cursor_row = content.cursor.point.line.0 + display_offset as i32;
         let cursor_column = content.cursor.point.column.0;
         let alt_screen = term.mode().contains(TermMode::ALT_SCREEN);
-        // Only restyle an exact inverse-video echo starting where this action pasted.
-        if !alt_screen
-            && display_offset == 0
-            && let Some((start, text)) = &view.pasted_command
-            && start.line.0 >= 0
-            && let Some(lines) = grid.get_mut(start.line.0 as usize..)
-            && start.column.0 < columns
-        {
-            let foreground = resolve_color(
-                Color::Named(NamedColor::Foreground),
-                content.colors,
-                &palette,
-            );
-            let background = resolve_color(
-                Color::Named(NamedColor::Background),
-                content.colors,
-                &palette,
-            );
-            restore_paste_colors(lines, start.column.0, text, foreground, background);
+        // A keypress reaches the server later. Keep tinting until the shell redraws.
+        if alt_screen {
+            view.pasted_command.borrow_mut().take();
+        } else if display_offset == 0 {
+            let mut pending = view.pasted_command.borrow_mut();
+            if let Some(echo) = pending.as_mut() {
+                let foreground = resolve_color(
+                    Color::Named(NamedColor::Foreground),
+                    content.colors,
+                    &palette,
+                );
+                let background = resolve_color(
+                    Color::Named(NamedColor::Background),
+                    content.colors,
+                    &palette,
+                );
+                if !echo.paint(&mut grid, term.history_size(), foreground, background) {
+                    *pending = None;
+                }
+            }
         }
         let mut selection_ranges = Vec::new();
         if let Some((start, end)) =
@@ -1166,7 +1165,7 @@ impl Element for TermElement {
                 let bg = to_hsla(cell.bg);
                 let cell_bg = if cell.paste_echo {
                     // Tint the actual terminal backdrop, including wallpaper.
-                    Some(to_hsla(cell.fg).opacity(0.16))
+                    Some(to_hsla(cell.fg).opacity(0.12))
                 } else {
                     (bg != default_bg).then_some(bg)
                 };
@@ -1387,35 +1386,117 @@ struct RenderCell {
     flags: Flags,
 }
 
-fn restore_paste_colors(lines: &mut [Vec<RenderCell>], column: usize, text: &str, fg: Rgb, bg: Rgb) {
-    let mut remaining = text;
-    let mut count = 0;
-    for cell in lines.iter().flatten().skip(column) {
-        let spacer = cell.flags.contains(Flags::WIDE_CHAR_SPACER);
-        if remaining.is_empty() && !spacer {
-            break;
+struct PasteEcho {
+    start: GridPoint,
+    history: usize,
+    text: String,
+    sent: std::time::Instant,
+    seen: bool,
+}
+
+impl PasteEcho {
+    fn new(start: GridPoint, history: usize, text: String) -> Self {
+        Self {
+            start,
+            history,
+            text: text.replace("\r\n", "\n").replace('\r', "\n"),
+            sent: std::time::Instant::now(),
+            seen: false,
         }
-        if !cell.flags.contains(Flags::INVERSE) || cell.fg != bg || cell.bg != fg {
-            break;
-        }
-        if !spacer {
-            let Some(rest) = remaining.strip_prefix(&cell.text) else {
-                return;
-            };
-            remaining = rest;
-        }
-        count += 1;
-    }
-    if !remaining.is_empty() {
-        return;
     }
 
-    for cell in lines.iter_mut().flatten().skip(column).take(count) {
-        cell.fg = fg;
-        cell.bg = bg;
-        cell.flags.remove(Flags::INVERSE);
-        cell.paste_echo = true;
+    fn paint(&mut self, grid: &mut [Vec<RenderCell>], history: usize, fg: Rgb, bg: Rgb) -> bool {
+        let Some(scrolled) = history.checked_sub(self.history) else {
+            return false;
+        };
+        let found = if let Some(row) = (self.start.line.0 as usize).checked_sub(scrolled) {
+            grid.get_mut(row..).is_some_and(|rows| {
+                restore_paste_colors(rows, self.start.column.0, &self.text, fg, bg)
+            })
+        } else {
+            // The start scrolled off screen. Only accept a continuous inverse
+            // run from the top edge that occurs verbatim in this paste.
+            let visible: String = grid
+                .iter()
+                .flatten()
+                .take_while(|c| inverse_echo(c, fg, bg))
+                .filter(|c| !c.flags.contains(Flags::WIDE_CHAR_SPACER))
+                .map(|c| c.text.as_str())
+                .collect();
+            !visible.is_empty()
+                && self.text.contains(&visible)
+                && restore_paste_colors(grid, 0, &visible, fg, bg)
+        };
+        self.seen |= found;
+        // Bound stale state if the remote program never echoes in reverse video.
+        found || (!self.seen && self.sent.elapsed() < Duration::from_secs(10))
     }
+}
+
+fn inverse_echo(cell: &RenderCell, fg: Rgb, bg: Rgb) -> bool {
+    cell.flags.contains(Flags::INVERSE) && cell.fg == bg && cell.bg == fg
+}
+
+fn restore_paste_colors(
+    lines: &mut [Vec<RenderCell>],
+    column: usize,
+    text: &str,
+    fg: Rgb,
+    bg: Rgb,
+) -> bool {
+    let mut remaining = text;
+    let mut ranges = Vec::new();
+    let mut spaces = 0;
+    for (row, line) in lines.iter().enumerate() {
+        let start = if row == 0 { column } else { 0 };
+        let mut end = start;
+        for (col, cell) in line.iter().enumerate().skip(start) {
+            let spacer = cell.flags.contains(Flags::WIDE_CHAR_SPACER);
+            if !inverse_echo(cell, fg, bg)
+                || (!spacer && (remaining.is_empty() || remaining.starts_with('\n')) && spaces == 0)
+            {
+                break;
+            }
+            if !spacer {
+                if spaces == 0 && remaining.starts_with('\t') {
+                    spaces = 8 - col % 8;
+                    remaining = &remaining[1..];
+                }
+                if spaces > 0 {
+                    if cell.text != " " {
+                        return false;
+                    }
+                    spaces -= 1;
+                } else if let Some(rest) = remaining.strip_prefix(&cell.text) {
+                    remaining = rest;
+                } else {
+                    return false;
+                }
+            }
+            end += 1;
+        }
+        if end > start {
+            ranges.push((row, start..end));
+        }
+        if let Some(rest) = remaining.strip_prefix('\n') {
+            remaining = rest;
+        } else if end < line.len() || (remaining.is_empty() && spaces == 0) {
+            break;
+        }
+    }
+    // A partial SSH frame is valid if every echoed character matched.
+    if ranges.is_empty() {
+        return false;
+    }
+    for (row, range) in ranges {
+        for cell in &mut lines[row][range] {
+            cell.fg = fg;
+            cell.bg = bg;
+            cell.flags.remove(Flags::INVERSE);
+            cell.paste_echo = true;
+        }
+    }
+    true
 }
 
 pub(crate) fn uses_chinese_font(character: char) -> bool {
@@ -1774,6 +1855,34 @@ mod tests {
         }));
         assert_eq!(lines[0][0].bg, fg);
         assert_eq!(lines[1][2].bg, fg);
+    }
+
+    #[test]
+    fn paste_partial_echo_tracks_scroll_and_remote_redraw() {
+        let palette = theme::TerminalScheme::default().palette();
+        let (fg, bg) = (palette.foreground, palette.background);
+        let row = |text: &str| text.chars().map(|c| RenderCell {
+            paste_echo: false, text: c.to_string(), fg: bg, bg: fg, flags: Flags::INVERSE,
+        }).collect::<Vec<_>>();
+        let mut paste = PasteEcho::new(GridPoint::new(alacritty_terminal::index::Line(1), Column(1)), 10, "apt update".into());
+        let mut grid = vec![row("$apt"), row("    ")];
+        grid[1][1].flags = Flags::empty();
+        assert!(paste.paint(&mut grid, 11, fg, bg));
+        assert!(grid[0][1..].iter().all(|c| c.paste_echo));
+        assert!(grid[1][0].paste_echo);
+        assert!(!grid[0][0].paste_echo);
+        let mut grid = vec![row("upda"), row("te  ")];
+        grid[1][2].flags = Flags::empty();
+        assert!(paste.paint(&mut grid, 13, fg, bg));
+        assert!(grid[0].iter().all(|c| c.paste_echo));
+        assert!(!grid[1][2].paste_echo);
+        for cell in grid.iter_mut().flatten() { cell.flags = Flags::empty(); }
+        assert!(!paste.paint(&mut grid, 13, fg, bg));
+        let mut grid = vec![row("a       b"), row("cmd      ")];
+        restore_paste_colors(&mut grid, 0, "a\tb\ncmd", fg, bg);
+        assert!(grid[0].iter().all(|c| c.paste_echo));
+        assert!(grid[1][..3].iter().all(|c| c.paste_echo));
+        assert!(!grid[1][3].paste_echo);
     }
 
     #[test]
