@@ -4411,3 +4411,24 @@ _version: 2
 "Minimize to tray":
   en: Minimize to tray
   zh-CN: 最小化到托盘
+"System icons":
+  en: System icons
+  zh-CN: 系统图标
+"Choose icons":
+  en: Choose icons
+  zh-CN: 选择图标
+"Choose an icon for each system. Changes apply immediately.":
+  en: Choose an icon for each system. Changes apply immediately.
+  zh-CN: 为每种操作系统选择图标，点击后立即生效。
+"Original mark":
+  en: Original
+  zh-CN: 原版
+"Circle badge":
+  en: Circle
+  zh-CN: 圆形
+"Square badge":
+  en: Rounded square
+  zh-CN: 圆角方形
+"Soft badge":
+  en: Soft background
+  zh-CN: 浅色底

@@ -1,7 +1,7 @@
 use super::*;
 
-pub(crate) fn ubuntu_host_icon(style: UbuntuIcon, size: Pixels, cx: &App) -> Div {
-    use UbuntuIcon::*;
+pub(crate) fn ubuntu_host_icon(style: HostMark, size: Pixels, cx: &App) -> Div {
+    use HostMark::*;
     let orange = if cx.theme().is_dark() { 0xff7545 } else { 0xe95420 };
     let mut badge = h_flex().size(size).flex_none().justify_center().items_center();
     if matches!(style, Classic | Heritage) {

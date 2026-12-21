@@ -409,6 +409,8 @@ struct SystemMetrics {
 fn distribution_family(id: &str) -> Option<&'static str> {
     Some(match id {
         "ubuntu" => "ubuntu",
+        "ol" => "oracle",
+        "amzn" => "amazon",
         "debian" => "debian",
         "fedora" => "fedora",
         "rhel" | "redhat" => "rhel",
@@ -2297,19 +2299,12 @@ impl SystemInfo {
     fn render(&self, height: gpui_kit::Pixels, cx: &App) -> impl IntoElement {
         use crate::dialog_input::selectable_text;
         let system = &self.groups[0].rows;
-        let logo = if self.family == "ubuntu" {
-            crate::host_panel::ubuntu_host_icon(crate::settings::UbuntuIcon::Circle, px(46.), cx)
+        let icons = cx.try_global::<crate::host_panel::SystemIcons>();
+        let logo = if icons.is_some_and(|i| i.0 == crate::settings::HostIconStyle::Generic) {
+            Icon::new(IconName::Server).size(px(42.)).into_any_element()
         } else {
-            div().child(
-                crate::host_panel::host_system_mark(
-                    self.family,
-                    crate::settings::HostIconStyle::Brand,
-                    cx.theme().foreground,
-                    px(42.),
-                    cx,
-                )
-                .unwrap_or_else(|| Icon::new(IconName::Monitor).size(px(40.))),
-            )
+            let mark = icons.and_then(|i| i.1.get(self.family)).copied().unwrap_or_default();
+            crate::host_panel::system_icon(self.family, mark, px(44.), cx)
         };
         let summary = v_flex()
             .gap_1()
@@ -2332,7 +2327,7 @@ impl SystemInfo {
         let mut body = v_flex()
             .gap(px(10.))
             .pr_1()
-            .child(visual::detail_hero(logo, summary, false, cx));
+            .child(visual::detail_hero(div().child(logo), summary, false, cx));
         for (index, group) in self.groups.iter().enumerate().skip(1) {
             let mut card = visual::detail_section(cx).gap(px(5.)).child(
                 visual::detail_heading(group.icon, group.title.clone().unwrap_or_default(), cx)
@@ -2629,6 +2624,8 @@ mod tests {
 
     #[test]
     fn identifies_common_host_system_families() {
+        assert_eq!(system_family("Linux", Some("ol"), Some("rhel")), Some("oracle"));
+        assert_eq!(system_family("Linux", Some("amzn"), Some("fedora")), Some("amazon"));
         assert_eq!(system_family("Linux 6.8", Some("ubuntu"), Some("debian")), Some("ubuntu"));
         assert_eq!(system_family("Linux 6.8", Some("rocky"), Some("rhel fedora")), Some("rocky"));
         assert_eq!(system_family("Linux 6.8", Some("linuxmint"), Some("unknown ubuntu debian")), Some("ubuntu"));

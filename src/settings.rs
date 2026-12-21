@@ -300,7 +300,7 @@ impl Default for TerminalVisuals {
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum UbuntuIcon {
+pub enum HostMark {
     #[default]
     Mark,
     Classic,
@@ -308,46 +308,19 @@ pub enum UbuntuIcon {
     Circle,
     Soft,
     Square,
+    Mono,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HostIconStyle {
     #[default]
+    #[serde(alias = "custom", alias = "theme")]
     Brand,
     Generic,
-    #[serde(alias = "theme")]
-    Custom,
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum HostIconColor {
-    #[default]
-    Blue,
-    Cyan,
-    Green,
-    Purple,
-    Orange,
-    Red,
-    Gray,
-    Hex(u32),
-}
-
-impl HostIconColor {
-    pub fn rgb(self) -> u32 {
-        match self {
-            Self::Blue => 0x3478f6,
-            Self::Cyan => 0x06b6d4,
-            Self::Green => 0x16a34a,
-            Self::Purple => 0x8b5cf6,
-            Self::Orange => 0xf97316,
-            Self::Red => 0xef4444,
-            Self::Gray => 0x64748b,
-            Self::Hex(value) => value & 0xffffff,
-        }
-    }
-}
+pub type HostIcons = BTreeMap<String, HostMark>;
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct SettingsExtras {
@@ -367,12 +340,12 @@ pub struct SettingsExtras {
     pub show_host_address: bool,
     #[serde(default)]
     pub minimize_on_close: bool,
-    #[serde(default)]
-    pub host_icon_color: HostIconColor,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub host_icons: HostIcons,
     #[serde(default)]
     pub host_icon_style: HostIconStyle,
     #[serde(default)]
-    pub ubuntu_icon: UbuntuIcon,
+    pub ubuntu_icon: Option<HostMark>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub hidden_tool_tabs: BTreeSet<String>,
     #[serde(default)]
@@ -402,9 +375,8 @@ pub struct Settings {
     pub interface_font_size: u32,
     pub show_host_address: bool,
     pub minimize_on_close: bool,
-    pub host_icon_color: HostIconColor,
+    pub host_icons: HostIcons,
     pub host_icon_style: HostIconStyle,
-    pub ubuntu_icon: UbuntuIcon,
     pub hidden_tool_tabs: BTreeSet<String>,
     pub terminal_scheme: TerminalScheme,
     pub terminal_font: String,
@@ -431,9 +403,8 @@ impl Default for Settings {
             interface_font_size: 14,
             show_host_address: false,
             minimize_on_close: false,
-            host_icon_color: HostIconColor::default(),
+            host_icons: HostIcons::new(),
             host_icon_style: HostIconStyle::default(),
-            ubuntu_icon: UbuntuIcon::default(),
             hidden_tool_tabs: BTreeSet::new(),
             terminal_scheme: TerminalScheme::default(),
             terminal_font: default_terminal_font().to_string(),
@@ -524,9 +495,11 @@ impl Settings {
         settings.file_icon_theme = extras.file_icon_theme;
         settings.show_host_address = extras.show_host_address;
         settings.minimize_on_close = extras.minimize_on_close;
-        settings.host_icon_color = extras.host_icon_color;
+        settings.host_icons = extras.host_icons;
         settings.host_icon_style = extras.host_icon_style;
-        settings.ubuntu_icon = extras.ubuntu_icon;
+        if let Some(mark) = extras.ubuntu_icon {
+            settings.host_icons.entry("ubuntu".into()).or_insert(mark);
+        }
         settings.hidden_tool_tabs = extras.hidden_tool_tabs;
         settings.cursor_style = extras.cursor_style;
         settings.cursor_blinking = extras.cursor_blinking;
@@ -618,9 +591,9 @@ impl Settings {
             file_icon_theme: self.file_icon_theme,
             show_host_address: self.show_host_address,
             minimize_on_close: self.minimize_on_close,
-            host_icon_color: self.host_icon_color,
+            host_icons: self.host_icons.clone(),
             host_icon_style: self.host_icon_style,
-            ubuntu_icon: self.ubuntu_icon,
+            ubuntu_icon: None,
             hidden_tool_tabs: self.hidden_tool_tabs,
             cursor_style: self.cursor_style,
             cursor_blinking: self.cursor_blinking,
@@ -923,9 +896,7 @@ mod tests {
             file_icon_theme: crate::file_icons::FileIconTheme::Monochrome,
             show_host_address: true,
             minimize_on_close: true,
-            ubuntu_icon: UbuntuIcon::Heritage,
-            host_icon_color: HostIconColor::Hex(0x123abc),
-            host_icon_style: HostIconStyle::Custom,
+            host_icons: HostIcons::from([("ubuntu".into(), HostMark::Heritage), ("debian".into(), HostMark::Circle)]),
             hidden_tool_tabs: BTreeSet::from(["network".into(), "docker".into()]),
             cursor_style: CursorStyle::Beam,
             cursor_blinking: false,
@@ -953,11 +924,25 @@ mod tests {
     }
 
     #[test]
+    fn old_icon_preferences_keep_ubuntu_and_drop_custom_color() {
+        let old = Settings::parse(r#"host_icon_style = "custom"
+ubuntu_icon = "heritage"
+host_icon_color = "blue"
+show_host_address = true"#);
+        assert!(old.show_host_address);
+        assert_eq!(old.host_icon_style, HostIconStyle::Brand);
+        assert_eq!(old.host_icons["ubuntu"], HostMark::Heritage);
+        let saved = old.serialize();
+        assert!(!saved.contains("host_icon_color"));
+        assert!(!saved.contains("ubuntu_icon"));
+    }
+
+    #[test]
     fn legacy_settings_keep_extended_defaults() {
         let settings = Settings::parse("appearance = \"dark\"\n");
         assert!(!settings.ask_download_destination);
         assert!(!settings.show_host_address);
-        assert_eq!(settings.host_icon_color, HostIconColor::Blue);
+        assert!(settings.host_icons.is_empty());
         assert_eq!(settings.host_icon_style, HostIconStyle::Brand);
         assert_eq!(settings.cursor_style, CursorStyle::Block);
         assert!(settings.cursor_blinking);

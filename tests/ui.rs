@@ -1252,7 +1252,7 @@ fn settings_offer_system_light_and_dark_appearance(cx: &mut TestAppContext) {
 
         window.click("settings-hosts", cx);
         window.render_frame(cx);
-        for id in ["host-icon-style-generic", "host-icon-style-brand", "host-icon-style-custom"] {
+        for id in ["host-icon-style-generic", "host-icon-style-brand"] {
             assert!(window.find(ElementId::Name(id.into())).visible());
         }
         window.click("settings-sync", cx);
@@ -3619,20 +3619,31 @@ fn extended_settings_pages_apply_and_persist_changes(cx: &mut TestAppContext) {
         assert!(!settings.borrow().minimize_on_close);
         window.click("settings-hosts", cx);
         window.render_frame(cx);
-        use wqshell::settings::UbuntuIcon;
+        assert!(window.try_find("host-icon-style-custom").is_none());
+        window.click("choose-host-icons", cx);
+        window.render_frame(cx);
+        use wqshell::settings::HostMark;
+        window.click("debian-circle", cx);
+        window.render_frame(cx);
         for (id, choice) in [
-            ("ubuntu-classic", UbuntuIcon::Classic),
-            ("ubuntu-heritage", UbuntuIcon::Heritage),
-            ("ubuntu-circle", UbuntuIcon::Circle),
-            ("ubuntu-soft", UbuntuIcon::Soft),
-            ("ubuntu-square", UbuntuIcon::Square),
-            ("ubuntu-mark", UbuntuIcon::Mark),
+            ("ubuntu-classic", HostMark::Classic),
+            ("ubuntu-heritage", HostMark::Heritage),
+            ("ubuntu-circle", HostMark::Circle),
+            ("ubuntu-soft", HostMark::Soft),
+            ("ubuntu-square", HostMark::Square),
+            ("ubuntu-mark", HostMark::Mark),
         ] {
             assert!(window.find(id).visible());
             window.click(id, cx);
             window.render_frame(cx);
-            assert_eq!(settings.borrow().ubuntu_icon, choice);
+            assert_eq!(settings.borrow().host_icons.get("ubuntu").copied().unwrap_or_default(), choice);
+            assert_eq!(settings.borrow().host_icons["debian"], HostMark::Circle);
         }
+        window.click("reset-host-icons", cx);
+        window.render_frame(cx);
+        assert!(settings.borrow().host_icons.is_empty());
+        window.press("escape", cx);
+        window.render_frame(cx);
         window.click("host-icon-style-generic", cx);
         window.render_frame(cx);
         assert!(window.try_find("ubuntu-mark").is_none());

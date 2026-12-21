@@ -21,7 +21,7 @@ use gpui_kit::*;
 
 use crate::i18n::{Language, t};
 use crate::settings::{
-    Appearance, HostIconColor, HostIconStyle, UbuntuIcon, MAX_TERMINAL_FONT_SIZE, MAX_TERMINAL_LINE_HEIGHT, MIN_TERMINAL_FONT_SIZE,
+    Appearance, HostIconStyle, HostMark, MAX_TERMINAL_FONT_SIZE, MAX_TERMINAL_LINE_HEIGHT, MIN_TERMINAL_FONT_SIZE,
     MIN_TERMINAL_LINE_HEIGHT, Settings, installed_chinese_fonts, installed_monospace_fonts,
 };
 use crate::settings_pages::{self, BackgroundEditor, HighlightRulesEditor, ShortcutsEditor};
@@ -232,24 +232,6 @@ fn build_settings(
         cx,
     );
     let dialog_window = window.window_handle();
-    use gpui_kit::component::color_picker::{ColorPickerState, ColorPickerEvent, ColorSelect};
-    let icon_picker = cx.new(|cx| ColorPickerState::new(window, cx)
-        .default_value(rgb(settings.host_icon_color.rgb())));
-    {
-        let settings = extended_settings.clone();
-        let change = on_extended_change.clone();
-        subscriptions.borrow_mut().push(cx.subscribe(&icon_picker, move |_, event, cx| {
-            if let ColorPickerEvent::Change(Some(color)) = event {
-                let hex = u32::from(color.to_rgb()) >> 8;
-                let mut next = settings.borrow().clone();
-                if next.host_icon_color.rgb() != hex {
-                    next.host_icon_color = HostIconColor::Hex(hex);
-                    let _ = cx.update_window(dialog_window, |_, window, cx| change(next, window, cx));
-                }
-            }
-        }));
-    }
-
     {
         let state = extended_settings.clone();
         subscriptions
@@ -529,9 +511,8 @@ fn build_settings(
                                         .small()
                                         .outline()
                                         .children([
-                                            ("host-icon-style-brand", HostIconStyle::Brand, t!("Brand colors")),
+                                            ("host-icon-style-brand", HostIconStyle::Brand, t!("System icons")),
                                             ("host-icon-style-generic", HostIconStyle::Generic, t!("Default icon")),
-                                            ("host-icon-style-custom", HostIconStyle::Custom, t!("Custom")),
                                         ].into_iter().map(|(id, style, label)| {
                                             let settings = extended_settings.clone();
                                             let change = on_extended_change.clone();
@@ -560,17 +541,12 @@ fn build_settings(
                                         .child(preference_row(t!("Show host address"), address))
                                         .child(preference_row(t!("Host icons"), icon_styles))
                                         .when(current_icon_style == HostIconStyle::Brand, |page| {
-                                            page.child(ubuntu_icon_choices(
-                                                extended_settings.clone(), on_extended_change.clone(), cx,
-                                            ))
-                                        })
-                                        .when(current_icon_style == HostIconStyle::Custom, |page| {
-                                            let colors = [HostIconColor::Blue, HostIconColor::Cyan, HostIconColor::Green,
-                                                HostIconColor::Purple, HostIconColor::Orange, HostIconColor::Red, HostIconColor::Gray];
-                                            page.child(preference_row(t!("Icon color"),
-                                                ColorSelect::new(&icon_picker)
-                                                    .accessibility_label(t!("Icon color"))
-                                                    .featured_colors(colors.map(|c| rgb(c.rgb()).into()).to_vec())))
+                                            let state = extended_settings.clone();
+                                            let apply = on_extended_change.clone();
+                                            page.child(preference_row(t!("System icons"),
+                                                Button::new("choose-host-icons").small().outline()
+                                                    .label(t!("Choose icons"))
+                                                    .on_click(move |_, window, cx| open_host_icons(state.clone(), apply.clone(), window, cx))))
                                         })
                                         .into_any_element()
                                 }
@@ -942,52 +918,161 @@ impl SelectItem for LanguageOption {
     }
 }
 
-fn ubuntu_icon_choices(
+fn open_host_icons(
     settings: Rc<RefCell<Settings>>,
     change: Rc<ExtendedCallback>,
-    cx: &App,
-) -> impl IntoElement {
-    let selected = settings.borrow().ubuntu_icon;
-    let options = [
-        ("ubuntu-mark", UbuntuIcon::Mark, t!("Ubuntu mark")),
-        ("ubuntu-classic", UbuntuIcon::Classic, t!("Ubuntu classic")),
-        ("ubuntu-heritage", UbuntuIcon::Heritage, t!("Ubuntu heritage")),
-        ("ubuntu-circle", UbuntuIcon::Circle, t!("Ubuntu circle")),
-        ("ubuntu-soft", UbuntuIcon::Soft, t!("Ubuntu soft")),
-        ("ubuntu-square", UbuntuIcon::Square, t!("Ubuntu square")),
+    window: &mut Window,
+    cx: &mut App,
+) {
+    use HostMark::*;
+    const SYSTEMS: &[(&str, &str)] = &[
+        ("ubuntu", "Ubuntu"),
+        ("debian", "Debian"),
+        ("centos", "CentOS"),
+        ("rocky", "Rocky Linux"),
+        ("almalinux", "AlmaLinux"),
+        ("rhel", "Red Hat"),
+        ("fedora", "Fedora"),
+        ("arch", "Arch Linux"),
+        ("alpine", "Alpine Linux"),
+        ("suse", "openSUSE"),
+        ("kali", "Kali Linux"),
+        ("oracle", "Oracle Linux"),
+        ("amazon", "Amazon Linux"),
+        ("gentoo", "Gentoo"),
+        ("manjaro", "Manjaro"),
+        ("raspbian", "Raspberry Pi"),
+        ("linux", "Linux"),
+        ("windows", "Windows"),
+        ("macos", "macOS"),
+        ("freebsd", "FreeBSD"),
+        ("openbsd", "OpenBSD"),
+        ("netbsd", "NetBSD"),
+        ("bsd", "DragonFly BSD"),
     ];
-    v_flex()
-        .gap_2()
-        .mt_2()
-        .child(div().font_weight(FontWeight::MEDIUM).child(t!("Ubuntu icon")))
-        .child(div().grid().grid_cols(3).gap_2().w_full().children(
-            options.into_iter().map(|(id, style, label)| {
-                let state = settings.clone();
-                let change = change.clone();
-                let active = selected == style;
-                h_flex()
-                    .id(id)
-                    .test_support()
-                    .min_w_0()
-                    .h(px(54.))
-                    .px_3()
-                    .gap_2()
-                    .rounded_lg()
-                    .border_1()
-                    .border_color(visual::divider(cx))
-                    .cursor_pointer()
-                    .hover(|row| row.bg(visual::hover(cx)))
-                    .when(active, |row| row.bg(visual::selected(cx)).border_color(cx.theme().primary))
-                    .child(crate::host_panel::ubuntu_host_icon(style, px(26.), cx))
-                    .child(div().flex_1().min_w_0().text_sm().truncate().child(label))
-                    .when(active, |row| row.child(Icon::new(IconName::Check).small().text_color(cx.theme().primary)))
-                    .on_click(move |_, window, cx| {
-                        let mut next = state.borrow().clone();
-                        next.ubuntu_icon = style;
-                        change(next, window, cx);
-                    })
-            }),
-        ))
+    window.open_dialog(cx, move |dialog, window, cx| {
+        let height = (window.viewport_size().height - px(205.)).clamp(px(100.), px(420.));
+        let reset_state = settings.clone();
+        let reset_change = change.clone();
+        let state = settings.clone();
+        let apply = change.clone();
+        let hint = cx.theme().muted_foreground;
+        dialog
+            .title(t!("System icons"))
+            .width((window.viewport_size().width - px(40.)).min(px(510.)))
+            .content(move |body, _, cx| {
+                let rows = SYSTEMS.iter().map(|&(family, name)| {
+                    let selected = state
+                        .borrow()
+                        .host_icons
+                        .get(family)
+                        .copied()
+                        .unwrap_or_default();
+                    let options = [
+                        ("mark", Mark, t!("Original mark")),
+                        ("circle", Circle, t!("Circle badge")),
+                        ("square", Square, t!("Square badge")),
+                        ("soft", Soft, t!("Soft badge")),
+                        ("mono", Mono, t!("Monochrome")),
+                        ("classic", Classic, t!("Ubuntu classic")),
+                        ("heritage", Heritage, t!("Ubuntu heritage")),
+                    ];
+                    h_flex()
+                        .w_full()
+                        .flex_none()
+                        .py_1()
+                        .gap_1()
+                        .border_b_1()
+                        .border_color(crate::visual::subtle_divider(cx))
+                        .child(div().flex_1().max_w(px(164.)).min_w_0().truncate().text_sm().child(name))
+                        .children(
+                            options
+                                .into_iter()
+                                .filter(|(_, mark, _)| {
+                                    if family == "ubuntu" {
+                                        *mark != Mono
+                                    } else {
+                                        !matches!(mark, Classic | Heritage)
+                                    }
+                                })
+                                .map(|(suffix, mark, label)| {
+                                    let active = mark == selected;
+                                    let state = state.clone();
+                                    let apply = apply.clone();
+                                    let label = format!("{name} · {label}");
+                                    let hover = crate::visual::hover(cx);
+                                    h_flex()
+                                        .id(SharedString::from(format!("{family}-{suffix}")))
+                                        .test_support()
+                                        .aria_label(label.clone())
+                                        .size(px(36.))
+                                        .flex_none()
+                                        .justify_center()
+                                        .rounded_md()
+                                        .border_1()
+                                        .border_color(transparent_black())
+                                        .cursor_pointer()
+                                        .when(active, |tile| {
+                                            tile.bg(crate::visual::selected(cx))
+                                                .border_color(cx.theme().primary)
+                                        })
+                                        .when(!active, |tile| tile.hover(move |s| s.bg(hover)))
+                                        .tooltip(move |_, cx| {
+                                            cx.new(|_| {
+                                                gpui_kit::component::tooltip::Tooltip::new(
+                                                    label.clone(),
+                                                )
+                                            })
+                                            .into()
+                                        })
+                                        .child(crate::host_panel::system_icon(
+                                            family,
+                                            mark,
+                                            px(22.),
+                                            cx,
+                                        ))
+                                        .on_click(move |_, window, cx| {
+                                            let mut next = state.borrow().clone();
+                                            if mark == Mark {
+                                                next.host_icons.remove(family);
+                                            } else {
+                                                next.host_icons.insert(family.into(), mark);
+                                            }
+                                            apply(next, window, cx);
+                                        })
+                                }),
+                        )
+                });
+                body.child(
+                    v_flex()
+                        .gap_2()
+                        .child(div().text_sm().text_color(hint).child(t!(
+                            "Choose an icon for each system. Changes apply immediately."
+                        )))
+                        .child(
+                            v_flex()
+                                .id("system-icon-list")
+                                .h(height)
+                                .pr_3()
+                                .overflow_y_scrollbar()
+                                .children(rows),
+                        ),
+                )
+            })
+            .footer(
+                gpui_kit::component::dialog::DialogFooter::new().child(
+                    Button::new("reset-host-icons")
+                        .small()
+                        .outline()
+                        .label(t!("Restore default"))
+                        .on_click(move |_, window, cx| {
+                            let mut next = reset_state.borrow().clone();
+                            next.host_icons.clear();
+                            reset_change(next, window, cx);
+                        }),
+                ),
+            )
+    });
 }
 
 fn general_page(

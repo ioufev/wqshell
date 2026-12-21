@@ -24,7 +24,7 @@ use wqshell_hosts::{
     host_key_passphrase_key, host_password_key,
 };
 
-use crate::settings::{HostIconColor, HostIconStyle, UbuntuIcon};
+use crate::settings::{HostIcons, HostIconStyle, HostMark};
 use crate::{credential_dialog, group_dialog, host_dialog, i18n::t, import_dialog, visual};
 
 const CONNECTION_BACKUP_LIMIT: u64 = 4 * 1024 * 1024;
@@ -140,13 +140,17 @@ fn host_mark_size(family: &str, interface_size: f32) -> Pixels {
 mod ubuntu;
 pub(crate) use ubuntu::ubuntu_host_icon;
 
-pub(crate) fn host_system_mark(
-    family: &str,
-    style: HostIconStyle,
-    tint: Hsla,
-    size: Pixels,
-    cx: &App,
-) -> Option<Icon> {
+pub(crate) struct SystemIcons(pub HostIconStyle, pub HostIcons);
+impl gpui_kit::Global for SystemIcons {}
+
+pub(crate) fn system_icon(family: &str, mark: HostMark, size: Pixels, cx: &App) -> AnyElement {
+    use HostMark::*;
+    if family == "ubuntu" && mark != Mono {
+        return ubuntu_host_icon(mark, size, cx).into_any_element();
+    }
+    if mark == Mark && let Some(image) = host_system_icon(family) {
+        return img(image).size(size).object_fit(ObjectFit::Contain).into_any_element();
+    }
     let (file, color): (&[u8], Option<u32>) = match family {
         "ubuntu" => (
             include_bytes!("../assets/host-icons/ubuntu.svg"),
@@ -177,7 +181,7 @@ pub(crate) fn host_system_mark(
             include_bytes!("../assets/host-icons/rockylinux.svg"),
             Some(0x10b981),
         ),
-        "almalinux" => (include_bytes!("../assets/host-icons/almalinux.svg"), None),
+        "almalinux" => (include_bytes!("../assets/host-icons/almalinux.svg"), Some(0x008c89)),
         "arch" => (
             include_bytes!("../assets/host-icons/archlinux.svg"),
             Some(0x1793d1),
@@ -206,7 +210,7 @@ pub(crate) fn host_system_mark(
             include_bytes!("../assets/host-icons/raspberrypi.svg"),
             Some(0xbc2251),
         ),
-        "macos" => (include_bytes!("../assets/host-icons/apple.svg"), None),
+        "macos" => (include_bytes!("../assets/host-icons/apple.svg"), Some(0x738398)),
         "windows" => (
             include_bytes!("../assets/host-icons/windows.svg"),
             Some(0x0078d4),
@@ -223,13 +227,30 @@ pub(crate) fn host_system_mark(
             include_bytes!("../assets/host-icons/netbsd.svg"),
             Some(0xdf6700),
         ),
-        _ => return None,
+        "oracle" => (include_bytes!("../assets/host-icons/oracle.svg"), Some(0xd83228)),
+        "amazon" => (include_bytes!("../assets/host-icons/amazon.svg"), Some(0xdf8200)),
+        "bsd" => (include_bytes!("../assets/host-icons/dragonfly.svg"), Some(0xc33f47)),
+        _ => return Icon::new(IconName::Server).size(size).text_color(visual::icon(cx)).into_any_element(),
     };
-    let color = match style {
-        HostIconStyle::Brand => color.map_or(cx.theme().foreground, |color| rgb(color).into()),
-        _ => tint,
+    let brand: Hsla = rgb(color.unwrap_or(0x526580)).into();
+    let ink = if mark == Mono || color.is_none() {
+        cx.theme().foreground
+    } else if cx.theme().is_dark() {
+        Hsla { l: brand.l.max(0.65), ..brand }
+    } else { brand };
+    let mut badge = h_flex().size(size).flex_none().items_center().justify_center();
+    let (scale, tint) = match mark {
+        Circle | Square => {
+            badge = badge.rounded(size * if mark == Circle { 0.5 } else { 0.24 }).bg(brand);
+            (0.71, rgb(0xffffff).into())
+        }
+        Soft => {
+            badge = badge.rounded(size * 0.25).bg(ink.opacity(0.15));
+            (0.80, ink)
+        }
+        _ => (1., ink),
     };
-    Some(Icon::default().data(file).size(size).text_color(color))
+    badge.child(Icon::default().data(file).size(px((size.as_f32() * scale).round())).text_color(tint)).into_any_element()
 }
 
 enum BackupScope {
@@ -250,9 +271,8 @@ pub struct HostPanel {
     pub(crate) sidebar_layout: wqshell_hosts::SidebarLayout,
     pub(crate) toggle_section: Option<Rc<dyn Fn(bool, &mut Window, &mut App)>>,
     pub(crate) show_host_address: bool,
-    pub(crate) host_icon_color: HostIconColor,
+    pub(crate) host_icons: HostIcons,
     pub(crate) host_icon_style: HostIconStyle,
-    pub(crate) ubuntu_icon: UbuntuIcon,
     credentials: Vec<Credential>,
     page: PanelPage,
     expanded: HashSet<String>,
@@ -299,9 +319,8 @@ impl HostPanel {
             sidebar_layout: Default::default(),
             toggle_section: None,
             show_host_address: false,
-            host_icon_color: HostIconColor::default(),
+            host_icons: HostIcons::default(),
             host_icon_style: HostIconStyle::default(),
-            ubuntu_icon: UbuntuIcon::default(),
             credentials,
             page: PanelPage::Hosts,
             expanded,
@@ -354,17 +373,23 @@ impl HostPanel {
         self.render_host_icon(host, "recent-os", cx)
     }
 
+    pub(crate) fn detail_icon(&self, host: &Host, cx: &App) -> AnyElement {
+        if self.host_icon_style == HostIconStyle::Brand
+            && let Some((family, _)) = self.host_systems.get(&host.id)
+        {
+            let mark = self.host_icons.get(family).copied().unwrap_or_default();
+            return system_icon(family, mark, px(32.), cx);
+        }
+        Icon::new(IconName::Server).large().text_color(visual::icon(cx)).into_any_element()
+    }
+
     fn host_icon(&self, host: &Host, cx: &App) -> AnyElement {
         self.render_host_icon(host, "host-os", cx)
     }
 
     fn render_host_icon(&self, host: &Host, prefix: &str, cx: &App) -> AnyElement {
         let interface_size = cx.theme().font_size.as_f32() * 0.875;
-        let tint = if self.host_icon_style == HostIconStyle::Custom {
-            rgb(self.host_icon_color.rgb()).into()
-        } else {
-            visual::icon(cx)
-        };
+        let tint = visual::icon(cx);
         let fallback = || {
             Icon::new(IconName::Server)
                 .size(host_mark_size("", interface_size))
@@ -383,28 +408,8 @@ impl HostPanel {
                 .into_any_element();
         };
         let size = host_mark_size(family, interface_size);
-        let content = if family == "ubuntu" && self.host_icon_style == HostIconStyle::Brand {
-            ubuntu_host_icon(self.ubuntu_icon, size, cx).into_any_element()
-        } else if self.host_icon_style == HostIconStyle::Brand
-            && let Some(image) = host_system_icon(family)
-        {
-            h_flex()
-                .justify_center()
-                .size(size)
-                .child(img(image).size(size).object_fit(ObjectFit::Contain))
-                .into_any_element()
-        } else if let Some(mark) = host_system_mark(family, self.host_icon_style, tint, size, cx) {
-            mark.into_any_element()
-        } else if family == "bsd" {
-            div()
-                .text_size(size)
-                .font_family("DejaVuSansM Nerd Font Mono")
-                .text_color(tint)
-                .child("\u{f30c}")
-                .into_any_element()
-        } else {
-            fallback().into_any_element()
-        };
+        let mark = self.host_icons.get(family).copied().unwrap_or_default();
+        let content = system_icon(family, mark, size, cx);
         let label = label.clone();
         h_flex()
             .id(SharedString::from(format!("{prefix}-{}", host.id)))
@@ -2439,7 +2444,7 @@ mod tests {
                 assert_eq!(icon.bounds().size, size(px(20.), px(20.)));
             }
             panel.update(cx, |panel, cx| {
-                panel.host_icon_style = super::HostIconStyle::Custom;
+                panel.host_icons.insert("debian".into(), super::HostMark::Circle);
                 cx.notify();
             });
             window.render_frame(cx);

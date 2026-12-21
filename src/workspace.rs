@@ -813,6 +813,7 @@ impl Workspace {
         let primary = cx.try_global::<MinimizeOnClose>().is_none();
         if primary {
             cx.set_global(MinimizeOnClose(settings.minimize_on_close));
+            cx.set_global(crate::host_panel::SystemIcons(settings.host_icon_style, settings.host_icons.clone()));
         }
         window.on_window_should_close(cx, move |window, cx| {
             if cx.global::<MinimizeOnClose>().0 {
@@ -874,17 +875,15 @@ impl Workspace {
                 });
             }));
             panel.show_host_address = settings.show_host_address;
-            panel.host_icon_color = settings.host_icon_color;
+            panel.host_icons = settings.host_icons.clone();
             panel.host_icon_style = settings.host_icon_style;
-            panel.ubuntu_icon = settings.ubuntu_icon;
             panel
         });
         let manager_panel = cx.new(|cx| {
             let mut panel = HostPanel::new(store.clone(), secrets.clone(), window, cx);
             panel.probe_runtime = Some(runtime.handle().clone());
-            panel.host_icon_color = settings.host_icon_color;
+            panel.host_icons = settings.host_icons.clone();
             panel.host_icon_style = settings.host_icon_style;
-            panel.ubuntu_icon = settings.ubuntu_icon;
             panel.enable_manager(cx);
             panel
         });
@@ -1093,9 +1092,8 @@ impl Workspace {
             interface_font_size: (cx.theme().font_size.as_f32() * 0.875).round() as u32,
             minimize_on_close: cx.global::<MinimizeOnClose>().0,
             show_host_address: self.host_panel.read(cx).show_host_address,
-            host_icon_color: self.host_panel.read(cx).host_icon_color,
+            host_icons: self.host_panel.read(cx).host_icons.clone(),
             host_icon_style: self.host_panel.read(cx).host_icon_style,
-            ubuntu_icon: self.host_panel.read(cx).ubuntu_icon,
             terminal_scheme: self.terminal_scheme,
             terminal_font: self.terminal_font.clone(),
             terminal_cjk_font: self.terminal_cjk_font.clone(),
@@ -1280,24 +1278,22 @@ impl Workspace {
         gpui_kit::component::theme::Theme::global_mut(cx).font_size = px(next.interface_font_size as f32 / 0.875);
         self.host_panel.update(cx, |panel, cx| {
             if panel.show_host_address != next.show_host_address
-                || panel.host_icon_color != next.host_icon_color
+                || panel.host_icons != next.host_icons
                 || panel.host_icon_style != next.host_icon_style
-                || panel.ubuntu_icon != next.ubuntu_icon
             {
                 panel.show_host_address = next.show_host_address;
-                panel.host_icon_color = next.host_icon_color;
+                panel.host_icons = next.host_icons.clone();
                 panel.host_icon_style = next.host_icon_style;
-                panel.ubuntu_icon = next.ubuntu_icon;
                 cx.notify();
             }
         });
         self.manager_panel.update(cx, |panel,cx| {
-            panel.host_icon_color = next.host_icon_color;
+            panel.host_icons = next.host_icons.clone();
             panel.host_icon_style = next.host_icon_style;
-            panel.ubuntu_icon = next.ubuntu_icon;
             cx.notify();
         });
         cx.set_global(MinimizeOnClose(next.minimize_on_close));
+        cx.set_global(crate::host_panel::SystemIcons(next.host_icon_style, next.host_icons.clone()));
         if cx.global::<HiddenToolTabs>().0 != next.hidden_tool_tabs {
             cx.set_global(HiddenToolTabs(next.hidden_tool_tabs.clone()));
         }
@@ -6534,11 +6530,7 @@ impl Workspace {
             .items_center()
             .justify_center()
             .gap_4()
-            .child(
-                Icon::new(IconName::Server)
-                    .large()
-                    .text_color(visual::icon(cx)),
-            )
+            .child(self.host_panel.read(cx).detail_icon(&host, cx))
             .child(
                 v_flex()
                     .items_center()
