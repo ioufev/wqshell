@@ -7351,7 +7351,7 @@ impl Render for Workspace {
                                 bar.child(windows_caption_controls(window, cx))
                             }),
                     );
-                    this.child(self.render_home(cx))
+                    this.child(self.render_home(window, cx))
                 } else {
                     this.when(self.macos_top_bar && !self.sidebar_visible(), |main| {
                         main.child(
@@ -7362,7 +7362,7 @@ impl Render for Workspace {
                     })
                     .child(self.render_tab_bar(window, cx))
                     .child(if self.active_tab.is_none() {
-                        self.render_home(cx)
+                        self.render_home(window, cx)
                     } else {
                         self.render_tab_content(window, cx)
                     })

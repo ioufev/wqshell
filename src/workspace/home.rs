@@ -1,6 +1,20 @@
 use super::*;
 use crate::import_dialog::{self, Source};
 
+fn home_wordmark(dark: bool) -> StyledText {
+    let colors = if dark {
+        [0xbc9aff, 0xae9fff, 0xa0a5ff, 0x92aaff, 0x84afff, 0x76b4ff, 0x68b9ff]
+    } else {
+        [0x7638cb, 0x693ed0, 0x5b44d4, 0x4e4ad9, 0x4050dd, 0x3356e2, 0x255ce6]
+    };
+    StyledText::new("WqShell").with_highlights(colors.into_iter().enumerate().map(|(i, color)| {
+        (i..i + 1, HighlightStyle {
+            color: Some(rgb(color).into()),
+            ..Default::default()
+        })
+    }))
+}
+
 impl Workspace {
     pub(super) fn showing_home_tab(&self) -> bool {
         self.home_tab_open && self.active_tab.is_none()
@@ -88,7 +102,7 @@ impl Workspace {
             .into_any_element()
     }
 
-    pub(super) fn render_home(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_home(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let panel = self.host_panel.clone();
         let sources = [
             (Some(Source::FinalShell), "conn · JSON".to_owned()),
@@ -103,17 +117,18 @@ impl Workspace {
         ];
         let content = v_flex().w_full().max_w(px(680.)).gap_3()
             .when(!self.home_import, |page| page.child(
-                h_flex()
+                v_flex()
                     .id("home-brand")
                     .test_support()
                     .aria_label("WqShell")
                     .w_full()
                     .justify_center()
                     .items_center()
-                    .gap_3()
-                    .mb_2()
-                    .child(img(settings_dialog::app_icon()).size(px(52.)).object_fit(ObjectFit::Contain))
-                    .child(div().text_2xl().font_weight(FontWeight::SEMIBOLD).child("WqShell")),
+                    .gap(px(10.))
+                    .mb(px(20.))
+                    .child(img(settings_dialog::app_icon()).size(px(if window.viewport_size().height < px(600.) { 64. } else { 88. })).object_fit(ObjectFit::Contain))
+                    .child(div().text_size(px(32.)).line_height(px(38.)).font_weight(FontWeight::BOLD)
+                        .child(home_wordmark(cx.theme().is_dark()))),
             ))
             .child(
             h_flex()
