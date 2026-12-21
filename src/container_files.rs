@@ -1075,6 +1075,8 @@ impl ContainerFiles {
         rows.push(
             h_flex()
                 .id(SharedString::from(format!("container-tree-row-{path}")))
+                .w_full()
+                .min_w_0()
                 .h(px(28.))
                 .pl(px(4. + depth as f32 * 12.))
                 .pr_1()
@@ -1118,7 +1120,7 @@ impl ContainerFiles {
                         })),
                 )
                 .child(entry_icon(self.icon_theme, name, true, expanded, false, cx))
-                .child(div().min_w_0().truncate().text_sm().child(name.to_owned()))
+                .child(crate::sftp::directory_label(("container-tree-name", rows.len()), name).text_sm())
                 .into_any_element(),
         );
         if expanded && let Some(children) = self.directories.get(path) {
@@ -1538,7 +1540,7 @@ impl Render for ContainerFiles {
                         .child(file_scroll_pane(
                             "container-tree",
                             &self.tree_scroll,
-                            v_flex().children(tree),
+                            v_flex().w_full().children(tree),
                         )),
                     |view: &mut Self| &mut view.tree_width,
                     cx,
@@ -1884,7 +1886,7 @@ ln -s missing "/tmp/a 'folder/broken"
                 browser.expanded.insert("/".into());
                 browser
                     .directories
-                    .insert("/".into(), vec!["conf.d".into()]);
+                    .insert("/".into(), vec!["conf.d".into(), "临时 systemd-private-".repeat(10)]);
                 browser
             });
             gpui_kit::component::Root::new(browser, window, cx)
@@ -1901,6 +1903,11 @@ ln -s missing "/tmp/a 'folder/broken"
                 window.drag(start, gpui_kit::point(tree.left() + px(target), start.y), cx);
                 window.render_frame(cx);
                 let pane = window.find("container-tree-pane").bounds();
+                let label = window.find(("container-tree-name", 2usize));
+                assert_eq!(label.label(), Some("临时 systemd-private-".repeat(10).as_str()));
+                assert!(label.bounds().right() <= pane.right());
+                assert!(label.bounds().size.height <= px(28.));
+                assert!(label.bounds().size.width > px(0.));
                 assert_eq!(pane.size.width, px(expected));
                 assert_eq!(window.find("container-files-table").bounds().left(), pane.right() + px(1.));
             }

@@ -362,6 +362,21 @@ pub(crate) fn saved_tree_width(key: &str) -> f32 {
     crate::columns::load(key, [TREE_DEFAULT])[0].clamp(TREE_MIN, TREE_MAX)
 }
 
+/// Keep the full name for hover and accessibility. The layout engine measures
+/// the remaining width after indentation, the disclosure control and the icon.
+pub(crate) fn directory_label(id: impl Into<ElementId>, name: &str) -> impl IntoElement + Styled {
+    let full_name = name.to_owned();
+    div()
+        .id(id.into())
+        .test_support()
+        .aria_label(full_name.clone())
+        .flex_1()
+        .min_w_0()
+        .truncate()
+        .child(full_name.clone())
+        .tooltip(move |_, cx| cx.new(|_| Tooltip::new(full_name.clone())).into())
+}
+
 pub(crate) fn file_tree_split<V: 'static>(
     key: &'static str,
     divider_id: &'static str,
@@ -2680,6 +2695,8 @@ impl SftpView {
         let menu_loading = row.loading;
         h_flex()
             .id(ElementId::Name(format!("remote-tree-row-{index}").into()))
+            .w_full()
+            .min_w_0()
             .flex_none()
             .items_center()
             .h(px(28.))
@@ -2741,7 +2758,7 @@ impl SftpView {
                 }))
                 .into_any_element()
             } else {
-                div().w(px(16.)).into_any_element()
+                div().w(px(16.)).flex_none().into_any_element()
             })
             .child(
                 h_flex()
@@ -2760,13 +2777,7 @@ impl SftpView {
                         false,
                         cx,
                     ))
-                    .child(
-                        div()
-                            .flex_1()
-                            .overflow_hidden()
-                            .text_xs()
-                            .child(row.name.clone()),
-                    )
+                    .child(directory_label(("remote-tree-name", index), &row.name).text_xs())
                     .into_any_element(),
             )
             .into_any_element()

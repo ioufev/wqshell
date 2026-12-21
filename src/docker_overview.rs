@@ -429,10 +429,10 @@ impl Render for ExportDirectory {
                     .when(!self.loading && self.error.is_none() && self.folders.is_empty(), |list| list.child(t!("(empty)")))
                     .children(self.folders.iter().enumerate().map(|(i, name)| {
                         let next = format!("{root}/{name}");
-                        h_flex().id(("export-dir", i)).h(px(28.)).flex_none().gap_2().px_2()
+                        h_flex().id(("export-dir", i)).w_full().min_w_0().h(px(28.)).flex_none().gap_2().px_2()
                             .cursor_pointer().hover(|row| row.bg(cx.theme().accent))
-                            .child(Icon::new(IconName::Folder).small())
-                            .child(div().truncate().child(name.clone()))
+                            .child(div().flex_none().child(Icon::new(IconName::Folder).small()))
+                            .child(crate::sftp::directory_label(("export-dir-name", i), name))
                             .on_click(cx.listener(move |this, _, window, cx| this.browse(next.clone(), window, cx)))
                     }))))
     }
