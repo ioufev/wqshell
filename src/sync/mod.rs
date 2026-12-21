@@ -4,11 +4,10 @@ mod cloud_auth;
 mod config;
 mod crypto;
 pub mod dialog;
-#[cfg(any(windows, test))]
 mod gist_direct;
 mod github_auth;
 mod history;
-mod proxy;
+pub(crate) mod proxy;
 
 use std::{
     collections::{BTreeMap, BTreeSet},

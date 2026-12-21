@@ -16,9 +16,42 @@ pub(super) enum Mode {
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
-pub(super) struct Settings {
-    pub mode: Mode,
+pub(crate) struct Settings {
+    pub(super) mode: Mode,
+    #[serde(default)]
+    pub terminal: String,
     pub address: String,
+}
+
+fn automatic() -> Option<ureq::Proxy> {
+    let proxy = ureq::Proxy::try_from_env();
+    #[cfg(target_os = "macos")]
+    if proxy.is_none() {
+        let output = std::process::Command::new("/usr/sbin/scutil")
+            .arg("--proxy")
+            .output()
+            .ok()?;
+        return mac_proxy(&String::from_utf8_lossy(&output.stdout));
+    }
+    proxy
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn mac_proxy(text: &str) -> Option<ureq::Proxy> {
+    let fields: std::collections::HashMap<_, _> = text
+        .lines()
+        .filter_map(|line| line.trim().split_once(" : "))
+        .collect();
+    ["HTTPS", "HTTP", "SOCKS"].into_iter().find_map(|kind| {
+        let get = |suffix: &str| fields.get(format!("{kind}{suffix}").as_str()).copied();
+        if get("Enable")? != "1" {
+            return None;
+        }
+        let scheme = if kind == "SOCKS" { "socks5" } else { "http" };
+        let host = get("Proxy")?;
+        let port = get("Port")?.parse::<u16>().ok().filter(|p| *p != 0)?;
+        ureq::Proxy::new(&format!("{scheme}://{host}:{port}")).ok()
+    })
 }
 
 impl Settings {
@@ -38,6 +71,7 @@ impl Settings {
         let manual = Self {
             mode: Mode::Manual,
             address: saved.address.clone(),
+            ..Default::default()
         };
         if manual.validate().is_err() {
             saved.address.clear();
@@ -49,33 +83,40 @@ impl Settings {
     }
 
     pub fn validate(&self) -> Result<()> {
+        if !self.terminal.is_empty() {
+            Self::local_endpoint(ureq::Proxy::new(&self.terminal)?)?;
+            Self::validate_url(&self.terminal)?;
+        }
         if self.mode != Mode::Manual {
             return Ok(());
         }
+        Self::validate_url(&self.address)
+    }
+
+    fn validate_url(value: &str) -> Result<()> {
         let invalid = || {
             anyhow::anyhow!(
                 "{}",
-                t!("Enter an HTTP proxy address such as http://127.0.0.1:7890.")
+                t!("Enter an HTTP or SOCKS5 URL with a host and port, without credentials.")
             )
         };
-        let address = url::Url::parse(self.address.trim()).map_err(|_| invalid())?;
+        let address = url::Url::parse(value.trim()).map_err(|_| invalid())?;
         ensure!(
-            !self
-                .address
+            !value
                 .trim()
                 .chars()
                 .any(|ch| ch.is_control() || ch.is_whitespace())
-                && address.scheme() == "http"
+                && matches!(address.scheme(), "http" | "socks5")
                 && address.host().is_some()
                 && address.port_or_known_default().is_some_and(|port| port > 0)
                 && address.username().is_empty()
                 && address.password().is_none()
-                && address.path() == "/"
+                && matches!(address.path(), "" | "/")
                 && address.query().is_none()
                 && address.fragment().is_none(),
             invalid()
         );
-        ureq::Proxy::new(self.address.trim()).map_err(|_| invalid())?;
+        ureq::Proxy::new(value.trim()).map_err(|_| invalid())?;
         Ok(())
     }
 
@@ -83,10 +124,69 @@ impl Settings {
         self.validate()?;
         let builder = ureq::Agent::config_builder();
         Ok(match self.mode {
-            Mode::Auto => builder,
+            Mode::Auto => builder.proxy(automatic()),
             Mode::Direct => builder.proxy(None),
             Mode::Manual => builder.proxy(Some(ureq::Proxy::new(self.address.trim())?)),
         })
+    }
+
+    fn local_endpoint(proxy: ureq::Proxy) -> Result<(std::net::SocketAddr, bool)> {
+        use ureq::ProxyProtocol::*;
+        let ip = match proxy.host() {
+            "localhost" => std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
+            host => host
+                .trim_matches(['[', ']'])
+                .parse()
+                .ok()
+                .filter(std::net::IpAddr::is_loopback)
+                .ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "{}",
+                        t!("Set a loopback HTTP or SOCKS5 proxy in Connection and network.")
+                    )
+                })?,
+        };
+        ensure!(
+            matches!(proxy.protocol(), Http | Socks5 | Socks5h)
+                && proxy.username().is_none()
+                && proxy.password().is_none()
+                && proxy.port() != 0,
+            "{}",
+            t!("Set a loopback HTTP or SOCKS5 proxy in Connection and network.")
+        );
+        Ok(((ip, proxy.port()).into(), !matches!(proxy.protocol(), Http)))
+    }
+
+    pub(crate) fn terminal_endpoint() -> Result<(std::net::SocketAddr, bool)> {
+        let root = super::config::root()
+            .ok_or_else(|| anyhow::anyhow!("{}", t!("Cannot locate the local sync folder.")))?;
+        let settings = Self::load(&root)?;
+        settings.check_terminal_endpoint()
+    }
+
+    pub(super) fn check_terminal_endpoint(&self) -> Result<(std::net::SocketAddr, bool)> {
+        self.validate()?;
+        let proxy = if self.terminal.is_empty() {
+            self.http()?.build().proxy().cloned().ok_or_else(|| {
+                anyhow::anyhow!(
+                    "{}",
+                    t!("Set a loopback HTTP or SOCKS5 proxy in Connection and network.")
+                )
+            })?
+        } else {
+            ureq::Proxy::new(&self.terminal)?
+        };
+        let endpoint = Self::local_endpoint(proxy)?;
+        std::net::TcpStream::connect_timeout(&endpoint.0, Duration::from_secs(3)).map_err(
+            |err| {
+                anyhow::anyhow!(
+                    "{} {} ({err})",
+                    t!("Cannot connect to local proxy"),
+                    endpoint.0
+                )
+            },
+        )?;
+        Ok(endpoint)
     }
 
     pub fn git(&self) -> git2::ProxyOptions<'_> {
@@ -141,6 +241,7 @@ mod tests {
         let manual = Settings {
             mode: Mode::Manual,
             address: "http://127.0.0.1:7890".into(),
+            ..Default::default()
         };
         manual.save(&root).unwrap();
         let loaded = Settings::load(&root).unwrap();
@@ -155,17 +256,44 @@ mod tests {
     }
 
     #[test]
+    fn terminal_requires_local_proxy_and_supports_socks() {
+        let settings = Settings {
+            mode: Mode::Manual,
+            address: "socks5://127.0.0.1:1080".into(),
+            ..Default::default()
+        };
+        let proxy = settings.http().unwrap().build().proxy().unwrap().clone();
+        assert_eq!(
+            Settings::local_endpoint(proxy).unwrap(),
+            ("127.0.0.1:1080".parse().unwrap(), true)
+        );
+        assert!(
+            Settings::local_endpoint(ureq::Proxy::new("http://192.0.2.1:7890").unwrap()).is_err()
+        );
+        assert!(
+            Settings::local_endpoint(ureq::Proxy::new("http://user:pass@localhost:7890").unwrap())
+                .is_err()
+        );
+        let system = mac_proxy(
+            "HTTPEnable : 0\n SOCKSEnable : 1\n SOCKSProxy : 127.0.0.1\n SOCKSPort : 1080",
+        )
+        .unwrap();
+        assert!(Settings::local_endpoint(system).unwrap().1);
+    }
+
+    #[test]
     fn manual_proxy_rejects_credentials_and_non_proxy_urls() {
         for address in [
             "",
             "http://usr:secret@127.0.0.1:7890",
             "http://127.0.0.1:7890/path",
             "http://127.0.0.1:0",
-            "socks5://127.0.0.1:7890",
+            "socks4://127.0.0.1:7890",
         ] {
             let settings = Settings {
                 mode: Mode::Manual,
                 address: address.into(),
+                ..Default::default()
             };
             assert!(settings.validate().is_err(), "{address}");
         }

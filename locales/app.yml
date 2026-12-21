@@ -4442,3 +4442,83 @@ _version: 2
 "Forward":
   en: Forward
   zh-CN: 前进
+
+"Connection and network":
+  en: "Connection and network"
+  zh-CN: "连接与网络"
+
+"Software proxy":
+  en: "Software proxy"
+  zh-CN: "软件联网代理"
+
+"Terminal proxy":
+  en: "Terminal proxy"
+  zh-CN: "终端代理"
+
+"HTTP or SOCKS5 proxy URL":
+  en: "HTTP or SOCKS5 proxy URL"
+  zh-CN: "代理地址（HTTP 或 SOCKS5）"
+
+"Use the software proxy":
+  en: "Use the software proxy"
+  zh-CN: "留空时使用软件联网代理"
+
+"Automatic uses environment or system proxy settings. Applies to sync and authorization on this device.":
+  en: "Automatic uses environment or system proxy settings. Applies to sync and authorization on this device."
+  zh-CN: "用于本机同步和授权。自动模式优先读取环境变量，其次读取系统代理。"
+
+"Optional local URL, e.g. socks5://127.0.0.1:1080. Start a temporary shell from the terminal menu. Other users on the remote host may access the forwarded proxy.":
+  en: "Optional local URL, e.g. socks5://127.0.0.1:1080. Start a temporary shell from the terminal menu. Other users on the remote host may access the forwarded proxy."
+  zh-CN: "可单独填写本机地址，如 socks5://127.0.0.1:1080。右键终端开启临时 Shell。同一服务器上的其他用户也可能使用该代理。"
+
+"Enter an HTTP or SOCKS5 URL with a host and port, without credentials.":
+  en: "Enter an HTTP or SOCKS5 URL with a host and port, without credentials."
+  zh-CN: "请输入 HTTP 或 SOCKS5 代理地址和端口，请勿包含账号密码。"
+
+"Set a loopback HTTP or SOCKS5 proxy in Connection and network.":
+  en: "Set a loopback HTTP or SOCKS5 proxy in Connection and network."
+  zh-CN: "请在「设置 → 连接与网络」中配置本机回环地址的 HTTP 或 SOCKS5 代理。"
+
+"Cannot connect to local proxy":
+  en: "Cannot connect to local proxy"
+  zh-CN: "无法连接本机代理"
+
+"Could not start terminal proxy.":
+  en: "Could not start terminal proxy."
+  zh-CN: "终端代理启动失败。"
+
+"Use local proxy":
+  en: "Use local proxy"
+  zh-CN: "使用本机代理"
+
+"Starting proxy…":
+  en: "Starting proxy…"
+  zh-CN: "正在启动代理…"
+
+"Exit proxy shell":
+  en: "Exit proxy shell"
+  zh-CN: "退出代理 Shell"
+
+"Local proxy · Temporary shell":
+  en: "Local proxy · Temporary shell"
+  zh-CN: "本机代理 · 临时 Shell"
+
+"Check access to gist.github.com and the proxy in Connection and network.":
+  en: "Check access to gist.github.com and the proxy in Connection and network."
+  zh-CN: "请检查能否访问 gist.github.com，以及「连接与网络」中的代理设置。"
+
+"Cannot verify remote loopback listener. Check ss and GatewayPorts.":
+  en: "Cannot verify remote loopback listener. Check ss and GatewayPorts."
+  zh-CN: "无法确认远端仅监听回环地址，请检查服务器上的 ss 命令和 GatewayPorts 设置。"
+
+"Test local port":
+  en: "Test local port"
+  zh-CN: "测试本机端口"
+
+"Test sync connection":
+  en: "Test sync connection"
+  zh-CN: "测试同步连接"
+
+"Local proxy port is reachable.":
+  en: "Local proxy port is reachable."
+  zh-CN: "本机代理端口可连接。"

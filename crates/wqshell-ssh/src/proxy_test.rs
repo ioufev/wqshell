@@ -1,0 +1,135 @@
+use super::*;
+use russh::{
+    Channel, ChannelId,
+    keys::{PrivateKey, PublicKey, PublicKeyOrCertificate, ssh_key::private::Ed25519Keypair},
+    server,
+};
+
+struct Pinned(PublicKey);
+impl client::Handler for Pinned {
+    type Error = anyhow::Error;
+    async fn check_server_key(&mut self, key: &PublicKeyOrCertificate) -> anyhow::Result<bool> {
+        Ok(self.0 == key.public_key())
+    }
+}
+
+struct Listener {
+    requests: u32,
+    cancelled: u32,
+}
+impl server::Handler for Listener {
+    type Error = russh::Error;
+    async fn auth_none(&mut self, _: &str) -> Result<server::Auth, Self::Error> {
+        Ok(server::Auth::Accept)
+    }
+    async fn tcpip_forward(
+        &mut self,
+        address: &str,
+        port: &mut u32,
+        _: &mut server::Session,
+    ) -> Result<bool, Self::Error> {
+        assert_eq!((address, *port), ("127.0.0.1", 0));
+        assert_eq!(self.requests, self.cancelled);
+        self.requests += 1;
+        *port = 17890;
+        Ok(true)
+    }
+    async fn cancel_tcpip_forward(
+        &mut self,
+        address: &str,
+        port: u32,
+        _: &mut server::Session,
+    ) -> Result<bool, Self::Error> {
+        assert_eq!((address, port), ("127.0.0.1", 17890));
+        self.cancelled += 1;
+        Ok(true)
+    }
+    async fn channel_open_session(
+        &mut self,
+        _: Channel<server::Msg>,
+        reply: server::ChannelOpenHandle,
+        _: &mut server::Session,
+    ) -> Result<(), Self::Error> {
+        reply.accept().await;
+        Ok(())
+    }
+    async fn exec_request(
+        &mut self,
+        id: ChannelId,
+        data: &[u8],
+        s: &mut server::Session,
+    ) -> Result<(), Self::Error> {
+        assert!(String::from_utf8_lossy(data).contains("sport = :17890"));
+        s.channel_success(id)?;
+        s.data(
+            id,
+            if self.requests == 1 {
+                "0.0.0.0:17890\n"
+            } else {
+                "127.0.0.1:17890\n"
+            },
+        )?;
+        s.exit_status_request(id, 0)?;
+        s.close(id)
+    }
+}
+
+#[tokio::test]
+async fn proxy_verifies_loopback_before_registration_and_revokes_streams() -> anyhow::Result<()> {
+    tokio::time::timeout(Duration::from_secs(8), async {
+        let key = PrivateKey::new(Ed25519Keypair::from_seed(&[19; 32]).into(), "")?;
+        let public = key.public_key().clone();
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
+        let addr = listener.local_addr()?;
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let config = Arc::new(server::Config {
+                keys: vec![key],
+                ..Default::default()
+            });
+            let _ = server::run_stream(
+                config,
+                stream,
+                Listener {
+                    requests: 0,
+                    cancelled: 0,
+                },
+            )
+            .await
+            .unwrap()
+            .await;
+        });
+        let mut handle = client::connect(client_config(), addr, Pinned(public)).await?;
+        assert!(handle.authenticate_none("test").await?.success());
+        let handle = Arc::new(handle);
+        let targets: ForwardTargets = Default::default();
+        let mut tasks = HashMap::new();
+        let request = Forward::TerminalProxy("127.0.0.1:7890".parse()?);
+        assert!(
+            start_forward(&handle, &targets, 1, request.clone(), &mut tasks)
+                .await
+                .is_err()
+        );
+        assert!(targets.lock().unwrap().is_empty() && tasks.is_empty());
+        assert_eq!(
+            start_forward(&handle, &targets, 2, request, &mut tasks).await?,
+            17890
+        );
+        let mut cancel = targets
+            .lock()
+            .unwrap()
+            .values()
+            .next()
+            .unwrap()
+            .cancel
+            .as_ref()
+            .unwrap()
+            .subscribe();
+        stop_forward(&handle, &targets, 2, &mut tasks).await?;
+        assert!(cancel.changed().await.is_err());
+        assert!(targets.lock().unwrap().is_empty() && tasks.is_empty());
+        server.abort();
+        Ok::<_, anyhow::Error>(())
+    })
+    .await?
+}

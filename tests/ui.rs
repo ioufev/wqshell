@@ -1255,7 +1255,15 @@ fn settings_offer_system_light_and_dark_appearance(cx: &mut TestAppContext) {
         for id in ["host-icon-style-generic", "host-icon-style-brand"] {
             assert!(window.find(ElementId::Name(id.into())).visible());
         }
+        window.click("settings-network", cx);
+        window.render_frame(cx);
+        assert!(window.find("sync-proxy-auto").visible());
+        window.click("sync-proxy-manual", cx);
+        window.render_frame(cx);
+        assert!(window.find("test-sync-proxy").visible());
         window.click("settings-sync", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("test-sync-proxy").is_none());
         window.render_frame(cx);
         assert!(window.find("sync-form").visible());
         assert!(window.try_find("sync-history").is_none());

@@ -1,6 +1,8 @@
 //! GPUI view of a terminal: paints the character grid, forwards keyboard,
 //! IME and paste input to the session.
 
+mod proxy;
+
 use crate::visual::ToolbarButton as _;
 use std::ops::Range;
 use std::panic::Location;
@@ -54,6 +56,9 @@ pub struct TerminalView {
     batch_output: Option<(Entity<crate::group_task::TerminalOutput>, Subscription)>,
     batch_output_expanded: bool,
     focus_handle: FocusHandle,
+    proxy_pending: bool,
+    proxy_shell: Option<proxy::ProxyShell>,
+    proxy_parent: Option<gpui_kit::WeakEntity<TerminalView>>,
     reconnect: Option<Reconnect>,
     last_auto_recovery: Option<std::time::Instant>,
     font_family: String,
@@ -108,6 +113,9 @@ impl TerminalView {
             batch_output: None,
             batch_output_expanded: true,
             focus_handle: cx.focus_handle(),
+            proxy_pending: false,
+            proxy_shell: None,
+            proxy_parent: None,
             reconnect: None,
             last_auto_recovery: None,
             font_family: settings.terminal_font,
@@ -133,6 +141,9 @@ impl TerminalView {
             highlights: Rc::new(HighlightSet::default()),
             notification_history: NotificationHistory::default(),
             _subscription: cx.observe(&terminal, |view, terminal, cx| {
+                if !terminal.read(cx).is_connected() {
+                    view.proxy_shell = None;
+                }
                 if terminal.update(cx, |terminal, _| terminal.take_transport_loss())
                     && view
                         .last_auto_recovery
@@ -629,6 +640,18 @@ impl TerminalView {
 
 impl Render for TerminalView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(shell) = &self.proxy_shell {
+            return v_flex().flex_1().min_h_0()
+                .child(h_flex().px_2().justify_between().bg(cx.theme().secondary)
+                    .child(div().text_sm().child(t!("Local proxy · Temporary shell")))
+                    .child(Button::new("stop-terminal-proxy").small().tool().label(t!("Exit proxy shell"))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.proxy_shell = None;
+                            this.focus(window, cx);
+                            cx.notify();
+                        }))))
+                .child(shell.view.clone()).into_any_element();
+        }
         let palette = self.terminal.read(cx).palette();
         let terminal_background = palette.adjusted_fill(self.visuals.background_brightness, self.background_image.is_some());
         let status = self.terminal.read(cx).status.clone();
@@ -674,6 +697,11 @@ impl Render for TerminalView {
                             term.mode().contains(TermMode::ALT_SCREEN),
                         )
                     });
+                    let proxy_view = view.clone();
+                    let current = view.read(cx);
+                    let active = current.proxy_parent.is_some();
+                    let available = active || (current.reconnect.is_some() && current.terminal.read(cx).is_connected());
+                    let pending = current.proxy_pending;
                     let copy_view = view.clone();
                     let paste_view = view.clone();
                     let select_view = view.clone();
@@ -705,6 +733,13 @@ impl Render for TerminalView {
                             }),
                     )
                     .separator()
+                    .when(available, |menu| menu.item(
+                        PopupMenuItem::new(if active { t!("Exit proxy shell") } else if pending { t!("Starting proxy…") } else { t!("Use local proxy") })
+                            .disabled(pending)
+                            .on_click(move |_, window, cx| {
+                                proxy_view.update(cx, |this, cx| this.toggle_proxy(window, cx));
+                            }),
+                    ).separator())
                     .item(
                         PopupMenuItem::new(t!("Clear screen"))
                             .disabled(alt_screen)
@@ -823,6 +858,7 @@ impl Render for TerminalView {
             .min_h_0()
             .child(emulator)
             .children(self.render_batch_output(cx))
+            .into_any_element()
 
     }
 }

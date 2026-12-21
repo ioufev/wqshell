@@ -44,7 +44,7 @@ pub struct SettingsCallbacks {
     pub font: Rc<FontCallback>,
     pub extended: Rc<ExtendedCallback>,
     pub http_forward_port: Rc<HttpForwardPortCallback>,
-    pub sync: Option<Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>>,
+    pub sync: Option<Rc<dyn Fn(bool, &mut Window, &mut App) -> AnyElement>>,
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -53,6 +53,7 @@ pub(crate) enum SettingsSection {
     Appearance,
     Hosts,
     About,
+    Network,
     Sync,
     TerminalFont,
     TerminalColors,
@@ -605,10 +606,14 @@ fn build_settings(
                                         .overflow_y_scroll()
                                         .into_any_element()
                                 }
+                                SettingsSection::Network => v_flex().gap_3()
+                                    .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(t!("Connection and network")))
+                                    .children(sync.as_ref().map(|page| page(true, window, cx)))
+                                    .into_any_element(),
                                 SettingsSection::Sync => v_flex()
                                     .gap_3()
                                     .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(t!("Connection sync")))
-                                    .children(sync.as_ref().map(|page| page(window, cx)))
+                                    .children(sync.as_ref().map(|page| page(false, window, cx)))
                                     .into_any_element(),
                                 SettingsSection::About => v_flex()
                                     .gap_3()
@@ -853,6 +858,7 @@ fn settings_navigation(
                 true,
             ))
         })
+        .child(item("settings-network", t!("Connection and network"), SettingsSection::Network, false))
         .child(item("settings-sync", t!("Sync"), SettingsSection::Sync, false))
         .child(item(
             "settings-about",

@@ -108,9 +108,9 @@ pub fn page(
     store: Store,
     secrets: Arc<dyn SecretStore>,
     reload: Reload,
-) -> impl Fn(&mut Window, &mut App) -> AnyElement {
+) -> impl Fn(bool, &mut Window, &mut App) -> AnyElement {
     let form = std::cell::RefCell::new(None);
-    move |window, cx| {
+    move |network, window, cx| {
         if form.borrow().is_none() {
             *form.borrow_mut() = super::config::root().map(|root| {
                 build_form(
@@ -125,7 +125,15 @@ pub fn page(
         }
         form.borrow()
             .as_ref()
-            .map(|form| form.clone().into_any_element())
+            .map(|form| {
+                form.update(cx, |this, cx| {
+                    if this.network_page != network {
+                        this.network_page = network;
+                        cx.notify();
+                    }
+                });
+                form.clone().into_any_element()
+            })
             .unwrap_or_else(|| {
                 div()
                     .child(t!("Cannot locate the local sync folder."))
@@ -212,17 +220,20 @@ fn build_form(
                 .default_value(proxy.address.clone())
                 .placeholder("http://127.0.0.1:7890")
         });
-        cx.subscribe(
-            &proxy_address,
-            |this: &mut SyncForm, _, event: &InputEvent, cx| {
+        let terminal_proxy = cx.new(|cx| InputState::new(window, cx)
+            .default_value(proxy.terminal.clone()).placeholder(t!("Use the software proxy")));
+        for input in [&proxy_address, &terminal_proxy] {
+            cx.subscribe(input, |this: &mut SyncForm, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
                     this.proxy_status = None;
                     cx.notify();
                 }
-            },
-        )
-        .detach();
+            })
+            .detach();
+        }
         SyncForm {
+            network_page: false,
+            terminal_proxy,
             compact: false,
             profiles: super::config::profiles(&root).unwrap_or_default(),
             active_location: location,
@@ -264,6 +275,8 @@ fn build_form(
 }
 
 pub(crate) struct SyncForm {
+    network_page: bool,
+    terminal_proxy: Entity<InputState>,
     compact: bool,
     profiles: Vec<Location>,
     active_location: Option<Location>,
@@ -841,6 +854,7 @@ impl SyncForm {
 
 impl Render for SyncForm {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.network_page { return self.render_proxy(window, cx); }
         if self.compact { return self.compact_view(cx); }
         self.render_content(false, window, cx)
     }
@@ -942,12 +956,13 @@ impl SyncForm {
 
     fn proxy_settings(&self, cx: &App) -> ProxySettings {
         ProxySettings {
+            terminal: self.terminal_proxy.read(cx).value().trim().to_owned(),
             mode: self.proxy_mode,
             address: self.proxy_address.read(cx).value().trim().to_owned(),
         }
     }
 
-    fn test_proxy(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn test_proxy(&mut self, terminal: bool, window: &mut Window, cx: &mut Context<Self>) {
         let settings = self.proxy_settings(cx);
         let root = self.root.clone();
         let secrets = self.secrets.clone();
@@ -957,6 +972,9 @@ impl SyncForm {
         cx.spawn_in(window, async move |view, cx| {
             let result = executor
                 .spawn(async move {
+                    if terminal {
+                        return settings.check_terminal_endpoint().map(|_| ());
+                    }
                     let location = super::config::load(&root)?.map(|saved| saved.location);
                     let token = if let Some(location @ Location::Gist(_)) = &location {
                         super::config::token(&*secrets, location)?.unwrap_or_default()
@@ -969,6 +987,7 @@ impl SyncForm {
             let _ = view.update(cx, |this, cx| {
                 this.testing_proxy = false;
                 this.proxy_status = Some(match result {
+                    Ok(()) if terminal => (t!("Local proxy port is reachable.").into_owned(), false),
                     Ok(()) => (t!("Sync endpoint is reachable.").into_owned(), false),
                     Err(error) => (
                         t!("Connection test failed: {error}", error = error.to_string())
@@ -996,7 +1015,7 @@ impl SyncForm {
                 div()
                     .text_sm()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(t!("Local proxy")),
+                    .child(t!("Software proxy")),
             )
             .child(
                 h_flex().gap_2().flex_wrap().children(
@@ -1025,7 +1044,7 @@ impl SyncForm {
                 ),
             )
             .when(self.proxy_mode == Mode::Manual, |body| {
-                body.child(div().text_sm().child(t!("HTTP proxy address")))
+                body.child(div().text_sm().child(t!("HTTP or SOCKS5 proxy URL")))
                     .child(crate::dialog_input::form_input(
                         &self.proxy_address,
                         window,
@@ -1038,14 +1057,24 @@ impl SyncForm {
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
                     .child(t!(
-                        "Applies to cloud sync on this device. The test uses the current entries."
+                        "Automatic uses environment or system proxy settings. Applies to sync and authorization on this device."
                     )),
             )
+            .child(div().mt_2().font_weight(FontWeight::SEMIBOLD).child(t!("Terminal proxy")))
+            .child(crate::dialog_input::form_input(&self.terminal_proxy, window, cx, |input| input.disabled(self.testing_proxy)))
+            .child(div().text_xs().text_color(cx.theme().muted_foreground)
+                .child(t!("Optional local URL, e.g. socks5://127.0.0.1:1080. Start a temporary shell from the terminal menu. Other users on the remote host may access the forwarded proxy.")))
             .child(
                 h_flex()
                     .gap_2()
                     .justify_end()
                     .flex_wrap()
+                    .child(
+                        Button::new("test-terminal-proxy").small().outline()
+                            .label(t!("Test local port"))
+                            .disabled(self.testing_proxy)
+                            .on_click(cx.listener(|this, _, window, cx| this.test_proxy(true, window, cx))),
+                    )
                     .child(
                         Button::new("test-sync-proxy")
                             .small()
@@ -1053,11 +1082,11 @@ impl SyncForm {
                             .label(if self.testing_proxy {
                                 t!("Testing connection…")
                             } else {
-                                t!("Test connection")
+                                t!("Test sync connection")
                             })
                             .disabled(self.testing_proxy)
                             .on_click(
-                                cx.listener(|this, _, window, cx| this.test_proxy(window, cx)),
+                                cx.listener(|this, _, window, cx| this.test_proxy(false, window, cx)),
                             ),
                     )
                     .child(
@@ -1196,7 +1225,7 @@ impl SyncForm {
             self.provider
         };
 
-        let proxy_controls = (!in_dialog).then(|| self.render_proxy(window, cx));
+
         div().id(if in_dialog { "sync-wizard" } else { "sync-form" }).test_support().child(
             gpui_kit::component::v_flex()
                 .gap_3()
@@ -1674,7 +1703,7 @@ impl SyncForm {
                             t!("Connect and sync")
                         }, false, cx))))
                 })
-                .when_some(proxy_controls, |body, controls| body.child(controls))
+
         ).into_any_element()
     }
 }

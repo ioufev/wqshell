@@ -211,21 +211,6 @@ impl<'a> Gist<'a> {
         let directory = tempfile::tempdir()?;
         let repo = Repository::init_bare(directory.path())?;
         let url = format!("https://gist.github.com/{id}.git");
-        #[cfg(windows)]
-        if proxy.mode == super::proxy::Mode::Auto
-            && !["https_proxy", "HTTPS_PROXY"]
-                .iter()
-                .any(|key| std::env::var_os(key).is_some())
-            && let Some(detected) = ureq::Proxy::try_from_env()
-            && detected.protocol() == ureq::ProxyProtocol::Http
-            && !detected.is_no_proxy(&url.parse()?)
-        {
-            let mut config = repo.config()?;
-            if config.get_entry("http.proxy").is_err() {
-                // libgit2 checks URL-specific settings before this fallback.
-                config.set_str("http.proxy", &detected.uri().to_string())?;
-            }
-        }
         Ok(Self {
             repo,
             _directory: directory,
@@ -245,17 +230,14 @@ impl<'a> Gist<'a> {
     }
 
     fn remote(&self, url: &str) -> Result<git2::Remote<'_>> {
-        #[cfg(any(windows, test))]
         super::gist_direct::initialize()?;
         Ok(self.repo.remote_anonymous(url)?)
     }
 
     fn with_remote<T>(&self, operation: impl FnOnce(git2::Remote<'_>) -> Result<T>) -> Result<T> {
-        #[cfg(any(windows, test))]
-        if self.proxy.mode == super::proxy::Mode::Direct
-            && self.url.starts_with("https://gist.github.com/")
+        if self.url.starts_with("https://gist.github.com/")
         {
-            return super::gist_direct::with(&self.url, self.token, |url| {
+            return super::gist_direct::with(&self.url, self.token, self.proxy.http()?.build().proxy().cloned(), |url| {
                 operation(self.remote(url)?)
             });
         }
@@ -388,7 +370,7 @@ fn credentials(token: &str) -> RemoteCallbacks<'_> {
 fn gist_transport_error(stage: &str, error: git2::Error) -> anyhow::Error {
     let advice = match error.class() {
         git2::ErrorClass::Os | git2::ErrorClass::Net => {
-            crate::i18n::t!("Check access to gist.github.com and the local proxy in Sync settings.")
+            crate::i18n::t!("Check access to gist.github.com and the proxy in Connection and network.")
         }
         _ => std::borrow::Cow::Borrowed(""),
     };
@@ -557,6 +539,7 @@ mod gist_document_tests {
         let settings = super::super::proxy::Settings {
             mode,
             address: proxy_url.clone(),
+            ..Default::default()
         };
         let mut gist = Gist::with_proxy("1234", "test", settings).unwrap();
         // The test never contacts GitHub. With the proxy disabled this port refuses the connection.

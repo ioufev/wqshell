@@ -17,6 +17,8 @@ mod host_key;
 mod http_forward;
 pub use http_forward::{DEFAULT_HTTP_FORWARD_PORT, http_forward_origin, valid_domain as valid_http_domain};
 mod socks;
+#[cfg(test)]
+mod proxy_test;
 pub use host_key::HostKeyChallenge;
 use russh::keys::{PrivateKeyWithHashAlg, load_secret_key};
 use russh::{ChannelMsg, Disconnect, Preferred};
@@ -50,6 +52,8 @@ pub struct JumpHop {
 /// A port forwarding request attached to a live session.
 #[derive(Clone, Debug)]
 pub enum Forward {
+    /// Temporary proxy. Only route after verifying the remote loopback bind.
+    TerminalProxy(std::net::SocketAddr),
     Http { domain: String, listen_port: u16, target_host: String, target_port: u16 },
     /// Expose a SOCKS5 proxy on the local loopback interface (ssh -D).
     Dynamic { listen_port: u16 },
@@ -72,7 +76,12 @@ pub enum Forward {
 
 /// Remote-forward listen endpoints mapped to their local targets, shared
 /// between the session pump and the client handler.
-pub(crate) type ForwardTargets = Arc<Mutex<HashMap<(String, u32), (String, u16)>>>;
+pub(crate) struct Target {
+    host: String,
+    port: u16,
+    cancel: Option<tokio::sync::watch::Sender<()>>,
+}
+pub(crate) type ForwardTargets = Arc<Mutex<HashMap<(String, u32), Target>>>;
 
 #[derive(Debug)]
 pub enum SessionEvent {
@@ -793,31 +802,30 @@ impl client::Handler for ClientHandler {
     ) -> Result<(), Self::Error> {
         let target = {
             let forwards = self.forwards.lock().unwrap_or_else(|e| e.into_inner());
-            forwards
-                .get(&(connected_address.to_string(), connected_port))
-                .cloned()
+            forwards.get(&(connected_address.to_string(), connected_port))
                 .or_else(|| {
-                    // The server may report the listen address differently
-                    // than requested (e.g. "0.0.0.0" for "localhost"); accept
-                    // a unique match on the port alone.
-                    let mut matches = forwards
-                        .iter()
-                        .filter(|((_, port), _)| *port == connected_port);
+                    // Only ordinary forwards accept alternate bind names.
+                    let mut matches = forwards.iter().filter(|((_, port), _)| *port == connected_port);
                     match (matches.next(), matches.next()) {
-                        (Some((_, target)), None) => Some(target.clone()),
+                        (Some((_, target)), None) if target.cancel.is_none() => Some(target),
                         _ => None,
                     }
                 })
+                .map(|t| (t.host.clone(), t.port, t.cancel.as_ref().map(|tx| tx.subscribe())))
         };
-        let Some((target_host, target_port)) = target else {
-            // Dropping `reply` rejects the channel.
-            return Ok(());
-        };
+        let Some((target_host, target_port, mut cancel)) = target else { return Ok(()); };
         reply.accept().await;
         tokio::spawn(async move {
             let mut stream = channel.into_stream();
-            if let Ok(mut tcp) = TcpStream::connect((target_host.as_str(), target_port)).await {
-                let _ = copy_bidirectional(&mut stream, &mut tcp).await;
+            let transfer = async {
+                if let Ok(mut tcp) = TcpStream::connect((target_host.as_str(), target_port)).await {
+                    let _ = copy_bidirectional(&mut stream, &mut tcp).await;
+                }
+            };
+            if let Some(rx) = cancel.as_mut() {
+                tokio::select! { _ = rx.changed() => {}, _ = transfer => {} }
+            } else {
+                transfer.await;
             }
             // Dropping `stream` closes the SSH channel on failure or EOF.
         });
@@ -1273,7 +1281,7 @@ async fn exec_pty<H: client::Handler<Error = anyhow::Error>>(
                         if events_tx.send(SessionEvent::Output(data.to_vec())).is_err() { break; }
                     }
                     Some(ChannelMsg::ExitStatus { exit_status }) => status = Some(exit_status),
-                    Some(ChannelMsg::Failure) => { reason = Some("SSH rejected the container shell".into()); break; }
+                    Some(ChannelMsg::Failure) => { reason = Some("SSH rejected the interactive shell".into()); break; }
                     Some(ChannelMsg::ExitSignal { signal_name, .. }) => {
                         reason = Some(format!("remote shell terminated by {signal_name:?}")); break;
                     }
@@ -1494,6 +1502,23 @@ async fn start_forward<H: client::Handler<Error = anyhow::Error> + 'static>(
             tasks.insert(id, RunningForward::Local(task));
             Ok(bound)
         }
+        Forward::TerminalProxy(target) => {
+            anyhow::ensure!(target.ip().is_loopback() && target.port() != 0, "invalid local proxy");
+            let host = "127.0.0.1".to_owned();
+            let port = handle.tcpip_forward(host.clone(), 0).await?;
+            // GatewayPorts=yes can override a requested loopback address.
+            // The listener has no local target until the check succeeds.
+            let command = format!("LC_ALL=C ss -H -ltn 'sport = :{port}' | awk '{{print $4}}'");
+            let check = exec_command(handle, command, true).await;
+            if port == 0 || port > 65535 || !check.is_ok_and(|out| out.trim() == format!("127.0.0.1:{port}")) {
+                let _ = handle.cancel_tcpip_forward(host, port).await;
+                bail!("Cannot verify remote loopback listener. Check ss and GatewayPorts.");
+            }
+            forwards.lock().unwrap_or_else(|e| e.into_inner()).insert((host.clone(), port),
+                Target { host: target.ip().to_string(), port: target.port(), cancel: Some(tokio::sync::watch::channel(()).0) });
+            tasks.insert(id, RunningForward::Remote { host, port });
+            Ok(port as u16)
+        }
         Forward::Remote {
             listen_host,
             listen_port,
@@ -1509,7 +1534,7 @@ async fn start_forward<H: client::Handler<Error = anyhow::Error> + 'static>(
             forwards
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .insert((listen_host.clone(), bound), (target_host, target_port));
+                .insert((listen_host.clone(), bound), Target { host: target_host, port: target_port, cancel: None });
             let port = u16::try_from(bound).context("the server bound an out-of-range port")?;
             tasks.insert(
                 id,

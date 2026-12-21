@@ -14,6 +14,7 @@ const SCHEME: &str = "wqshell-gist-direct";
 const MAX_REQUEST: usize = 2 * super::backend::MAX_SYNC_DOCUMENT;
 
 thread_local! {
+    static PROXY: RefCell<Option<ureq::Proxy>> = const { RefCell::new(None) };
     static TOKEN: RefCell<Option<Zeroizing<String>>> = const { RefCell::new(None) };
 }
 
@@ -29,7 +30,7 @@ pub(super) fn initialize() -> Result<()> {
                         .with_borrow(|token| token.clone())
                         .ok_or_else(|| git2::Error::from_str("missing direct Gist credentials"))?;
                     let agent = ureq::Agent::config_builder()
-                        .proxy(None)
+                        .proxy(PROXY.with_borrow(Clone::clone))
                         .max_redirects(0)
                         .timeout_global(Some(Duration::from_secs(30)))
                         .build()
@@ -43,14 +44,23 @@ pub(super) fn initialize() -> Result<()> {
         .copied()
 }
 
-pub(super) fn with<T>(url: &str, token: &str, operation: impl FnOnce(&str) -> T) -> T {
-    struct Restore(Option<Zeroizing<String>>);
+pub(super) fn with<T>(
+    url: &str,
+    token: &str,
+    proxy: Option<ureq::Proxy>,
+    operation: impl FnOnce(&str) -> T,
+) -> T {
+    struct Restore(Option<Zeroizing<String>>, Option<ureq::Proxy>);
     impl Drop for Restore {
         fn drop(&mut self) {
             TOKEN.set(self.0.take());
+            PROXY.set(self.1.take());
         }
     }
-    let _restore = Restore(TOKEN.replace(Some(Zeroizing::new(token.to_owned()))));
+    let _restore = Restore(
+        TOKEN.replace(Some(Zeroizing::new(token.to_owned()))),
+        PROXY.replace(proxy),
+    );
     let url = url.replacen("https://", &format!("{SCHEME}://"), 1);
     operation(&url)
 }
@@ -161,12 +171,17 @@ mod tests {
         initialize().unwrap();
         let temp = tempfile::tempdir().unwrap();
         let repo = git2::Repository::init_bare(temp.path()).unwrap();
-        let error = with("https://gist.github.com/invalid.git", "token", |url| {
-            repo.remote_anonymous(url)
-                .unwrap()
-                .connect(git2::Direction::Fetch)
-                .unwrap_err()
-        });
+        let error = with(
+            "https://gist.github.com/invalid.git",
+            "token",
+            None,
+            |url| {
+                repo.remote_anonymous(url)
+                    .unwrap()
+                    .connect(git2::Direction::Fetch)
+                    .unwrap_err()
+            },
+        );
         assert!(
             error.message().contains("invalid direct Gist URL"),
             "{error}"
