@@ -27,7 +27,7 @@ fn icon(hwnd: HWND) -> NOTIFYICONDATAW {
         hIcon: unsafe { LoadIconW(GetModuleHandleW(null()), 1usize as _) },
         ..Default::default()
     };
-    for (slot, c) in data.szTip.iter_mut().zip("wqshell".encode_utf16()) {
+    for (slot, c) in data.szTip.iter_mut().zip("WqShell".encode_utf16()) {
         *slot = c;
     }
     data

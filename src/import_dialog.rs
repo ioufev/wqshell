@@ -81,7 +81,7 @@ pub(crate) fn choose_source(
                         ]
                         .into_iter()
                         .map(|kind| {
-                            let title = kind.map(Source::label).unwrap_or("wqshell");
+                            let title = kind.map(Source::label).unwrap_or("WqShell");
                             let panel = panel.clone();
                             let destination = destination.clone();
                             let store = store.clone();

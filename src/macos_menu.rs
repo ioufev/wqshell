@@ -56,7 +56,7 @@ pub(crate) fn refresh(cx: &App) {
         return;
     }
     cx.set_menus([
-        Menu::new("wqshell").items([
+        Menu::new("WqShell").items([
             MenuItem::action(t!("About wqshell"), About),
             MenuItem::separator(),
             MenuItem::action(t!("Settings"), OpenSettings),

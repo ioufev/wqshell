@@ -913,8 +913,8 @@ _version: 2
   en: Changes apply to every open terminal and are saved automatically.
   zh-CN: 更改会应用到所有已打开的终端，并自动保存。
 "wqshell":
-  en: wqshell
-  zh-CN: wqshell
+  en: WqShell
+  zh-CN: WqShell
 "Ghostty":
   en: Ghostty
   zh-CN: Ghostty
@@ -961,8 +961,8 @@ _version: 2
   en: Simplified Chinese
   zh-CN: 简体中文
 "Customize the appearance and language of wqshell.":
-  en: Customize the appearance and language of wqshell.
-  zh-CN: 自定义 wqshell 的外观和界面语言。
+  en: Customize the appearance and language of WqShell.
+  zh-CN: 自定义 WqShell 的外观和界面语言。
 "Language, appearance, terminal font, and colors are saved automatically on this device.":
   en: Language, appearance, terminal font, and colors are saved automatically on this device.
   zh-CN: 语言、外观、终端字体和配色会自动保存在本机。
@@ -1391,8 +1391,8 @@ _version: 2
   zh-CN: "无法导入背景图片：%{error}"
 
 "wqshell keeps a local copy of the chosen image.":
-  en: "wqshell keeps a local copy of the chosen image."
-  zh-CN: "wqshell 会保留所选图片的本地副本。"
+  en: "WqShell keeps a local copy of the chosen image."
+  zh-CN: "WqShell 会保留所选图片的本地副本。"
 
 "Image fit":
   en: "Image fit"
@@ -1781,11 +1781,11 @@ _version: 2
   en: Queries ipwho.is for public hops. Locations are approximate.
   zh-CN: 通过 ipwho.is 查询公网节点，归属地仅供参考。
 "About wqshell":
-  en: About wqshell
-  zh-CN: 关于 wqshell
+  en: About WqShell
+  zh-CN: 关于 WqShell
 "Hide wqshell":
-  en: Hide wqshell
-  zh-CN: 隐藏 wqshell
+  en: Hide WqShell
+  zh-CN: 隐藏 WqShell
 "Hide others":
   en: Hide others
   zh-CN: 隐藏其他
@@ -1793,8 +1793,8 @@ _version: 2
   en: Show all
   zh-CN: 全部显示
 "Quit wqshell":
-  en: Quit wqshell
-  zh-CN: 退出 wqshell
+  en: Quit WqShell
+  zh-CN: 退出 WqShell
 "Window":
   en: Window
   zh-CN: 窗口
@@ -3510,8 +3510,8 @@ _version: 2
   zh-CN: "使用 GitHub 授权"
 
 "Enter this code in GitHub to authorize wqshell.":
-  en: "Enter this code in GitHub to authorize wqshell."
-  zh-CN: "在 GitHub 页面输入此验证码，授权 wqshell。"
+  en: "Enter this code in GitHub to authorize WqShell."
+  zh-CN: "在 GitHub 页面输入此验证码，授权 WqShell。"
 
 "Advanced":
   en: "Advanced"
@@ -3984,8 +3984,8 @@ _version: 2
   zh-CN: "WebDAV · 坚果云"
 
 "Multiple wqshell sync Gists found. Keep only the one you want to use, then retry.":
-  en: "Multiple wqshell sync Gists found. Keep only the one you want to use, then retry."
-  zh-CN: "发现多个 wqshell 同步 Gist，请只保留要使用的那一个，然后重试"
+  en: "Multiple WqShell sync Gists found. Keep only the one you want to use, then retry."
+  zh-CN: "发现多个 WqShell 同步 Gist，请只保留要使用的那一个，然后重试"
 
 "Could not create the WebDAV folder {path}. Verify that its parent exists and is writable.":
   en: "Could not create the WebDAV folder %{path}. Verify that its parent exists and is writable."
@@ -4212,8 +4212,8 @@ _version: 2
   en: "Only connection details and folders are imported. Set up authentication after importing."
   zh-CN: "仅导入连接信息和分组，不导入密码或私钥。导入后请配置认证方式。"
 "Choose a source to preview connections before importing.":
-  en: "Preview third-party connections before import. Choose a destination before restoring a wqshell backup."
-  zh-CN: "第三方连接可预览并勾选。恢复 wqshell 备份前可选择目标分组。"
+  en: "Preview third-party connections before import. Choose a destination before restoring a WqShell backup."
+  zh-CN: "第三方连接可预览并勾选。恢复 WqShell 备份前可选择目标分组。"
 "Connection backup":
   en: "Connection backup"
   zh-CN: "连接备份"
@@ -4438,3 +4438,7 @@ _version: 2
 "No matching tabs":
   en: No matching tabs
   zh-CN: 没有匹配的标签
+
+"Forward":
+  en: Forward
+  zh-CN: 前进

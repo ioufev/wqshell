@@ -3979,7 +3979,7 @@ fn macos_settings_menu_works_unfocused_with_tabs_attached_to_terminal(cx: &mut T
         let tabs = window.find("tab-bar").bounds();
         let titlebar = window.find("sidebar-titlebar").bounds();
         let app_name = window.find("sidebar-app-name");
-        assert_eq!(app_name.label(), Some("wqshell"));
+        assert_eq!(app_name.label(), Some("WqShell"));
         assert!(app_name.visible());
         assert!(app_name.bounds().right() <= titlebar.right());
         assert_eq!(tabs.top(), titlebar.top());
@@ -4344,6 +4344,7 @@ fn connection_manager_returns_after_deselecting_a_host(cx: &mut TestAppContext) 
     });
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
+        assert_eq!(window.find("home-brand").label(), Some("WqShell"));
         assert!(window.find(format!("recent-{}",host.id)).visible());
         window.click("clear-recent", cx);
         window.render_frame(cx);
@@ -4354,7 +4355,7 @@ fn connection_manager_returns_after_deselecting_a_host(cx: &mut TestAppContext) 
         assert!(window.try_find("home-import-FinalShell").is_none());
         window.click("home-import-toggle",cx);
         window.render_frame(cx);
-        for source in ["FinalShell","Xshell","SecureCRT","MobaXterm","OpenSSH","wqshell"] {
+        for source in ["FinalShell","Xshell","SecureCRT","MobaXterm","OpenSSH","WqShell"] {
             assert!(window.find(format!("home-import-{source}")).visible());
         }
     }).unwrap();

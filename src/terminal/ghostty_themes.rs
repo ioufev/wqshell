@@ -230,7 +230,7 @@ pub static THEMES: &[TerminalTheme] = &[
     // GPL-3.0-only: wqshell
     TerminalTheme {
         scheme: TerminalScheme::new("wqshell"),
-        label: "wqshell",
+        label: "WqShell",
         palette: Palette {
             foreground: rgb(0xffffff),
             background: rgb(0x2d5064),
@@ -263,7 +263,7 @@ pub static THEMES: &[TerminalTheme] = &[
     },
     TerminalTheme {
         scheme: TerminalScheme::WQSHELL_LIGHT,
-        label: "wqshell Light",
+        label: "WqShell Light",
         palette: Palette {
             foreground: rgb(0x18334b),
             background: rgb(0xf3f8fd),

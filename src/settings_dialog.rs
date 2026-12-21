@@ -1165,7 +1165,7 @@ pub(crate) fn open_about(window: &mut Window, cx: &mut App) {
     });
 }
 
-fn about_content() -> impl IntoElement {
+pub(crate) fn app_icon() -> std::sync::Arc<RenderImage> {
     static ICON: std::sync::OnceLock<std::sync::Arc<RenderImage>> = std::sync::OnceLock::new();
     let icon = ICON.get_or_init(|| {
         let mut pixels = image::load_from_memory(include_bytes!("../assets/icon.png"))
@@ -1177,6 +1177,10 @@ fn about_content() -> impl IntoElement {
         }
         std::sync::Arc::new(RenderImage::new([image::Frame::new(pixels)]))
     });
+    icon.clone()
+}
+
+fn about_content() -> impl IntoElement {
     let label = t!("Open-source software");
     let phrase = t!("Powered by {software}");
     let (before, after) = phrase.split_once("{software}").unwrap_or(("", ""));
@@ -1194,7 +1198,7 @@ fn about_content() -> impl IntoElement {
                         .test_support()
                         .size(px(56.))
                         .flex_none()
-                        .child(img(icon.clone()).size_full().object_fit(ObjectFit::Contain)),
+                        .child(img(app_icon()).size_full().object_fit(ObjectFit::Contain)),
                 )
                 .child(
                     v_flex()
@@ -1203,7 +1207,7 @@ fn about_content() -> impl IntoElement {
                             div()
                                 .text_lg()
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .child("wqshell"),
+                                .child("WqShell"),
                         )
                         .child(div().text_sm().child(format!(
                             "{} {}",
@@ -1322,7 +1326,7 @@ macro_rules! license_text {
 }
 
 const LICENSE_NOTICES: &[(&str, &str)] = &[
-    ("wqshell", license_text!("LICENSE")),
+    ("WqShell", license_text!("LICENSE")),
     ("Rust dependencies", license_text!("assets/licenses/rust-dependencies.txt")),
     ("Host system icons", concat!(
         license_text!("ACKNOWLEDGMENTS.md"), "\n\n",

@@ -451,7 +451,38 @@ pub(crate) fn file_cell(cell: Div, widths: &[f32; 6], i: usize) -> Div {
     }
 }
 
+#[derive(Default)]
+struct DirectoryHistory {
+    paths: Vec<String>,
+    current: usize,
+}
+
+impl DirectoryHistory {
+    fn target(&self, delta: isize) -> Option<(usize, &str)> {
+        let index = self.current.checked_add_signed(delta)?;
+        Some((index, self.paths.get(index)?.as_str()))
+    }
+
+    // Commit only after the latest listing succeeds. A refresh keeps forward history.
+    fn visit(&mut self, path: &str, target: Option<usize>) {
+        if let Some(index) = target.filter(|&i| self.paths.get(i).is_some_and(|p| p == path)) {
+            self.current = index;
+            return;
+        }
+        if self.paths.get(self.current).is_some_and(|p| p == path) {
+            return;
+        }
+        self.paths.truncate(self.current + 1);
+        if self.paths.len() == 100 {
+            self.paths.remove(0);
+        }
+        self.current = self.paths.len();
+        self.paths.push(path.to_owned());
+    }
+}
+
 pub struct SftpView {
+    navigation: DirectoryHistory,
     host: Host,
     store: Store,
     sftp: Arc<wqshell_sftp::Sftp>,
@@ -523,6 +554,7 @@ impl SftpView {
             tree: None,
             tree_scroll: ScrollHandle::new(),
             tree_width: saved_tree_width("file-tree"),
+            navigation: DirectoryHistory::default(),
             home_path: None,
             status: None,
             listing_request: 0,
@@ -629,6 +661,8 @@ impl SftpView {
                         entries.len()
                     ),
                 );
+                self.navigation = DirectoryHistory::default();
+                self.navigation.visit(&path, None);
                 self.remote.path = path.clone();
                 self.remote.entries = entries.clone();
                 self.remote.selected = None;
@@ -925,7 +959,20 @@ impl SftpView {
         self.load_remote_path(path, false, cx);
     }
 
+    fn travel(&mut self, delta: isize, cx: &mut Context<Self>) {
+        if self.remote.loading { return; }
+        let Some((index, path)) = self.navigation.target(delta) else { return };
+        let path = path.to_owned();
+        self.remote.loading = true;
+        self.request_directory(path, false, Some(index), cx);
+        cx.notify();
+    }
+
     fn load_remote_path(&mut self, path: String, bookmark: bool, cx: &mut Context<Self>) {
+        self.request_directory(path, bookmark, None, cx);
+    }
+
+    fn request_directory(&mut self, path: String, bookmark: bool, target: Option<usize>, cx: &mut Context<Self>) {
         let sftp = self.sftp.clone();
         let request = self.next_listing_request();
         let error_path = path.clone();
@@ -956,7 +1003,7 @@ impl SftpView {
                     }
                     return;
                 }
-                this.set_remote_listing(request, error_path, result, cx);
+                this.set_remote_listing(request, error_path, result, target, cx);
             },
             cx,
         );
@@ -971,6 +1018,7 @@ impl SftpView {
         request: u64,
         error_path: String,
         result: anyhow::Result<(u64, String, Vec<FileEntry>)>,
+        target: Option<usize>,
         cx: &mut Context<Self>,
     ) {
         match result {
@@ -1009,6 +1057,7 @@ impl SftpView {
                 if self.remote.path != path {
                     self.remote_scroll.set_offset(point(px(0.), px(0.)));
                 }
+                self.navigation.visit(&path, target);
                 self.remote.path = path.clone();
                 self.path_input_path = None;
                 let tree_path = path.clone();
@@ -2555,6 +2604,55 @@ impl SftpView {
             .bg(visual::chrome(cx))
             .border_b_1()
             .border_color(visual::subtle_divider(cx))
+            .child(
+                gpui_kit::component::toolbar::Toolbar::new("sftp-navigation").small()
+                    .flex_none().items_center().gap_0p5()
+                    .child(
+                        Button::new("sftp-back")
+                            .frequent_toolbar_icon(cx)
+                            .small()
+                            .icon(IconName::ArrowLeft)
+                            .tooltip(t!("Back"))
+                            .disabled(self.remote.loading || self.navigation.target(-1).is_none())
+                            .on_click(cx.listener(|this, _, _, cx| this.travel(-1, cx))),
+                    )
+                    .child(
+                        Button::new("sftp-forward")
+                            .frequent_toolbar_icon(cx)
+                            .small()
+                            .icon(IconName::ArrowRight)
+                            .tooltip(t!("Forward"))
+                            .disabled(self.remote.loading || self.navigation.target(1).is_none())
+                            .on_click(cx.listener(|this, _, _, cx| this.travel(1, cx))),
+                    )
+                    .child(
+                        Button::new("sftp-up")
+                            .frequent_toolbar_icon(cx)
+                            .small()
+                            .icon(IconName::ArrowUp)
+                            .tooltip(t!("Parent directory"))
+                            .disabled(self.remote.loading || self.remote.path == "/")
+                            .on_click(cx.listener(|this, _, _, cx| this.go_up(cx))),
+                    )
+                    .child(
+                        Button::new("sftp-refresh")
+                            .frequent_toolbar_icon(cx)
+                            .small()
+                            .icon(IconName::RefreshCw)
+                            .tooltip(t!("Refresh"))
+                            .disabled(self.remote.loading)
+                            .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
+                    )
+                    .child(
+                        Button::new("sftp-home")
+                            .frequent_toolbar_icon(cx)
+                            .small()
+                            .icon(IconName::House)
+                            .tooltip(t!("Home directory"))
+                            .disabled(self.remote.loading)
+                            .on_click(cx.listener(|this, _, _, cx| this.go_home(cx))),
+                    ),
+            )
             .child({
                 let input = self.path_input.as_ref().expect("path input is initialized");
                 let focus = input.read(cx).focus_handle(cx);
@@ -2611,31 +2709,20 @@ impl SftpView {
                     .gap_0p5()
                     .content(div().w(px(1.)).h(px(16.)).mx_1().bg(visual::divider(cx)))
                     .child(
-                        Button::new("sftp-up")
+                        Button::new("sftp-open-terminal")
                             .frequent_toolbar_icon(cx)
                             .small()
-                            .icon(IconName::ArrowUp)
-                            .tooltip(t!("Parent directory"))
-                            .disabled(self.remote.loading || self.remote.path == "/")
-                            .on_click(cx.listener(|this, _, _, cx| this.go_up(cx))),
-                    )
-                    .child(
-                        Button::new("sftp-refresh")
-                            .frequent_toolbar_icon(cx)
-                            .small()
-                            .icon(IconName::RefreshCw)
-                            .tooltip(t!("Refresh"))
-                            .disabled(self.remote.loading)
-                            .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
-                    )
-                    .child(
-                        Button::new("sftp-home")
-                            .frequent_toolbar_icon(cx)
-                            .small()
-                            .icon(IconName::House)
-                            .tooltip(t!("Home directory"))
-                            .disabled(self.remote.loading)
-                            .on_click(cx.listener(|this, _, _, cx| this.go_home(cx))),
+                            .icon(IconName::Terminal)
+                            .tooltip(t!("Change terminal directory"))
+                            .accessibility_label(t!("Change terminal directory"))
+                            .disabled(self.remote.loading || self.remote.path.is_empty()
+                                || self.remote.error.is_some() || self.open_folder_in_terminal.is_none())
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                if let Some(action) = this.open_folder_in_terminal.clone() {
+                                    let path = this.remote.path.clone();
+                                    window.defer(cx, move |window, cx| action(&path, window, cx));
+                                }
+                            })),
                     )
                     .when(self.remote.loading, |bar| {
                         bar.content(

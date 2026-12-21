@@ -280,7 +280,30 @@ fn local_folder_size_counts_nested_files_without_following_symlinks() {
 }
 
 #[test]
-fn toolbar_matches_finalshell_order_and_leaves_mutations_to_context_menus() {
+fn directory_history_traverses_and_branches_only_after_success() {
+    let mut history = super::DirectoryHistory::default();
+    for path in ["/", "/home", "/tmp"] {
+        history.visit(path, None);
+    }
+    assert_eq!(history.target(-1), Some((1, "/home")));
+    assert_eq!(history.target(1), None);
+    history.visit("/home", Some(1));
+    history.visit("/home", None);
+    assert_eq!(history.target(1), Some((2, "/tmp")));
+    history.visit("/tmp", Some(2));
+    history.visit("/home", Some(1));
+    history.visit("/var", None);
+    assert_eq!(history.target(1), None);
+    assert_eq!(history.target(-1), Some((1, "/home")));
+    for i in 0..150 {
+        history.visit(&format!("/dir-{i}"), None);
+    }
+    assert_eq!(history.paths.len(), 100);
+    assert_eq!(history.target(-1), Some((98, "/dir-148")));
+}
+
+#[test]
+fn toolbar_navigation_precedes_path_and_actions_follow_it() {
     let source = include_str!("sftp.rs");
     let toolbar = source
         .split_once("fn render_path_bar")
@@ -290,9 +313,12 @@ fn toolbar_matches_finalshell_order_and_leaves_mutations_to_context_menus() {
         .unwrap()
         .0;
     let actions = [
+        "sftp-back",
+        "sftp-forward",
         "sftp-up",
         "sftp-refresh",
         "sftp-home",
+        "sftp-open-terminal",
         "sftp-upload",
         "sftp-upload-folder",
         "sftp-download",
@@ -306,6 +332,8 @@ fn toolbar_matches_finalshell_order_and_leaves_mutations_to_context_menus() {
         })
         .collect();
     assert!(positions.windows(2).all(|pair| pair[0] < pair[1]));
+    let path = toolbar.find("sftp-path-input").unwrap();
+    assert!(positions[4] < path && path < positions[5]);
     assert!(toolbar.find("render_transfer_popover(").unwrap() > *positions.last().unwrap());
     assert!(!toolbar.contains("sftp-follow-terminal"));
     assert!(!source.contains("FollowTerminal"));

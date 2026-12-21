@@ -1122,7 +1122,7 @@ impl Workspace {
         }
         WindowOptions {
             titlebar: Some(TitlebarOptions {
-                title: Some("wqshell".into()),
+                title: Some("WqShell".into()),
                 appears_transparent: cfg!(target_os = "windows"),
                 ..Default::default()
             }),
@@ -7468,7 +7468,7 @@ impl Render for Workspace {
                                                 .bg(visual::canvas(cx))
                                                 .border_b_1()
                                                 .border_color(visual::divider(cx))
-                                                .child(div().id("sidebar-app-name").test_support().text_sm().child("wqshell"))
+                                                .child(div().id("sidebar-app-name").test_support().text_sm().child("WqShell"))
                                                 .child(div().flex_1().h_full().window_control_area(WindowControlArea::Drag))
                                                 .child(self.sidebar_toggle(cx)),
                                         )
@@ -7489,12 +7489,12 @@ impl Render for Workspace {
                                                                 .child(div()
                                                                 .id("sidebar-app-name")
                                                                 .test_support()
-                                                                .aria_label("wqshell")
+                                                                .aria_label("WqShell")
                                                                 .text_sm()
                                                                 .text_color(
                                                                     cx.theme().muted_foreground,
                                                                 )
-                                                                .child("wqshell"))
+                                                                .child("WqShell"))
                                                                 .child(self.sidebar_toggle(cx)),
                                                         ),
                                                 ),

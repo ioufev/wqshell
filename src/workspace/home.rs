@@ -101,7 +101,21 @@ impl Workspace {
             (Some(Source::OpenSSH), "~/.ssh/config".to_owned()),
             (None, format!("{} · .toml", t!("Connection backup"))),
         ];
-        let content = v_flex().w_full().max_w(px(680.)).gap_3().child(
+        let content = v_flex().w_full().max_w(px(680.)).gap_3()
+            .when(!self.home_import, |page| page.child(
+                h_flex()
+                    .id("home-brand")
+                    .test_support()
+                    .aria_label("WqShell")
+                    .w_full()
+                    .justify_center()
+                    .items_center()
+                    .gap_3()
+                    .mb_2()
+                    .child(img(settings_dialog::app_icon()).size(px(52.)).object_fit(ObjectFit::Contain))
+                    .child(div().text_2xl().font_weight(FontWeight::SEMIBOLD).child("WqShell")),
+            ))
+            .child(
             h_flex()
                 .items_center()
                 .gap_3()
@@ -230,7 +244,7 @@ impl Workspace {
                     h_flex()
                         .gap_3()
                         .children(row.iter().cloned().map(|(source, description)| {
-                            let title = source.map(Source::label).unwrap_or("wqshell");
+                            let title = source.map(Source::label).unwrap_or("WqShell");
                             let store = self.store.clone();
                             let panel = self.host_panel.clone();
                             let icon = match source {
