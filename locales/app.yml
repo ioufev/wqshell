@@ -4432,3 +4432,9 @@ _version: 2
 "Soft badge":
   en: Soft background
   zh-CN: 浅色底
+"Search tabs by name or IP":
+  en: Search tabs by name or IP
+  zh-CN: 搜索标签名称或 IP
+"No matching tabs":
+  en: No matching tabs
+  zh-CN: 没有匹配的标签

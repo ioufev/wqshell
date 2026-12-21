@@ -1,4 +1,5 @@
 mod quick_controls;
+mod tab_picker;
 mod home;
 mod network_table;
 
@@ -139,6 +140,7 @@ pub struct Workspace {
     tabs: Vec<Tab>,
     active_tab: Option<usize>,
     quick: quick_controls::QuickControls,
+    tab_picker: Option<tab_picker::Picker>,
     terminal_fullscreen: bool,
     macos_top_bar: bool,
     workspace_split: Entity<ResizableState>,
@@ -1038,6 +1040,7 @@ impl Workspace {
             tabs: Vec::new(),
             active_tab: None,
             quick: quick_controls::QuickControls::default(),
+            tab_picker: None,
             terminal_fullscreen: false,
             macos_top_bar: false,
             workspace_split,
@@ -3907,16 +3910,8 @@ impl Workspace {
         let dragged_tab = self.dragged_tab.clone();
         let drop_layout = self.tab_drop_layout.clone();
         let group = format!("session-tab-{}", tab.id);
-        let status_color = match &tab.state {
-            TabState::Connecting => cx.theme().warning,
-            TabState::Failed(_) => cx.theme().danger,
-            TabState::Open(view) => match view.read(cx).terminal.read(cx).status {
-                TerminalStatus::Connected => cx.theme().success,
-                TerminalStatus::Reconnecting => cx.theme().warning,
-                TerminalStatus::Disconnected { .. } => cx.theme().muted_foreground,
-            },
-            TabState::Sftp(_) => cx.theme().success,
-        };
+        let status_color = Self::tab_status_color(tab, cx);
+        let compact = !active && width < px(140.);
         let (backdrop, ink) = if active {
             let (background, foreground) = self.terminal_scheme.active_tab_colors();
             (to_hsla(background), to_hsla(foreground))
@@ -3924,6 +3919,7 @@ impl Workspace {
             (cx.theme().transparent, cx.theme().muted_foreground)
         };
         visual::work_tab(active, cx)
+            .when(compact, |tab| tab.px_1().gap_1())
             .rounded_tl(px(10.))
             .rounded_tr(px(10.))
             .when(active, |tab| tab.bg(backdrop).border_color(backdrop).text_color(ink))
@@ -3941,6 +3937,10 @@ impl Workspace {
                 .absolute()
                 .size_full(),
             )
+            .when(!active, |tab| tab.child(
+                div().absolute().right_0().top(px(9.)).h(px(14.)).w(px(1.))
+                    .bg(visual::divider(cx)).group_hover(group.as_str(), |line| line.opacity(0.))
+            ))
             .w(width)
             .min_w_0()
             .on_drag(
@@ -3967,7 +3967,7 @@ impl Workspace {
             .child(
                 div()
                     .flex_none()
-                    .size(px(16.))
+                    .size(px(if compact { 8. } else { 16. }))
                     .rounded_sm()
                     .bg(status_color.opacity(0.14))
                     .flex()
@@ -3981,7 +3981,7 @@ impl Workspace {
                     .min_w_0()
                     .overflow_hidden()
                     .whitespace_nowrap()
-                    .text_ellipsis()
+                    .text_ellipsis_middle()
                     .child(label),
             )
             .child(
@@ -4025,7 +4025,8 @@ impl Workspace {
 
     fn render_tab_bar(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         const ROW_HEIGHT: f32 = visual::WORK_TAB_HEIGHT;
-        const MORE_WIDTH: f32 = 28.;
+        const ROW_GAP: f32 = 2.;
+        let more_button_width = if self.tabs.len() >= 100 { 68. } else { 54. };
         let windows_caption = cfg!(target_os = "windows") && !window.is_fullscreen();
         let caption_width = if windows_caption {
             let controls = window.window_controls();
@@ -4111,7 +4112,7 @@ impl Workspace {
         let layout = |tabs: &[(usize, f32)], width| terminal_tab_rows(tabs, active, width, row_limit);
         let initial = (visible.len() == indices.len()).then(|| layout(&visible, available)).flatten();
         let needs_more = initial.is_none();
-        let more_width = if needs_more { MORE_WIDTH } else { 0. };
+        let more_width = if needs_more { more_button_width } else { 0. };
         let rows = initial.unwrap_or_else(|| {
             let width = (available - if right_tab.is_none() { more_width } else { 0. }).max(1.);
             loop {
@@ -4128,16 +4129,9 @@ impl Workspace {
         let right_width = (right_space
             - if right_first_row { toolbar_width + more_width } else { 0. })
             .max(1.);
-        let mut shown = visible.iter().map(|&(i, _)| i).peekable();
-        let more = indices.into_iter().filter(|index| shown.next_if_eq(index).is_none())
-            .map(|index| {
-                let tab = &self.tabs[index];
-                (tab.id, tab.host.name.clone())
-            })
-            .collect::<Vec<_>>();
+        let hidden = indices.len() - visible.len();
         let minimum_rows = if right_tab.is_some() && !right_first_row { 2 } else { 1 };
         let row_count = rows.len().max(minimum_rows);
-        let workspace = cx.entity().downgrade();
         let drop_layout = self.tab_drop_layout.clone();
         h_flex()
             .id("tab-bar")
@@ -4157,7 +4151,7 @@ impl Workspace {
             .w_full()
             .min_w_0()
             .h(px(
-                TOP_BAR_HEIGHT + (row_count - 1) as f32 * (ROW_HEIGHT + TAB_GAP)
+                TOP_BAR_HEIGHT + (row_count - 1) as f32 * (ROW_HEIGHT + ROW_GAP)
             ))
             .flex_none()
             .items_start()
@@ -4171,7 +4165,7 @@ impl Workspace {
                     .id("terminal-tabs-scroll")
                     .min_w_0()
                     .flex_1()
-                    .gap(px(TAB_GAP))
+                    .gap(px(ROW_GAP))
                     .pl(px(self.terminal_left_inset()))
                     .pr(px(TERMINAL_OUTER_INSET))
                     .relative()
@@ -4227,34 +4221,9 @@ impl Workspace {
                     .flex_none()
                     .when(!self.terminal_fullscreen && right_tab.is_some(), |toolbar| toolbar.child(self.home_controls(cx)))
                     .when(needs_more, |toolbar| {
-                        toolbar.child(
-                            Button::new("more-terminal-tabs")
-                                .tool()
-                                .small()
-                                .w(px(MORE_WIDTH))
-                                .icon(IconName::ChevronDown)
-                                .tooltip(t!("More sessions"))
-                                .accessibility_label(t!("More sessions"))
-                                .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
-                                    more.iter().fold(menu, |menu, (id, name)| {
-                                        let id = *id;
-                                        let workspace = workspace.clone();
-                                        menu.item(PopupMenuItem::new(name.clone()).on_click(
-                                            move |_, _, cx| {
-                                                let _ = workspace.update(cx, |this, cx| {
-                                                    if let Some(index) = this
-                                                        .tabs
-                                                        .iter()
-                                                        .position(|tab| tab.id == id)
-                                                    {
-                                                        this.activate_tab(index, cx);
-                                                    }
-                                                });
-                                            },
-                                        ))
-                                    })
-                                }),
-                        )
+                        let shown = visible.iter().map(|&(i, _)| self.tabs[i].id)
+                            .chain(right_tab.map(|i| self.tabs[i].id)).collect();
+                        toolbar.child(self.more_tabs(shown, hidden, more_button_width, cx))
                     })
                     .child(
                         div()
@@ -4273,7 +4242,7 @@ impl Workspace {
                     div()
                         .absolute()
                         .left(px(right_offset))
-                        .top(px(TAB_TOP_INSET + if right_first_row { 0. } else { ROW_HEIGHT + TAB_GAP }))
+                        .top(px(TAB_TOP_INSET + if right_first_row { 0. } else { ROW_HEIGHT + ROW_GAP }))
                         .h(px(ROW_HEIGHT))
                         .child(self.render_terminal_tab(index, px(preferred_width(index).min(right_width)), cx)),
                 )

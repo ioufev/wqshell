@@ -4247,6 +4247,8 @@ fn terminal_tabs_wrap_to_three_rows_and_reveal_overflow_selection(cx: &mut TestA
     .unwrap();
     cx.run_until_parked();
     cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("search-tabs").focused(), Some(true));
         window.press("down", cx);
         window.press("enter", cx);
     })
@@ -4256,6 +4258,17 @@ fn terminal_tabs_wrap_to_three_rows_and_reveal_overflow_selection(cx: &mut TestA
         window.render_frame(cx);
         assert!(window.find(format!("tab-{}", first_hidden.unwrap())).visible());
         assert!(window.try_find("tab-11").is_none());
+        window.click("more-terminal-tabs", cx);
+        window.render_frame(cx);
+        window.input("Session 11", cx);
+        window.render_frame(cx);
+        assert!(window.find(("pick-session", 11usize)).visible());
+        assert!(window.try_find(("pick-session", 0usize)).is_none());
+        window.click(("close-session", 11usize), cx);
+        window.render_frame(cx);
+        assert!(window.try_find(("pick-session", 11usize)).is_none());
+        window.press("escape", cx);
+        window.render_frame(cx);
         window.click("terminal-fullscreen-toggle", cx);
         assert!(window.find(("terminal-tab-row", 0usize)).visible());
         assert!(window.try_find(("terminal-tab-row", 1usize)).is_none());
