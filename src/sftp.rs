@@ -340,7 +340,7 @@ impl TransferLog {
 pub type ChangeDownloadDirectory = Arc<dyn Fn(PathBuf, &mut Window, &mut App) + Send + Sync>;
 pub type OpenFolderInTerminal = Arc<dyn Fn(&str, &mut Window, &mut App) + Send + Sync>;
 
-const FILE_WIDTHS: [f32; 6] = [0., 72., 56., 132., 100., 120.];
+pub(crate) const FILE_WIDTHS: [f32; 6] = [0., 72., 56., 132., 100., 120.];
 const FILE_MIN: [f32; 6] = [100., 52., 44., 80., 72., 72.];
 
 const TREE_DEFAULT: f32 = 220.;
@@ -423,7 +423,12 @@ fn resize_file_column(widths: &mut [f32; 6], i: usize, table_width: f32, x: f32)
     widths[i] = (x - left - FILE_SPACING / 2.).clamp(FILE_MIN[i], 2000.);
 }
 
-fn file_cell(cell: Div, widths: &[f32; 6], i: usize) -> Div {
+pub(crate) fn file_table_width(widths: &[f32; 6]) -> f32 {
+    FILE_GUTTERS + widths.iter().zip(FILE_MIN)
+            .map(|(&width, min)| width.max(min)).sum::<f32>()
+}
+
+pub(crate) fn file_cell(cell: Div, widths: &[f32; 6], i: usize) -> Div {
     if i == 0 && widths[0] == 0. {
         cell.flex_1().min_w(px(FILE_MIN[0]))
     } else {
@@ -3024,75 +3029,6 @@ impl SftpView {
         cx.notify();
     }
 
-    fn remote_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let labels = [
-            t!("Name"),
-            t!("Size"),
-            t!("Type"),
-            t!("Modified"),
-            t!("Permissions"),
-            t!("Owner/group"),
-        ];
-        h_flex()
-            .id("remote-files-header")
-            .test_support()
-            .w_full()
-            .h(px(32.))
-            .flex_none()
-            .items_center()
-            .gap(px(FILE_SPACING))
-            .px(px(FILE_SPACING))
-            .bg(visual::chrome(cx))
-            .border_b_1()
-            .border_color(visual::divider(cx))
-            .text_xs()
-            .font_semibold()
-            .text_color(cx.theme().foreground)
-            .on_drag_move(
-                cx.listener(|view, event: &DragMoveEvent<FileDivider>, _, cx| {
-                    let i = event.drag(cx).0;
-                    resize_file_column(
-                        &mut view.file_widths,
-                        i,
-                        event.bounds.size.width.as_f32(),
-                        (event.event.position.x - event.bounds.left()).as_f32(),
-                    );
-                    crate::columns::save("files", view.file_widths.to_vec());
-                    cx.notify();
-                }),
-            )
-            .children(labels.into_iter().enumerate().map(|(i, label)| {
-                file_cell(h_flex(), &self.file_widths, i)
-                    .relative()
-                    .items_center()
-                    .h_full()
-                    .gap_2()
-                    .when(i == 0, |cell| {
-                        cell.child(Icon::new(IconName::File).xsmall())
-                    })
-                    .child(div().min_w_0().truncate().child(label))
-                    .child(
-                        div()
-                            .id(("file-divider", i))
-                            .test_support()
-                            .absolute()
-                            .right(px(-8.))
-                            .w(px(8.))
-                            .h_full()
-                            .cursor(CursorStyle::ResizeLeftRight)
-                            .on_click(cx.listener(move |view, ev: &ClickEvent, _, cx| {
-                                if ev.click_count() == 2 {
-                                    view.file_widths[i] = FILE_WIDTHS[i];
-                                    crate::columns::save("files", view.file_widths.to_vec());
-                                    cx.notify();
-                                }
-                            }))
-                            .on_drag(FileDivider(i), |_, _, _, cx| cx.new(|_| Empty))
-                            .child(div().ml(px(3.)).w(px(1.)).h_full().bg(visual::divider(cx))),
-                    )
-            }))
-    }
-
     fn render_remote_list(&self, cx: &mut Context<Self>) -> AnyElement {
         let mut rows = Vec::new();
         if let Some(error) = &self.remote.error {
@@ -3154,10 +3090,9 @@ impl SftpView {
         let loading =
             self.remote.loading || !self.remote.error.is_none() || self.remote.path.is_empty();
         // One horizontal viewport keeps the header aligned with the independently scrolling rows.
-        let min_width = FILE_GUTTERS + self.file_widths.iter().zip(FILE_MIN)
-            .map(|(&width, min)| width.max(min)).sum::<f32>();
+        let min_width = file_table_width(&self.file_widths);
         let table = v_flex().w_full().min_w(px(min_width)).h_full().flex_none()
-            .child(self.remote_header(cx))
+            .child(file_list_header("remote-files-header", "files", &self.file_widths, |v| &mut v.file_widths, cx))
             .child(file_scroll_pane(
                 "remote-files",
                 &self.remote_scroll,
@@ -3392,7 +3327,21 @@ fn show_sudo_password_prompt(view: WeakEntity<SftpView>, window: &mut Window, cx
     focus_name_on_open(&focus, None, window, cx);
 }
 
-pub(crate) fn file_list_header(id: &'static str, cx: &App) -> impl IntoElement {
+pub(crate) fn file_list_header<V: 'static>(
+    id: &'static str,
+    key: &'static str,
+    widths: &[f32; 6],
+    access: fn(&mut V) -> &mut [f32; 6],
+    cx: &mut Context<V>,
+) -> impl IntoElement {
+    let labels = [
+        t!("Name"),
+        t!("Size"),
+        t!("Type"),
+        t!("Modified"),
+        t!("Permissions"),
+        t!("Owner/group"),
+    ];
     h_flex()
         .id(id)
         .test_support()
@@ -3400,37 +3349,57 @@ pub(crate) fn file_list_header(id: &'static str, cx: &App) -> impl IntoElement {
         .h(px(32.))
         .flex_none()
         .items_center()
-        .gap_2()
-        .px_2()
+        .gap(px(FILE_SPACING))
+        .px(px(FILE_SPACING))
         .bg(visual::chrome(cx))
         .border_b_1()
         .border_color(visual::divider(cx))
         .text_xs()
         .font_semibold()
         .text_color(cx.theme().foreground)
-        .child(Icon::new(IconName::File).xsmall())
-        .child(div().flex_1().child(t!("Name")))
-        .child(div().w(px(72.)).flex_none().child(t!("Size")))
-        .child(div().w(px(56.)).flex_none().child(t!("Type")))
-        .child(div().w(px(132.)).flex_none().child(t!("Modified")))
-        .child(
-            div()
-                .w(px(100.))
-                .flex_none()
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .child(t!("Permissions")),
+        .on_drag_move(
+            cx.listener(move |view, event: &DragMoveEvent<FileDivider>, _, cx| {
+                let i = event.drag(cx).0;
+                resize_file_column(
+                    access(view),
+                    i,
+                    event.bounds.size.width.as_f32(),
+                    (event.event.position.x - event.bounds.left()).as_f32(),
+                );
+                crate::columns::save(key, access(view).to_vec());
+                cx.notify();
+            }),
         )
-        .child(
-            div()
-                .w(px(120.))
-                .flex_none()
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .child(t!("Owner/group")),
-        )
+        .children(labels.into_iter().enumerate().map(|(i, label)| {
+            file_cell(h_flex(), widths, i)
+                .relative()
+                .items_center()
+                .h_full()
+                .gap_2()
+                .when(i == 0, |cell| {
+                    cell.child(Icon::new(IconName::File).xsmall())
+                })
+                .child(div().min_w_0().truncate().child(label))
+                .child(
+                    div()
+                        .id(("file-divider", i))
+                        .test_support()
+                        .absolute()
+                        .right(px(-8.))
+                        .w(px(8.))
+                        .h_full()
+                        .cursor(CursorStyle::ResizeLeftRight)
+                        .on_click(cx.listener(move |view, ev: &ClickEvent, _, cx| {
+                            if ev.click_count() == 2 {
+                                access(view)[i] = FILE_WIDTHS[i];
+                                crate::columns::save(key, access(view).to_vec());
+                                cx.notify();
+                            }
+                        }))
+                        .on_drag(FileDivider(i), |_, _, _, cx| cx.new(|_| Empty))
+                        .child(div().ml(px(3.)).w(px(1.)).h_full().bg(visual::divider(cx))),
+                )
+        }))
 }
 
 pub(crate) fn file_scroll_pane(

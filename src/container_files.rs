@@ -15,6 +15,7 @@ use gpui_kit::component::{
     h_flex,
     input::{Editor, EditorState, Input, InputEvent, InputState},
     menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem},
+    scroll::ScrollableElement as _,
     v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -27,7 +28,7 @@ use crate::{
     file_icons::{FileIconTheme, entry_icon},
     i18n::t,
     sftp::{
-        file_list_header, file_scroll_pane, format_modified, format_owner_group, format_size,
+        FILE_WIDTHS, file_cell, file_table_width, file_list_header, file_scroll_pane, format_modified, format_owner_group, format_size,
         pack_portable_paths,
     },
     terminal::Terminal,
@@ -231,6 +232,7 @@ pub(crate) struct ContainerFiles {
     entries: Vec<Entry>,
     scroll: ScrollHandle,
     tree_scroll: ScrollHandle,
+    file_widths: [f32; 6],
     tree_width: f32,
     directories: HashMap<String, Vec<String>>,
     expanded: HashSet<String>,
@@ -388,6 +390,7 @@ impl ContainerFiles {
             entries: Vec::new(),
             scroll: ScrollHandle::new(),
             tree_scroll: ScrollHandle::new(),
+            file_widths: crate::columns::load("container-files", FILE_WIDTHS),
             tree_width: crate::sftp::saved_tree_width("container-tree"),
             directories: HashMap::new(),
             expanded: HashSet::new(),
@@ -1157,10 +1160,8 @@ impl ContainerFiles {
                 }
             });
         let open_host = self.open_host_directory.clone();
-        let cell = |width, value: String| {
-            div()
-                .w(px(width))
-                .flex_none()
+        let cell = |column, value: String| {
+            file_cell(div(), &self.file_widths, column)
                 .truncate()
                 .text_xs()
                 .text_color(cx.theme().muted_foreground)
@@ -1171,8 +1172,8 @@ impl ContainerFiles {
             .w_full()
             .h(px(28.))
             .flex_none()
-            .gap_2()
-            .px_2()
+            .gap(px(8.))
+            .px(px(8.))
             .items_center()
             .cursor_pointer()
             .border_b_1()
@@ -1181,17 +1182,14 @@ impl ContainerFiles {
                 row.bg(visual::selected(cx))
             })
             .hover(|row| row.bg(visual::hover(cx)))
-            .child(entry_icon(
-                self.icon_theme,
-                &name,
-                directory,
-                false,
-                link,
-                cx,
-            ))
-            .child(div().flex_1().min_w_0().truncate().text_sm().child(name))
+            .child(
+                file_cell(h_flex(), &self.file_widths, 0)
+                    .gap_2().items_center().overflow_hidden()
+                    .child(entry_icon(self.icon_theme, &name, directory, false, link, cx))
+                    .child(div().flex_1().min_w_0().truncate().text_sm().child(name)),
+            )
             .child(cell(
-                72.,
+                1,
                 if directory {
                     String::new()
                 } else {
@@ -1199,7 +1197,7 @@ impl ContainerFiles {
                 },
             ))
             .child(cell(
-                56.,
+                2,
                 if link {
                     t!("Link")
                 } else if directory {
@@ -1212,15 +1210,15 @@ impl ContainerFiles {
                 .into_owned(),
             ))
             .child(cell(
-                132.,
+                3,
                 entry
                     .modified
                     .map(format_modified)
                     .unwrap_or_else(|| "—".into()),
             ))
-            .child(cell(100., entry.permissions.clone()))
+            .child(cell(4, entry.permissions.clone()))
             .child(cell(
-                120.,
+                5,
                 format_owner_group(Some(&entry.owner), Some(&entry.group)),
             ))
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
@@ -1565,20 +1563,25 @@ impl Render for ContainerFiles {
                             .min_w_0()
                             .min_h_0()
                             .h_full()
-                            .overflow_x_scroll()
-                            .child(
-                                v_flex()
-                                    .w_full()
-                                    .min_w(px(610.))
-                                    .h_full()
-                                    .min_h_0()
-                                    .child(file_list_header("container-files-header", cx))
-                                    .child(file_scroll_pane(
-                                        "container-file-list",
-                                        &self.scroll,
-                                        v_flex().children(rows),
-                                    )),
-                            ),
+                            .child(div().id("container-file-columns").w_full().h_full()
+                                .overflow_x_scrollbar()
+                                .child(
+                                    v_flex()
+                                        .w_full()
+                                        .min_w(px(file_table_width(&self.file_widths)))
+                                        .flex_none()
+                                        .h_full()
+                                        .min_h_0()
+                                        .child(file_list_header(
+                                            "container-files-header", "container-files", &self.file_widths,
+                                            |v| &mut v.file_widths, cx,
+                                        ))
+                                        .child(file_scroll_pane(
+                                            "container-file-list",
+                                            &self.scroll,
+                                            v_flex().w_full().children(rows),
+                                        )),
+                                )),
                     ),
             );
         }
@@ -1901,6 +1904,17 @@ ln -s missing "/tmp/a 'folder/broken"
                 assert_eq!(pane.size.width, px(expected));
                 assert_eq!(window.find("container-files-table").bounds().left(), pane.right() + px(1.));
             }
+            let divider = |index: usize| ("file-divider", index);
+            for column in 0..6 {
+                assert!(window.try_find(divider(column)).is_some());
+            }
+            let first = window.find(divider(0)).bounds().center();
+            let second = window.find(divider(1)).bounds().center();
+            window.drag(second, gpui_kit::point(second.x + px(64.), second.y), cx);
+            window.render_frame(cx);
+            assert_eq!(window.find(divider(0)).bounds().center(), first);
+            assert_eq!(window.find(divider(1)).bounds().center().x, second.x + px(64.));
+            assert_eq!(crate::columns::load("container-files", super::FILE_WIDTHS)[1], 136.);
         })
         .unwrap();
     }

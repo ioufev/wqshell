@@ -637,11 +637,11 @@ fn file_layout_keeps_headers_outside_the_scrolling_panes() {
         .split_once("fn render_status")
         .unwrap()
         .0;
-    let header_start = remote.find("self.remote_header(cx)").unwrap();
+    let header_start = remote.find("file_list_header(").unwrap();
     let list_start = remote.find("\"remote-files\"").unwrap();
     assert!(remote.contains(".overflow_x_scrollbar()"));
-    let header = source.split_once("fn remote_header(").unwrap().1
-        .split_once("fn render_remote_list(").unwrap().0;
+    let header = source.split_once("fn file_list_header<").unwrap().1
+        .split_once("fn file_scroll_pane(").unwrap().0;
     assert!(header_start < list_start);
     assert!(header.contains(".w_full()"));
     assert!(header.contains(".bg(visual::chrome(cx))"));
