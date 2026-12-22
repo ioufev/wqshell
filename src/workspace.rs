@@ -2505,24 +2505,31 @@ impl Workspace {
             self.tabs[index].state = TabState::Connecting;
         }
         self.sync_monitor(cx);
-        // Resolve secrets, the jump chain and forward rules up front so local
-        // errors fail the tab immediately instead of after a network round trip.
-        let prepared = self.prepare_connect(&host);
-        let (auth, jumps) = match prepared {
-            Ok(prepared) => prepared,
-            Err(err) => {
-                crate::logging::error(
-                    "workspace",
-                    format!(
-                        "connection preparation failed tab={tab_id} kind={kind:?} target={}@{}:{} error={err:#}",
-                        host.username, host.address, host.port
-                    ),
-                );
-                self.tabs[index].connection_failed(err, cx);
-                cx.notify();
-                return;
+        // The parent tab identifies one authenticated route, including the
+        // actual credential and every jump. Never look up a lease by address.
+        let shared = match kind {
+            TabKind::Sftp { terminal_id } if trust.is_none() => self.tabs.iter()
+                .find(|parent| parent.id == terminal_id && parent.host == host)
+                .and_then(|parent| match &parent.state {
+                    TabState::Open(view) => view.read(cx).terminal.read(cx).session_writer()?.transport(),
+                    _ => None,
+                }),
+            _ => None,
+        };
+        let prepared = if shared.is_some() {
+            None
+        } else {
+            match Self::prepare_connection(&self.store, &*self.secrets, &host) {
+                Ok(route) => Some(route),
+                Err(error) => {
+                    self.tabs[index].connection_failed(error, cx);
+                    cx.notify();
+                    return;
+                }
             }
         };
+        let store = self.store.clone();
+        let secrets = self.secrets.clone();
         let (tx, rx) = tokio::sync::oneshot::channel();
         let task = self.runtime.spawn(async move {
             let started = std::time::Instant::now();
@@ -2531,6 +2538,19 @@ impl Workspace {
                 if let Some(key) = trust {
                     key.remember()?;
                 }
+                if let Some(transport) = shared {
+                    match wqshell_sftp::connect_shared(transport).await {
+                        Ok(files) => return Ok(ConnectOutcome::Files(files)),
+                        Err(err) => {
+                            // Some servers permit only one channel per login.
+                            crate::logging::warn("workspace", format!("shared SFTP unavailable, retrying separately: {err:#}"));
+                        }
+                    }
+                }
+                let (auth, jumps) = match prepared {
+                    Some(route) => route,
+                    None => Self::prepare_connection(&store, &*secrets, &host)?,
+                };
                 if automatic {
                     for seconds in [1, 2] {
                         tokio::time::sleep(Duration::from_secs(seconds)).await;
@@ -2737,10 +2757,6 @@ impl Workspace {
                 cx,
             )
         }))
-    }
-
-    fn prepare_connect(&self, host: &Host) -> anyhow::Result<(Auth, Vec<wqshell_ssh::JumpHop>)> {
-        Self::prepare_connection(&self.store, &*self.secrets, host)
     }
 
     pub(crate) fn prepare_connection(

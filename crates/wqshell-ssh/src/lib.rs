@@ -17,6 +17,8 @@ mod host_key;
 mod http_forward;
 pub use http_forward::{DEFAULT_HTTP_FORWARD_PORT, http_forward_origin, valid_domain as valid_http_domain};
 mod socks;
+mod transport;
+pub use transport::Transport;
 #[cfg(test)]
 mod proxy_test;
 pub use host_key::HostKeyChallenge;
@@ -147,6 +149,7 @@ enum Command {
 /// or keep it whole and poll [`Session::events`] directly.
 #[derive(Debug)]
 pub struct Session {
+    transport: std::sync::Weak<Transport>,
     cmd_tx: mpsc::UnboundedSender<Command>,
     next_forward_id: Arc<AtomicU64>,
     pub events: mpsc::Receiver<SessionEvent>,
@@ -156,6 +159,7 @@ pub struct Session {
 /// disconnects the session.
 #[derive(Clone, Debug)]
 pub struct SessionWriter {
+    transport: std::sync::Weak<Transport>,
     cmd_tx: mpsc::UnboundedSender<Command>,
     next_forward_id: Arc<AtomicU64>,
 }
@@ -164,6 +168,7 @@ impl Session {
     pub fn split(self) -> (SessionWriter, mpsc::Receiver<SessionEvent>) {
         (
             SessionWriter {
+                transport: self.transport,
                 cmd_tx: self.cmd_tx,
                 next_forward_id: self.next_forward_id,
             },
@@ -222,6 +227,13 @@ impl Session {
 }
 
 impl SessionWriter {
+    /// Borrow the exact authenticated route, never a similarly named host.
+    pub fn transport(&self) -> Option<Arc<Transport>> {
+        let lease = self.transport.upgrade()?;
+        (!self.cmd_tx.is_closed() && !lease.handle().is_closed()).then_some(lease)
+    }
+
+
     pub fn write(&self, bytes: Vec<u8>) -> anyhow::Result<()> {
         self.cmd_tx
             .send(Command::Write(bytes))
@@ -754,8 +766,8 @@ async fn open_handle_through_shared(
     Ok(handle)
 }
 
-async fn open_shell_session<H: client::Handler<Error = anyhow::Error> + 'static>(
-    handle: Handle<H>,
+async fn open_shell_session(
+    handle: Handle<ClientHandler>,
     cols: u32,
     rows: u32,
     forwards: ForwardTargets,
@@ -776,10 +788,11 @@ async fn open_shell_session<H: client::Handler<Error = anyhow::Error> + 'static>
 
     let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
     let (event_tx, event_rx) = mpsc::channel(OUTPUT_QUEUE_DEPTH);
-    tokio::spawn(pump(
-        handle, channel, cmd_rx, event_tx, forwards, keep_alive,
-    ));
+    let transport = Transport::new(handle, keep_alive);
+    let weak = Arc::downgrade(&transport);
+    tokio::spawn(pump(transport, channel, cmd_rx, event_tx, forwards));
     Ok(Session {
+        transport: weak,
         cmd_tx,
         next_forward_id: Arc::new(AtomicU64::new(1)),
         events: event_rx,
@@ -1316,7 +1329,7 @@ async fn exec_pty<H: client::Handler<Error = anyhow::Error>>(
             .map(|code| format!("remote shell exited with status {code}")));
         let _ = events_tx.send(SessionEvent::Disconnected { reason, transport_lost }).await;
     });
-    Ok(Session { cmd_tx, next_forward_id: Arc::new(AtomicU64::new(1)), events })
+    Ok(Session { transport: Default::default(), cmd_tx, next_forward_id: Arc::new(AtomicU64::new(1)), events })
 }
 
 enum RunningForward {
@@ -1326,14 +1339,13 @@ enum RunningForward {
 }
 
 async fn pump<H: client::Handler<Error = anyhow::Error> + 'static>(
-    handle: Handle<H>,
+    transport: Arc<Transport<H>>,
     mut channel: russh::Channel<client::Msg>,
     mut cmd_rx: mpsc::UnboundedReceiver<Command>,
     event_tx: mpsc::Sender<SessionEvent>,
     forwards: ForwardTargets,
-    keep_alive: Vec<Handle<ClientHandler>>,
 ) {
-    let handle = Arc::new(handle);
+    let handle = &transport.handle;
     let mut forward_tasks: HashMap<u64, RunningForward> = HashMap::new();
     let mut exit_status: Option<u32> = None;
     let mut reason: Option<String> = None;
@@ -1429,11 +1441,14 @@ async fn pump<H: client::Handler<Error = anyhow::Error> + 'static>(
             },
         }
     }
+    // The transport can outlive the PTY. Explicitly cancel listeners,
+    // including reverse forwards which the server would otherwise retain.
+    let mut remote = Vec::new();
     for (_, forward) in forward_tasks.drain() {
         match forward {
             RunningForward::Local(task) => task.abort(),
             RunningForward::Http(registration) => drop(registration),
-            RunningForward::Remote { .. } => {}
+            RunningForward::Remote { host, port } => remote.push((host, port)),
         }
     }
     forwards.lock().unwrap_or_else(|e| e.into_inner()).clear();
@@ -1446,14 +1461,14 @@ async fn pump<H: client::Handler<Error = anyhow::Error> + 'static>(
     }
     let _ = channel.eof().await;
     let _ = channel.close().await;
-    let _ = handle
-        .disconnect(Disconnect::ByApplication, "session closed", "en")
-        .await;
-    for jump in keep_alive {
-        let _ = jump
-            .disconnect(Disconnect::ByApplication, "session closed", "en")
-            .await;
+    if !handle.is_closed() && !remote.is_empty() {
+        let _ = tokio::time::timeout(Duration::from_secs(2), async {
+            for (host, port) in remote {
+                let _ = handle.cancel_tcpip_forward(host, port).await;
+            }
+        }).await;
     }
+    drop(transport);
     let _ = event_tx.send(SessionEvent::Disconnected {
         reason,
         transport_lost,
@@ -1755,6 +1770,7 @@ mod tests {
         drop(cmd_rx);
         drop(event_tx);
         let session = Session {
+            transport: Default::default(),
             cmd_tx,
             next_forward_id: Arc::new(AtomicU64::new(1)),
             events,

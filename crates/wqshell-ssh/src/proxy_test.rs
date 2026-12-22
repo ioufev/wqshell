@@ -202,12 +202,11 @@ async fn saturated_output_keeps_input_live_and_delivers_tail() -> anyhow::Result
         let (cmd, commands) = mpsc::unbounded_channel();
         let (tx, mut rx) = mpsc::channel(OUTPUT_QUEUE_DEPTH);
         let task = tokio::spawn(pump(
-            handle,
+            Transport::new(handle, Vec::new()),
             channel,
             commands,
             tx,
             Default::default(),
-            Vec::new(),
         ));
         while rx.len() < OUTPUT_QUEUE_DEPTH {
             tokio::time::sleep(Duration::from_millis(1)).await;

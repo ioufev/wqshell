@@ -90,11 +90,12 @@ pub struct UploadTarget {
     pub stamp: Option<FileStamp>,
 }
 
-/// A live SFTP session. Dropping it closes the underlying SSH connection.
+/// A live SFTP channel on a shared or dedicated SSH connection.
 pub struct Sftp {
     session: SftpSession,
     handle: Arc<Handle<ClientHandler>>,
     elevated: bool,
+    shared: Option<Arc<wqshell_ssh::Transport>>,
     /// The jump chain carrying this session, kept alive until close.
     jumps: Vec<Handle<ClientHandler>>,
 }
@@ -168,6 +169,22 @@ async fn open_sftp(
     handle: Handle<ClientHandler>,
     jumps: Vec<Handle<ClientHandler>>,
 ) -> anyhow::Result<Sftp> {
+    open_channel(Arc::new(handle), jumps, None).await
+}
+
+/// Open a subsystem without a second network connection or authentication.
+pub async fn connect_shared(transport: Arc<wqshell_ssh::Transport>) -> anyhow::Result<Sftp> {
+    tokio::time::timeout(
+        Duration::from_secs(12),
+        open_channel(transport.handle().clone(), Vec::new(), Some(transport)),
+    ).await.context("shared SFTP channel timed out")?
+}
+
+async fn open_channel(
+    handle: Arc<Handle<ClientHandler>>,
+    jumps: Vec<Handle<ClientHandler>>,
+    shared: Option<Arc<wqshell_ssh::Transport>>,
+) -> anyhow::Result<Sftp> {
     let channel = handle
         .channel_open_session()
         .await
@@ -181,7 +198,8 @@ async fn open_sftp(
         .map_err(|err| anyhow!("cannot start the SFTP session: {err}"))?;
     Ok(Sftp {
         session,
-        handle: Arc::new(handle),
+        handle,
+        shared,
         elevated: false,
         jumps,
     })
@@ -291,6 +309,7 @@ impl Sftp {
             session,
             handle: self.handle.clone(),
             elevated: true,
+            shared: self.shared.clone(),
             jumps: Vec::new(),
         })
     }
@@ -862,10 +881,10 @@ impl Sftp {
         self.handle.is_closed()
     }
 
-    /// Close the SFTP session and disconnect.
+    /// Close only this channel when another consumer owns the transport.
     pub async fn close(&self) {
         let _ = self.session.close().await;
-        if self.elevated {
+        if self.elevated || self.shared.is_some() {
             return;
         }
         let _ = self
