@@ -1,8 +1,28 @@
 //! Passive, untrusted shell metadata. Never use a report as a local path.
 use percent_encoding::percent_decode_str;
 
+/// Remote markers are advisory, never permission to send input.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ShellPhase {
+    #[default]
+    Unknown,
+    Prompt,
+    Input,
+    Running,
+    Finished,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ShellState {
+    pub phase: ShellPhase,
+    /// Retained across the next prompt, cleared on a new execution or an
+    /// end marker without a valid status. None must not imply success.
+    pub last_exit_code: Option<i32>,
+}
+
 #[derive(Default)]
 pub(super) struct Reports {
+    pub state: ShellState,
     escape: bool,
     collecting: bool,
     payload: Vec<u8>,
@@ -45,11 +65,72 @@ impl Reports {
 
     fn finish(&mut self) {
         self.collecting = false;
-        if let Some(raw) = self.payload.strip_prefix(b"7;") {
+        let data = &self.payload[..];
+        if let Some(raw) = data.strip_prefix(b"7;") {
             self.directory = parse_directory(raw);
+        } else if let Some(raw) = data.strip_prefix(b"1337;CurrentDir=") {
+            self.directory = property_directory(raw);
+        } else if let Some(raw) = data.strip_prefix(b"633;P;") {
+            if let Some(path) = raw
+                .split(|b| *b == b';')
+                .find_map(|p| p.strip_prefix(b"Cwd="))
+            {
+                self.directory = decode_property(path).and_then(|p| property_directory(&p));
+            }
+        } else if let Some(marker) = data
+            .strip_prefix(b"133;")
+            .or_else(|| data.strip_prefix(b"633;"))
+        {
+            let mut parts = marker.split(|b| *b == b';');
+            match parts.next() {
+                Some(b"A") => self.state.phase = ShellPhase::Prompt,
+                Some(b"B") => self.state.phase = ShellPhase::Input,
+                Some(b"C") => {
+                    self.state.phase = ShellPhase::Running;
+                    self.state.last_exit_code = None;
+                }
+                Some(b"D") => {
+                    self.state.phase = ShellPhase::Finished;
+                    self.state.last_exit_code = parts
+                        .next()
+                        .and_then(|p| std::str::from_utf8(p).ok())
+                        .and_then(|code| code.parse().ok());
+                }
+                _ => {}
+            }
         }
         self.payload.clear();
     }
+}
+
+// VS Code shell integration escapes backslashes and individual bytes.
+fn decode_property(raw: &[u8]) -> Option<Vec<u8>> {
+    let mut decoded = Vec::with_capacity(raw.len());
+    let mut bytes = raw.iter().copied();
+    while let Some(b) = bytes.next() {
+        decoded.push(if b != b'\\' {
+            b
+        } else {
+            match bytes.next()? {
+                b'\\' => b'\\',
+                b'x' => {
+                    let mut digit = || char::from(bytes.next()?).to_digit(16);
+                    (digit()? * 16 + digit()?) as u8
+                }
+                _ => return None,
+            }
+        });
+    }
+    Some(decoded)
+}
+
+fn property_directory(raw: &[u8]) -> Option<(String, String)> {
+    if raw.starts_with(b"file://") {
+        return parse_directory(raw);
+    }
+    let path = std::str::from_utf8(raw).ok()?;
+    (path.starts_with('/') && !path.chars().any(char::is_control))
+        .then(|| (String::new(), path.to_owned()))
 }
 
 fn parse_directory(raw: &[u8]) -> Option<(String, String)> {
@@ -117,5 +198,67 @@ mod tests {
         ] {
             assert_eq!(parse_directory(uri.as_bytes()), None);
         }
+    }
+
+    #[test]
+    fn lifecycle_across_packets_and_prompts() {
+        use super::super::Terminal;
+        for protocol in ["133", "633"] {
+            let mut t = Terminal::new(80, 24);
+            t.feed(b"user@host:~$ ls\r\n");
+            assert_eq!(t.shell_state(), ShellState::default());
+            for (marker, phase, code) in [
+                ("A", ShellPhase::Prompt, None),
+                ("B", ShellPhase::Input, None),
+                ("C;cmdline_url=ls", ShellPhase::Running, None),
+                ("D;42", ShellPhase::Finished, Some(42)),
+                ("A", ShellPhase::Prompt, Some(42)),
+                ("B", ShellPhase::Input, Some(42)),
+                ("C", ShellPhase::Running, None),
+                ("D;0", ShellPhase::Finished, Some(0)),
+                ("D;invalid", ShellPhase::Finished, None),
+                ("D", ShellPhase::Finished, None),
+            ] {
+                for b in format!("\x1b]{protocol};{marker}\x1b\\").bytes() {
+                    t.feed(&[b]);
+                }
+                assert_eq!(
+                    t.shell_state(),
+                    ShellState {
+                        phase,
+                        last_exit_code: code
+                    }
+                );
+            }
+            t.feed(b"\x1b]633;D;7\x07\x1b]633;A\x07\x1b]633;B\x07\x1b]633;E;ignored\x07");
+            assert_eq!(
+                t.shell_state(),
+                ShellState {
+                    phase: ShellPhase::Input,
+                    last_exit_code: Some(7)
+                }
+            );
+            t.prepare_reconnected_output();
+            assert_eq!(t.shell_state(), ShellState::default());
+            t.feed(b"\x1b]133;C\x07");
+            t.close();
+            assert_eq!(t.shell_state(), ShellState::default());
+        }
+    }
+
+    #[test]
+    fn directory_properties_preserve_literal_paths() {
+        let mut r = Reports::default();
+        r.feed(b"\x1b]633;P;Cwd=/tmp/a\\x20b\\x3bc\x07");
+        assert_eq!(r.directory, Some(("".into(), "/tmp/a b;c".into())));
+        r.feed(b"\x1b]1337;CurrentDir=/tmp/100%20\x07");
+        assert_eq!(r.directory, Some(("".into(), "/tmp/100%20".into())));
+        r.feed(b"\x1b]633;P;Cwd=file://vm/home/a%20b\x07");
+        assert_eq!(r.directory, Some(("vm".into(), "/home/a b".into())));
+        r.feed(b"\x1b]633;P;Cwd=/bad\\x00path\x07");
+        assert!(r.directory.is_none());
+        r.feed(b"\x1b]1337;CurrentDir=relative\x07");
+        assert!(r.directory.is_none());
+        assert_eq!(r.state, ShellState::default());
     }
 }

@@ -8,6 +8,7 @@ mod shell;
 pub mod theme;
 pub mod view;
 
+pub use shell::{ShellPhase, ShellState};
 pub use view::TerminalView;
 
 use std::sync::Arc;
@@ -137,6 +138,7 @@ impl Terminal {
                             reason,
                             transport_lost,
                         } => {
+                            terminal.reports = Default::default();
                             terminal.transport_lost = transport_lost;
                             terminal.writer = None;
                             terminal.status = TerminalStatus::Disconnected { reason };
@@ -170,7 +172,12 @@ impl Terminal {
         self.status == TerminalStatus::Connected
     }
 
-    /// Unverified (authority, absolute path) from the latest OSC 7 report.
+    /// Passive shell state. Ordinary terminal text never implies a phase.
+    pub fn shell_state(&self) -> ShellState {
+        self.reports.state
+    }
+
+    /// Unverified (authority, absolute path) from OSC 7, 633 or 1337.
     pub fn reported_directory(&self) -> Option<(&str, &str)> {
         self.reports
             .directory
@@ -180,8 +187,8 @@ impl Terminal {
 
     /// Parse remote output and answer emulator requests in order.
     pub fn feed(&mut self, bytes: &[u8]) {
-        let mut term = self.term.lock();
         self.reports.feed(bytes);
+        let mut term = self.term.lock();
         self.processor.advance(&mut *term, bytes);
         while let Ok(event) = self.event_rx.try_recv() {
             match event {
