@@ -4551,9 +4551,9 @@ _version: 2
   en: "Exiting stops programs in the temporary shell and returns to the original terminal."
   zh-CN: "退出将关闭临时 Shell 并返回原终端，正在执行的命令可能中断。"
 
-"This server can use your local proxy through SSH. A temporary shell opens in the login directory. Other users on this server may also access the proxy.":
-  en: "This server can use your local proxy through SSH. A temporary shell opens in the login directory. Other users on this server may also access the proxy."
-  zh-CN: "服务器将通过 SSH 隧道使用本机代理。临时 Shell 从登录目录启动，退出后返回原终端。同一服务器上的其他用户也可能使用该代理。"
+"This server can use your local proxy through SSH. The temporary shell uses the current directory when available, otherwise the login directory. Other users on this server may also access the proxy.":
+  en: "This server can use your local proxy through SSH. The temporary shell uses the current directory when available, otherwise the login directory. Other users on this server may also access the proxy."
+  zh-CN: "服务器将通过 SSH 隧道使用本机代理。临时 Shell 优先使用当前目录，无法确认时使用登录目录，退出后返回原终端。同一服务器上的其他用户也可能使用该代理。"
 
 "Do not ask again on this device":
   en: "Do not ask again on this device"

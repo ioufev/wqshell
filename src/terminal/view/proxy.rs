@@ -17,16 +17,28 @@ impl Drop for Tunnel {
 pub(super) struct ProxyShell {
     endpoint: Endpoint,
     pub view: Entity<TerminalView>,
-    _tunnel: Tunnel,
+    _tunnel: Subscription,
     _observer: Subscription,
 }
 
 fn shell_command(port: u16, socks: bool) -> String {
     let scheme = if socks { "socks5h" } else { "http" };
     let url = format!("{scheme}://127.0.0.1:{port}");
-    format!(
-        r#"exec env http_proxy={url} https_proxy={url} HTTP_PROXY={url} HTTPS_PROXY={url} all_proxy={url} ALL_PROXY={url} "$SHELL" -i"#
-    )
+    // OpenSSH starts the PTYs as siblings. Only follow a unique login
+    // shell on a different PTY. Never splice remote path text into a command.
+    let script = format!(
+        r#"
+if [ -d /proc/self ] && [ "$PPID" -gt 1 ] 2>/dev/null; then
+    peer=$(LC_ALL=C ps --ppid "$PPID" -o pid=,tty=,comm= 2>/dev/null |
+        awk -v me="$$" -v shell="${{SHELL##*/}}" '$1 != me && $2 ~ /^pts\/[0-9]+$/ {{count++; if ($3 == shell) pid=$1}} END {{if (count==1) print pid}}')
+    case "$peer" in
+        ""|*[!0-9]*) ;;
+        *) cd -P "/proc/$peer/cwd" 2>/dev/null || : ;;
+    esac
+fi
+exec env http_proxy={url} https_proxy={url} HTTP_PROXY={url} HTTPS_PROXY={url} all_proxy={url} ALL_PROXY={url} "$SHELL" -i"#
+    );
+    format!("exec /bin/sh -c {}", crate::workspace::shell_quote(&script))
 }
 
 async fn open(
@@ -81,7 +93,7 @@ impl TerminalView {
             let skip_click=skip.clone();
             let skip_ok=skip.clone();
             let text=if stopping{t!("Exiting stops programs in the temporary shell and returns to the original terminal.")}else{
-                t!("This server can use your local proxy through SSH. A temporary shell opens in the login directory. Other users on this server may also access the proxy.")
+                t!("This server can use your local proxy through SSH. The temporary shell uses the current directory when available, otherwise the login directory. Other users on this server may also access the proxy.")
             };
             dialog.title(if stopping{t!("Exit proxy shell")}else{t!("Use local proxy")})
               .description(v_flex().gap_2().child(host.clone()).child(proxy::endpoint_label(endpoint.or(current).unwrap())).child(text)
@@ -190,7 +202,7 @@ impl TerminalView {
                 this.proxy_shell = Some(ProxyShell {
                     endpoint,
                     view: child,
-                    _tunnel: tunnel,
+                    _tunnel: Subscription::new(move || drop(tunnel)),
                     _observer: observer,
                 });
                 this.focus(window, cx);
@@ -209,6 +221,100 @@ fn shell_only_receives_remote_loopback_url() {
                 .matches(&format!("={scheme}://127.0.0.1:12345"))
                 .count(),
             6
+        );
+    }
+}
+
+#[gpui_kit::test]
+fn proxy_directory_and_history_follow_visible_terminal(cx: &mut gpui_kit::TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+    cx.update(gpui_kit::init);
+    let original = cx.new(|_| Terminal::new(80, 24));
+    let proxy = cx.new(|_| Terminal::new(80, 24));
+    let host = Host::new("server", "localhost", "user");
+    let child = cx.new(|cx| TerminalView::new(host.clone(), proxy.clone(), cx));
+    let mut parent = None;
+    let handle = cx.open_window(size(px(800.), px(480.)), |_, cx| {
+        parent = Some(cx.entity());
+        let mut view = TerminalView::new(host, original.clone(), cx);
+        view.proxy_shell = Some(ProxyShell {
+            endpoint: ("127.0.0.1:7890".parse().unwrap(), false),
+            view: child.clone(),
+            _observer: cx.observe(&proxy, |_, _, cx| cx.notify()),
+            _tunnel: Subscription::new(|| {}),
+        });
+        view
+    });
+    let parent = parent.unwrap();
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        original.update(cx, |t, _| t.feed(b"\x1b[?1049h"));
+        let command = "cd -- '/srv/example folder'";
+        let output = cx.new(|_| crate::group_task::TerminalOutput {
+            command: "echo test".into(),
+            bytes: b"test".to_vec(),
+            result: None,
+        });
+        parent.update(cx, |v, cx| {
+            assert!(v.enter_history_command(command, true, window, cx).unwrap());
+            assert!(!v.enter_history_command("pwd", false, window, cx).unwrap());
+            v.show_batch_output(output, cx);
+        });
+        window.render_frame(cx);
+        assert!(window.try_find("terminal-batch-output-text").is_some());
+        original.update(cx, |t, _| t.feed(b"\x1b[?1049l"));
+        proxy.update(cx, |t, cx| {
+            t.feed(b"\x1b[?1049h");
+            cx.notify();
+        });
+        window.render_frame(cx);
+        assert!(window.try_find("terminal-batch-output-text").is_none());
+        parent.update(cx, |v, cx| {
+            assert!(v.enter_history_command(command, true, window, cx).is_err());
+            v.proxy_shell = None;
+            assert!(v.enter_history_command(command, true, window, cx).unwrap());
+        });
+    })
+    .unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn proxy_startup_follows_only_one_known_shell_directory() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let work = root.join("a path's $(false)");
+    std::fs::create_dir(&work).unwrap();
+    std::fs::create_dir_all(root.join("proc/self")).unwrap();
+    std::fs::create_dir_all(root.join("proc/42")).unwrap();
+    symlink(&work, root.join("proc/42/cwd")).unwrap();
+    for (name, script) in [("ps", "echo \"$PEERS\""), ("bash", "pwd -P")] {
+        let path = root.join(name);
+        std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    for (peers, expected) in [
+        ("42 pts/0 bash", &work),
+        ("42 pts/0 bash\n43 pts/1 bash", &root),
+        ("42 pts/0 vim", &root),
+        ("43 pts/0 bash", &root),
+        ("", &root),
+    ] {
+        let out = std::process::Command::new("/bin/sh")
+            .current_dir(&root)
+            .env("PATH", format!("{}:/usr/bin:/bin", root.display()))
+            .env("SHELL", root.join("bash"))
+            .env("PEERS", peers)
+            .arg("-c")
+            .arg(shell_command(12345, false).replace("/proc/", "./proc/"))
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(
+            String::from_utf8(out.stdout).unwrap().trim(),
+            expected.to_str().unwrap(),
+            "{peers}"
         );
     }
 }

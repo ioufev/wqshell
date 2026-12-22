@@ -263,6 +263,13 @@ impl TerminalView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<bool, String> {
+        // Resolve before checking connection or alternate-screen mode. The
+        // original shell may still be running a completely different program.
+        if let Some(shell) = &self.proxy_shell {
+            return shell.view.update(cx, |child, cx| {
+                child.enter_history_command(command, run, window, cx)
+            });
+        }
         if !self.terminal.read(cx).is_connected() {
             return Err(t!("The terminal session is not connected.").into_owned());
         }
@@ -582,7 +589,8 @@ impl TerminalView {
     fn render_batch_output(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let (output, _) = self.batch_output.as_ref()?;
         let output = output.read(cx);
-        let alt_screen = self.terminal.read(cx).term().lock().mode().contains(TermMode::ALT_SCREEN);
+        let visible = self.proxy_shell.as_ref().map_or(self, |shell| shell.view.read(cx));
+        let alt_screen = visible.mode(cx).contains(TermMode::ALT_SCREEN);
         let expanded = self.batch_output_expanded && !alt_screen;
         let command = &output.command;
         let result = output.result.clone().unwrap_or_else(|| t!("Batch command in progress").into_owned());
@@ -646,7 +654,10 @@ impl Render for TerminalView {
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.request_proxy(None, window, cx);
                         }))))
-                .child(shell.view.clone()).into_any_element();
+                .child(v_flex().relative().flex_1().min_h_0()
+                    .child(shell.view.clone())
+                    .children(self.render_batch_output(cx)))
+                .into_any_element();
         }
         let palette = self.terminal.read(cx).palette();
         let terminal_background = palette.adjusted_fill(self.visuals.background_brightness, self.background_image.is_some());
