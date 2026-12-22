@@ -4578,3 +4578,13 @@ _version: 2
 "Enter an address and port":
   en: "Enter a valid address and port."
   zh-CN: "请填写有效的代理地址和端口。"
+
+"Open terminal directory in Files":
+  en: "Open terminal directory in Files"
+  zh-CN: "在文件中打开终端目录"
+"Terminal directory unavailable for this session.":
+  en: "Terminal directory unavailable for this session."
+  zh-CN: "当前会话无法定位目录，请返回已连接的 Shell 后重试。"
+"Cannot verify the current directory on this SSH host.":
+  en: "Cannot verify the current directory on this SSH host."
+  zh-CN: "无法确认当前 SSH 主机上的终端目录，请检查是否进入了其他主机或容器。"

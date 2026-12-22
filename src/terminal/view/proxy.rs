@@ -16,46 +16,110 @@ impl Drop for Tunnel {
 
 pub(super) struct ProxyShell {
     endpoint: Endpoint,
+    port: u16,
     pub view: Entity<TerminalView>,
     _tunnel: Subscription,
     _observer: Subscription,
 }
 
-fn shell_command(port: u16, socks: bool) -> String {
+// Remote paths are untrusted. Only octal escapes enter the login shell's command.
+fn encoded(value: &str) -> String {
+    use std::fmt::Write;
+    value.bytes().fold(String::new(), |mut s, b| {
+        write!(s, "\\{b:03o}").unwrap();
+        s
+    })
+}
+
+fn directory_script(
+    report: Option<(&str, &str)>,
+    address: &str,
+    proxy_port: Option<u16>,
+) -> String {
+    let mut script = String::new();
+    if let Some((host, path)) = report.filter(|(host, _)| !host.is_empty()) {
+        let check = if host.eq_ignore_ascii_case(address) {
+            "true".to_owned()
+        } else {
+            format!(
+                r#"[ "$(hostname 2>/dev/null)" = "$(printf '{}')" ]"#,
+                encoded(host)
+            )
+        };
+        script.push_str(&format!(
+            r#"
+if {check}; then
+    if cd -P "$(printf '{}')" 2>/dev/null; then found=1; fi
+else
+    foreign=1
+fi
+"#,
+            encoded(path)
+        ));
+    }
+    // With no authority (or no integration), read the actual SSH peer's cwd.
+    // The temporary shell and the original share a parent; distinguish the
+    // former by the forwarding port that we assigned to its environment.
+    let filter = proxy_port.map(|port| format!(r#"grep -zEq '^http_proxy=(http|socks5h)://127\.0\.0\.1:{port}$' "/proc/$pid/environ" 2>/dev/null || continue"#)).unwrap_or_default();
+    script.push_str(&format!(r#"
+if [ "$found" != 1 ] && [ "$foreign" != 1 ] && [ -d /proc/self ] && [ "$PPID" -gt 1 ] 2>/dev/null; then
+    peer=
+    for pid in $(LC_ALL=C ps --ppid "$PPID" -o pid=,tty=,comm= 2>/dev/null |
+        awk -v me="$$" -v shell="${{SHELL##*/}}" '$1 != me && $1 ~ /^[0-9]+$/ && $2 ~ /^pts\/[0-9]+$/ && $3 == shell {{print $1}}'); do
+        {filter}
+        if [ -n "$peer" ]; then peer=; break; fi
+        peer=$pid
+    done
+    if [ -n "$peer" ] && cd -P "/proc/$peer/cwd" 2>/dev/null; then found=1; fi
+fi
+"#));
+    format!("found=0\nforeign=0\n{script}")
+}
+
+fn shell_command(port: u16, socks: bool, directory: &str) -> String {
     let scheme = if socks { "socks5h" } else { "http" };
     let url = format!("{scheme}://127.0.0.1:{port}");
-    // OpenSSH starts the PTYs as siblings. Only follow a unique login
-    // shell on a different PTY. Never splice remote path text into a command.
     let script = format!(
-        r#"
-if [ -d /proc/self ] && [ "$PPID" -gt 1 ] 2>/dev/null; then
-    peer=$(LC_ALL=C ps --ppid "$PPID" -o pid=,tty=,comm= 2>/dev/null |
-        awk -v me="$$" -v shell="${{SHELL##*/}}" '$1 != me && $2 ~ /^pts\/[0-9]+$/ {{count++; if ($3 == shell) pid=$1}} END {{if (count==1) print pid}}')
-    case "$peer" in
-        ""|*[!0-9]*) ;;
-        *) cd -P "/proc/$peer/cwd" 2>/dev/null || : ;;
-    esac
-fi
+        r#"{directory}
 exec env http_proxy={url} https_proxy={url} HTTP_PROXY={url} HTTPS_PROXY={url} all_proxy={url} ALL_PROXY={url} "$SHELL" -i"#
     );
     format!("exec /bin/sh -c {}", crate::workspace::shell_quote(&script))
 }
-
 async fn open(
     writer: SessionWriter,
+    directory: String,
     endpoint: (std::net::SocketAddr, bool),
-) -> anyhow::Result<(Tunnel, wqshell_ssh::Session)> {
+) -> anyhow::Result<(Tunnel, u16, wqshell_ssh::Session)> {
     let (id, reply) = writer.start_forward(Forward::TerminalProxy(endpoint.0))?;
     let tunnel = Tunnel(writer, id);
     let port = reply.await??;
     let session = tunnel
         .0
-        .exec_pty(shell_command(port, endpoint.1))?
+        .exec_pty(shell_command(port, endpoint.1, &directory))?
         .await??;
-    Ok((tunnel, session))
+    Ok((tunnel, port, session))
 }
 
 impl TerminalView {
+    pub(crate) fn directory_query(&self, cx: &App) -> Option<(Entity<Terminal>, u64, String)> {
+        let visible = self.proxy_shell.as_ref().map_or(self, |p| p.view.read(cx));
+        let term = visible.terminal.read(cx);
+        if !term.is_connected() || visible.mode(cx).contains(TermMode::ALT_SCREEN) {
+            return None;
+        }
+        let mut script = directory_script(
+            term.reported_directory(),
+            &self.host.address,
+            self.proxy_shell.as_ref().map(|p| p.port),
+        );
+        script.push_str(r#"[ "$found" = 1 ] && pwd -P"#);
+        Some((
+            visible.terminal.clone(),
+            term.session_generation(),
+            format!("exec /bin/sh -c {}", crate::workspace::shell_quote(&script)),
+        ))
+    }
+
     pub(crate) fn proxy_endpoint(&self) -> Option<Endpoint> {
         self.proxy_shell.as_ref().map(|s| s.endpoint)
     }
@@ -128,6 +192,13 @@ impl TerminalView {
             return;
         };
         let generation = self.terminal.read(cx).session_generation();
+        let terminal = self.terminal.read(cx);
+        let report = if self.mode(cx).contains(TermMode::ALT_SCREEN) {
+            None
+        } else {
+            terminal.reported_directory()
+        };
+        let directory = directory_script(report, &self.host.address, None);
         self.proxy_pending = true;
         cx.notify();
         let executor = cx.background_executor().clone();
@@ -136,7 +207,7 @@ impl TerminalView {
                 let endpoint = executor
                     .spawn(async move { proxy::Settings::check_endpoint(endpoint) })
                     .await?;
-                open(writer, endpoint).await
+                open(writer, directory, endpoint).await
             }
             .await;
             let _ = view.update_in(cx, |this, window, cx| {
@@ -146,7 +217,7 @@ impl TerminalView {
                 if original.session_generation() != generation || !original.is_connected() {
                     return;
                 }
-                let (tunnel, session) = match result {
+                let (tunnel, port, session) = match result {
                     Ok(pair) => pair,
                     Err(error) => {
                         let detail = match error.to_string().as_str() {
@@ -201,6 +272,7 @@ impl TerminalView {
                 cx.refresh_windows();
                 this.proxy_shell = Some(ProxyShell {
                     endpoint,
+                    port,
                     view: child,
                     _tunnel: Subscription::new(move || drop(tunnel)),
                     _observer: observer,
@@ -215,7 +287,7 @@ impl TerminalView {
 #[test]
 fn shell_only_receives_remote_loopback_url() {
     for (socks, scheme) in [(true, "socks5h"), (false, "http")] {
-        let command = shell_command(12345, socks);
+        let command = shell_command(12345, socks, "");
         assert_eq!(
             command
                 .matches(&format!("={scheme}://127.0.0.1:12345"))
@@ -239,6 +311,7 @@ fn proxy_directory_and_history_follow_visible_terminal(cx: &mut gpui_kit::TestAp
         let mut view = TerminalView::new(host, original.clone(), cx);
         view.proxy_shell = Some(ProxyShell {
             endpoint: ("127.0.0.1:7890".parse().unwrap(), false),
+            port: 12345,
             view: child.clone(),
             _observer: cx.observe(&proxy, |_, _, cx| cx.notify()),
             _tunnel: Subscription::new(|| {}),
@@ -249,6 +322,7 @@ fn proxy_directory_and_history_follow_visible_terminal(cx: &mut gpui_kit::TestAp
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
         original.update(cx, |t, _| t.feed(b"\x1b[?1049h"));
+        assert_eq!(parent.read(cx).directory_query(cx).unwrap().0, proxy);
         let command = "cd -- '/srv/example folder'";
         let output = cx.new(|_| crate::group_task::TerminalOutput {
             command: "echo test".into(),
@@ -271,7 +345,9 @@ fn proxy_directory_and_history_follow_visible_terminal(cx: &mut gpui_kit::TestAp
         assert!(window.try_find("terminal-batch-output-text").is_none());
         parent.update(cx, |v, cx| {
             assert!(v.enter_history_command(command, true, window, cx).is_err());
+            assert!(v.directory_query(cx).is_none());
             v.proxy_shell = None;
+            assert_eq!(v.directory_query(cx).unwrap().0, original);
             assert!(v.enter_history_command(command, true, window, cx).unwrap());
         });
     })
@@ -294,6 +370,21 @@ fn proxy_startup_follows_only_one_known_shell_directory() {
         std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
     }
+    for (host, expected) in [("server", &work), ("foreign.invalid", &root)] {
+        let script = directory_script(Some((host, work.to_str().unwrap())), "server", None);
+        let out = std::process::Command::new("/bin/sh")
+            .current_dir(&root)
+            .env("SHELL", root.join("bash"))
+            .arg("-c")
+            .arg(shell_command(12345, false, &script))
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        assert_eq!(
+            String::from_utf8(out.stdout).unwrap().trim(),
+            expected.to_str().unwrap()
+        );
+    }
     for (peers, expected) in [
         ("42 pts/0 bash", &work),
         ("42 pts/0 bash\n43 pts/1 bash", &root),
@@ -307,7 +398,10 @@ fn proxy_startup_follows_only_one_known_shell_directory() {
             .env("SHELL", root.join("bash"))
             .env("PEERS", peers)
             .arg("-c")
-            .arg(shell_command(12345, false).replace("/proc/", "./proc/"))
+            .arg(
+                shell_command(12345, false, &directory_script(None, "", None))
+                    .replace("/proc/", "./proc/"),
+            )
             .output()
             .unwrap();
         assert!(out.status.success(), "{out:?}");

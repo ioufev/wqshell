@@ -2988,6 +2988,15 @@ impl Workspace {
                     this.ensure_files_tab(terminal_id, cx);
                 });
             }));
+            let source = workspace.clone();
+            view.directory_query = Some(Rc::new(move |cx| {
+                let owner = source.upgrade()?;
+                let state = owner.read(cx);
+                let tab = state.tabs.get(state.active_tab?)?;
+                if tab.id != terminal_id { return None; }
+                let TabState::Open(terminal) = &tab.state else { return None };
+                terminal.read(cx).directory_query(cx)
+            }));
             let terminal_workspace = workspace.clone();
             view.set_open_folder_in_terminal_callback(Arc::new(move |path, window, cx| {
                 let _ = terminal_workspace.update(cx, |workspace, cx| {

@@ -338,6 +338,7 @@ impl TransferLog {
 }
 
 pub type ChangeDownloadDirectory = Arc<dyn Fn(PathBuf, &mut Window, &mut App) + Send + Sync>;
+type DirectoryQuery = Rc<dyn Fn(&App) -> Option<(Entity<crate::terminal::Terminal>, u64, String)>>;
 pub type OpenFolderInTerminal = Arc<dyn Fn(&str, &mut Window, &mut App) + Send + Sync>;
 
 pub(crate) const FILE_WIDTHS: [f32; 6] = [0., 72., 56., 132., 100., 120.];
@@ -509,6 +510,7 @@ pub struct SftpView {
     pending_archive: Option<String>,
     tree_request: u64,
     change_download_directory: Option<ChangeDownloadDirectory>,
+    pub(crate) directory_query: Option<DirectoryQuery>,
     open_folder_in_terminal: Option<OpenFolderInTerminal>,
     download_directory: std::path::PathBuf,
     ask_download_destination: bool,
@@ -561,6 +563,7 @@ impl SftpView {
             pending_archive: None,
             tree_request: 0,
             change_download_directory: None,
+            directory_query: None,
             open_folder_in_terminal: None,
             download_directory: crate::settings::Settings::default().download_directory,
             ask_download_destination: false,
@@ -948,6 +951,34 @@ impl SftpView {
 
     pub fn set_open_folder_in_terminal_callback(&mut self, callback: OpenFolderInTerminal) {
         self.open_folder_in_terminal = Some(callback);
+    }
+
+    fn locate_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(query) = self.directory_query.clone() else { return };
+        let Some(snapshot) = query(cx) else {
+            window.push_notification(t!("Terminal directory unavailable for this session."), cx);
+            return;
+        };
+        let request = self.listing_request;
+        let reply = snapshot.0.read(cx).exec(snapshot.2.clone());
+        cx.spawn_in(window, async move |view, cx| {
+            let result = match reply {
+                Some(receiver) => receiver.await.ok().and_then(Result::ok),
+                None => None,
+            };
+            let _ = view.update_in(cx, |this, window, cx| {
+                if request != this.listing_request || query(cx).as_ref() != Some(&snapshot) {
+                    return;
+                }
+                let path = result.as_deref().and_then(|s| s.strip_suffix('\n'))
+                    .filter(|s| s.starts_with('/') && !s.chars().any(char::is_control) && !s.contains('\u{fffd}'));
+                if let Some(path) = path {
+                    this.submit_path(path.to_owned(), cx);
+                } else {
+                    window.push_notification(t!("Cannot verify the current directory on this SSH host."), cx);
+                }
+            });
+        }).detach();
     }
 
     fn next_listing_request(&mut self) -> u64 {
@@ -2723,6 +2754,16 @@ impl SftpView {
                                     window.defer(cx, move |window, cx| action(&path, window, cx));
                                 }
                             })),
+                    )
+                    .child(
+                        Button::new("sftp-locate-terminal")
+                            .frequent_toolbar_icon(cx)
+                            .small()
+                            .icon(IconName::FolderOpen)
+                            .tooltip(t!("Open terminal directory in Files"))
+                            .accessibility_label(t!("Open terminal directory in Files"))
+                            .disabled(self.remote.loading || transferring || self.directory_query.is_none())
+                            .on_click(cx.listener(|this, _, window, cx| this.locate_terminal(window, cx))),
                     )
                     .when(self.remote.loading, |bar| {
                         bar.content(
