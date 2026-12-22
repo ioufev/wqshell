@@ -4,6 +4,7 @@
 pub(crate) mod background;
 pub mod highlight;
 pub mod input;
+mod shell;
 pub mod theme;
 pub mod view;
 
@@ -64,6 +65,7 @@ pub enum TerminalStatus {
 pub struct Terminal {
     term: Arc<FairMutex<AlacTerm>>,
     processor: Processor,
+    reports: shell::Reports,
     event_rx: std::sync::mpsc::Receiver<Event>,
     size: TermSize,
     writer: Option<SessionWriter>,
@@ -87,6 +89,7 @@ impl Terminal {
         Self {
             term: Arc::new(FairMutex::new(term)),
             processor: Processor::new(),
+            reports: Default::default(),
             event_rx,
             size,
             writer: None,
@@ -113,6 +116,7 @@ impl Terminal {
         let (writer, mut events) = session.split();
         let generation = entity.update(cx, |terminal, cx| {
             terminal.session_generation += 1;
+            terminal.reports = Default::default();
             let _ = writer.resize(terminal.size.columns as u32, terminal.size.rows as u32);
             terminal.writer = Some(writer);
             terminal.status = TerminalStatus::Connected;
@@ -166,9 +170,18 @@ impl Terminal {
         self.status == TerminalStatus::Connected
     }
 
+    /// Unverified (authority, absolute path) from the latest OSC 7 report.
+    pub fn reported_directory(&self) -> Option<(&str, &str)> {
+        self.reports
+            .directory
+            .as_ref()
+            .map(|(host, path)| (host.as_str(), path.as_str()))
+    }
+
     /// Parse remote output and answer emulator requests in order.
     pub fn feed(&mut self, bytes: &[u8]) {
         let mut term = self.term.lock();
+        self.reports.feed(bytes);
         self.processor.advance(&mut *term, bytes);
         while let Ok(event) = self.event_rx.try_recv() {
             match event {
@@ -399,6 +412,7 @@ impl Terminal {
         fresh.feed(format!("\r\n── {message} ──\r\n").as_bytes());
         self.term = fresh.term;
         self.processor = fresh.processor;
+        self.reports = fresh.reports;
         self.event_rx = fresh.event_rx;
         self.title = None;
         self.pending_clipboard.clear();
@@ -411,6 +425,7 @@ impl Terminal {
     pub fn close(&mut self) {
         self.transport_lost = false;
         self.session_generation += 1;
+        self.reports = Default::default();
         if let Some(writer) = self.writer.take() {
             writer.close();
         }
