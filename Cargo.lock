@@ -10247,6 +10247,7 @@ dependencies = [
  "encoding_rs",
  "russh",
  "russh-sftp",
+ "serde",
  "tempfile",
  "tokio",
  "uuid",

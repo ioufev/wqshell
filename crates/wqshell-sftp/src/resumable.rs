@@ -1,4 +1,4 @@
-//! Staged single-file transfers. Checkpoints belong to the current application session.
+//! Staged single-file transfers.
 
 use super::*;
 use std::io::SeekFrom;
@@ -19,16 +19,18 @@ impl std::error::Error for TransferChanged {}
 
 #[derive(Default)]
 pub struct DownloadCheckpoint {
+    pub record: Option<Recorder>,
     partial: Option<(tempfile::NamedTempFile, FileStamp, Option<LocalStamp>)>,
 }
 
 #[derive(Default)]
 pub struct UploadCheckpoint {
+    pub record: Option<Recorder>,
     partial: Option<(RemoteStage, LocalStamp)>,
     confirmed: u64,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct LocalStamp {
     size: u64,
     modified: SystemTime,
@@ -52,15 +54,101 @@ impl LocalStamp {
     }
 }
 
+pub type Recorder = Box<dyn Fn(&SavedProgress) -> anyhow::Result<()> + Send + Sync>;
+
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+pub struct SavedProgress(Partial);
+
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+enum Partial {
+    Download(std::path::PathBuf, FileStamp, Option<LocalStamp>),
+    Upload(String, LocalStamp, Option<UploadTarget>, u64),
+}
+
+impl SavedProgress {
+    pub fn download(&self, local: &Path) -> anyhow::Result<DownloadCheckpoint> {
+        let Partial::Download(path, source, target) = &self.0 else {
+            return Err(TransferChanged.into());
+        };
+        let name = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or_default();
+        anyhow::ensure!(
+            path.parent() == local.parent()
+                && path != local
+                && name.starts_with(".wqshell-")
+                && name.ends_with(".part")
+                && path.symlink_metadata()?.is_file(),
+            TransferChanged
+        );
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(path)?;
+        let mut temp = tempfile::TempPath::try_from_path(path)?;
+        temp.disable_cleanup(true);
+        Ok(DownloadCheckpoint {
+            partial: Some((
+                tempfile::NamedTempFile::from_parts(file, temp),
+                source.clone(),
+                *target,
+            )),
+            record: None,
+        })
+    }
+
+    pub fn upload(
+        &self,
+        remote: &str,
+        session: &Arc<Sftp>,
+    ) -> anyhow::Result<(UploadCheckpoint, Option<UploadTarget>)> {
+        let Partial::Upload(path, source, target, confirmed) = &self.0 else {
+            return Err(TransferChanged.into());
+        };
+        let parent = remote.rsplit_once('/').map_or("", |(parent, _)| parent);
+        let id = path
+            .strip_prefix(&format!("{parent}/.wqshell-"))
+            .and_then(|s| s.strip_suffix(".part"))
+            .ok_or(TransferChanged)?;
+        anyhow::ensure!(
+            uuid::Uuid::parse_str(id).is_ok() && remote != path && *confirmed <= source.size,
+            TransferChanged
+        );
+        Ok((
+            UploadCheckpoint {
+                partial: Some((
+                    RemoteStage {
+                        path: path.clone(),
+                        session: Arc::downgrade(session),
+                        runtime: tokio::runtime::Handle::current(),
+                        keep: true,
+                    },
+                    *source,
+                )),
+                confirmed: *confirmed,
+                record: None,
+            },
+            target.clone(),
+        ))
+    }
+}
+
 struct RemoteStage {
+    keep: bool,
     path: String,
-    session: Arc<Sftp>,
+    session: std::sync::Weak<Sftp>,
     runtime: tokio::runtime::Handle,
 }
 
 impl Drop for RemoteStage {
     fn drop(&mut self) {
-        let session = self.session.clone();
+        if self.keep {
+            return;
+        }
+        let Some(session) = self.session.upgrade() else {
+            return;
+        };
         let path = self.path.clone();
         self.runtime.spawn(async move {
             let _ = session.remove_file(&path).await;
@@ -99,7 +187,15 @@ impl Sftp {
                 .tempfile_in(parent)?;
             checkpoint.partial = Some((partial, stamp.clone(), target));
         }
-        let (partial, _, _) = checkpoint.partial.as_ref().unwrap();
+        let (partial, _, _) = checkpoint.partial.as_mut().unwrap();
+        if let Some(record) = &checkpoint.record {
+            record(&SavedProgress(Partial::Download(
+                partial.path().into(),
+                stamp.clone(),
+                target,
+            )))?;
+            partial.disable_cleanup(true);
+        }
         let mut output = tokio::fs::File::from_std(partial.reopen()?);
         let offset = output.metadata().await?.len();
         validate_offset(offset, stamp.size)?;
@@ -140,7 +236,7 @@ impl Sftp {
         mut progress: impl FnMut(u64),
     ) -> anyhow::Result<u64> {
         if let Some((stage, _)) = &mut checkpoint.partial {
-            stage.session = self.clone();
+            stage.session = Arc::downgrade(self);
         }
         let mut input = tokio::fs::File::open(local).await?;
         let source = LocalStamp::from_metadata(input.metadata().await?)?;
@@ -188,7 +284,8 @@ impl Sftp {
             checkpoint.partial = Some((
                 RemoteStage {
                     path,
-                    session: self.clone(),
+                    session: Arc::downgrade(self),
+                    keep: false,
                     runtime: tokio::runtime::Handle::current(),
                 },
                 source,
@@ -196,6 +293,20 @@ impl Sftp {
             (output, 0)
         };
 
+        let stage = &mut checkpoint.partial.as_mut().unwrap().0;
+        let save = |n| -> anyhow::Result<()> {
+            if let Some(record) = &checkpoint.record {
+                record(&SavedProgress(Partial::Upload(
+                    stage.path.clone(),
+                    source,
+                    target.cloned(),
+                    n,
+                )))?;
+            }
+            Ok(())
+        };
+        save(offset)?;
+        stage.keep = checkpoint.record.is_some();
         input.seek(SeekFrom::Start(offset)).await?;
         output.seek(SeekFrom::Start(offset)).await?;
         checkpoint.confirmed = offset;
@@ -213,6 +324,7 @@ impl Sftp {
                 &mut progress,
             )
             .await?;
+            save(checkpoint.confirmed)?;
         }
         let complete = checkpoint.confirmed;
         output.close().await?;
@@ -297,5 +409,31 @@ mod tests {
                 .is_err()
         );
         assert!(validate_offset(7, 6).is_err());
+    }
+}
+
+#[test]
+fn restored_download_must_be_a_regular_sibling_stage() {
+    let dir = tempfile::tempdir().unwrap();
+    let dest = dir.path().join("final");
+    let path = dir.path().join(".wqshell-test.part");
+    std::fs::write(&path, b"temp").unwrap();
+    let saved = SavedProgress(Partial::Download(
+        path.clone(),
+        FileStamp {
+            size: 6,
+            modified: Some(1),
+        },
+        None,
+    ));
+    assert!(saved.download(&dest).is_ok());
+    assert!(path.exists());
+    assert!(saved.download(&path).is_err());
+    assert!(saved.download(&dir.path().join("other/final")).is_err());
+    #[cfg(unix)]
+    {
+        std::fs::remove_file(&path).unwrap();
+        std::os::unix::fs::symlink(&dest, &path).unwrap();
+        assert!(saved.download(&dest).is_err());
     }
 }

@@ -8,6 +8,7 @@ license = "MIT"
 
 [dependencies]
 anyhow = "1"
+serde = { version = "1", features = ["derive"] }
 encoding_rs = "0.8"
 wqshell-ssh = { path = "../wqshell-ssh" }
 russh = { version = "0.63", default-features = false, features = ["flate2", "ring", "rsa"] }

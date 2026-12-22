@@ -1,7 +1,7 @@
 //! SFTP file operations over an authenticated SSH connection.
 
 mod resumable;
-pub use resumable::{DownloadCheckpoint, TransferChanged, UploadCheckpoint};
+pub use resumable::{SavedProgress, DownloadCheckpoint, TransferChanged, UploadCheckpoint};
 
 use std::path::Path;
 use std::sync::Arc;
@@ -22,6 +22,7 @@ const REMOTE_FILE_CHANGED: &str = "remote file changed; reload before saving";
 
 /// The size and modification time of a remote file.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct FileStamp {
     pub size: u64,
     pub modified: Option<u64>,
@@ -84,6 +85,7 @@ pub struct Entry {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct UploadTarget {
     pub regular: bool,
     pub directory: bool,
