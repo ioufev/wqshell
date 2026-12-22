@@ -612,6 +612,7 @@ struct NetworkGroup {
     process: String,
     local: String,
     listening: bool,
+    listeners: BTreeSet<String>,
     remote_hosts: BTreeSet<String>,
     connections: usize,
     sent: u64,
@@ -1876,8 +1877,11 @@ impl Workspace {
                         }
                     });
                 });
+                let forward = Self::forwarding_shortcut(tab_id, cx);
                 state.docker = Some(cx.new(|cx| {
-                    crate::docker_overview::DockerOverview::new(terminal, access, host, open_files, reveal, window, cx)
+                    let mut view = crate::docker_overview::DockerOverview::new(terminal, access, host, open_files, reveal, window, cx);
+                    view.forward = Some(forward);
+                    view
                 }));
             }
             if kind == ToolKind::Transfers {
@@ -4378,7 +4382,7 @@ impl Workspace {
         } else {
             let active_tool = state.active;
             if active_tool == ToolKind::Network && state.network_table.is_none() {
-                state.network_table = Some(network_table::create(window, cx));
+                state.network_table = Some(network_table::create(Self::forwarding_shortcut(tab_id, cx), window, cx));
             }
             let split = state
                 .session_split
@@ -4787,6 +4791,26 @@ impl Workspace {
                 visual::status_bar(cx).id("empty-session-status").test_support().into_any_element()
             })
             .into_any_element()
+    }
+
+    fn forwarding_shortcut(tab_id: usize, cx: &Context<Self>) -> crate::forward_target::Open {
+        let owner = cx.entity().downgrade();
+        Rc::new(move |target, http, window, cx| {
+            let Some(workspace) = owner.upgrade() else { return };
+            let state = workspace.read(cx);
+            let Some(tab) = state.tabs.iter().find(|t| t.id == tab_id) else { return };
+            let host = tab.host.clone();
+            let store = state.store.clone();
+            let owner = owner.clone();
+            crate::forward_dialog::open_target(&host.clone(), store, target, http, window, cx,
+                Rc::new(move |id, window, cx| {
+                    let _ = owner.update(cx, |this, cx| {
+                        if !this.tabs.iter().any(|tab| tab.id == tab_id && tab.host.id == host.id) { return; }
+                        this.activate_tool(tab_id, ToolKind::Forwarding, window, cx);
+                        this.start_tunnel(tab_id, &host, id, cx);
+                    });
+                }));
+        })
     }
 
     fn start_tunnel(
@@ -5218,7 +5242,7 @@ impl Workspace {
                                     rule_to_edit.clone(),
                                     window,
                                     cx,
-                                    Rc::new(move |cx| {
+                                    Rc::new(move |_, _, cx| {
                                         let _ = workspace.update(cx, |_, cx| cx.notify());
                                     }),
                                 );
@@ -5303,7 +5327,7 @@ impl Workspace {
                                     edit_store.clone(),
                                     window,
                                     cx,
-                                    Rc::new(move |cx| {
+                                    Rc::new(move |_, _, cx| {
                                         let _ = workspace.update(cx, |_, cx| cx.notify());
                                     }),
                                 );
@@ -7203,6 +7227,9 @@ fn group_network_sockets<'a>(
             });
         let listening = matches!(socket.state.as_str(), "LISTEN" | "UNCONN");
         if listening {
+            if socket.state == "LISTEN" && socket.protocol.eq_ignore_ascii_case("tcp") {
+                group.listeners.insert(socket.local.clone());
+            }
             group.listening = true;
             group.local = socket.local.clone();
         }
@@ -7696,6 +7723,8 @@ mod tests {
         assert_eq!(groups.len(), 1);
         assert!(groups[0].listening);
         assert_eq!(groups[0].local, "0.0.0.0:22");
+        assert_eq!(groups[0].listeners.iter().collect::<Vec<_>>(), vec!["0.0.0.0:22"]);
+        assert!(group_network_sockets(&sockets[1..])[0].listeners.is_empty());
         assert_eq!(groups[0].connections, 2);
         assert_eq!(groups[0].remote_hosts.len(), 1);
         assert_eq!(groups[0].sent, 300);

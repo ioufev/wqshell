@@ -5,14 +5,16 @@ pub(super) type State = TableState<Network>;
 const WIDTHS: [f32; 9] = [104., 116., 136., 72., 104., 104., 104., 104., 108.];
 pub(super) struct Network {
     pub rows: Vec<NetworkGroup>,
+    forward: crate::forward_target::Open,
     widths: [f32; 9],
 }
 
-pub(super) fn create(window: &mut Window, cx: &mut App) -> Entity<State> {
+pub(super) fn create(forward: crate::forward_target::Open, window: &mut Window, cx: &mut App) -> Entity<State> {
     let table = cx.new(|cx| {
         TableState::new(
             Network {
                 rows: Vec::new(),
+                forward,
                 widths: crate::columns::load("network", WIDTHS),
             },
             window,
@@ -104,6 +106,10 @@ impl TableDelegate for Network {
         let Some(g) = self.rows.get(row) else {
             return menu;
         };
+        let targets = g.listeners.iter().filter_map(|addr| {
+            crate::forward_target::Target::new(&g.process, socket_host(addr), socket_port(addr))
+        }).collect::<Vec<_>>();
+        menu = crate::forward_target::menu(menu, &targets, &self.forward);
         for (label, value) in [
             (t!("Copy local address"), g.local.clone()),
             (

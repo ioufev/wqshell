@@ -91,10 +91,17 @@ struct RulesModel {
 
 /// Manage the port forwarding rules applied when this host's terminal connects.
 pub fn open(host: &Host, store: Store, window: &mut Window, cx: &mut App) {
-    open_form(host, store, None, None, window, cx);
+    open_form(host, store, None, None, None, window, cx);
 }
 
-type RuleAdded = Rc<dyn Fn(&mut App)>;
+type RuleAdded = Rc<dyn Fn(String, &mut Window, &mut App)>;
+
+pub(crate) fn open_target(
+    host: &Host, store: Store, target: crate::forward_target::Target, http: bool,
+    window: &mut Window, cx: &mut App, on_added: RuleAdded,
+) {
+    open_form(host, store, None, Some((target, http)), Some(on_added), window, cx);
+}
 
 pub(crate) fn open_new(
     host: &Host,
@@ -103,7 +110,7 @@ pub(crate) fn open_new(
     cx: &mut App,
     on_added: RuleAdded,
 ) {
-    open_form(host, store, None, Some(on_added), window, cx);
+    open_form(host, store, None, None, Some(on_added), window, cx);
 }
 
 pub(crate) fn open_edit(
@@ -114,13 +121,14 @@ pub(crate) fn open_edit(
     cx: &mut App,
     on_saved: RuleAdded,
 ) {
-    open_form(host, store, Some(rule), Some(on_saved), window, cx);
+    open_form(host, store, Some(rule), None, Some(on_saved), window, cx);
 }
 
 fn open_form(
     host: &Host,
     store: Store,
     existing: Option<ForwardRule>,
+    preset: Option<(crate::forward_target::Target, bool)>,
     on_added: Option<RuleAdded>,
     window: &mut Window,
     cx: &mut App,
@@ -138,7 +146,9 @@ fn open_form(
     }
     .into_owned();
 
-    let initial_direction = existing.as_ref().map_or(0, |rule| match rule.direction {
+    let shortcut = preset.is_some();
+    let default_row = if preset.as_ref().is_some_and(|(_, http)| *http) { 3 } else { 0 };
+    let initial_direction = existing.as_ref().map_or(default_row, |rule| match rule.direction {
         ForwardDirection::Local => 0,
         ForwardDirection::Remote => 1,
         ForwardDirection::Dynamic => 2,
@@ -154,7 +164,13 @@ fn open_form(
     });
     let drafts: [RuleDraft; 4] = std::array::from_fn(|index| {
         let existing = existing.as_ref().filter(|_| index == initial_direction);
-        RuleDraft::new(existing, window, cx)
+        let seed = preset.as_ref().filter(|_| matches!(index, 0 | 3)).map(|(target, _)| ForwardRule {
+            name: target.name.clone(), target_host: target.host.clone(), target_port: target.port,
+            listen_port: if index == 0 { target.port } else { 0 },
+            direction: if index == 0 { ForwardDirection::Local } else { ForwardDirection::Http },
+            id: String::new(), host_id: host_id.clone(), listen_host: String::new(), enabled: true,
+        });
+        RuleDraft::new(existing.or(seed.as_ref()), window, cx)
     });
     let existing_domain = existing
         .as_ref()
@@ -165,7 +181,7 @@ fn open_form(
     let domain = cx.new(|cx| {
         InputState::new(window, cx)
             .placeholder("excalidraw")
-            .default_value(service.to_owned())
+            .default_value(preset.as_ref().map(|(target, _)| target.service()).unwrap_or_else(|| service.to_owned()))
     });
     let saved_host = store.host(&host_id).ok().flatten();
     let alias = saved_host
@@ -412,6 +428,8 @@ fn open_form(
                                         .when(!editing, |button| button.icon(IconName::Plus))
                                         .label(if editing {
                                             t!("Save")
+                                        } else if shortcut {
+                                            t!("Create and start")
                                         } else if creating {
                                             t!("Create")
                                         } else {
@@ -458,13 +476,23 @@ fn open_form(
                                                 rule.id = existing.id.clone();
                                                 rule.enabled = existing.enabled;
                                             }
+                                            if shortcut {
+                                                let rules = match add_store.forward_rules(&host_id) {
+                                                    Ok(rules) => rules,
+                                                    Err(err) => { window.push_notification(err.to_string(), cx); return; }
+                                                };
+                                                if rules.iter().any(|other| conflicts(&rule, other, &alias)) {
+                                                    window.push_notification(t!("A rule already uses this local port or domain. Change it or use the existing rule."), cx);
+                                                    return;
+                                                }
+                                            }
                                             if let Err(err) = add_store.save_forward_rule(&rule) {
                                                 window.push_notification(format!("{err:#}"), cx);
                                                 return;
                                             }
                                             if let Some(on_added) = &on_added {
                                                 window.close_dialog(cx);
-                                                on_added(cx);
+                                                on_added(rule.id, window, cx);
                                                 return;
                                             }
                                             add_model.update(cx, |model, cx| {
@@ -478,9 +506,11 @@ fn open_form(
                             div()
                                 .text_sm()
                                 .text_color(cx.theme().muted_foreground)
-                                .child(t!(
-                                    "Rules apply the next time this host's terminal connects."
-                                )),
+                                .child(if shortcut {
+                                    t!("Saving starts the rule in this session.")
+                                } else {
+                                    t!("Rules apply the next time this host's terminal connects.")
+                                }),
                         ),
                 )
             })
@@ -641,6 +671,16 @@ pub fn build_rule(
         target_port,
         enabled: true,
     })
+}
+
+fn conflicts(rule: &ForwardRule, other: &ForwardRule, alias: &str) -> bool {
+    use ForwardDirection::*;
+    match (rule.direction, other.direction) {
+        (Local | Dynamic, Local | Dynamic) => rule.listen_port == other.listen_port,
+        (Http, Http) => rule.listen_host.eq_ignore_ascii_case(&effective_http_domain(
+            &other.listen_host, (!alias.is_empty()).then_some(alias))),
+        _ => false,
+    }
 }
 
 fn rule_label(rule: &ForwardRule) -> String {

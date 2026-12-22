@@ -13,6 +13,7 @@ mod docker_compose;
 mod docker_session;
 pub mod file_icons;
 pub mod forward_dialog;
+mod forward_target;
 pub mod group_dialog;
 mod group_task;
 pub mod host_dialog;

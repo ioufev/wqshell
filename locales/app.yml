@@ -4615,3 +4615,18 @@ _version: 2
 "Bash / Zsh · Directory and command status":
   en: "Bash / Zsh · Directory and command status"
   zh-CN: "Bash / Zsh · 识别当前目录和命令状态"
+"Create TCP forwarding":
+  en: "Create TCP forwarding"
+  zh-CN: "新建 TCP 转发"
+"Create HTTP mapping":
+  en: "Create HTTP mapping"
+  zh-CN: "新建 HTTP 映射"
+"Create and start":
+  en: "Create and start"
+  zh-CN: "创建并启动"
+"Saving starts the rule in this session.":
+  en: "Saving starts the rule in this session."
+  zh-CN: "保存后将在当前会话中启动转发。"
+"A rule already uses this local port or domain. Change it or use the existing rule.":
+  en: "A rule already uses this local port or domain. Change it or use the existing rule."
+  zh-CN: "已有规则使用该本地端口或域名，请修改或使用已有规则。"

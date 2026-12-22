@@ -469,6 +469,7 @@ pub(crate) struct DockerOverview {
     request: u64,
     list_scroll: ScrollHandle,
     detail_scroll: ScrollHandle,
+    pub(crate) forward: Option<crate::forward_target::Open>,
     open_files: OpenFiles,
     reveal_archive: RevealArchive,
 }
@@ -533,6 +534,7 @@ impl DockerOverview {
             request: 0,
             list_scroll: ScrollHandle::new(),
             detail_scroll: ScrollHandle::new(),
+            forward: None,
             open_files,
             reveal_archive,
         };
@@ -1751,6 +1753,12 @@ impl DockerOverview {
         let view = cx.entity().downgrade();
         let actions = Lifecycle::available(&container.state);
         let running = container.state == "running";
+        let forward = self.forward.clone();
+        let published = if running && self.instances.get(self.active).is_some_and(|(_, instance)| {
+            instance.endpoint.is_empty() || instance.endpoint.starts_with("unix://")
+        }) {
+            crate::forward_target::published(&container.names, &row.ports)
+        } else { Vec::new() };
         let details_id = id.clone();
         let files_target = self.instances.get(self.active).map(|(engine, instance)| {
             (*engine, instance.id.clone(), container.id.clone())
@@ -1909,8 +1917,12 @@ impl DockerOverview {
                             .tool()
                             .label("⋯")
                             .tooltip(t!("More"))
-                            .disabled(actions.is_empty() || self.busy || self.elevated)
+                            .disabled(self.busy || ((actions.is_empty() || self.elevated) && (published.is_empty() || forward.is_none())))
                             .dropdown_menu(move |menu, _, _| {
+                                let menu = if let Some(open) = &forward {
+                                    crate::forward_target::menu(menu, &published, open)
+                                } else { menu };
+                                if menu_target.is_none() { return menu; }
                                 actions.iter().copied().fold(menu, |menu, action| {
                                     let target = menu_target.clone();
                                     let view = view.clone();
