@@ -16,6 +16,9 @@ pub(super) struct QuickControls {
     pub(super) updates: settings_dialog::QuickUpdates,
     sync: Option<Entity<SyncForm>>,
     watch: Option<Subscription>,
+    proxy: Option<crate::sync::proxy::Endpoint>,
+    detecting: bool,
+    detection: Option<Task<()>>,
     background_slider: Option<(Entity<SliderState>, Subscription)>,
 }
 
@@ -90,6 +93,17 @@ impl Workspace {
                             .map(|form| cx.observe(form, |_, _, cx| cx.notify()));
                     }
                 } else if *open {
+                    this.quick.proxy = None;
+                    this.quick.detecting = true;
+                    let executor = cx.background_executor().clone();
+                    this.quick.detection = Some(cx.spawn(async move |owner,cx| {
+                        let proxy=executor.spawn(async {crate::sync::proxy::Settings::configured_endpoint().ok()}).await;
+                        let _=owner.update(cx, |this,cx| {
+                            this.quick.proxy=proxy;
+                            this.quick.detecting=false;
+                            cx.notify();
+                        });
+                    }));
                     let image = this.terminal_background_image.is_some();
                     let visuals = &this.terminal_visuals;
                     let slider = cx.new(|_| {
@@ -127,6 +141,7 @@ impl Workspace {
                 };
                 let this = workspace.read(cx);
                 let popup = cx.entity().downgrade();
+                let proxy_popup=popup.clone();
                 let settings_owner = workspace.clone();
                 let settings = Button::new("quick-settings")
                     .small()
@@ -185,6 +200,37 @@ impl Workspace {
                                 .child(settings),
                         )
                         .child(this.quick_preferences(&workspace, cx))
+                        .when_some(this.active_tab.and_then(|i|this.tabs.get(i)).and_then(|tab|match &tab.state{
+                            TabState::Open(view) if view.read(cx).terminal.read(cx).is_connected()=>Some(view.clone()),
+                            _=>None,
+                        }),|panel,view|{
+                            let active=view.read(cx).proxy_endpoint();
+                            let pending=view.read(cx).proxy_pending();
+                            let configured=this.quick.proxy;
+                            let detecting=this.quick.detecting && active.is_none();
+                            let popup=proxy_popup.clone();
+                            let configure=workspace.clone();
+                            let info=if pending{t!("Starting proxy…").into_owned()}
+                                else if detecting{t!("Detecting proxy…").into_owned()}
+                                else if let Some(endpoint)=active.or(configured){crate::sync::proxy::endpoint_label(endpoint)}
+                                else{t!("No local proxy detected").into_owned()};
+                            let toggle=gpui_kit::component::switch::Switch::new("quick-terminal-proxy").small()
+                                .checked(active.is_some()).disabled(pending||detecting||active.or(configured).is_none())
+                                .accessibility_label(t!("Terminal proxy"))
+                                .on_click(move|enabled,window,cx|{
+                                    let _=popup.update(cx,|state,cx|state.dismiss(window,cx));
+                                    view.update(cx,|this,cx|this.request_proxy(if *enabled{configured}else{None},window,cx));
+                                });
+                            panel.child(v_flex().rounded_lg().bg(cx.theme().background).p_2().gap_1()
+                                .child(h_flex().items_center().justify_between().child(t!("Terminal proxy")).child(toggle))
+                                .child(div().text_xs().text_color(cx.theme().muted_foreground).child(if active.is_some(){t!("Temporary shell uses this computer’s proxy via SSH.")}else{t!("Let this server use your local proxy via SSH.")}))
+                                .child(h_flex().items_center().justify_between().child(div().text_xs().child(info))
+                                    .child(Button::new("quick-network-settings").xsmall().tool().label(t!("Configure"))
+                                        .on_click(move|_,window,cx|{
+                                            let _=proxy_popup.update(cx,|state,cx|state.dismiss(window,cx));
+                                            configure.update(cx,|this,cx|this.open_settings_section(Some(settings_dialog::SettingsSection::Network),window,cx));
+                                        }))))
+                        })
                         .into_any_element()
                 }
             })

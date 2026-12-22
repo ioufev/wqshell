@@ -1,5 +1,9 @@
 use super::*;
-use gpui_kit::{AppContext as _, WeakEntity};
+use crate::sync::proxy::{self, Endpoint};
+use gpui_kit::{
+    AppContext as _,
+    component::{checkbox::Checkbox, dialog::DialogButtonProps},
+};
 use wqshell_ssh::{Forward, SessionWriter};
 
 pub(super) struct Tunnel(SessionWriter, u64);
@@ -11,6 +15,7 @@ impl Drop for Tunnel {
 }
 
 pub(super) struct ProxyShell {
+    endpoint: Endpoint,
     pub view: Entity<TerminalView>,
     _tunnel: Tunnel,
     _observer: Subscription,
@@ -39,15 +44,71 @@ async fn open(
 }
 
 impl TerminalView {
-    pub(super) fn toggle_proxy(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(parent) = &self.proxy_parent {
-            let _ = parent.update(cx, |parent, cx| {
-                parent.proxy_shell = None;
-                parent.focus(window, cx);
-                cx.notify();
-            });
+    pub(crate) fn proxy_endpoint(&self) -> Option<Endpoint> {
+        self.proxy_shell.as_ref().map(|s| s.endpoint)
+    }
+
+    pub(crate) fn proxy_pending(&self) -> bool {
+        self.proxy_pending
+    }
+
+    pub(crate) fn request_proxy(
+        &mut self,
+        endpoint: Option<Endpoint>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.proxy_pending {
             return;
         }
+        let stopping = self.proxy_shell.is_some();
+        if stopping != endpoint.is_none() {
+            return;
+        }
+        if let Some(endpoint) = endpoint
+            && proxy::skip_confirmation()
+        {
+            self.start_proxy(endpoint, window, cx);
+            return;
+        }
+        let owner = cx.entity().downgrade();
+        let generation = self.terminal.read(cx).session_generation();
+        let host = self.host.name.clone();
+        let skip = Rc::new(std::cell::Cell::new(false));
+        let current = self.proxy_endpoint();
+        window.open_alert_dialog(cx,move |dialog,_,_|{
+            let owner=owner.clone();
+            let skip_click=skip.clone();
+            let skip_ok=skip.clone();
+            let text=if stopping{t!("Exiting stops programs in the temporary shell and returns to the original terminal.")}else{
+                t!("This server can use your local proxy through SSH. A temporary shell opens in the login directory. Other users on this server may also access the proxy.")
+            };
+            dialog.title(if stopping{t!("Exit proxy shell")}else{t!("Use local proxy")})
+              .description(v_flex().gap_2().child(host.clone()).child(proxy::endpoint_label(endpoint.or(current).unwrap())).child(text)
+                .when(!stopping,|body|body.child(Checkbox::new("skip-proxy-confirm").checked(skip.get())
+                  .label(t!("Do not ask again on this device").into_owned())
+                  .on_click(move|checked,window,_|{skip_click.set(*checked);window.refresh();}))))
+              .button_props(DialogButtonProps::default().show_cancel(true).cancel_text(t!("Cancel"))
+                .ok_text(if stopping{t!("Exit proxy shell")}else{t!("Enable proxy")})
+                .on_ok(move|_,window,cx|{
+                    let _=owner.update(cx,|this,cx|{
+                        if generation!=this.terminal.read(cx).session_generation() || current!=this.proxy_endpoint(){return;}
+                        if let Some(endpoint)=endpoint{
+                            if skip_ok.get() && let Err(err)=proxy::remember_confirmation(){window.push_notification(err.to_string(),cx);}
+                            this.start_proxy(endpoint,window,cx);
+                        }else{
+                            this.proxy_shell=None;
+                            cx.refresh_windows();
+                            this.focus(window,cx);
+                            cx.notify();
+                        }
+                    });
+                    true
+                }))
+        });
+    }
+
+    fn start_proxy(&mut self, endpoint: Endpoint, window: &mut Window, cx: &mut Context<Self>) {
         if self.proxy_pending || self.proxy_shell.is_some() {
             return;
         }
@@ -61,7 +122,7 @@ impl TerminalView {
         cx.spawn_in(window, async move |view, cx| {
             let result = async {
                 let endpoint = executor
-                    .spawn(async { crate::sync::proxy::Settings::terminal_endpoint() })
+                    .spawn(async move { proxy::Settings::check_endpoint(endpoint) })
                     .await?;
                 open(writer, endpoint).await
             }
@@ -95,10 +156,8 @@ impl TerminalView {
                     term
                 });
                 Terminal::attach(&terminal, session, cx);
-                let parent: WeakEntity<TerminalView> = cx.entity().downgrade();
                 let child = cx.new(|cx| {
                     let mut child = TerminalView::new(this.host.clone(), terminal.clone(), cx);
-                    child.proxy_parent = Some(parent);
                     child.focus_handle = this.focus_handle.clone();
                     child.set_terminal_font(
                         this.font_family.clone(),
@@ -123,10 +182,13 @@ impl TerminalView {
                 let observer = cx.observe(&terminal, |this, term, cx| {
                     if !term.read(cx).is_connected() {
                         this.proxy_shell = None;
+                        cx.refresh_windows();
                         cx.notify();
                     }
                 });
+                cx.refresh_windows();
                 this.proxy_shell = Some(ProxyShell {
+                    endpoint,
                     view: child,
                     _tunnel: tunnel,
                     _observer: observer,

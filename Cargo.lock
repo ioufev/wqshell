@@ -10213,6 +10213,7 @@ dependencies = [
  "url",
  "uuid",
  "windows-sys 0.61.2",
+ "winreg",
  "wqshell-hosts",
  "wqshell-sftp",
  "wqshell-ssh",

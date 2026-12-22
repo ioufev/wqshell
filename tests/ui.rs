@@ -1258,8 +1258,8 @@ fn settings_offer_system_light_and_dark_appearance(cx: &mut TestAppContext) {
         window.click("settings-network", cx);
         window.render_frame(cx);
         assert!(window.find("sync-proxy-auto").visible());
-        window.click("sync-proxy-manual", cx);
-        window.render_frame(cx);
+        assert!(window.find("terminal-system").visible());
+        assert!(window.find("test-terminal-proxy").visible());
         assert!(window.find("test-sync-proxy").visible());
         window.click("settings-sync", cx);
         window.render_frame(cx);

@@ -4522,3 +4522,59 @@ _version: 2
 "Local proxy port is reachable.":
   en: "Local proxy port is reachable."
   zh-CN: "本机代理端口可连接。"
+
+"Not saved.":
+  en: "Not saved."
+  zh-CN: "未保存。"
+
+"Use software proxy":
+  en: "Use software proxy"
+  zh-CN: "使用软件代理"
+
+"No local proxy detected":
+  en: "No local proxy detected"
+  zh-CN: "未检测到本机代理"
+
+"For cloud sync and account authorization. Does not change SSH connections.":
+  en: "For cloud sync and account authorization. Does not change SSH connections."
+  zh-CN: "用于云同步和账号授权，不影响 SSH 连接。"
+
+"Use Quick controls to let a remote server download through this computer’s proxy. Only the temporary shell uses it.":
+  en: "Use Quick controls to let a remote server download through this computer’s proxy. Only the temporary shell uses it."
+  zh-CN: "在右上角「快捷控制」开启后，远程服务器可借用本机代理下载文件。仅对临时 Shell 生效。"
+
+"Valid changes are saved automatically on this device.":
+  en: "Valid changes are saved automatically on this device."
+  zh-CN: "配置有效后自动保存，仅在本机生效。"
+
+"Exiting stops programs in the temporary shell and returns to the original terminal.":
+  en: "Exiting stops programs in the temporary shell and returns to the original terminal."
+  zh-CN: "退出将关闭临时 Shell 并返回原终端，正在执行的命令可能中断。"
+
+"This server can use your local proxy through SSH. A temporary shell opens in the login directory. Other users on this server may also access the proxy.":
+  en: "This server can use your local proxy through SSH. A temporary shell opens in the login directory. Other users on this server may also access the proxy."
+  zh-CN: "服务器将通过 SSH 隧道使用本机代理。临时 Shell 从登录目录启动，退出后返回原终端。同一服务器上的其他用户也可能使用该代理。"
+
+"Do not ask again on this device":
+  en: "Do not ask again on this device"
+  zh-CN: "本机不再提示开启确认"
+
+"Enable proxy":
+  en: "Enable proxy"
+  zh-CN: "开启代理"
+
+"Detecting proxy…":
+  en: "Detecting proxy…"
+  zh-CN: "正在检测代理…"
+
+"Temporary shell uses this computer’s proxy via SSH.":
+  en: "Temporary shell uses this computer’s proxy via SSH."
+  zh-CN: "临时 Shell 正通过 SSH 使用本机代理。"
+
+"Let this server use your local proxy via SSH.":
+  en: "Let this server use your local proxy via SSH."
+  zh-CN: "开启后，当前服务器可通过 SSH 使用本机代理。"
+
+"Enter an address and port":
+  en: "Enter a valid address and port."
+  zh-CN: "请填写有效的代理地址和端口。"

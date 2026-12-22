@@ -58,7 +58,6 @@ pub struct TerminalView {
     focus_handle: FocusHandle,
     proxy_pending: bool,
     proxy_shell: Option<proxy::ProxyShell>,
-    proxy_parent: Option<gpui_kit::WeakEntity<TerminalView>>,
     reconnect: Option<Reconnect>,
     last_auto_recovery: Option<std::time::Instant>,
     font_family: String,
@@ -115,7 +114,6 @@ impl TerminalView {
             focus_handle: cx.focus_handle(),
             proxy_pending: false,
             proxy_shell: None,
-            proxy_parent: None,
             reconnect: None,
             last_auto_recovery: None,
             font_family: settings.terminal_font,
@@ -646,9 +644,7 @@ impl Render for TerminalView {
                     .child(div().text_sm().child(t!("Local proxy · Temporary shell")))
                     .child(Button::new("stop-terminal-proxy").small().tool().label(t!("Exit proxy shell"))
                         .on_click(cx.listener(|this, _, window, cx| {
-                            this.proxy_shell = None;
-                            this.focus(window, cx);
-                            cx.notify();
+                            this.request_proxy(None, window, cx);
                         }))))
                 .child(shell.view.clone()).into_any_element();
         }
@@ -697,11 +693,6 @@ impl Render for TerminalView {
                             term.mode().contains(TermMode::ALT_SCREEN),
                         )
                     });
-                    let proxy_view = view.clone();
-                    let current = view.read(cx);
-                    let active = current.proxy_parent.is_some();
-                    let available = active || (current.reconnect.is_some() && current.terminal.read(cx).is_connected());
-                    let pending = current.proxy_pending;
                     let copy_view = view.clone();
                     let paste_view = view.clone();
                     let select_view = view.clone();
@@ -733,13 +724,6 @@ impl Render for TerminalView {
                             }),
                     )
                     .separator()
-                    .when(available, |menu| menu.item(
-                        PopupMenuItem::new(if active { t!("Exit proxy shell") } else if pending { t!("Starting proxy…") } else { t!("Use local proxy") })
-                            .disabled(pending)
-                            .on_click(move |_, window, cx| {
-                                proxy_view.update(cx, |this, cx| this.toggle_proxy(window, cx));
-                            }),
-                    ).separator())
                     .item(
                         PopupMenuItem::new(t!("Clear screen"))
                             .disabled(alt_screen)

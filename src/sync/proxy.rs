@@ -20,20 +20,81 @@ pub(crate) struct Settings {
     pub(super) mode: Mode,
     #[serde(default)]
     pub terminal: String,
+    #[serde(default)]
+    pub(super) source: Source,
     pub address: String,
 }
 
-fn automatic() -> Option<ureq::Proxy> {
-    let proxy = ureq::Proxy::try_from_env();
+pub(crate) type Endpoint = (std::net::SocketAddr, bool);
+
+#[derive(Clone, Copy, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum Source {
+    #[default]
+    System,
+    Software,
+    Manual,
+}
+
+pub(super) fn automatic() -> Option<ureq::Proxy> {
     #[cfg(target_os = "macos")]
-    if proxy.is_none() {
+    {
         let output = std::process::Command::new("/usr/sbin/scutil")
             .arg("--proxy")
             .output()
             .ok()?;
-        return mac_proxy(&String::from_utf8_lossy(&output.stdout));
+        mac_proxy(&String::from_utf8_lossy(&output.stdout))
     }
-    proxy
+    #[cfg(windows)]
+    {
+        let key = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER)
+            .open_subkey(r"Software\Microsoft\Windows\CurrentVersion\Internet Settings")
+            .ok()?;
+        if key.get_value::<u32, _>("ProxyEnable").ok()? != 1 {
+            return None;
+        }
+        let value = key.get_value::<String, _>("ProxyServer").ok()?;
+        windows_proxy(&value)
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    ureq::Proxy::try_from_env()
+}
+
+#[cfg(any(windows, test))]
+fn windows_proxy(value: &str) -> Option<ureq::Proxy> {
+    let parse = |host: &str, scheme: &str| {
+        let host = host.trim();
+        if host.contains("://") {
+            ureq::Proxy::new(host).ok()
+        } else {
+            ureq::Proxy::new(&format!("{scheme}://{host}")).ok()
+        }
+    };
+    if !value.contains('=') {
+        return parse(value, "http");
+    }
+    ["https", "http", "socks"].into_iter().find_map(|kind| {
+        let host = value
+            .split(';')
+            .filter_map(|entry| entry.trim().split_once('='))
+            .find(|(k, _)| k.eq_ignore_ascii_case(kind))?
+            .1;
+        parse(host, if kind == "socks" { "socks5" } else { "http" })
+    })
+}
+
+pub(crate) fn endpoint_label((addr, socks): Endpoint) -> String {
+    format!("{}  {addr}", if socks { "SOCKS5" } else { "HTTP" })
+}
+
+pub(crate) fn skip_confirmation() -> bool {
+    super::config::root().is_some_and(|root| root.join("proxy-confirmed").exists())
+}
+
+pub(crate) fn remember_confirmation() -> Result<()> {
+    let root = super::config::root().ok_or_else(|| anyhow::anyhow!("Missing settings folder"))?;
+    std::fs::create_dir_all(&root)?;
+    Ok(std::fs::write(root.join("proxy-confirmed"), b"1")?)
 }
 
 #[cfg(any(target_os = "macos", test))]
@@ -57,7 +118,17 @@ fn mac_proxy(text: &str) -> Option<ureq::Proxy> {
 impl Settings {
     pub fn load(root: &Path) -> Result<Self> {
         match std::fs::read(root.join("proxy.json")) {
-            Ok(data) => Ok(serde_json::from_slice(&data)?),
+            Ok(data) => {
+                let mut settings: Self = serde_json::from_slice(&data)?;
+                if !settings.terminal.is_empty()
+                    && serde_json::from_slice::<serde_json::Value>(&data)?
+                        .get("source")
+                        .is_none()
+                {
+                    settings.source = Source::Manual;
+                }
+                Ok(settings)
+            }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
             Err(error) => Err(error.into()),
         }
@@ -83,9 +154,9 @@ impl Settings {
     }
 
     pub fn validate(&self) -> Result<()> {
-        if !self.terminal.is_empty() {
-            Self::local_endpoint(ureq::Proxy::new(&self.terminal)?)?;
+        if self.source == Source::Manual {
             Self::validate_url(&self.terminal)?;
+            Self::local_endpoint(ureq::Proxy::new(&self.terminal)?)?;
         }
         if self.mode != Mode::Manual {
             return Ok(());
@@ -93,13 +164,8 @@ impl Settings {
         Self::validate_url(&self.address)
     }
 
-    fn validate_url(value: &str) -> Result<()> {
-        let invalid = || {
-            anyhow::anyhow!(
-                "{}",
-                t!("Enter an HTTP or SOCKS5 URL with a host and port, without credentials.")
-            )
-        };
+    pub(super) fn validate_url(value: &str) -> Result<()> {
+        let invalid = || anyhow::anyhow!("{}", t!("Enter an address and port"));
         let address = url::Url::parse(value.trim()).map_err(|_| invalid())?;
         ensure!(
             !value
@@ -157,26 +223,37 @@ impl Settings {
         Ok(((ip, proxy.port()).into(), !matches!(proxy.protocol(), Http)))
     }
 
-    pub(crate) fn terminal_endpoint() -> Result<(std::net::SocketAddr, bool)> {
+    pub(crate) fn configured_endpoint() -> Result<Endpoint> {
         let root = super::config::root()
             .ok_or_else(|| anyhow::anyhow!("{}", t!("Cannot locate the local sync folder.")))?;
-        let settings = Self::load(&root)?;
-        settings.check_terminal_endpoint()
+        Self::load(&root)?.resolve_terminal(automatic())
     }
 
-    pub(super) fn check_terminal_endpoint(&self) -> Result<(std::net::SocketAddr, bool)> {
+    pub(super) fn resolve_terminal(&self, system: Option<ureq::Proxy>) -> Result<Endpoint> {
+        let proxy = match self.source {
+            Source::System => system,
+            Source::Software => match self.mode {
+                Mode::Auto => system,
+                Mode::Direct => None,
+                Mode::Manual => Some(ureq::Proxy::new(&self.address)?),
+            },
+            Source::Manual => Some(ureq::Proxy::new(&self.terminal)?),
+        }
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "{}",
+                t!("Set a loopback HTTP or SOCKS5 proxy in Connection and network.")
+            )
+        })?;
+        Self::local_endpoint(proxy)
+    }
+
+    pub(super) fn check_terminal_endpoint(&self) -> Result<Endpoint> {
         self.validate()?;
-        let proxy = if self.terminal.is_empty() {
-            self.http()?.build().proxy().cloned().ok_or_else(|| {
-                anyhow::anyhow!(
-                    "{}",
-                    t!("Set a loopback HTTP or SOCKS5 proxy in Connection and network.")
-                )
-            })?
-        } else {
-            ureq::Proxy::new(&self.terminal)?
-        };
-        let endpoint = Self::local_endpoint(proxy)?;
+        Self::check_endpoint(self.resolve_terminal(automatic())?)
+    }
+
+    pub(crate) fn check_endpoint(endpoint: Endpoint) -> Result<Endpoint> {
         std::net::TcpStream::connect_timeout(&endpoint.0, Duration::from_secs(3)).map_err(
             |err| {
                 anyhow::anyhow!(
@@ -253,6 +330,36 @@ mod tests {
             ..loaded
         };
         assert!(direct.http().unwrap().build().proxy().is_none());
+    }
+
+    #[test]
+    fn independent_proxy_sources() {
+        let system = windows_proxy("http=localhost:1234;https=127.0.0.1:7890");
+        let mut settings = Settings {
+            mode: Mode::Direct,
+            ..Default::default()
+        };
+        assert_eq!(
+            settings.resolve_terminal(system.clone()).unwrap().0.port(),
+            7890
+        );
+        settings.source = Source::Software;
+        assert!(settings.resolve_terminal(system.clone()).is_err());
+        settings.mode = Mode::Manual;
+        settings.address = "http://localhost:8000".into();
+        assert_eq!(
+            settings.resolve_terminal(system.clone()).unwrap().0.port(),
+            8000
+        );
+        settings.source = Source::Manual;
+        settings.terminal = "socks5://127.0.0.1:1080".into();
+        assert!(settings.resolve_terminal(None).unwrap().1);
+        let dir = tempfile::tempdir().unwrap();
+        settings.source = Source::System;
+        settings.save(dir.path()).unwrap();
+        let saved = Settings::load(dir.path()).unwrap();
+        assert!(saved.source == Source::System);
+        assert_eq!(saved.terminal, settings.terminal);
     }
 
     #[test]

@@ -22,6 +22,7 @@ use super::{
 };
 use crate::i18n::t;
 
+mod network;
 type Reload = Rc<dyn Fn(&mut App)>;
 
 const JIANGUOYUN_DAV: &str = "https://dav.jianguoyun.com/dav/wqshell/";
@@ -129,6 +130,7 @@ pub fn page(
                 form.update(cx, |this, cx| {
                     if this.network_page != network {
                         this.network_page = network;
+                        if network { this.detect_proxy(cx); }
                         cx.notify();
                     }
                 });
@@ -215,32 +217,22 @@ fn build_form(
             Ok(proxy) => (proxy, None),
             Err(error) => (ProxySettings::default(), Some((error.to_string(), true))),
         };
-        let proxy_address = cx.new(|cx| {
-            InputState::new(window, cx)
-                .default_value(proxy.address.clone())
-                .placeholder("http://127.0.0.1:7890")
-        });
-        let terminal_proxy = cx.new(|cx| InputState::new(window, cx)
-            .default_value(proxy.terminal.clone()).placeholder(t!("Use the software proxy")));
-        for input in [&proxy_address, &terminal_proxy] {
-            cx.subscribe(input, |this: &mut SyncForm, _, event: &InputEvent, cx| {
-                if matches!(event, InputEvent::Change) {
-                    this.proxy_status = None;
-                    cx.notify();
-                }
-            })
-            .detach();
-        }
+        let editors = [
+            network::Editor::new(&proxy.address, window, cx),
+            network::Editor::new(&proxy.terminal, window, cx),
+        ];
         SyncForm {
             network_page: false,
-            terminal_proxy,
+            editors,
+            saved_proxy: proxy.clone(),
+            system_proxy: None,
+            source: proxy.source,
             compact: false,
             profiles: super::config::profiles(&root).unwrap_or_default(),
             active_location: location,
             forgetting: None,
             restored_location: None,
             proxy_mode: proxy.mode,
-            proxy_address,
             proxy_status,
             testing_proxy: false,
             store,
@@ -276,14 +268,16 @@ fn build_form(
 
 pub(crate) struct SyncForm {
     network_page: bool,
-    terminal_proxy: Entity<InputState>,
+    editors: [network::Editor; 2],
+    saved_proxy: ProxySettings,
+    system_proxy: Option<ureq::Proxy>,
+    source: super::proxy::Source,
     compact: bool,
     profiles: Vec<Location>,
     active_location: Option<Location>,
     forgetting: Option<Location>,
     restored_location: Option<(Location, [u8; 32])>,
     proxy_mode: Mode,
-    proxy_address: Entity<InputState>,
     proxy_status: Option<(String, bool)>,
     testing_proxy: bool,
     store: Store,
@@ -954,14 +948,6 @@ impl SyncForm {
         }
     }
 
-    fn proxy_settings(&self, cx: &App) -> ProxySettings {
-        ProxySettings {
-            terminal: self.terminal_proxy.read(cx).value().trim().to_owned(),
-            mode: self.proxy_mode,
-            address: self.proxy_address.read(cx).value().trim().to_owned(),
-        }
-    }
-
     fn test_proxy(&mut self, terminal: bool, window: &mut Window, cx: &mut Context<Self>) {
         let settings = self.proxy_settings(cx);
         let root = self.root.clone();
@@ -1000,124 +986,6 @@ impl SyncForm {
         })
         .detach();
         cx.notify();
-    }
-
-    fn render_proxy(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        use gpui_kit::component::{h_flex, v_flex};
-
-        v_flex()
-            .border_1()
-            .border_color(cx.theme().border)
-            .rounded_md()
-            .p_3()
-            .gap_2()
-            .child(
-                div()
-                    .text_sm()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(t!("Software proxy")),
-            )
-            .child(
-                h_flex().gap_2().flex_wrap().children(
-                    [
-                        ("sync-proxy-auto", Mode::Auto, t!("Automatic")),
-                        ("sync-proxy-direct", Mode::Direct, t!("Direct connection")),
-                        ("sync-proxy-manual", Mode::Manual, t!("Manual proxy")),
-                    ]
-                    .into_iter()
-                    .map(|(id, mode, label)| {
-                        let button = Button::new(id)
-                            .small()
-                            .label(label)
-                            .disabled(self.testing_proxy);
-                        let button = if self.proxy_mode == mode {
-                            button.secondary()
-                        } else {
-                            button.outline()
-                        };
-                        button.on_click(cx.listener(move |this, _, _, cx| {
-                            this.proxy_mode = mode;
-                            this.proxy_status = None;
-                            cx.notify();
-                        }))
-                    }),
-                ),
-            )
-            .when(self.proxy_mode == Mode::Manual, |body| {
-                body.child(div().text_sm().child(t!("HTTP or SOCKS5 proxy URL")))
-                    .child(crate::dialog_input::form_input(
-                        &self.proxy_address,
-                        window,
-                        cx,
-                        |input| input.disabled(self.testing_proxy),
-                    ))
-            })
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(t!(
-                        "Automatic uses environment or system proxy settings. Applies to sync and authorization on this device."
-                    )),
-            )
-            .child(div().mt_2().font_weight(FontWeight::SEMIBOLD).child(t!("Terminal proxy")))
-            .child(crate::dialog_input::form_input(&self.terminal_proxy, window, cx, |input| input.disabled(self.testing_proxy)))
-            .child(div().text_xs().text_color(cx.theme().muted_foreground)
-                .child(t!("Optional local URL, e.g. socks5://127.0.0.1:1080. Start a temporary shell from the terminal menu. Other users on the remote host may access the forwarded proxy.")))
-            .child(
-                h_flex()
-                    .gap_2()
-                    .justify_end()
-                    .flex_wrap()
-                    .child(
-                        Button::new("test-terminal-proxy").small().outline()
-                            .label(t!("Test local port"))
-                            .disabled(self.testing_proxy)
-                            .on_click(cx.listener(|this, _, window, cx| this.test_proxy(true, window, cx))),
-                    )
-                    .child(
-                        Button::new("test-sync-proxy")
-                            .small()
-                            .outline()
-                            .label(if self.testing_proxy {
-                                t!("Testing connection…")
-                            } else {
-                                t!("Test sync connection")
-                            })
-                            .disabled(self.testing_proxy)
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.test_proxy(false, window, cx)),
-                            ),
-                    )
-                    .child(
-                        Button::new("save-sync-proxy")
-                            .small()
-                            .outline()
-                            .label(t!("Save"))
-                            .disabled(self.testing_proxy)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.proxy_status =
-                                    Some(match this.proxy_settings(cx).save(&this.root) {
-                                        Ok(()) => (t!("Saved.").into_owned(), false),
-                                        Err(error) => (error.to_string(), true),
-                                    });
-                                cx.notify();
-                            })),
-                    ),
-            )
-            .when_some(self.proxy_status.as_ref(), |body, (text, failed)| {
-                body.child(
-                    div()
-                        .text_sm()
-                        .text_color(if *failed {
-                            cx.theme().danger
-                        } else {
-                            cx.theme().muted_foreground
-                        })
-                        .child(text.clone()),
-                )
-            })
-            .into_any_element()
     }
 
     fn sync_button(&self, label: std::borrow::Cow<'static, str>, blocked: bool, cx: &mut Context<Self>) -> Button {
@@ -1808,6 +1676,32 @@ mod tests {
             div()
                 .child(self.0.clone())
         }
+    }
+
+    #[gpui_kit::test]
+    fn network_proxy_modes_save_independently(cx:&mut TestAppContext){
+        use super::super::proxy::{Settings,Mode,Source};
+        cx.update(gpui_kit::init);
+        let data=tempfile::tempdir().unwrap();
+        let initial=Settings { mode:Mode::Manual, address:"http://127.0.0.1:7890".into(),terminal:"socks5://127.0.0.1:1080".into(),source:Source::Manual };
+        initial.save(data.path()).unwrap();
+        let handle=cx.open_window(size(px(760.),px(660.)),|window,cx|{
+            let form=build_form(data.path().to_owned(), Store::open_in_memory().unwrap(),Arc::new(MemorySecretStore::default()),Rc::new(|_|panic!("must not sync")),window,cx);
+            form.update(cx,|this,_|this.network_page=true);
+            let settings=cx.new(|_|TestSettings(form));
+            Root::new(settings,window,cx)
+        });
+        cx.update_window(handle.into(),|_,window,cx|{
+            for id in ["sync-proxy-direct","terminal-system","sync-proxy-manual","terminal-manual"]{
+                window.render_frame(cx);
+                window.click(id,cx);
+                let saved=Settings::load(data.path()).unwrap();
+                assert_eq!(saved.address,initial.address);
+                assert_eq!(saved.terminal,initial.terminal);
+                assert!((saved.mode==Mode::Direct)==matches!(id,"sync-proxy-direct"|"terminal-system"));
+                assert!((saved.source==Source::System)==matches!(id,"terminal-system"|"sync-proxy-manual"));
+            }
+        }).unwrap();
     }
 
     #[test]

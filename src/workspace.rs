@@ -3973,7 +3973,9 @@ impl Workspace {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(div().size(px(6.)).rounded_full().bg(status_color)),
+                    .when_else(matches!(&tab.state, TabState::Open(view) if view.read(cx).proxy_endpoint().is_some()),
+                         |el| el.child(Icon::new(IconName::Network).size(px(14.))),
+                         |el| el.child(div().size(px(6.)).rounded_full().bg(status_color))),
             )
             .child(
                 div()
