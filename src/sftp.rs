@@ -293,13 +293,53 @@ impl TransferLog {
         self.cancel = Some(cancel);
     }
 
+    fn cancel_job(&mut self, job: &Arc<journal::Journal>, cx: &App) {
+        if let Some(pending) = self
+            .pending_files
+            .iter()
+            .find(|p| Arc::ptr_eq(&p.job, job))
+            .cloned()
+            && let Some(view) = self.file_view.as_ref().and_then(WeakEntity::upgrade)
+        {
+            let view = view.read(cx);
+            let sftp = view.sftp.clone();
+            view.runtime.spawn(async move {
+                let mut checkpoint = pending.checkpoint.lock().await;
+                match &mut *checkpoint {
+                    FileCheckpoint::Saved(saved)
+                        if pending.upload && pending.elevated == sftp.is_elevated() =>
+                    {
+                        if let Ok((mut state, _)) = saved.upload(&pending.remote, &sftp) {
+                            state.discard(&sftp);
+                        }
+                    }
+                    FileCheckpoint::Saved(saved) if !pending.upload => {
+                        if let Ok(mut state) = saved.download(&pending.local) {
+                            state.discard();
+                        }
+                    }
+                    FileCheckpoint::Download(state) => state.discard(),
+                    FileCheckpoint::Upload { state, .. }
+                        if pending.elevated == sftp.is_elevated() =>
+                    {
+                        state.discard(&sftp)
+                    }
+                    _ => {}
+                }
+            });
+        }
+        self.discard(job);
+    }
+
     fn discard(&mut self, job: &Arc<journal::Journal>) {
         job.clear();
-        self.pending_files.retain(|pending| !Arc::ptr_eq(&pending.job, job));
+        self.pending_files
+            .retain(|pending| !Arc::ptr_eq(&pending.job, job));
     }
 
     fn remember(&mut self, transfer: PendingFileTransfer) {
-        self.pending_files.retain(|pending| !Arc::ptr_eq(&pending.job, &transfer.job));
+        self.pending_files
+            .retain(|pending| !Arc::ptr_eq(&pending.job, &transfer.job));
         self.pending_files.push(transfer);
     }
 
@@ -326,7 +366,9 @@ impl TransferLog {
     }
 
     fn finish(&mut self, id: u64, bytes: Option<u64>, error: Option<String>, offer_sudo: bool) {
-        if self.active.as_ref().is_some_and(|a| a.id == id) { self.active_job = None; }
+        if self.active.as_ref().is_some_and(|a| a.id == id) {
+            self.active_job = None;
+        }
         let Some(active) = self.active.take() else {
             return;
         };
@@ -2199,8 +2241,8 @@ impl SftpView {
                 let mut checkpoint = transfer.checkpoint.lock().await;
                 if let FileCheckpoint::Saved(saved) = &*checkpoint {
                     *checkpoint = if transfer.upload {
-                        let (state,target) = saved.upload(&transfer.remote,&sftp)?;
-                        FileCheckpoint::Upload { state,target }
+                        let (state, target) = saved.upload(&transfer.remote, &sftp)?;
+                        FileCheckpoint::Upload { state, target }
                     } else {
                         FileCheckpoint::Download(saved.download(&transfer.local)?)
                     };
@@ -2318,7 +2360,11 @@ impl SftpView {
                                 || wqshell_sftp::is_remote_permission_denied(error)
                         }))
                 {
-                    this.transfers.update(cx, |log, _| { if let Some(job) = log.active_job.take() { log.discard(&job); } });
+                    this.transfers.update(cx, |log, _| {
+                        if let Some(job) = log.active_job.take() {
+                            log.discard(&job);
+                        }
+                    });
                 }
                 this.finish_transfer(result, upload, refresh_path.clone(), cx);
                 if refresh_failed_upload && this.remote.path == refresh_path && !this.remote.loading
@@ -3842,7 +3888,9 @@ impl TransferLog {
                                             .label(t!("Cancel"))
                                             .on_click(move |_, _, cx| {
                                                 log.update(cx, |this, cx| {
-                                                    if let Some(job) = this.active_job.take() { this.discard(&job); }
+                                                    if let Some(job) = this.active_job.take() {
+                                                        this.cancel_job(&job, cx);
+                                                    }
                                                     this.cancel_active();
                                                     cx.notify();
                                                 });
@@ -3881,61 +3929,78 @@ impl TransferLog {
                     this
                 }
             })
-            .children(self.pending_files.iter().filter(|_| idle).cloned().enumerate().map(|(index, pending)| {
-                    let job = pending.job.clone();
-                    let view = self.file_view.clone();
-                    let discard = resume_log.clone();
-                    div().child(
-                        h_flex()
-                            .gap_2()
-                            .px_3()
-                            .py_1()
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .text_xs()
-                                    .overflow_hidden()
-                                    .text_ellipsis()
-                                    .child(format!("{} {} ↔ {}", if pending.upload { "↑" } else { "↓" }, pending.local.display(),pending.remote)),
-                            )
-                            .child(
-                                Button::new(("resume-single-file",index))
-                                    .outline()
-                                    .xsmall()
-                                    .label(t!("Resume transfer"))
-                                    .disabled(view.as_ref().and_then(WeakEntity::upgrade).is_none())
-                                    .on_click(move |_, _, cx| {
-                                        if let Some(view) = &view {
-                                            let _ = view.update(cx, |view, cx| {
-                                                view.run_resumable_file(pending.clone(), cx)
+            .children(
+                self.pending_files
+                    .iter()
+                    .filter(|_| idle)
+                    .cloned()
+                    .enumerate()
+                    .map(|(index, pending)| {
+                        let job = pending.job.clone();
+                        let view = self.file_view.clone();
+                        let discard = resume_log.clone();
+                        div().child(
+                            h_flex()
+                                .gap_2()
+                                .px_3()
+                                .py_1()
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .text_xs()
+                                        .overflow_hidden()
+                                        .text_ellipsis()
+                                        .child(format!(
+                                            "{} {} ↔ {}",
+                                            if pending.upload { "↑" } else { "↓" },
+                                            pending.local.display(),
+                                            pending.remote
+                                        )),
+                                )
+                                .child(
+                                    Button::new(("resume-single-file", index))
+                                        .outline()
+                                        .xsmall()
+                                        .label(t!("Resume transfer"))
+                                        .disabled(
+                                            view.as_ref().and_then(WeakEntity::upgrade).is_none(),
+                                        )
+                                        .on_click(move |_, _, cx| {
+                                            if let Some(view) = &view {
+                                                let _ = view.update(cx, |view, cx| {
+                                                    view.run_resumable_file(pending.clone(), cx)
+                                                });
+                                            }
+                                        }),
+                                )
+                                .child(
+                                    Button::new(("discard-transfer-progress", index))
+                                        .destructive_tool(cx)
+                                        .xsmall()
+                                        .label(t!("Discard progress"))
+                                        .on_click(move |_, _, cx| {
+                                            discard.update(cx, |log, cx| {
+                                                log.cancel_job(&job, cx);
+                                                cx.notify();
                                             });
-                                        }
-                                    }),
-                            )
-                            .child(
-                                Button::new(("discard-transfer-progress",index))
-                                    .destructive_tool(cx)
-                                    .xsmall()
-                                    .label(t!("Discard progress"))
-                                    .on_click(move |_, _, cx| {
-                                        discard.update(cx, |log, cx| {
-                                            log.discard(&job);
-                                            cx.notify();
-                                        });
-                                    }),
-                            ),
+                                        }),
+                                ),
+                        )
+                    }),
+            )
+            .when(
+                history.is_empty() && idle && self.pending_files.is_empty(),
+                |list| {
+                    list.child(
+                        div()
+                            .p_4()
+                            .text_sm()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(t!("No transfers yet.")),
                     )
-                }))
-            .when(history.is_empty() && idle && self.pending_files.is_empty(), |list| {
-                list.child(
-                    div()
-                        .p_4()
-                        .text_sm()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(t!("No transfers yet.")),
-                )
-            })
+                },
+            )
             .when(!history.is_empty(), |list| {
                 list.child(
                     v_flex()
@@ -3964,13 +4029,17 @@ impl TransferLog {
                             } else {
                                 t!("Transfer completed")
                             };
-                            let detail = record.error.as_ref().map(|err| format!("{direction} · {err}")).unwrap_or_else(|| {
-                                format!(
-                                    "{direction} · {destination} · {} · {}",
-                                    format_size(record.bytes),
-                                    record.finished.format("%H:%M:%S")
-                                )
-                            });
+                            let detail = record
+                                .error
+                                .as_ref()
+                                .map(|err| format!("{direction} · {err}"))
+                                .unwrap_or_else(|| {
+                                    format!(
+                                        "{direction} · {destination} · {} · {}",
+                                        format_size(record.bytes),
+                                        record.finished.format("%H:%M:%S")
+                                    )
+                                });
                             let sudo_view = if record.offer_sudo && idle && !self.file_view_elevated
                             {
                                 self.file_view.clone()

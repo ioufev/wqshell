@@ -232,6 +232,11 @@ impl RawSftpSession {
         self.timeout.store(secs, Ordering::Relaxed);
     }
 
+    /// The subsystem can close while its parent SSH connection stays alive.
+    pub fn is_closed(&self) -> bool {
+        self.tx.is_closed()
+    }
+
     /// Setting limits. For the `limits@openssh.com` extension
     pub fn set_limits(&mut self, limits: Limits) {
         self.limits = limits;

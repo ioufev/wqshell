@@ -156,6 +156,24 @@ impl Drop for RemoteStage {
     }
 }
 
+impl DownloadCheckpoint {
+    pub fn discard(&mut self) {
+        if let Some((mut temp, _, _)) = self.partial.take() {
+            temp.disable_cleanup(false);
+        }
+    }
+}
+
+impl UploadCheckpoint {
+    pub fn discard(&mut self, session: &Arc<Sftp>) {
+        if let Some((mut stage, _)) = self.partial.take() {
+            stage.session = Arc::downgrade(session);
+            stage.runtime = tokio::runtime::Handle::current();
+            stage.keep = false;
+        }
+    }
+}
+
 impl Sftp {
     pub async fn download_resumable(
         &self,
@@ -169,11 +187,11 @@ impl Sftp {
         let target = LocalStamp::destination(local).await?;
         if let Some((_, previous, destination)) = &checkpoint.partial {
             if (previous, destination) != (&stamp, &target) {
-                checkpoint.partial = None;
+                checkpoint.discard();
                 return Err(TransferChanged.into());
             }
             if stamp.modified.is_none() {
-                checkpoint.partial = None;
+                checkpoint.discard();
             }
         }
         if checkpoint.partial.is_none() {
@@ -211,7 +229,7 @@ impl Sftp {
             || file_stamp(&self.session.metadata(remote).await?).as_ref() != Some(&stamp)
             || LocalStamp::destination(local).await? != target
         {
-            checkpoint.partial = None;
+            checkpoint.discard();
             return Err(TransferChanged.into());
         }
         let (partial, stamp, target) = checkpoint.partial.take().unwrap();
@@ -246,7 +264,7 @@ impl Sftp {
                 .as_ref()
                 .is_some_and(|(_, stamp)| *stamp != source)
         {
-            checkpoint.partial = None;
+            checkpoint.discard(self);
             return Err(TransferChanged.into());
         }
 
@@ -333,7 +351,7 @@ impl Sftp {
             || LocalStamp::from_metadata(tokio::fs::metadata(local).await?)? != source
             || self.upload_target(remote).await?.as_ref() != target
         {
-            checkpoint.partial = None;
+            checkpoint.discard(self);
             return Err(TransferChanged.into());
         }
         let staged = self.upload_target(staged_path).await?;
@@ -348,7 +366,7 @@ impl Sftp {
                 .replace_uploaded_file(staged_path, remote, target)
                 .await?
             {
-                checkpoint.partial = None;
+                checkpoint.discard(self);
                 return Err(TransferChanged.into());
             }
         } else {

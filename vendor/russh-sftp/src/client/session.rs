@@ -92,6 +92,11 @@ impl SftpSession {
         self.session.set_timeout(secs);
     }
 
+    /// The subsystem can close while its parent SSH connection stays alive.
+    pub fn is_closed(&self) -> bool {
+        self.session.is_closed()
+    }
+
     /// Closes the inner channel stream.
     pub async fn close(&self) -> SftpResult<()> {
         self.session.close_session()

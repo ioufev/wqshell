@@ -1,4 +1,4 @@
-use super::{Host, PendingFileTransfer, FileCheckpoint, PathBuf, Arc};
+use super::{Arc, FileCheckpoint, Host, PathBuf, PendingFileTransfer};
 use serde::{Deserialize, Serialize};
 use wqshell_sftp::SavedProgress;
 
@@ -114,6 +114,10 @@ pub(super) fn load(host: &Host) -> Vec<PendingFileTransfer> {
     let Some(dir) = directory().and_then(|p| std::fs::read_dir(p).ok()) else {
         return Vec::new();
     };
+    load_from(host, dir)
+}
+
+fn load_from(host: &Host, dir: std::fs::ReadDir) -> Vec<PendingFileTransfer> {
     dir.flatten()
         .filter_map(|f| {
             let path = f.path();
@@ -158,4 +162,41 @@ fn jobs_are_exclusive_and_cancellation_removes_only_one() {
     assert!(!a.exists() && b.exists());
     drop(second);
     assert!(Journal::claim(Some(b)).is_some());
+}
+
+#[test]
+fn restart_reloads_only_matching_jobs_and_discard_is_final() {
+    let tmp = tempfile::tempdir().unwrap();
+    let host = Host::new("test", "localhost", "alice");
+    let load = |h: &Host| load_from(h, std::fs::read_dir(tmp.path()).unwrap());
+    for n in 0..2 {
+        let progress:SavedProgress=serde_json::from_value(serde_json::json!({
+            "Download":[tmp.path().join(format!(".wqshell-{n}.part")),{"size":123,"modified":3},null]
+        })).unwrap();
+        let pending = PendingFileTransfer {
+            name: n.to_string(),
+            local: tmp.path().join(n.to_string()),
+            remote: format!("/tmp/{n}"),
+            total: 123,
+            upload: false,
+            elevated: false,
+            job: Journal::claim(Some(
+                tmp.path().join(format!("{}.json", uuid::Uuid::new_v4())),
+            ))
+            .unwrap(),
+            checkpoint: Arc::new(tokio::sync::Mutex::new(FileCheckpoint::Saved(
+                progress.clone(),
+            ))),
+        };
+        pending.recorder(&host)(&progress).unwrap();
+    }
+    let mut other = host.clone();
+    other.username = "bob".into();
+    assert!(load(&other).is_empty());
+    let jobs = load(&host);
+    assert_eq!(jobs.len(), 2);
+    assert!(load(&host).is_empty());
+    jobs[0].job.clear();
+    drop(jobs);
+    assert_eq!(load(&host).len(), 1);
 }

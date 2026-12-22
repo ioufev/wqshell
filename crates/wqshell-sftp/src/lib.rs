@@ -880,7 +880,7 @@ impl Sftp {
     }
 
     pub fn is_closed(&self) -> bool {
-        self.handle.is_closed()
+        self.handle.is_closed() || self.session.is_closed()
     }
 
     /// Close only this channel when another consumer owns the transport.
