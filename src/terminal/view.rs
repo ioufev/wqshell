@@ -519,6 +519,19 @@ impl TerminalView {
             cx.stop_propagation();
             return;
         }
+        if keystroke.modifiers.control
+            && keystroke.modifiers.shift
+            && !keystroke.modifiers.alt
+            && !keystroke.modifiers.platform
+            && matches!(keystroke.key.as_str(), "up" | "down")
+            && self.terminal.update(cx, |terminal, _| {
+                terminal.navigate_prompt(keystroke.key == "up")
+            })
+        {
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
         if keystroke.modifiers.platform && keystroke.key == "c" {
             self.copy(window, cx);
             return;

@@ -369,7 +369,7 @@ impl Workspace {
                     .items_center()
                     .justify_center()
                     .p_6()
-                    .child(content.child(footer)),
+                    .child(content.child(footer).child(self.layout_button(cx))),
             )
             .into_any_element()
     }

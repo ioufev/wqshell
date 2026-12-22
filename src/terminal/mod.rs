@@ -67,6 +67,7 @@ pub struct Terminal {
     term: Arc<FairMutex<AlacTerm>>,
     processor: Processor,
     reports: shell::Reports,
+    prompts: std::collections::VecDeque<i32>,
     event_rx: std::sync::mpsc::Receiver<Event>,
     size: TermSize,
     writer: Option<SessionWriter>,
@@ -113,6 +114,7 @@ impl Terminal {
             term: Arc::new(FairMutex::new(term)),
             processor: Processor::new(),
             reports: Default::default(),
+            prompts: Default::default(),
             event_rx,
             size,
             writer: None,
@@ -221,7 +223,55 @@ impl Terminal {
     pub fn feed(&mut self, bytes: &[u8]) {
         self.reports.feed(bytes);
         let mut term = self.term.lock();
-        self.processor.advance(&mut *term, bytes);
+        let mut start = 0;
+        for (index, end) in self
+            .reports
+            .prompt_offsets
+            .iter()
+            .copied()
+            .chain(std::iter::once(bytes.len()))
+            .enumerate()
+        {
+            let history = term.history_size() as i32;
+            // Once scrollback fills, history_size stops growing. Track the previous
+            // top row by its backing allocation without copying any terminal text.
+            let anchor = (!self.prompts.is_empty() && !term.mode().contains(TermMode::ALT_SCREEN))
+                .then(|| std::ptr::from_ref(&term.grid()[Line(0)][Column(0)]));
+            self.processor.advance(&mut *term, &bytes[start..end]);
+            start = end;
+            if term.mode().contains(TermMode::ALT_SCREEN) {
+                continue;
+            }
+            let now = term.history_size() as i32;
+            if let Some(anchor) = anchor {
+                if now < history {
+                    self.prompts.clear();
+                } else if now == 10_000 && !std::ptr::eq(anchor, &term.grid()[Line(0)][Column(0)]) {
+                    // Bound work after large bursts or a screen reset.
+                    if let Some(shift) = (1..=now.min(512))
+                        .find(|i| std::ptr::eq(anchor, &term.grid()[Line(-*i)][Column(0)]))
+                    {
+                        for row in &mut self.prompts {
+                            *row -= shift - (now - history);
+                        }
+                        while self.prompts.front().is_some_and(|row| *row < 0) {
+                            self.prompts.pop_front();
+                        }
+                    } else {
+                        self.prompts.clear();
+                    }
+                }
+            }
+            if index < self.reports.prompt_offsets.len() {
+                let row = now + term.grid().cursor.point.line.0;
+                if self.prompts.back() != Some(&row) {
+                    if self.prompts.len() == 512 {
+                        self.prompts.pop_front();
+                    }
+                    self.prompts.push_back(row);
+                }
+            }
+        }
         while let Ok(event) = self.event_rx.try_recv() {
             match event {
                 Event::PtyWrite(text) => {
@@ -334,12 +384,13 @@ impl Terminal {
         (!text.is_empty()).then_some(text)
     }
 
-    pub fn clear_screen(&self) {
+    pub fn clear_screen(&mut self) {
         let mut term = self.term.lock();
         if term.mode().contains(TermMode::ALT_SCREEN) {
             return;
         }
 
+        self.prompts.clear();
         let last_column = Column(term.columns() - 1);
         let screen_end = Line(term.screen_lines() as i32);
         let grid = term.grid_mut();
@@ -418,6 +469,29 @@ impl Terminal {
             .and_then(|writer| writer.stop_forward(id).ok())
     }
 
+    fn navigate_prompt(&mut self, previous: bool) -> bool {
+        let mut term = self.term.lock();
+        if self.prompts.is_empty() || term.mode().contains(TermMode::ALT_SCREEN) {
+            return false;
+        }
+        let bottom = term.history_size() as i32;
+        let top = bottom - term.grid().display_offset() as i32;
+        let target = if previous {
+            self.prompts.iter().copied().filter(|r| *r < top).max()
+        } else {
+            self.prompts
+                .iter()
+                .copied()
+                .filter(|r| *r > top)
+                .min()
+                .or(Some(bottom))
+        };
+        if let Some(row) = target {
+            term.scroll_display(Scroll::Delta(top - row.min(bottom)));
+        }
+        true
+    }
+
     pub fn scroll(&mut self, delta: i32) {
         self.term.lock().scroll_display(Scroll::Delta(delta));
     }
@@ -425,6 +499,9 @@ impl Terminal {
     pub fn resize(&mut self, columns: usize, rows: usize) {
         if columns == 0 || rows == 0 || (self.size.columns == columns && self.size.rows == rows) {
             return;
+        }
+        if columns != self.size.columns {
+            self.prompts.clear();
         }
         self.size = TermSize { columns, rows };
         self.term.lock().resize(self.size);
@@ -451,6 +528,7 @@ impl Terminal {
         fresh.feed(format!("\r\n── {message} ──\r\n").as_bytes());
         self.term = fresh.term;
         self.processor = fresh.processor;
+        self.prompts.clear();
         self.reports = fresh.reports;
         self.event_rx = fresh.event_rx;
         self.title = None;
@@ -721,4 +799,20 @@ fn output_batches_preserve_order_and_disconnect() {
     let (echo, end) = output_batch(SessionEvent::Output(vec![b'x']), &mut rx);
     assert_eq!(echo, b"x");
     assert!(end.is_none());
+}
+
+#[cfg(test)]
+#[test]
+fn prompt_navigation_handles_fragmented_and_batched_markers() {
+    let mut t = Terminal::new(30, 3);
+    t.feed(b"\x1b]133;");
+    t.feed(b"A\x07$ one\r\n1\r\n\x1b]633;A\x07$ two\r\n2\r\n3\r\n4");
+    assert!(t.navigate_prompt(true));
+    assert_eq!(t.term.lock().grid().display_offset(), 1);
+    t.navigate_prompt(true);
+    assert_eq!(t.term.lock().grid().display_offset(), 3);
+    t.navigate_prompt(false);
+    assert_eq!(t.term.lock().grid().display_offset(), 1);
+    t.clear_screen();
+    assert!(!t.navigate_prompt(true));
 }

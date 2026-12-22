@@ -4630,3 +4630,16 @@ _version: 2
 "A rule already uses this local port or domain. Change it or use the existing rule.":
   en: "A rule already uses this local port or domain. Change it or use the existing rule."
   zh-CN: "已有规则使用该本地端口或域名，请修改或使用已有规则。"
+
+"Save workspace":
+  en: "Save workspace"
+  zh-CN: "保存工作区"
+"Restore workspace":
+  en: "Restore workspace"
+  zh-CN: "恢复工作区"
+"Workspace saved.":
+  en: "Workspace saved."
+  zh-CN: "工作区已保存。"
+"Saved hosts are unavailable.":
+  en: "Saved hosts are unavailable."
+  zh-CN: "工作区中的主机均已移除。"

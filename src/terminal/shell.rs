@@ -23,6 +23,7 @@ pub struct ShellState {
 #[derive(Default)]
 pub(super) struct Reports {
     pub state: ShellState,
+    pub prompt_offsets: Vec<usize>,
     escape: bool,
     collecting: bool,
     payload: Vec<u8>,
@@ -31,6 +32,7 @@ pub(super) struct Reports {
 
 impl Reports {
     pub fn feed(&mut self, bytes: &[u8]) {
+        self.prompt_offsets.clear();
         let mut remaining = bytes;
         while !remaining.is_empty() {
             if !self.collecting && !self.escape {
@@ -44,7 +46,7 @@ impl Reports {
             if self.escape {
                 self.escape = false;
                 if self.collecting && b == b'\\' {
-                    self.finish();
+                    self.finish(bytes.len() - remaining.len());
                     continue;
                 }
                 self.collecting = b == b']';
@@ -54,7 +56,7 @@ impl Reports {
                 self.escape = true;
             } else if self.collecting {
                 match b {
-                    7 => self.finish(),
+                    7 => self.finish(bytes.len() - remaining.len()),
                     0..=31 | 127 => self.collecting = false,
                     _ if self.payload.len() < 8192 => self.payload.push(b),
                     _ => self.collecting = false,
@@ -63,7 +65,7 @@ impl Reports {
         }
     }
 
-    fn finish(&mut self) {
+    fn finish(&mut self, offset: usize) {
         self.collecting = false;
         let data = &self.payload[..];
         if let Some(raw) = data.strip_prefix(b"7;") {
@@ -83,7 +85,12 @@ impl Reports {
         {
             let mut parts = marker.split(|b| *b == b';');
             match parts.next() {
-                Some(b"A") => self.state.phase = ShellPhase::Prompt,
+                Some(b"A") => {
+                    self.state.phase = ShellPhase::Prompt;
+                    if self.prompt_offsets.len() < 512 {
+                        self.prompt_offsets.push(offset);
+                    }
+                }
                 Some(b"B") => self.state.phase = ShellPhase::Input,
                 Some(b"C") => {
                     self.state.phase = ShellPhase::Running;

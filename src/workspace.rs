@@ -1,6 +1,7 @@
 mod quick_controls;
 mod tab_picker;
 mod home;
+mod layout;
 mod network_table;
 
 use crate::visual::ToolbarButton as _;
