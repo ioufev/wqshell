@@ -10191,6 +10191,7 @@ dependencies = [
  "gpui-kit",
  "hmac",
  "image",
+ "memchr",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "percent-encoding",
@@ -10258,6 +10259,7 @@ name = "wqshell-ssh"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "bytes",
  "getrandom 0.4.3",
  "http-body-util",
  "hyper",

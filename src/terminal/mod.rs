@@ -78,6 +78,28 @@ pub struct Terminal {
     palette: theme::Palette,
 }
 
+// Drain only data already available. Never hold a keystroke echo for
+// another packet. A final packet can overshoot by at most one SSH chunk.
+fn output_batch(
+    first: SessionEvent,
+    events: &mut tokio::sync::mpsc::Receiver<SessionEvent>,
+) -> (Vec<u8>, Option<SessionEvent>) {
+    let SessionEvent::Output(mut bytes) = first else {
+        return (Vec::new(), Some(first));
+    };
+    for _ in 1..64 {
+        if bytes.len() >= wqshell_ssh::OUTPUT_CHUNK_BYTES {
+            break;
+        }
+        match events.try_recv() {
+            Ok(SessionEvent::Output(next)) => bytes.extend_from_slice(&next),
+            Ok(end) => return (bytes, Some(end)),
+            Err(_) => break,
+        }
+    }
+    (bytes, None)
+}
+
 impl Terminal {
     pub fn new(columns: usize, rows: usize) -> Self {
         let (tx, event_rx) = std::sync::mpsc::channel();
@@ -127,29 +149,39 @@ impl Terminal {
         });
         let entity = entity.downgrade();
         cx.spawn(async move |cx| {
+            use std::time::{Duration, Instant};
+            let mut slice = Instant::now();
+            let mut processed = 0;
             while let Some(event) = events.recv().await {
+                let (bytes, end) = output_batch(event, &mut events);
+                processed += bytes.len();
                 let updated = entity.update(cx, |terminal, cx| {
                     if terminal.session_generation != generation {
                         return false;
                     }
-                    match event {
-                        SessionEvent::Output(bytes) => terminal.feed(&bytes),
-                        SessionEvent::Disconnected {
-                            reason,
-                            transport_lost,
-                        } => {
-                            terminal.reports = Default::default();
-                            terminal.transport_lost = transport_lost;
-                            terminal.writer = None;
-                            terminal.status = TerminalStatus::Disconnected { reason };
-                        }
+                    if !bytes.is_empty() {
+                        terminal.feed(&bytes);
                     }
                     terminal.flush_clipboard(cx);
+                    if let Some(SessionEvent::Disconnected { reason, transport_lost }) = end {
+                        terminal.reports = Default::default();
+                        terminal.transport_lost = transport_lost;
+                        terminal.writer = None;
+                        terminal.status = TerminalStatus::Disconnected { reason };
+                    }
                     cx.notify();
-                    true
+                    terminal.is_connected()
                 });
                 if !matches!(updated, Ok(true)) {
                     break;
+                }
+                // Even an always-ready channel must return control to GPUI.
+                if processed >= 128 * 1024 || slice.elapsed() >= Duration::from_millis(3) {
+                    if !events.is_empty() {
+                        cx.background_executor().timer(Duration::from_millis(1)).await;
+                    }
+                    slice = Instant::now();
+                    processed = 0;
                 }
             }
         })
@@ -621,4 +653,72 @@ mod tests {
         terminal.send_input(b"x".to_vec());
         assert!(!terminal.is_connected());
     }
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "manual terminal output benchmark"]
+fn terminal_output_benchmark() {
+    use std::time::Instant;
+    let mut term = Terminal::new(120, 40);
+    let mut packet = [b'x'; 256];
+    packet[254..].copy_from_slice(b"\r\n");
+    let (tx, mut rx) = tokio::sync::mpsc::channel(wqshell_ssh::OUTPUT_QUEUE_DEPTH);
+    let start = Instant::now();
+    let producer = std::thread::spawn(move || {
+        for _ in 0..65536 {
+            tx.blocking_send(SessionEvent::Output(packet.to_vec()))
+                .unwrap();
+        }
+    });
+    let mut batches = 0;
+    let mut total = 0;
+    while let Some(event) = rx.blocking_recv() {
+        let (bytes, _) = output_batch(event, &mut rx);
+        term.feed(&bytes);
+        total += bytes.len();
+        batches += 1;
+    }
+    producer.join().unwrap();
+    assert_eq!(total, 16 * 1024 * 1024);
+    assert_eq!(term.term.lock().history_size(), 10_000);
+    eprintln!("16 MiB: {:?}, {batches} updates", start.elapsed());
+}
+
+#[cfg(test)]
+#[test]
+fn output_batches_preserve_order_and_disconnect() {
+    use tokio::sync::mpsc::channel;
+    use wqshell_ssh::OUTPUT_CHUNK_BYTES;
+    let (tx, mut rx) = channel(100);
+    let mut input = vec![b'a'; OUTPUT_CHUNK_BYTES - 1];
+    input.extend_from_slice("中文\x1b]7;file://vm/tmp/a%20b\x07\x1b[31mend".as_bytes());
+    for part in input.chunks(257) {
+        tx.try_send(SessionEvent::Output(part.to_vec())).unwrap();
+    }
+    tx.try_send(SessionEvent::Disconnected {
+        reason: Some("test".into()),
+        transport_lost: true,
+    })
+    .unwrap();
+    let mut term = Terminal::new(80, 24);
+    let mut received = Vec::new();
+    loop {
+        let (batch, end) = output_batch(rx.try_recv().unwrap(), &mut rx);
+        assert!(batch.len() < 2 * OUTPUT_CHUNK_BYTES);
+        term.feed(&batch);
+        received.extend_from_slice(&batch);
+        if let Some(event) = end {
+            assert!(matches!(event, SessionEvent::Disconnected {
+                reason: Some(reason), transport_lost: true
+            } if reason == "test"));
+            break;
+        }
+    }
+    assert_eq!(input, received);
+    assert_eq!(term.reported_directory(), Some(("vm", "/tmp/a b")));
+    assert!(rx.is_empty());
+    let (echo, end) = output_batch(SessionEvent::Output(vec![b'x']), &mut rx);
+    assert_eq!(echo, b"x");
+    assert!(end.is_none());
 }

@@ -133,3 +133,113 @@ async fn proxy_verifies_loopback_before_registration_and_revokes_streams() -> an
     })
     .await?
 }
+
+struct Burst(Option<oneshot::Sender<()>>);
+const BURST: usize = OUTPUT_QUEUE_DEPTH + 8;
+
+impl server::Handler for Burst {
+    type Error = russh::Error;
+    async fn auth_none(&mut self, _: &str) -> Result<server::Auth, Self::Error> {
+        Ok(server::Auth::Accept)
+    }
+    async fn channel_open_session(
+        &mut self,
+        _: Channel<server::Msg>,
+        reply: server::ChannelOpenHandle,
+        _: &mut server::Session,
+    ) -> Result<(), Self::Error> {
+        reply.accept().await;
+        Ok(())
+    }
+    async fn exec_request(
+        &mut self,
+        id: ChannelId,
+        _: &[u8],
+        session: &mut server::Session,
+    ) -> Result<(), Self::Error> {
+        session.channel_success(id)?;
+        for index in 0..BURST {
+            session.data(id, vec![index as u8; OUTPUT_CHUNK_BYTES + 1])?;
+        }
+        Ok(())
+    }
+    async fn data(
+        &mut self,
+        id: ChannelId,
+        data: &[u8],
+        session: &mut server::Session,
+    ) -> Result<(), Self::Error> {
+        assert_eq!(data, b"x");
+        self.0.take().unwrap().send(()).unwrap();
+        session.exit_status_request(id, 0)?;
+        session.close(id)
+    }
+}
+
+#[tokio::test]
+async fn saturated_output_keeps_input_live_and_delivers_tail() -> anyhow::Result<()> {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        let key = PrivateKey::new(Ed25519Keypair::from_seed(&[21; 32]).into(), "")?;
+        let public = key.public_key().clone();
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
+        let addr = listener.local_addr()?;
+        let (notify, input) = oneshot::channel();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let config = Arc::new(server::Config {
+                keys: vec![key],
+                ..Default::default()
+            });
+            let _ = server::run_stream(config, stream, Burst(Some(notify)))
+                .await
+                .unwrap()
+                .await;
+        });
+        let mut handle = client::connect(client_config(), addr, Pinned(public)).await?;
+        assert!(handle.authenticate_none("test").await?.success());
+        let channel = handle.channel_open_session().await?;
+        channel.exec(true, "burst").await?;
+        let (cmd, commands) = mpsc::unbounded_channel();
+        let (tx, mut rx) = mpsc::channel(OUTPUT_QUEUE_DEPTH);
+        let task = tokio::spawn(pump(
+            handle,
+            channel,
+            commands,
+            tx,
+            Default::default(),
+            Vec::new(),
+        ));
+        while rx.len() < OUTPUT_QUEUE_DEPTH {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        cmd.send(Command::Write(vec![b'x'])).unwrap();
+        input.await?;
+        let mut offset = 0;
+        loop {
+            match rx.recv().await.unwrap() {
+                SessionEvent::Output(bytes) => {
+                    assert!(bytes.len() <= OUTPUT_CHUNK_BYTES);
+                    assert!(
+                        bytes
+                            .iter()
+                            .enumerate()
+                            .all(|(i, b)| *b == ((offset + i) / (OUTPUT_CHUNK_BYTES + 1)) as u8)
+                    );
+                    offset += bytes.len();
+                }
+                SessionEvent::Disconnected {
+                    reason,
+                    transport_lost,
+                } => {
+                    assert!(reason.is_none() && !transport_lost);
+                    break;
+                }
+            }
+        }
+        assert_eq!(offset, BURST * (OUTPUT_CHUNK_BYTES + 1));
+        task.await?;
+        server.abort();
+        Ok::<_, anyhow::Error>(())
+    })
+    .await?
+}

@@ -34,7 +34,7 @@ impl Reports {
         let mut remaining = bytes;
         while !remaining.is_empty() {
             if !self.collecting && !self.escape {
-                let Some(i) = remaining.iter().position(|b| *b == 27) else {
+                let Some(i) = memchr::memchr(27, remaining) else {
                     return;
                 };
                 remaining = &remaining[i..];

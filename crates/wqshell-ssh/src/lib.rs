@@ -83,6 +83,20 @@ pub(crate) struct Target {
 }
 pub(crate) type ForwardTargets = Arc<Mutex<HashMap<(String, u32), Target>>>;
 
+/// Application queue payload limit per PTY: 32 × 16 KiB, plus the
+/// current SSH packet. Transport buffers and scrollback are separate.
+pub const OUTPUT_QUEUE_DEPTH: usize = 32;
+pub const OUTPUT_CHUNK_BYTES: usize = 16 * 1024;
+
+struct PendingOutput(bytes::Bytes);
+
+impl PendingOutput {
+    fn take_chunk(&mut self) -> SessionEvent {
+        let len = self.0.len().min(OUTPUT_CHUNK_BYTES);
+        SessionEvent::Output(self.0.split_to(len).to_vec())
+    }
+}
+
 #[derive(Debug)]
 pub enum SessionEvent {
     Output(Vec<u8>),
@@ -135,7 +149,7 @@ enum Command {
 pub struct Session {
     cmd_tx: mpsc::UnboundedSender<Command>,
     next_forward_id: Arc<AtomicU64>,
-    pub events: mpsc::UnboundedReceiver<SessionEvent>,
+    pub events: mpsc::Receiver<SessionEvent>,
 }
 
 /// Cloneable write side of a split [`Session`]. Dropping every writer
@@ -147,7 +161,7 @@ pub struct SessionWriter {
 }
 
 impl Session {
-    pub fn split(self) -> (SessionWriter, mpsc::UnboundedReceiver<SessionEvent>) {
+    pub fn split(self) -> (SessionWriter, mpsc::Receiver<SessionEvent>) {
         (
             SessionWriter {
                 cmd_tx: self.cmd_tx,
@@ -761,7 +775,7 @@ async fn open_shell_session<H: client::Handler<Error = anyhow::Error> + 'static>
         .context("shell request rejected")?;
 
     let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
-    let (event_tx, event_rx) = mpsc::unbounded_channel();
+    let (event_tx, event_rx) = mpsc::channel(OUTPUT_QUEUE_DEPTH);
     tokio::spawn(pump(
         handle, channel, cmd_rx, event_tx, forwards, keep_alive,
     ));
@@ -1261,10 +1275,11 @@ async fn exec_pty<H: client::Handler<Error = anyhow::Error>>(
     channel.request_pty(true, "xterm-256color", 80, 24, 0, 0, &[]).await?;
     channel.exec(true, command).await?;
     let (cmd_tx, mut commands) = mpsc::unbounded_channel();
-    let (events_tx, events) = mpsc::unbounded_channel();
+    let (events_tx, events) = mpsc::channel(OUTPUT_QUEUE_DEPTH);
     tokio::spawn(async move {
         let mut status = None;
         let mut reason = None;
+        let mut pending = PendingOutput(bytes::Bytes::new());
         let mut transport_lost = false;
         loop {
             tokio::select! {
@@ -1276,9 +1291,14 @@ async fn exec_pty<H: client::Handler<Error = anyhow::Error>>(
                     Some(Command::Close) | None => break,
                     _ => {}
                 },
-                message = channel.wait() => match message {
-                    Some(ChannelMsg::Data { data } | ChannelMsg::ExtendedData { data, .. }) => {
-                        if events_tx.send(SessionEvent::Output(data.to_vec())).is_err() { break; }
+                // Keep input, resize and close selectable while the UI is behind.
+                permit = events_tx.reserve(), if !pending.0.is_empty() => match permit {
+                    Ok(slot) => slot.send(pending.take_chunk()),
+                    Err(_) => break,
+                },
+                message = channel.wait(), if pending.0.is_empty() => match message {
+                    Some(ChannelMsg::Data { data }) | Some(ChannelMsg::ExtendedData { data, .. }) => {
+                        pending.0 = data;
                     }
                     Some(ChannelMsg::ExitStatus { exit_status }) => status = Some(exit_status),
                     Some(ChannelMsg::Failure) => { reason = Some("SSH rejected the interactive shell".into()); break; }
@@ -1294,7 +1314,7 @@ async fn exec_pty<H: client::Handler<Error = anyhow::Error>>(
         let _ = channel.close().await;
         let reason = reason.or_else(|| status.filter(|code| *code != 0)
             .map(|code| format!("remote shell exited with status {code}")));
-        let _ = events_tx.send(SessionEvent::Disconnected { reason, transport_lost });
+        let _ = events_tx.send(SessionEvent::Disconnected { reason, transport_lost }).await;
     });
     Ok(Session { cmd_tx, next_forward_id: Arc::new(AtomicU64::new(1)), events })
 }
@@ -1309,7 +1329,7 @@ async fn pump<H: client::Handler<Error = anyhow::Error> + 'static>(
     handle: Handle<H>,
     mut channel: russh::Channel<client::Msg>,
     mut cmd_rx: mpsc::UnboundedReceiver<Command>,
-    event_tx: mpsc::UnboundedSender<SessionEvent>,
+    event_tx: mpsc::Sender<SessionEvent>,
     forwards: ForwardTargets,
     keep_alive: Vec<Handle<ClientHandler>>,
 ) {
@@ -1317,6 +1337,7 @@ async fn pump<H: client::Handler<Error = anyhow::Error> + 'static>(
     let mut forward_tasks: HashMap<u64, RunningForward> = HashMap::new();
     let mut exit_status: Option<u32> = None;
     let mut reason: Option<String> = None;
+    let mut pending = PendingOutput(bytes::Bytes::new());
     let mut transport_lost = false;
     loop {
         tokio::select! {
@@ -1384,11 +1405,14 @@ async fn pump<H: client::Handler<Error = anyhow::Error> + 'static>(
                 }
                 Some(Command::Close) | None => break,
             },
-            msg = channel.wait() => match msg {
+            // Keep input, resize and close selectable while the UI is behind.
+            permit = event_tx.reserve(), if !pending.0.is_empty() => match permit {
+                Ok(slot) => slot.send(pending.take_chunk()),
+                Err(_) => break,
+            },
+            msg = channel.wait(), if pending.0.is_empty() => match msg {
                 Some(ChannelMsg::Data { data }) | Some(ChannelMsg::ExtendedData { data, .. }) => {
-                    if event_tx.send(SessionEvent::Output(data.to_vec())).is_err() {
-                        break;
-                    }
+                    pending.0 = data;
                 }
                 Some(ChannelMsg::ExitStatus { exit_status: status }) => {
                     exit_status = Some(status);
@@ -1433,7 +1457,7 @@ async fn pump<H: client::Handler<Error = anyhow::Error> + 'static>(
     let _ = event_tx.send(SessionEvent::Disconnected {
         reason,
         transport_lost,
-    });
+    }).await;
 }
 
 /// Set up one forward on a live handle. Returns the bound listen port.
@@ -1727,7 +1751,7 @@ mod tests {
     #[tokio::test]
     async fn session_commands_fail_after_close() {
         let (cmd_tx, cmd_rx) = mpsc::unbounded_channel::<Command>();
-        let (event_tx, events) = mpsc::unbounded_channel();
+        let (event_tx, events) = mpsc::channel(OUTPUT_QUEUE_DEPTH);
         drop(cmd_rx);
         drop(event_tx);
         let session = Session {
