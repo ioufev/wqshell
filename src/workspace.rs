@@ -2232,6 +2232,7 @@ impl Workspace {
             return;
         };
         let terminal_id = terminal.entity_id();
+        let generation = terminal.read(cx).session_generation();
         cx.notify();
         let timer = cx.background_executor().timer(Duration::from_secs(12));
         cx.spawn(async move |this, cx| {
@@ -2240,6 +2241,7 @@ impl Workspace {
                 let cpu_samples = (kind == ToolKind::Processes && result.is_ok())
                     .then(|| this.monitor.read(cx).process_cpu_samples(terminal_id));
                 if let Some(state) = this.tool_states.get_mut(&tab_id)
+                    && terminal.read(cx).session_generation() == generation
                     && kind.output(state).request == request
                     && state.terminal.as_ref().map(Entity::entity_id) == Some(terminal_id)
                 {
@@ -2328,6 +2330,9 @@ impl Workspace {
         else {
             return;
         };
+        if terminal.connection_task.is_some() || matches!(terminal.state, TabState::Connecting) {
+            return;
+        }
         let id = self.push_connecting_tab(terminal.host.clone(), TabKind::Sftp { terminal_id });
         self.start_connect(id, cx);
     }
@@ -2584,6 +2589,7 @@ impl Workspace {
             }
             let _ = tx.send(result);
         });
+        let attempt = task.id();
         if let Some(previous) = self.tabs[index]
             .connection_task
             .replace(task.abort_handle())
@@ -2599,6 +2605,9 @@ impl Workspace {
                 let Some(tab) = this.tabs.iter_mut().find(|tab| tab.id == tab_id) else {
                     return;
                 };
+                if tab.connection_task.as_ref().is_none_or(|task| task.id() != attempt) {
+                    return;
+                }
                 tab.connection_task = None;
                 if let Some(key) = result
                     .as_ref()
@@ -2868,6 +2877,15 @@ impl Workspace {
                         access.update(cx, |access, cx| access.replace_terminal(terminal.clone(), cx));
                         access
                     }),
+                    process_filter: state.process_filter.take(),
+                    process_filter_subscription: state.process_filter_subscription.take(),
+                    network_filter: state.network_filter.take(),
+                    network_filter_subscription: state.network_filter_subscription.take(),
+                    process_refresh: state.process_refresh.take(),
+                    process_paused: state.process_paused,
+                    process_column_widths: std::mem::take(&mut state.process_column_widths),
+                    process_sort: std::mem::take(&mut state.process_sort),
+                    resume_file_transfer: state.resume_file_transfer,
                     reconnect_files_path: state.reconnect_files_path.take(),
                     ..ToolState::default()
                 };
@@ -2905,8 +2923,11 @@ impl Workspace {
                     );
                 });
                 tab.state = TabState::Open(view);
-                if state.active == ToolKind::Command {
-                    self.refresh_remote_tool(terminal_tab_id, ToolKind::Command, cx);
+                let active = state.active;
+                if matches!(active, ToolKind::Network | ToolKind::Command | ToolKind::Processes)
+                    && !(active == ToolKind::Processes && state.process_paused)
+                {
+                    self.refresh_remote_tool(terminal_tab_id, active, cx);
                 }
                 if activate && !is_reconnect {
                     self.pending_focus = Some(terminal_tab_id);
@@ -4903,6 +4924,7 @@ impl Workspace {
             );
             return;
         };
+        let generation = terminal.read(cx).session_generation();
         self.set_tunnel_state(tab_id, &rule_id, TunnelState::Starting, cx);
         cx.spawn(async move |this, cx| {
             let result = match receiver.await {
@@ -4912,6 +4934,11 @@ impl Workspace {
                 ))),
             };
             let _ = this.update(cx, |this, cx| {
+                if terminal.read(cx).session_generation() != generation
+                    || this.tool_states.get(&tab_id).and_then(|s| s.terminal.as_ref()) != Some(&terminal)
+                {
+                    return;
+                }
                 let state = match result {
                     Ok(port) => TunnelState::Listening { id, port, http_domain },
                     Err(err) => TunnelState::Error(format!("{err:#}")),
@@ -4953,6 +4980,7 @@ impl Workspace {
             );
             return;
         };
+        let generation = terminal.read(cx).session_generation();
         self.set_tunnel_state(tab_id, &rule_id, TunnelState::Stopping, cx);
         cx.spawn(async move |this, cx| {
             let result = match receiver.await {
@@ -4962,6 +4990,11 @@ impl Workspace {
                 ))),
             };
             let _ = this.update(cx, |this, cx| {
+                if terminal.read(cx).session_generation() != generation
+                    || this.tool_states.get(&tab_id).and_then(|s| s.terminal.as_ref()) != Some(&terminal)
+                {
+                    return;
+                }
                 let state = match result {
                     Ok(()) => TunnelState::Stopped,
                     Err(err) => TunnelState::Error(format!("{err:#}")),
