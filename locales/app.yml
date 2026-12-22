@@ -4588,3 +4588,30 @@ _version: 2
 "Cannot verify the current directory on this SSH host.":
   en: "Cannot verify the current directory on this SSH host."
   zh-CN: "无法确认当前 SSH 主机上的终端目录，请检查是否进入了其他主机或容器。"
+"Temporary shell integration":
+  en: "Temporary shell integration"
+  zh-CN: "临时 Shell 集成"
+"Open a separate Bash or Zsh session to report directories and command status. Your original session stays open. Startup files are not modified.":
+  en: "Open a separate Bash or Zsh session to report directories and command status. Your original session stays open. Startup files are not modified."
+  zh-CN: "打开独立的 Bash 或 Zsh 会话，获取当前目录和命令状态。原终端保持运行，退出后即可返回。不会修改远端启动文件。"
+"Exit temporary shell":
+  en: "Exit temporary shell"
+  zh-CN: "退出临时 Shell"
+"Open temporary shell":
+  en: "Open temporary shell"
+  zh-CN: "打开临时 Shell"
+"Could not start temporary shell.":
+  en: "Could not start temporary shell."
+  zh-CN: "临时 Shell 启动失败。"
+"Temporary shell ended with an error. Check Bash or Zsh availability.":
+  en: "Temporary shell ended with an error. Check Bash or Zsh availability."
+  zh-CN: "临时 Shell 异常退出，请检查远端是否使用 Bash 或 Zsh。"
+"Exit temporary shell first":
+  en: "Exit temporary shell first"
+  zh-CN: "请先退出临时 Shell"
+"Exit proxy shell first":
+  en: "Exit proxy shell first"
+  zh-CN: "请先退出代理终端"
+"Bash / Zsh · Directory and command status":
+  en: "Bash / Zsh · Directory and command status"
+  zh-CN: "Bash / Zsh · 识别当前目录和命令状态"

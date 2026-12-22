@@ -205,23 +205,36 @@ impl Workspace {
                             _=>None,
                         }),|panel,view|{
                             let active=view.read(cx).proxy_endpoint();
+                            let integrated=view.read(cx).integration_active();
+                            let integration_view=view.clone();
+                            let integration_popup=proxy_popup.clone();
                             let pending=view.read(cx).proxy_pending();
                             let configured=this.quick.proxy;
                             let detecting=this.quick.detecting && active.is_none();
                             let popup=proxy_popup.clone();
                             let configure=workspace.clone();
-                            let info=if pending{t!("Starting proxy…").into_owned()}
+                            let info=if integrated{t!("Exit temporary shell first").into_owned()} else if pending{t!("Starting…").into_owned()}
                                 else if detecting{t!("Detecting proxy…").into_owned()}
                                 else if let Some(endpoint)=active.or(configured){crate::sync::proxy::endpoint_label(endpoint)}
                                 else{t!("No local proxy detected").into_owned()};
                             let toggle=gpui_kit::component::switch::Switch::new("quick-terminal-proxy").small()
-                                .checked(active.is_some()).disabled(pending||detecting||active.or(configured).is_none())
+                                .checked(active.is_some()).disabled(integrated||pending||detecting||active.or(configured).is_none())
                                 .accessibility_label(t!("Terminal proxy"))
                                 .on_click(move|enabled,window,cx|{
                                     let _=popup.update(cx,|state,cx|state.dismiss(window,cx));
                                     view.update(cx,|this,cx|this.request_proxy(if *enabled{configured}else{None},window,cx));
                                 });
                             panel.child(v_flex().rounded_lg().bg(cx.theme().background).p_2().gap_1()
+                                .child(h_flex().items_center().justify_between().child(t!("Temporary shell integration"))
+                                    .child(gpui_kit::component::switch::Switch::new("quick-shell-integration").small()
+                                        .checked(integrated).disabled(pending||active.is_some())
+                                        .accessibility_label(t!("Temporary shell integration"))
+                                        .on_click(move|_,window,cx|{
+                                            let _=integration_popup.update(cx,|state,cx|state.dismiss(window,cx));
+                                            integration_view.update(cx,|this,cx|this.request_integration(window,cx));
+                                        })))
+                                .child(div().text_xs().text_color(cx.theme().muted_foreground).child(if active.is_some(){t!("Exit proxy shell first")}else{t!("Bash / Zsh · Directory and command status")})))
+                            .child(v_flex().rounded_lg().bg(cx.theme().background).p_2().gap_1()
                                 .child(h_flex().items_center().justify_between().child(t!("Terminal proxy")).child(toggle))
                                 .child(div().text_xs().text_color(cx.theme().muted_foreground).child(if active.is_some(){t!("Temporary shell uses this computer’s proxy via SSH.")}else{t!("Let this server use your local proxy via SSH.")}))
                                 .child(h_flex().items_center().justify_between().child(div().text_xs().child(info))

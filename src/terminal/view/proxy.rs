@@ -15,8 +15,7 @@ impl Drop for Tunnel {
 }
 
 pub(super) struct ProxyShell {
-    endpoint: Endpoint,
-    port: u16,
+    proxy: Option<(Endpoint, u16)>,
     pub view: Entity<TerminalView>,
     _tunnel: Subscription,
     _observer: Subscription,
@@ -100,8 +99,56 @@ async fn open(
     Ok((tunnel, port, session))
 }
 
+fn integrated_command(directory: &str) -> String {
+    let script = format!("{directory}\n{}", include_str!("integration.sh"));
+    format!("exec /bin/sh -c {}", crate::workspace::shell_quote(&script))
+}
+
 impl TerminalView {
-    pub(crate) fn directory_query(&self, cx: &App) -> Option<(Entity<Terminal>, u64, String)> {
+    pub(crate) fn integration_active(&self) -> bool {
+        self.proxy_shell
+            .as_ref()
+            .is_some_and(|shell| shell.proxy.is_none())
+    }
+
+    pub(crate) fn request_integration(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.proxy_pending || self.proxy_endpoint().is_some() {
+            return;
+        }
+        let stopping = self.integration_active();
+        let generation = self.terminal.read(cx).session_generation();
+        let owner = cx.entity().downgrade();
+        window.open_alert_dialog(cx, move |dialog, _, _| {
+            let owner = owner.clone();
+            dialog.title(t!("Temporary shell integration"))
+                .description(if stopping {
+                    t!("Exiting stops programs in the temporary shell and returns to the original terminal.")
+                } else {
+                    t!("Open a separate Bash or Zsh session to report directories and command status. Your original session stays open. Startup files are not modified.")
+                })
+                .button_props(DialogButtonProps::default().show_cancel(true).cancel_text(t!("Cancel"))
+                    .ok_text(if stopping { t!("Exit temporary shell") } else { t!("Open temporary shell") })
+                    .on_ok(move |_,window,cx| {
+                        let _ = owner.update(cx, |this,cx| {
+                            if this.terminal.read(cx).session_generation()!=generation || this.integration_active()!=stopping { return; }
+                            if stopping {
+                                this.proxy_shell=None;
+                                this.focus(window,cx);
+                                cx.refresh_windows();
+                                cx.notify();
+                            } else {
+                                this.start_temporary(None, window, cx);
+                            }
+                        });
+                        true
+                    }))
+        });
+    }
+
+    pub(crate) fn directory_query(
+        &self,
+        cx: &App,
+    ) -> Option<(Entity<Terminal>, u64, String, Entity<Terminal>)> {
         let visible = self.proxy_shell.as_ref().map_or(self, |p| p.view.read(cx));
         let term = visible.terminal.read(cx);
         if !term.is_connected() || visible.mode(cx).contains(TermMode::ALT_SCREEN) {
@@ -110,18 +157,23 @@ impl TerminalView {
         let mut script = directory_script(
             term.reported_directory(),
             &self.host.address,
-            self.proxy_shell.as_ref().map(|p| p.port),
+            self.proxy_shell
+                .as_ref()
+                .and_then(|p| p.proxy.map(|(_, port)| port)),
         );
         script.push_str(r#"[ "$found" = 1 ] && pwd -P"#);
         Some((
             visible.terminal.clone(),
             term.session_generation(),
             format!("exec /bin/sh -c {}", crate::workspace::shell_quote(&script)),
+            self.terminal.clone(),
         ))
     }
 
     pub(crate) fn proxy_endpoint(&self) -> Option<Endpoint> {
-        self.proxy_shell.as_ref().map(|s| s.endpoint)
+        self.proxy_shell
+            .as_ref()
+            .and_then(|s| s.proxy.map(|(endpoint, _)| endpoint))
     }
 
     pub(crate) fn proxy_pending(&self) -> bool {
@@ -134,7 +186,7 @@ impl TerminalView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.proxy_pending {
+        if self.proxy_pending || self.integration_active() {
             return;
         }
         let stopping = self.proxy_shell.is_some();
@@ -144,7 +196,7 @@ impl TerminalView {
         if let Some(endpoint) = endpoint
             && proxy::skip_confirmation()
         {
-            self.start_proxy(endpoint, window, cx);
+            self.start_temporary(Some(endpoint), window, cx);
             return;
         }
         let owner = cx.entity().downgrade();
@@ -171,7 +223,7 @@ impl TerminalView {
                         if generation!=this.terminal.read(cx).session_generation() || current!=this.proxy_endpoint(){return;}
                         if let Some(endpoint)=endpoint{
                             if skip_ok.get() && let Err(err)=proxy::remember_confirmation(){window.push_notification(err.to_string(),cx);}
-                            this.start_proxy(endpoint,window,cx);
+                            this.start_temporary(Some(endpoint),window,cx);
                         }else{
                             this.proxy_shell=None;
                             cx.refresh_windows();
@@ -184,7 +236,12 @@ impl TerminalView {
         });
     }
 
-    fn start_proxy(&mut self, endpoint: Endpoint, window: &mut Window, cx: &mut Context<Self>) {
+    fn start_temporary(
+        &mut self,
+        endpoint: Option<Endpoint>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.proxy_pending || self.proxy_shell.is_some() {
             return;
         }
@@ -204,10 +261,15 @@ impl TerminalView {
         let executor = cx.background_executor().clone();
         cx.spawn_in(window, async move |view, cx| {
             let result = async {
+                let Some(endpoint) = endpoint else {
+                    let session = writer.exec_pty(integrated_command(&directory))?.await??;
+                    return Ok::<_, anyhow::Error>((None, session));
+                };
                 let endpoint = executor
                     .spawn(async move { proxy::Settings::check_endpoint(endpoint) })
                     .await?;
-                open(writer, directory, endpoint).await
+                let (tunnel, port, session) = open(writer, directory, endpoint).await?;
+                Ok((Some((tunnel, port)), session))
             }
             .await;
             let _ = view.update_in(cx, |this, window, cx| {
@@ -217,7 +279,7 @@ impl TerminalView {
                 if original.session_generation() != generation || !original.is_connected() {
                     return;
                 }
-                let (tunnel, port, session) = match result {
+                let (tunnel, session) = match result {
                     Ok(pair) => pair,
                     Err(error) => {
                         let detail = match error.to_string().as_str() {
@@ -226,7 +288,7 @@ impl TerminalView {
                             _ => format!("{error:#}"),
                         };
                         window.push_notification(
-                            format!("{} {detail}", t!("Could not start terminal proxy.")),
+                            format!("{} {detail}", if endpoint.is_none() { t!("Could not start temporary shell.") } else { t!("Could not start terminal proxy.") }),
                             cx,
                         );
                         return;
@@ -262,8 +324,11 @@ impl TerminalView {
                     );
                     child
                 });
-                let observer = cx.observe(&terminal, |this, term, cx| {
+                let observer = cx.observe_in(&terminal, window, move |this, term, window, cx| {
                     if !term.read(cx).is_connected() {
+                        if endpoint.is_none() && matches!(term.read(cx).status, super::super::TerminalStatus::Disconnected {reason: Some(_)}) {
+                            window.push_notification(t!("Temporary shell ended with an error. Check Bash or Zsh availability."), cx);
+                        }
                         this.proxy_shell = None;
                         cx.refresh_windows();
                         cx.notify();
@@ -271,8 +336,7 @@ impl TerminalView {
                 });
                 cx.refresh_windows();
                 this.proxy_shell = Some(ProxyShell {
-                    endpoint,
-                    port,
+                    proxy: endpoint.zip(tunnel.as_ref().map(|(_, port)| *port)),
                     view: child,
                     _tunnel: Subscription::new(move || drop(tunnel)),
                     _observer: observer,
@@ -310,8 +374,7 @@ fn proxy_directory_and_history_follow_visible_terminal(cx: &mut gpui_kit::TestAp
         parent = Some(cx.entity());
         let mut view = TerminalView::new(host, original.clone(), cx);
         view.proxy_shell = Some(ProxyShell {
-            endpoint: ("127.0.0.1:7890".parse().unwrap(), false),
-            port: 12345,
+            proxy: Some((("127.0.0.1:7890".parse().unwrap(), false), 12345)),
             view: child.clone(),
             _observer: cx.observe(&proxy, |_, _, cx| cx.notify()),
             _tunnel: Subscription::new(|| {}),
@@ -323,6 +386,7 @@ fn proxy_directory_and_history_follow_visible_terminal(cx: &mut gpui_kit::TestAp
         window.render_frame(cx);
         original.update(cx, |t, _| t.feed(b"\x1b[?1049h"));
         assert_eq!(parent.read(cx).directory_query(cx).unwrap().0, proxy);
+        assert_eq!(parent.read(cx).directory_query(cx).unwrap().3, original);
         let command = "cd -- '/srv/example folder'";
         let output = cx.new(|_| crate::group_task::TerminalOutput {
             command: "echo test".into(),
@@ -410,5 +474,65 @@ fn proxy_startup_follows_only_one_known_shell_directory() {
             expected.to_str().unwrap(),
             "{peers}"
         );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn temporary_shell_reports_directory_and_status_without_editing_rc() {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    for (shell, rc) in [("/bin/bash", ".bashrc"), ("/bin/zsh", ".zshrc")] {
+        if !std::path::Path::new(shell).exists() {
+            continue;
+        }
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("中文 folder;%");
+        std::fs::create_dir(&path).unwrap();
+        let config = home.path().join(rc);
+        let content = "printf 'user-config-loaded\\n'\n";
+        std::fs::write(&config, content).unwrap();
+        let mut child = Command::new("/bin/sh")
+            .arg("-c")
+            .arg(integrated_command(""))
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("TERM", "xterm")
+            .env("SHELL", shell)
+            .env("HOME", home.path())
+            .env("WQ_TEST_PATH", &path)
+            .current_dir(home.path())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all("cd \"$WQ_TEST_PATH\"\nfalse\nexit 0\n".as_bytes())
+            .unwrap();
+        let out = child.wait_with_output().unwrap();
+        let mut bytes = out.stdout;
+        bytes.extend(out.stderr);
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(
+            out.status.success() && text.contains("user-config-loaded"),
+            "{shell}: {text}"
+        );
+        for marker in ["A", "B", "C", "D;1"] {
+            assert!(
+                text.contains(&format!("\x1b]133;{marker}\x07")),
+                "{shell}: {text}"
+            );
+        }
+        let mut terminal = Terminal::new(80, 24);
+        terminal.feed(&bytes);
+        assert_eq!(
+            terminal.reported_directory().unwrap().1,
+            path.to_str().unwrap()
+        );
+        assert_eq!(std::fs::read_to_string(config).unwrap(), content);
     }
 }

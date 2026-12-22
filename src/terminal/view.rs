@@ -647,12 +647,13 @@ impl TerminalView {
 impl Render for TerminalView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if let Some(shell) = &self.proxy_shell {
+            let integrated = self.integration_active();
             return v_flex().flex_1().min_h_0()
                 .child(h_flex().px_2().justify_between().bg(cx.theme().secondary)
-                    .child(div().text_sm().child(t!("Local proxy · Temporary shell")))
-                    .child(Button::new("stop-terminal-proxy").small().tool().label(t!("Exit proxy shell"))
+                    .child(div().text_sm().child(if integrated { t!("Temporary shell integration") } else { t!("Local proxy · Temporary shell") }))
+                    .child(Button::new("stop-terminal-proxy").small().tool().label(if integrated { t!("Exit temporary shell") } else { t!("Exit proxy shell") })
                         .on_click(cx.listener(|this, _, window, cx| {
-                            this.request_proxy(None, window, cx);
+                            if this.integration_active() { this.request_integration(window, cx); } else { this.request_proxy(None, window, cx); }
                         }))))
                 .child(v_flex().relative().flex_1().min_h_0()
                     .child(shell.view.clone())

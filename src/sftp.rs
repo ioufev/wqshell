@@ -338,7 +338,7 @@ impl TransferLog {
 }
 
 pub type ChangeDownloadDirectory = Arc<dyn Fn(PathBuf, &mut Window, &mut App) + Send + Sync>;
-type DirectoryQuery = Rc<dyn Fn(&App) -> Option<(Entity<crate::terminal::Terminal>, u64, String)>>;
+type DirectoryQuery = Rc<dyn Fn(&App) -> Option<(Entity<crate::terminal::Terminal>, u64, String, Entity<crate::terminal::Terminal>)>>;
 pub type OpenFolderInTerminal = Arc<dyn Fn(&str, &mut Window, &mut App) + Send + Sync>;
 
 pub(crate) const FILE_WIDTHS: [f32; 6] = [0., 72., 56., 132., 100., 120.];
@@ -960,7 +960,8 @@ impl SftpView {
             return;
         };
         let request = self.listing_request;
-        let reply = snapshot.0.read(cx).exec(snapshot.2.clone());
+        // Temporary PTYs only handle interactive input. Query via the owning SSH session.
+        let reply = snapshot.3.read(cx).exec(snapshot.2.clone());
         cx.spawn_in(window, async move |view, cx| {
             let result = match reply {
                 Some(receiver) => receiver.await.ok().and_then(Result::ok),
