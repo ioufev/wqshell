@@ -7714,7 +7714,11 @@ mod tests {
                 .unwrap()
         };
         let pid = std::process::id();
-        let output = run(&remote_tool_command(ToolKind::Processes));
+        // Scope the fixture before the production 500-row cap on busy hosts.
+        let output = run(&remote_tool_command(ToolKind::Processes).replace(
+            "    count=$((count + 1))",
+            &format!("    [ \"$pid\" = {pid} ] || continue\n    count=$((count + 1))"),
+        ));
         let mut process = parse_processes(&String::from_utf8(output.stdout).unwrap())
             .into_iter()
             .find(|process| process.pid == pid)
