@@ -18,7 +18,7 @@ mod http_forward;
 pub use http_forward::{DEFAULT_HTTP_FORWARD_PORT, http_forward_origin, valid_domain as valid_http_domain};
 mod socks;
 mod transport;
-pub use transport::Transport;
+pub use transport::{ForwardLease, Transport};
 #[cfg(test)]
 mod proxy_test;
 pub use host_key::HostKeyChallenge;
@@ -788,7 +788,7 @@ async fn open_shell_session(
 
     let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
     let (event_tx, event_rx) = mpsc::channel(OUTPUT_QUEUE_DEPTH);
-    let transport = Transport::new(handle, keep_alive);
+    let transport = Transport::new(handle, keep_alive, forwards.clone());
     let weak = Arc::downgrade(&transport);
     tokio::spawn(pump(transport, channel, cmd_rx, event_tx, forwards));
     Ok(Session {
@@ -1441,6 +1441,28 @@ async fn pump<H: client::Handler<Error = anyhow::Error> + 'static>(
             },
         }
     }
+    if reason.is_none() {
+        if let Some(status) = exit_status.filter(|s| *s != 0) {
+            reason = Some(format!("the remote process exited with status {status}"));
+        } else if transport_lost {
+            reason = Some("the connection was lost".into());
+        }
+    }
+    let _ = channel.eof().await;
+    let _ = channel.close().await;
+    release_listeners(handle, &forwards, forward_tasks).await;
+    drop(transport);
+    let _ = event_tx.send(SessionEvent::Disconnected {
+        reason,
+        transport_lost,
+    }).await;
+}
+
+async fn release_listeners<H: client::Handler<Error = anyhow::Error> + 'static>(
+    handle: &Handle<H>,
+    forwards: &ForwardTargets,
+    mut forward_tasks: HashMap<u64, RunningForward>,
+) {
     // The transport can outlive the PTY. Explicitly cancel listeners,
     // including reverse forwards which the server would otherwise retain.
     let mut remote = Vec::new();
@@ -1451,16 +1473,12 @@ async fn pump<H: client::Handler<Error = anyhow::Error> + 'static>(
             RunningForward::Remote { host, port } => remote.push((host, port)),
         }
     }
-    forwards.lock().unwrap_or_else(|e| e.into_inner()).clear();
-    if reason.is_none() {
-        if let Some(status) = exit_status.filter(|s| *s != 0) {
-            reason = Some(format!("the remote process exited with status {status}"));
-        } else if transport_lost {
-            reason = Some("the connection was lost".into());
+    {
+        let mut targets = forwards.lock().unwrap_or_else(|e| e.into_inner());
+        for key in &remote {
+            targets.remove(key);
         }
     }
-    let _ = channel.eof().await;
-    let _ = channel.close().await;
     if !handle.is_closed() && !remote.is_empty() {
         let _ = tokio::time::timeout(Duration::from_secs(2), async {
             for (host, port) in remote {
@@ -1468,11 +1486,6 @@ async fn pump<H: client::Handler<Error = anyhow::Error> + 'static>(
             }
         }).await;
     }
-    drop(transport);
-    let _ = event_tx.send(SessionEvent::Disconnected {
-        reason,
-        transport_lost,
-    }).await;
 }
 
 /// Set up one forward on a live handle. Returns the bound listen port.

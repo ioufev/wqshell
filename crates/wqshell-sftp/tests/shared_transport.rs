@@ -128,7 +128,9 @@ async fn check() -> anyhow::Result<()> {
     let session = wqshell_ssh::connect("127.0.0.1", port, "test", Auth::Agent, 80, 24).await?;
     let (writer, mut events) = session.split();
     let (forward, listening) = writer.start_forward(wqshell_ssh::Forward::Local {
-        listen_port: 0, target_host: "127.0.0.1".into(), target_port: 80,
+        listen_port: 0,
+        target_host: "127.0.0.1".into(),
+        target_port: 80,
     })?;
     let port = listening.await??;
     let files = wqshell_sftp::connect_shared(writer.transport().unwrap()).await?;
@@ -141,6 +143,9 @@ async fn check() -> anyhow::Result<()> {
     writer.write(b"ping".to_vec())?;
     assert!(matches!(events.recv().await, Some(SessionEvent::Output(data)) if data==b"pong"));
     let files = wqshell_sftp::connect_shared(writer.transport().unwrap()).await?;
+    let lease = writer.transport().unwrap().forwarding();
+    let (id, started) = lease.start(wqshell_ssh::Forward::Dynamic { listen_port: 0 })?;
+    let addr = ("127.0.0.1", started.await??);
     writer.close();
     assert!(matches!(
         events.recv().await,
@@ -150,6 +155,9 @@ async fn check() -> anyhow::Result<()> {
     assert_eq!(files.canonicalize(".").await?, "/srv/shared");
     files.close().await;
     drop(files);
+    assert!(tokio::net::TcpListener::bind(addr).await.is_err());
+    lease.stop(id)?.await??;
+    // Even while the idle controller exists the transport must disconnect.
     server.await?;
     Ok(())
 }

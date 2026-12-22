@@ -71,6 +71,7 @@ pub struct Terminal {
     event_rx: std::sync::mpsc::Receiver<Event>,
     size: TermSize,
     writer: Option<SessionWriter>,
+    forwarding: Option<wqshell_ssh::ForwardLease>,
     session_generation: u64,
     transport_lost: bool,
     pub status: TerminalStatus,
@@ -118,6 +119,7 @@ impl Terminal {
             event_rx,
             size,
             writer: None,
+            forwarding: None,
             session_generation: 0,
             transport_lost: false,
             status: TerminalStatus::Connected,
@@ -143,6 +145,7 @@ impl Terminal {
             terminal.session_generation += 1;
             terminal.reports = Default::default();
             let _ = writer.resize(terminal.size.columns as u32, terminal.size.rows as u32);
+            terminal.forwarding = None;
             terminal.writer = Some(writer);
             terminal.status = TerminalStatus::Connected;
             terminal.transport_lost = false;
@@ -452,21 +455,28 @@ impl Terminal {
     }
 
     pub fn start_forward(
-        &self,
+        &mut self,
         forward: wqshell_ssh::Forward,
     ) -> Option<(u64, tokio::sync::oneshot::Receiver<anyhow::Result<u16>>)> {
-        self.writer
-            .as_ref()
-            .and_then(|writer| writer.start_forward(forward).ok())
+        if self.forwarding.is_none() {
+            let writer = self.writer.as_ref()?;
+            if let Some(transport) = writer.transport() {
+                self.forwarding = Some(transport.forwarding());
+            } else {
+                return writer.start_forward(forward).ok();
+            }
+        }
+        self.forwarding.as_ref()?.start(forward).ok()
     }
 
     pub fn stop_forward(
         &self,
         id: u64,
     ) -> Option<tokio::sync::oneshot::Receiver<anyhow::Result<()>>> {
-        self.writer
-            .as_ref()
-            .and_then(|writer| writer.stop_forward(id).ok())
+        if let Some(lease) = &self.forwarding {
+            return lease.stop(id).ok();
+        }
+        self.writer.as_ref()?.stop_forward(id).ok()
     }
 
     fn navigate_prompt(&mut self, previous: bool) -> bool {
@@ -543,6 +553,7 @@ impl Terminal {
         self.transport_lost = false;
         self.session_generation += 1;
         self.reports = Default::default();
+        self.forwarding = None;
         if let Some(writer) = self.writer.take() {
             writer.close();
         }
