@@ -277,7 +277,7 @@ fn directory_history_traverses_and_branches_only_after_success() {
 }
 
 #[test]
-fn toolbar_navigation_precedes_path_and_actions_follow_it() {
+fn toolbar_starts_with_path_and_inline_bookmarks_before_navigation() {
     let source = include_str!("sftp.rs");
     let toolbar = source
         .split_once("fn render_path_bar")
@@ -287,14 +287,12 @@ fn toolbar_navigation_precedes_path_and_actions_follow_it() {
         .unwrap()
         .0;
     let actions = [
-        "sftp-back",
-        "sftp-forward",
         "sftp-up",
-        "sftp-refresh",
         "sftp-home",
+        "sftp-refresh",
         "sftp-open-terminal",
+        "sftp-new-folder",
         "sftp-upload",
-        "sftp-upload-folder",
         "sftp-download",
     ];
     let positions: Vec<_> = actions
@@ -307,7 +305,9 @@ fn toolbar_navigation_precedes_path_and_actions_follow_it() {
         .collect();
     assert!(positions.windows(2).all(|pair| pair[0] < pair[1]));
     let path = toolbar.find("sftp-path-input").unwrap();
-    assert!(positions[4] < path && path < positions[5]);
+    let bookmark = toolbar.find(".suffix(bookmarks)").unwrap();
+    assert!(path < bookmark && bookmark < positions[0]);
+    assert!(!toolbar.contains("sftp-back") && !toolbar.contains("sftp-forward"));
     assert!(toolbar.find("render_transfer_popover(").unwrap() > *positions.last().unwrap());
     assert!(!toolbar.contains("sftp-follow-terminal"));
     assert!(!source.contains("FollowTerminal"));
@@ -316,7 +316,7 @@ fn toolbar_navigation_precedes_path_and_actions_follow_it() {
         "IconName::RefreshCw",
         "IconName::House",
         "IconName::CloudUpload",
-        "IconName::FolderInput",
+        "IconName::FolderPlus",
         "IconName::CloudDownload",
     ] {
         assert!(
@@ -333,7 +333,7 @@ fn toolbar_navigation_precedes_path_and_actions_follow_it() {
         .0;
     assert!(popover.contains("IconName::List"));
     assert!(!toolbar[positions[0]..].contains(".xsmall()"));
-    for removed in ["sftp-new-folder", "sftp-rename", "sftp-delete"] {
+    for removed in ["sftp-rename", "sftp-delete"] {
         assert!(!source.contains(&format!("Button::new(\"{removed}\")")));
     }
     assert!(source.contains("PopupMenuItem::new(t!(\"New folder\"))"));

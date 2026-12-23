@@ -1461,7 +1461,7 @@ impl Render for ContainerFiles {
                     .child(
                         Button::new("container-parent")
                             .small()
-                            .frequent_toolbar_icon(cx)
+                            .file_toolbar_icon(cx)
                             .icon(IconName::ArrowUp)
                             .tooltip(t!("Parent directory"))
                             .disabled(self.busy || self.path == "/")
@@ -1470,9 +1470,20 @@ impl Render for ContainerFiles {
                             })),
                     )
                     .child(
+                        Button::new("container-root")
+                            .small()
+                            .file_toolbar_icon(cx)
+                            .icon(IconName::House)
+                            .tooltip(t!("Container root directory"))
+                            .disabled(self.busy || self.path == "/")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.list("/".into(), window, cx)
+                            })),
+                    )
+                    .child(
                         Button::new("container-refresh-directory")
                             .small()
-                            .frequent_toolbar_icon(cx)
+                            .file_toolbar_icon(cx)
                             .icon(IconName::RefreshCw)
                             .tooltip(t!("Refresh"))
                             .disabled(self.busy)

@@ -623,6 +623,7 @@ impl DirectoryHistory {
 }
 
 pub struct SftpView {
+    bookmarked: bool,
     navigation: DirectoryHistory,
     host: Host,
     store: Store,
@@ -700,6 +701,7 @@ impl SftpView {
             tree: None,
             tree_scroll: ScrollHandle::new(),
             tree_width: saved_tree_width("file-tree"),
+            bookmarked: false,
             navigation: DirectoryHistory::default(),
             home_path: None,
             status: None,
@@ -814,6 +816,7 @@ impl SftpView {
                 self.navigation = DirectoryHistory::default();
                 self.navigation.visit(&path, None);
                 self.remote.path = path.clone();
+                self.update_bookmark_state();
                 self.remote.entries = entries.clone();
                 self.remote.selected = None;
                 self.remote.error = None;
@@ -1213,6 +1216,7 @@ impl SftpView {
                 }
                 self.navigation.visit(&path, target);
                 self.remote.path = path.clone();
+                self.update_bookmark_state();
                 self.path_input_path = None;
                 let tree_path = path.clone();
                 let tree_entries = entries.clone();
@@ -1261,12 +1265,18 @@ impl SftpView {
         cx.notify();
     }
 
+    fn update_bookmark_state(&mut self) {
+        self.bookmarked = self.store.directory_bookmarks(&self.host.id)
+            .is_ok_and(|paths| paths.contains(&self.remote.path));
+    }
+
     fn directory_bookmark_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let view = cx.entity().downgrade();
         Button::new("sftp-directory-bookmarks")
             .frequent_toolbar_icon(cx)
             .small()
             .icon(IconName::Bookmark)
+            .when(self.bookmarked, |button| button.bg(cx.theme().primary.opacity(0.16)))
             .tooltip(t!("Directory bookmarks"))
             .accessibility_label(t!("Directory bookmarks"))
             .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| {
@@ -1289,6 +1299,31 @@ impl SftpView {
                 let Ok(paths) = state.store.directory_bookmarks(&state.host.id) else {
                     return menu;
                 };
+                let saved = paths.contains(&state.remote.path);
+                let full = !saved && paths.len() >= DIRECTORY_BOOKMARK_LIMIT;
+                let target = view.clone();
+                let path = state.remote.path.clone();
+                let menu = menu.item(PopupMenuItem::new(if saved {
+                    t!("Remove directory bookmark")
+                } else if full {
+                    t!("Directory bookmarks full (5)")
+                } else {
+                    t!("Bookmark current directory")
+                }).disabled(full || path.is_empty() || state.remote.loading || state.remote.error.is_some())
+                    .on_click(move |_, window, cx| {
+                        let _ = target.update(cx, |this, cx| {
+                            let result = if saved {
+                                this.store.remove_directory_bookmark(&this.host.id, &path)
+                            } else {
+                                this.store.add_directory_bookmark(&this.host.id, &path)
+                            };
+                            if let Err(error) = result {
+                                window.push_notification(error.to_string(), cx);
+                            }
+                            this.update_bookmark_state();
+                            cx.notify();
+                        });
+                    }));
                 if paths.is_empty() {
                     return menu;
                 }
@@ -1332,12 +1367,15 @@ impl SftpView {
             let field = input.clone();
             let open = view.clone();
             let row_open = view.clone();
+            let refresh = view.clone();
             let open_input = input.clone();
             let input_subscription = input_subscription.clone();
             dialog.title(t!("Open directory or bookmark…")).width(px(500.))
                 .content(move |content, window, cx| {
                     let _subscription = &input_subscription;
                     let paths = store.directory_bookmarks(&host).unwrap_or_default();
+                    let added = refresh.clone();
+                    let removed = refresh.clone();
                     let add_store = store.clone();
                     let add_host = host.clone();
                     let add_input = field.clone();
@@ -1360,6 +1398,10 @@ impl SftpView {
                                             if let Err(error) = remove_store.remove_directory_bookmark(&remove_host, &remove_path) {
                                                 window.push_notification(error.to_string(), cx);
                                             }
+                                            let _ = removed.update(cx, |this, cx| {
+                                                this.update_bookmark_state();
+                                                cx.notify();
+                                            });
                                             window.refresh();
                                         }))
                                     .child(Button::new("add-directory-bookmark").outline().small()
@@ -1372,6 +1414,10 @@ impl SftpView {
                                             if let Err(error) = add_store.add_directory_bookmark(&add_host, &path) {
                                                 window.push_notification(error.to_string(), cx);
                                             }
+                                            let _ = added.update(cx, |this, cx| {
+                                                this.update_bookmark_state();
+                                                cx.notify();
+                                            });
                                             window.refresh();
                                         }))))
                             .child(v_flex().id("directory-bookmark-list")
@@ -2854,68 +2900,22 @@ impl SftpView {
             .bg(visual::chrome(cx))
             .border_b_1()
             .border_color(visual::subtle_divider(cx))
-            .child(
-                gpui_kit::component::toolbar::Toolbar::new("sftp-navigation").small()
-                    .flex_none().items_center().gap_0p5()
-                    .child(
-                        Button::new("sftp-back")
-                            .frequent_toolbar_icon(cx)
-                            .small()
-                            .icon(IconName::ArrowLeft)
-                            .tooltip(t!("Back"))
-                            .disabled(self.remote.loading || self.navigation.target(-1).is_none())
-                            .on_click(cx.listener(|this, _, _, cx| this.travel(-1, cx))),
-                    )
-                    .child(
-                        Button::new("sftp-forward")
-                            .frequent_toolbar_icon(cx)
-                            .small()
-                            .icon(IconName::ArrowRight)
-                            .tooltip(t!("Forward"))
-                            .disabled(self.remote.loading || self.navigation.target(1).is_none())
-                            .on_click(cx.listener(|this, _, _, cx| this.travel(1, cx))),
-                    )
-                    .child(
-                        Button::new("sftp-up")
-                            .frequent_toolbar_icon(cx)
-                            .small()
-                            .icon(IconName::ArrowUp)
-                            .tooltip(t!("Parent directory"))
-                            .disabled(self.remote.loading || self.remote.path == "/")
-                            .on_click(cx.listener(|this, _, _, cx| this.go_up(cx))),
-                    )
-                    .child(
-                        Button::new("sftp-refresh")
-                            .frequent_toolbar_icon(cx)
-                            .small()
-                            .icon(IconName::RefreshCw)
-                            .tooltip(t!("Refresh"))
-                            .disabled(self.remote.loading)
-                            .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
-                    )
-                    .child(
-                        Button::new("sftp-home")
-                            .frequent_toolbar_icon(cx)
-                            .small()
-                            .icon(IconName::House)
-                            .tooltip(t!("Home directory"))
-                            .disabled(self.remote.loading)
-                            .on_click(cx.listener(|this, _, _, cx| this.go_home(cx))),
-                    ),
-            )
             .child({
                 let input = self.path_input.as_ref().expect("path input is initialized");
                 let focus = input.read(cx).focus_handle(cx);
+                let bookmarks = self.directory_bookmark_button(cx).into_any_element();
                 field_input(
                     input,
                     cx,
                     Input::new(input)
                         .id("sftp-path-input")
+                        .suffix(bookmarks)
                         .w_full()
                         .h(px(32.))
                         .text_sm(),
                 )
                 .flex_1()
+                .min_w_0()
                 .capture_key_down(cx.listener(
                     move |this, event: &KeyDownEvent, window, cx| {
                         if event.keystroke.key == "escape" && focus.is_focused(window) {
@@ -2928,7 +2928,6 @@ impl SftpView {
                     },
                 ))
             })
-            .child(self.directory_bookmark_button(cx))
             .child({
                 let root = self.sftp.is_elevated();
                 let login_is_root = self.host.username == "root";
@@ -2941,7 +2940,7 @@ impl SftpView {
                     } else {
                         "sudo"
                     })
-                    .when(root, |button| button.text_color(cx.theme().warning))
+                    .when(root || login_is_root, |button| button.text_color(cx.theme().warning).bg(cx.theme().warning.opacity(0.12)))
                     .tooltip(if root {
                         t!("Switch back to {user}", user = self.host.username)
                     } else {
@@ -2953,6 +2952,37 @@ impl SftpView {
                     }))
             })
             .child(
+                gpui_kit::component::toolbar::Toolbar::new("sftp-navigation").small()
+                    .flex_none().items_center().gap_0p5()
+                    .child(
+                        Button::new("sftp-up")
+                            .file_toolbar_icon(cx)
+                            .small()
+                            .icon(IconName::ArrowUp)
+                            .tooltip(t!("Parent directory"))
+                            .disabled(self.remote.loading || self.remote.path == "/")
+                            .on_click(cx.listener(|this, _, _, cx| this.go_up(cx))),
+                    )
+                    .child(
+                        Button::new("sftp-home")
+                            .file_toolbar_icon(cx)
+                            .small()
+                            .icon(IconName::House)
+                            .tooltip(t!("Home directory"))
+                            .disabled(self.remote.loading)
+                            .on_click(cx.listener(|this, _, _, cx| this.go_home(cx))),
+                    )
+                    .child(
+                        Button::new("sftp-refresh")
+                            .file_toolbar_icon(cx)
+                            .small()
+                            .icon(IconName::RefreshCw)
+                            .tooltip(t!("Refresh"))
+                            .disabled(self.remote.loading)
+                            .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
+                    ),
+            )
+            .child(
                 gpui_kit::component::toolbar::Toolbar::new("sftp-tools").small()
                     .flex_none()
                     .items_center()
@@ -2960,7 +2990,7 @@ impl SftpView {
                     .content(div().w(px(1.)).h(px(16.)).mx_1().bg(visual::divider(cx)))
                     .child(
                         Button::new("sftp-open-terminal")
-                            .frequent_toolbar_icon(cx)
+                            .file_toolbar_icon(cx)
                             .small()
                             .icon(IconName::Terminal)
                             .tooltip(t!("Change terminal directory"))
@@ -2976,7 +3006,7 @@ impl SftpView {
                     )
                     .child(
                         Button::new("sftp-locate-terminal")
-                            .frequent_toolbar_icon(cx)
+                            .file_toolbar_icon(cx)
                             .small()
                             .icon(IconName::FolderOpen)
                             .tooltip(t!("Open terminal directory in Files"))
@@ -2991,10 +3021,18 @@ impl SftpView {
                                 .text_color(cx.theme().muted_foreground),
                         )
                     })
-                    .content(div().w(px(1.)).h(px(16.)).mx_1().bg(visual::divider(cx)))
+                    .child(
+                        Button::new("sftp-new-folder")
+                            .file_toolbar_icon(cx)
+                            .small()
+                            .icon(IconName::FolderPlus)
+                            .tooltip(t!("New folder"))
+                            .disabled(!can_upload || transferring)
+                            .on_click(cx.listener(|this, _, window, cx| this.new_folder(window, cx))),
+                    )
                     .child(
                         Button::new("sftp-upload")
-                            .frequent_toolbar_icon(cx)
+                            .file_toolbar_icon(cx)
                             .small()
                             .icon(IconName::CloudUpload)
                             .tooltip(t!("Upload"))
@@ -3004,17 +3042,8 @@ impl SftpView {
                             })),
                     )
                     .child(
-                        Button::new("sftp-upload-folder")
-                            .frequent_toolbar_icon(cx)
-                            .small()
-                            .icon(IconName::FolderInput)
-                            .tooltip(t!("Upload folder"))
-                            .disabled(!can_upload)
-                            .on_click(cx.listener(|this, _, window, cx| this.select_upload_folder(window.window_handle(), cx))),
-                    )
-                    .child(
                         Button::new("sftp-download")
-                            .frequent_toolbar_icon(cx)
+                            .file_toolbar_icon(cx)
                             .small()
                             .icon(IconName::CloudDownload)
                             .tooltip(t!("Download"))
@@ -3795,6 +3824,22 @@ impl Render for SftpView {
         v_flex()
             .size_full()
             .bg(visual::surface(cx))
+            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                let key = &event.keystroke;
+                if key.modifiers.alt && !key.modifiers.control && !key.modifiers.platform
+                    && !key.modifiers.shift && !this.path_input.as_ref()
+                        .is_some_and(|input| input.read(cx).focus_handle(cx).is_focused(window))
+                {
+                    let delta = match key.key.as_str() {
+                        "left" => -1,
+                        "right" => 1,
+                        _ => return,
+                    };
+                    this.travel(delta, cx);
+                    window.prevent_default();
+                    cx.stop_propagation();
+                }
+            }))
             .child(self.render_path_bar(cx))
             .child(
                 file_tree_split(
@@ -3820,7 +3865,7 @@ fn render_transfer_popover(
         .anchor(Anchor::TopRight)
         .trigger(
             Button::new("sftp-download-list")
-                .frequent_toolbar_icon(cx)
+                .file_toolbar_icon(cx)
                 .small()
                 .icon(IconName::List)
                 .tooltip(t!("Transfer list"))

@@ -4832,3 +4832,9 @@ _version: 2
 "Folded lines":
   en: "[+] %{count} lines · Click to expand"
   zh-CN: "[+] %{count} 行 · 点击展开"
+"Bookmark current directory":
+  en: "Bookmark current directory"
+  zh-CN: "收藏当前目录"
+"Container root directory":
+  en: "Container root directory"
+  zh-CN: "容器根目录"

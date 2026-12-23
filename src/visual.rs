@@ -281,6 +281,7 @@ pub(crate) trait ToolbarButton {
     fn auxiliary_tool(self) -> Self;
     fn frequent_tool(self, cx: &App) -> Self;
     fn destructive_icon(self, name: IconName, cx: &App) -> Self;
+    fn file_toolbar_icon(self, cx: &App) -> Self;
     fn frequent_toolbar_icon(self, cx: &App) -> Self;
     fn tool_action(self, icon: IconName, disabled: bool) -> Self;
     fn destructive_tool(self, cx: &App) -> Self;
@@ -311,6 +312,16 @@ impl ToolbarButton for Button {
             .rounded(px(5.))
             .min_w(px(24.))
             .min_h(px(24.))
+    }
+
+    fn file_toolbar_icon(self, cx: &App) -> Self {
+        let primary = cx.theme().primary;
+        self.custom(tool_style(cx)
+            .foreground(cx.theme().secondary_foreground)
+            .hover(primary.opacity(0.10))
+            .hover_foreground(primary))
+            .rounded(px(5.))
+            .size(px(28.))
     }
 
     fn frequent_toolbar_icon(self, cx: &App) -> Self {
