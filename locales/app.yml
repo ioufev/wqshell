@@ -4650,3 +4650,22 @@ _version: 2
 "Invalid regex":
   en: "Invalid regex"
   zh-CN: "正则无效"
+
+"Preview multiline paste":
+  en: "Preview multiline paste"
+  zh-CN: "粘贴多行命令前预览"
+"Ends with a newline":
+  en: "Ends with a newline"
+  zh-CN: "末尾包含换行符"
+"No trailing newline":
+  en: "No trailing newline"
+  zh-CN: "末尾无换行符"
+"Newlines may execute commands immediately.":
+  en: "Newlines may execute commands immediately."
+  zh-CN: "当前终端未启用括号粘贴，换行可能直接执行命令。"
+"Check the pasted text for empty input or control characters.":
+  en: "Check the pasted text for empty input or control characters."
+  zh-CN: "请检查内容是否为空或含有控制字符。"
+"Session changed. Paste again.":
+  en: "Session changed. Paste again."
+  zh-CN: "会话状态已变化，请重新粘贴。"

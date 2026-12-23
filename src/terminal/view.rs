@@ -3,6 +3,7 @@
 
 mod proxy;
 mod find;
+mod paste_preview;
 
 
 use crate::visual::ToolbarButton as _;
@@ -81,6 +82,7 @@ pub struct TerminalView {
     background_image: Option<std::sync::Arc<gpui_kit::RenderImage>>,
     cursor_style: CursorStyle,
     cursor_blinking: bool,
+    preview_paste: bool,
     cursor_visible: bool,
     blink_task: Option<Task<()>>,
     highlights: Rc<HighlightSet>,
@@ -138,6 +140,7 @@ impl TerminalView {
             background_image: None,
             cursor_style: settings.cursor_style,
             cursor_blinking: settings.cursor_blinking,
+            preview_paste: settings.preview_paste,
             cursor_visible: true,
             blink_task: None,
             highlights: Rc::new(HighlightSet::default()),
@@ -220,11 +223,19 @@ impl TerminalView {
         &mut self,
         cursor_style: CursorStyle,
         cursor_blinking: bool,
+        preview_paste: bool,
         highlights: Rc<HighlightSet>,
         cx: &mut Context<Self>,
     ) {
         self.cursor_style = cursor_style;
         self.cursor_blinking = cursor_blinking;
+        self.preview_paste = preview_paste;
+        if let Some(shell) = &self.proxy_shell {
+            shell.view.update(cx, |child, cx| {
+                child.preview_paste = preview_paste;
+                cx.notify();
+            });
+        }
         self.cursor_visible = true;
         self.highlights = highlights;
         self.blink_task = None;
@@ -927,11 +938,15 @@ impl EntityInputHandler for TerminalView {
         cx.notify();
     }
 
-    fn paste(&mut self, item: ClipboardItem, _: &mut Window, cx: &mut Context<Self>) {
+    fn paste(&mut self, item: ClipboardItem, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(text) = item.text() {
             self.stop_drag();
             self.selection = None;
-            self.send_paste(text, cx);
+            if self.preview_paste && text.contains(['\n','\r']) && !self.mode(cx).contains(TermMode::ALT_SCREEN) {
+                self.preview_multiline(text,window,cx);
+            } else {
+                self.send_paste(text, cx);
+            }
         }
     }
 

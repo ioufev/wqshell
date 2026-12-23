@@ -319,6 +319,7 @@ impl TerminalView {
                     child.set_terminal_interaction(
                         this.cursor_style,
                         this.cursor_blinking,
+                        this.preview_paste,
                         this.highlights.clone(),
                         cx,
                     );

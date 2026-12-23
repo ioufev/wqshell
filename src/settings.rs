@@ -352,6 +352,8 @@ pub struct SettingsExtras {
     pub cursor_style: CursorStyle,
     #[serde(default = "default_true")]
     pub cursor_blinking: bool,
+    #[serde(default = "default_true")]
+    pub preview_paste: bool,
     #[serde(default)]
     pub highlight_enabled: Option<bool>,
     #[serde(default)]
@@ -390,6 +392,7 @@ pub struct Settings {
     pub file_icon_theme: crate::file_icons::FileIconTheme,
     pub cursor_style: CursorStyle,
     pub cursor_blinking: bool,
+    pub preview_paste: bool,
     pub highlights: HighlightSettings,
     pub shortcut_overrides: BTreeMap<String, Option<String>>,
     pub disabled_shortcut_keys: BTreeMap<String, String>,
@@ -418,6 +421,7 @@ impl Default for Settings {
             file_icon_theme: Default::default(),
             cursor_style: CursorStyle::default(),
             cursor_blinking: true,
+            preview_paste: true,
             highlights: HighlightSettings::default(),
             shortcut_overrides: BTreeMap::new(),
             disabled_shortcut_keys: BTreeMap::new(),
@@ -503,6 +507,7 @@ impl Settings {
         settings.hidden_tool_tabs = extras.hidden_tool_tabs;
         settings.cursor_style = extras.cursor_style;
         settings.cursor_blinking = extras.cursor_blinking;
+        settings.preview_paste = extras.preview_paste;
         let mut rules = extras.highlight_rules;
         let builtins_enabled = match extras.highlight_builtins_enabled {
             Some(enabled) => enabled,
@@ -597,6 +602,7 @@ impl Settings {
             hidden_tool_tabs: self.hidden_tool_tabs,
             cursor_style: self.cursor_style,
             cursor_blinking: self.cursor_blinking,
+            preview_paste: self.preview_paste,
             highlight_enabled: Some(self.highlights.enabled),
             highlight_rules: self.highlights.rules,
             highlight_presets_initialized: true,
@@ -900,6 +906,7 @@ mod tests {
             hidden_tool_tabs: BTreeSet::from(["network".into(), "docker".into()]),
             cursor_style: CursorStyle::Beam,
             cursor_blinking: false,
+            preview_paste: false,
             highlights: HighlightSettings {
                 enabled: true,
                 builtins_enabled: false,

@@ -1138,6 +1138,16 @@ fn general_page(
             ),
         ))
         .child(preference_row(t!("Appearance"), appearance))
+        .child(preference_row(t!("Preview multiline paste"), {
+            let state=settings.clone();
+            let change=change.clone();
+            Switch::new("preview-paste").small().checked(settings.borrow().preview_paste)
+                .on_click(move |on,window,cx|{
+                    let mut next=state.borrow().clone();
+                    next.preview_paste=*on;
+                    change(next,window,cx);
+                })
+        }))
         .child(preference_row(
             t!("When closing the main window"),
             ButtonGroup::new("settings-close-action")

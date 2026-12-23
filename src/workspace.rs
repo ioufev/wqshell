@@ -170,6 +170,7 @@ pub struct Workspace {
     hidden_tool_tabs: BTreeSet<String>,
     cursor_style: CursorStyle,
     cursor_blinking: bool,
+    preview_paste: bool,
     highlights: HighlightSettings,
     terminal_highlights: Rc<HighlightSet>,
     shortcut_overrides: BTreeMap<String, Option<String>>,
@@ -1075,6 +1076,7 @@ impl Workspace {
             hidden_tool_tabs,
             cursor_style: settings.cursor_style,
             cursor_blinking: settings.cursor_blinking,
+            preview_paste: settings.preview_paste,
             terminal_highlights: Rc::new(HighlightSet::from_settings(
                 &settings.highlights,
                 settings.language,
@@ -1112,6 +1114,7 @@ impl Workspace {
             hidden_tool_tabs: cx.global::<HiddenToolTabs>().0.clone(),
             cursor_style: self.cursor_style,
             cursor_blinking: self.cursor_blinking,
+            preview_paste: self.preview_paste,
             highlights: self.highlights.clone(),
             shortcut_overrides: self.shortcut_overrides.clone(),
             disabled_shortcut_keys: self.disabled_shortcut_keys.clone(),
@@ -1232,7 +1235,7 @@ impl Workspace {
         for tab in &self.tabs {
             if let TabState::Open(view) = &tab.state {
                 view.update(cx, |view, cx| {
-                    view.set_terminal_interaction(style, blinking, highlights.clone(), cx);
+                    view.set_terminal_interaction(style, blinking, self.preview_paste, highlights.clone(), cx);
                 });
             }
         }
@@ -1351,6 +1354,7 @@ impl Workspace {
         }
         self.cursor_style = next.cursor_style;
         self.cursor_blinking = next.cursor_blinking;
+        self.preview_paste = next.preview_paste;
         self.highlights = next.highlights;
         self.terminal_highlights =
             Rc::new(HighlightSet::from_settings(&self.highlights, self.language));
@@ -1564,6 +1568,7 @@ impl Workspace {
             view.set_terminal_interaction(
                 self.cursor_style,
                 self.cursor_blinking,
+                self.preview_paste,
                 self.terminal_highlights.clone(),
                 cx,
             );
@@ -2919,6 +2924,7 @@ impl Workspace {
                     view.set_terminal_interaction(
                         self.cursor_style,
                         self.cursor_blinking,
+                        self.preview_paste,
                         self.terminal_highlights.clone(),
                         cx,
                     );
