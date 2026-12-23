@@ -4643,3 +4643,10 @@ _version: 2
 "Saved hosts are unavailable.":
   en: "Saved hosts are unavailable."
   zh-CN: "工作区中的主机均已移除。"
+
+"Search terminal":
+  en: "Search terminal"
+  zh-CN: "搜索终端"
+"Invalid regex":
+  en: "Invalid regex"
+  zh-CN: "正则无效"

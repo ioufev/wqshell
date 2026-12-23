@@ -66,6 +66,7 @@ pub enum TerminalStatus {
 pub struct Terminal {
     term: Arc<FairMutex<AlacTerm>>,
     processor: Processor,
+    revision:u64,
     reports: shell::Reports,
     prompts: std::collections::VecDeque<i32>,
     event_rx: std::sync::mpsc::Receiver<Event>,
@@ -114,6 +115,7 @@ impl Terminal {
         Self {
             term: Arc::new(FairMutex::new(term)),
             processor: Processor::new(),
+            revision:0,
             reports: Default::default(),
             prompts: Default::default(),
             event_rx,
@@ -224,6 +226,7 @@ impl Terminal {
 
     /// Parse remote output and answer emulator requests in order.
     pub fn feed(&mut self, bytes: &[u8]) {
+        self.revision=self.revision.wrapping_add(1);
         self.reports.feed(bytes);
         let mut term = self.term.lock();
         let mut start = 0;
@@ -394,6 +397,7 @@ impl Terminal {
         }
 
         self.prompts.clear();
+        self.revision=self.revision.wrapping_add(1);
         let last_column = Column(term.columns() - 1);
         let screen_end = Line(term.screen_lines() as i32);
         let grid = term.grid_mut();
@@ -513,6 +517,7 @@ impl Terminal {
         if columns != self.size.columns {
             self.prompts.clear();
         }
+        self.revision=self.revision.wrapping_add(1);
         self.size = TermSize { columns, rows };
         self.term.lock().resize(self.size);
         if let Some(writer) = &self.writer {

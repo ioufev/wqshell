@@ -2,6 +2,8 @@
 //! IME and paste input to the session.
 
 mod proxy;
+mod find;
+
 
 use crate::visual::ToolbarButton as _;
 use std::ops::Range;
@@ -67,6 +69,7 @@ pub struct TerminalView {
     marked_text: String,
     marked_selection: Range<usize>,
     ime_bounds: Option<Bounds<Pixels>>,
+    find: Option<find::Find>,
     selection: Option<(GridPoint, GridPoint)>,
     selection_toolbar: Option<Point<Pixels>>,
     drag: Option<SelectionDrag>,
@@ -123,6 +126,7 @@ impl TerminalView {
             marked_text: String::new(),
             marked_selection: 0..0,
             ime_bounds: None,
+            find: None,
             selection: None,
             selection_toolbar: None,
             drag: None,
@@ -161,6 +165,7 @@ impl TerminalView {
     }
 
     pub(crate) fn reset_session_input(&mut self) {
+        self.find=None;
         self.scroll_remainder = 0.;
         self.marked_text.clear();
         self.marked_selection = 0..0;
@@ -510,6 +515,12 @@ impl TerminalView {
             cx.notify();
         }
         let keystroke = &event.keystroke;
+        let m=keystroke.modifiers;
+        if keystroke.key=="f" && !m.alt && ((cfg!(target_os="macos") && m.platform && !m.control && !m.shift) || (m.control && m.shift && !m.platform)) {
+            self.open_find(window,cx);
+            cx.stop_propagation();
+            return;
+        }
         if self.reconnect.is_some()
             && self.focus_handle.is_focused(window)
             && self.marked_text.is_empty()
@@ -866,6 +877,7 @@ impl Render for TerminalView {
             .flex_1()
             .min_h_0()
             .child(emulator)
+            .children(self.find_bar(cx))
             .children(self.render_batch_output(cx))
             .into_any_element()
 
@@ -1128,6 +1140,7 @@ impl Element for TermElement {
             }
         }
         let mut selection_ranges = Vec::new();
+        selection_ranges.extend(view.find_hit(cx));
         if let Some((start, end)) =
             selection.and_then(|(start, end)| normalize_selection(start, end))
         {
