@@ -91,7 +91,7 @@ struct RulesModel {
 
 /// Manage the port forwarding rules applied when this host's terminal connects.
 pub fn open(host: &Host, store: Store, window: &mut Window, cx: &mut App) {
-    open_form(host, store, None, None, None, window, cx);
+    open_form(host, store, false, None, None, None, window, cx);
 }
 
 type RuleAdded = Rc<dyn Fn(String, &mut Window, &mut App)>;
@@ -100,17 +100,18 @@ pub(crate) fn open_target(
     host: &Host, store: Store, target: crate::forward_target::Target, http: bool,
     window: &mut Window, cx: &mut App, on_added: RuleAdded,
 ) {
-    open_form(host, store, None, Some((target, http)), Some(on_added), window, cx);
+    open_form(host, store, false, None, Some((target, http)), Some(on_added), window, cx);
 }
 
 pub(crate) fn open_new(
+    independent: bool,
     host: &Host,
     store: Store,
     window: &mut Window,
     cx: &mut App,
     on_added: RuleAdded,
 ) {
-    open_form(host, store, None, None, Some(on_added), window, cx);
+    open_form(host, store, independent, None, None, Some(on_added), window, cx);
 }
 
 pub(crate) fn open_edit(
@@ -121,18 +122,20 @@ pub(crate) fn open_edit(
     cx: &mut App,
     on_saved: RuleAdded,
 ) {
-    open_form(host, store, Some(rule), None, Some(on_saved), window, cx);
+    open_form(host, store, false, Some(rule), None, Some(on_saved), window, cx);
 }
 
 fn open_form(
     host: &Host,
     store: Store,
+    independent: bool,
     existing: Option<ForwardRule>,
     preset: Option<(crate::forward_target::Target, bool)>,
     on_added: Option<RuleAdded>,
     window: &mut Window,
     cx: &mut App,
 ) {
+    let independent = independent || existing.as_ref().is_some_and(|r| !r.enabled);
     let rules = store.forward_rules(&host.id).unwrap_or_default();
     let model = cx.new(|_| RulesModel { rules });
     let host_id = host.id.clone();
@@ -472,6 +475,7 @@ fn open_form(
                                                 }
                                             };
                                             rule.name = title;
+                                            rule.enabled = !independent;
                                             if let Some(existing) = &existing {
                                                 rule.id = existing.id.clone();
                                                 rule.enabled = existing.enabled;
@@ -508,6 +512,8 @@ fn open_form(
                                 .text_color(cx.theme().muted_foreground)
                                 .child(if shortcut {
                                     t!("Saving starts the rule in this session.")
+                                } else if independent {
+                                    t!("After saving, use the switch to start forwarding. This rule will not start with a terminal.")
                                 } else {
                                     t!("Rules apply the next time this host's terminal connects.")
                                 }),

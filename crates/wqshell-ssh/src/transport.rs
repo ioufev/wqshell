@@ -109,3 +109,61 @@ impl Transport {
         ForwardLease(writer)
     }
 }
+
+/// Authenticate a forwarding-only route without requesting a PTY or a shell.
+pub async fn connect_forwarding(
+    jumps: &[super::JumpHop],
+    host: &str,
+    port: u16,
+    username: &str,
+    auth: super::Auth,
+) -> anyhow::Result<Arc<Transport>> {
+    use anyhow::Context;
+    tokio::time::timeout(
+        std::time::Duration::from_secs(30 * (1 + jumps.len() as u64)),
+        async {
+            let mut handles = Vec::new();
+            for hop in jumps {
+                let next = match handles.last() {
+                    None => {
+                        super::open_handle(&hop.host, hop.port, &hop.username, hop.auth.clone())
+                            .await?
+                    }
+                    Some(last) => {
+                        super::open_handle_through(
+                            last,
+                            &hop.host,
+                            hop.port,
+                            &hop.username,
+                            hop.auth.clone(),
+                        )
+                        .await?
+                    }
+                };
+                handles.push(next);
+            }
+            let targets = super::ForwardTargets::default();
+            let handle = match handles.last() {
+                None => {
+                    super::open_handle_shared(host, port, username, auth, targets.clone())
+                        .await?
+                        .0
+                }
+                Some(last) => {
+                    super::open_handle_through_shared(
+                        last,
+                        host,
+                        port,
+                        username,
+                        auth,
+                        targets.clone(),
+                    )
+                    .await?
+                }
+            };
+            Ok(Transport::new(handle, handles, targets))
+        },
+    )
+    .await
+    .context("SSH forwarding connection timed out")?
+}

@@ -187,6 +187,10 @@ async fn check() -> anyhow::Result<()> {
     std::fs::create_dir_all(path.parent().unwrap())?;
     russh::keys::known_hosts::learn_known_hosts_path("127.0.0.1", port, key.public_key(), &path)?;
     let server = tokio::spawn(async move {
+        // Forwarding-only authentication must not open an interactive shell.
+        let (connection, _) = listener.accept().await.unwrap();
+        let config = Arc::new(server::Config { keys: vec![key.clone()], ..Default::default() });
+        let _ = server::run_stream(config, connection, Server::default()).await.unwrap().await;
         let (stream, _) = listener.accept().await.unwrap();
         drop(listener);
         let cfg = Arc::new(server::Config {
@@ -198,6 +202,15 @@ async fn check() -> anyhow::Result<()> {
             .unwrap()
             .await;
     });
+    let route = wqshell_ssh::connect_forwarding(&[], "127.0.0.1", port, "test", Auth::Agent).await?;
+    let controller = route.forwarding();
+    let (listener_id, ready) = controller.start(wqshell_ssh::Forward::Dynamic { listen_port: 0 })?;
+    let bound = ("127.0.0.1", ready.await??);
+    assert!(tokio::net::TcpListener::bind(bound).await.is_err());
+    controller.stop(listener_id)?.await??;
+    drop(controller);
+    drop(route);
+    let _released = tokio::net::TcpListener::bind(bound).await?;
     let session = wqshell_ssh::connect("127.0.0.1", port, "test", Auth::Agent, 80, 24).await?;
     let (writer, mut events) = session.split();
     let (forward, listening) = writer.start_forward(wqshell_ssh::Forward::Local {

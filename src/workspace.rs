@@ -3,6 +3,7 @@ mod recovery;
 use crate::terminal::view::ReconnectAction;
 mod tab_picker;
 mod home;
+mod forwarding;
 mod layout;
 mod network_table;
 
@@ -136,6 +137,7 @@ pub struct Workspace {
     monitor: Entity<MonitorPanel>,
     recent_hosts: Vec<String>,
     home_import: bool,
+    forwarding: forwarding::Manager,
     home_tab_open: bool,
     manager_panel: Entity<HostPanel>,
     home_return: Option<usize>,
@@ -1032,6 +1034,7 @@ impl Workspace {
         Self {
             recent_hosts: store.recent_host_ids().unwrap_or_default(),
             home_import: false,
+            forwarding: Default::default(),
             home_tab_open: false,
             manager_panel,
             store,
@@ -2625,15 +2628,27 @@ impl Workspace {
         .detach();
     }
 
-    fn confirm_ssh_host_key(
+    fn confirm_ssh_host_key(&mut self, tab_id: usize, key: HostKeyChallenge, cx: &mut Context<Self>) {
+        self.verify_route_key(
+            key,
+            move |this| this.tabs.iter().any(|tab| tab.id == tab_id),
+            move |this, result, cx| match result {
+                Ok(key) => this.start_connect_with_trust(tab_id, Some(key), false, cx),
+                Err(error) => this.finish_connect(tab_id, Err(error), cx),
+            },
+            cx,
+        );
+    }
+
+    fn verify_route_key(
         &mut self,
-        tab_id: usize,
         key: HostKeyChallenge,
+        valid: impl Fn(&Self) -> bool + 'static,
+        resolve: impl Fn(&mut Self, anyhow::Result<HostKeyChallenge>, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) {
-        if !self.tabs.iter().any(|tab| tab.id == tab_id) {
-            return;
-        }
+        if !valid(self) { return; }
+        let resolve = Rc::new(resolve);
         let window_handle = self.window_handle;
         let workspace = cx.entity().downgrade();
         let changed = !key.previous_fingerprints().is_empty();
@@ -2661,8 +2676,8 @@ impl Workspace {
                 ))
         };
         if changed {
-            self.finish_connect(
-                tab_id,
+            resolve(
+                self,
                 Err(anyhow::Error::new(key.clone())
                     .context(t!("SSH host key changed. Connection blocked.").into_owned())),
                 cx,
@@ -2671,7 +2686,7 @@ impl Workspace {
         cx.defer(move |cx| {
             let _ = window_handle.update(cx, |_, window, cx| {
                 if !workspace.upgrade().is_some_and(|workspace| {
-                    workspace.read(cx).tabs.iter().any(|tab| tab.id == tab_id)
+                    valid(workspace.read(cx))
                 }) {
                     return;
                 }
@@ -2690,6 +2705,8 @@ impl Workspace {
                 let accepted = Rc::new(Cell::new(false));
                 window.open_alert_dialog(cx, move |alert, _, _| {
                     let cancel_workspace = workspace.clone();
+                    let accept = resolve.clone();
+                    let reject = resolve.clone();
                     let trust_workspace = workspace.clone();
                     let accepted_for_ok = accepted.clone();
                     let accepted_for_close = accepted.clone();
@@ -2705,15 +2722,15 @@ impl Workspace {
                             .on_ok(move |_, _, cx| {
                                 accepted_for_ok.set(true);
                                 let _ = trust_workspace.update(cx, |this, cx| {
-                                    this.start_connect_with_trust(tab_id, Some(key.clone()), false, cx);
+                                    accept(this, Ok(key.clone()), cx);
                                 });
                                 true
                             }))
                         .on_close(move |_, _, cx| {
                             if !accepted_for_close.get() {
                                 let _ = cancel_workspace.update(cx, |this, cx| {
-                                    this.finish_connect(
-                                        tab_id,
+                                    reject(
+                                        this,
                                         Err(anyhow::Error::new(rejected_key.clone()).context(t!("SSH host key was not trusted.").into_owned())),
                                         cx,
                                     );
@@ -4883,7 +4900,7 @@ impl Workspace {
                 .get(&tab_id)
                 .and_then(|state| state.transfers.clone())
                 .map_or_else(|| div().into_any_element(), IntoElement::into_any_element),
-            ToolKind::Forwarding => self.render_forwarding_panel(host, tab_id, cx),
+            ToolKind::Forwarding => self.render_forwarding_panel(host, Some(tab_id), cx),
             ToolKind::RouteTrace => self
                 .tool_states
                 .get(&tab_id)
@@ -4947,12 +4964,7 @@ impl Workspace {
         rule_id: String,
         cx: &mut Context<Self>,
     ) {
-        if self
-            .tool_states
-            .get(&tab_id)
-            .and_then(|state| state.tunnels.get(&rule_id))
-            .is_some_and(TunnelState::active)
-        {
+        if self.rule_active(&rule_id) {
             return;
         }
         let Some(rule) = self
@@ -4971,39 +4983,7 @@ impl Workspace {
         else {
             return;
         };
-        let http_domain = (rule.direction == ForwardDirection::Http).then(|| {
-            let saved_host = self.store.host(&host.id).ok().flatten();
-            crate::forward_dialog::effective_http_domain(
-                &rule.listen_host,
-                saved_host.as_ref().unwrap_or(host).http_alias.as_deref(),
-            )
-        });
-        let forward = match rule.direction {
-            ForwardDirection::Http => wqshell_ssh::Forward::Http {
-                domain: http_domain.clone().expect("HTTP mapping domain"),
-                listen_port: cx.global::<HttpMappingPort>().0,
-                target_host: rule.target_host,
-                target_port: rule.target_port,
-            },
-            ForwardDirection::Dynamic => wqshell_ssh::Forward::Dynamic {
-                listen_port: rule.listen_port,
-            },
-            ForwardDirection::Local => wqshell_ssh::Forward::Local {
-                listen_port: rule.listen_port,
-                target_host: rule.target_host,
-                target_port: rule.target_port,
-            },
-            ForwardDirection::Remote => wqshell_ssh::Forward::Remote {
-                listen_host: if rule.listen_host.is_empty() {
-                    "127.0.0.1".to_string()
-                } else {
-                    rule.listen_host
-                },
-                listen_port: rule.listen_port,
-                target_host: rule.target_host,
-                target_port: rule.target_port,
-            },
-        };
+        let (forward, http_domain) = self.forward_request(host, rule, cx);
         let started = terminal.update(cx, |terminal, _| terminal.start_forward(forward));
         let Some((id, receiver)) = started else {
             self.set_tunnel_state(
@@ -5119,7 +5099,6 @@ impl Workspace {
 
     fn delete_tunnel_rule(
         &mut self,
-        tab_id: usize,
         host: &Host,
         rule_id: String,
         window: &mut Window,
@@ -5161,8 +5140,8 @@ impl Workspace {
                                 return false;
                             }
                             entity.update(cx, |this, cx| {
-                                this.stop_tunnel(tab_id, delete_id.clone(), cx);
-                                if let Some(tool) = this.tool_states.get_mut(&tab_id) {
+                                this.stop_rule(&delete_id, cx);
+                                for tool in this.tool_states.values_mut() {
                                     tool.tunnels.remove(&delete_id);
                                 }
                                 cx.notify();
@@ -5176,7 +5155,7 @@ impl Workspace {
     fn render_forwarding_panel(
         &self,
         host: &Host,
-        tab_id: usize,
+        tab_id: Option<usize>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let saved_host = self.store.host(&host.id).ok().flatten();
@@ -5201,11 +5180,8 @@ impl Workspace {
             );
         } else {
             list = list.children(rules.iter().enumerate().map(|(index, rule)| {
-                let state = self
-                    .tool_states
-                    .get(&tab_id)
-                    .and_then(|tool| tool.tunnels.get(&rule.id))
-                    .unwrap_or(&TunnelState::Stopped);
+                let state = self.rule_state(tab_id, &rule.id);
+                let independent = self.forwarding.running(&rule.id);
                 let delete_host = host.clone();
                 let toggle_host = host.clone();
                 let rule_id = rule.id.clone();
@@ -5234,8 +5210,13 @@ impl Workspace {
                     TunnelState::Stopping => t!("Stopping…").into_owned(),
                     TunnelState::Error(error) => error.to_string(),
                 };
+                let status = if state.active() {
+                    let owner = if independent { t!("Independent") } else { t!("Terminal") };
+                    format!("{owner} · {status}")
+                } else { status };
                 let listening = matches!(state, TunnelState::Listening { .. });
-                let toggle_label = if listening {
+                let can_cancel = independent && matches!(state, TunnelState::Starting);
+                let toggle_label = if listening || can_cancel {
                     t!("Stop forwarding")
                 } else {
                     t!("Start forwarding")
@@ -5391,26 +5372,26 @@ impl Workspace {
                         gpui_kit::component::switch::Switch::new(ElementId::Name(
                             format!("toggle-forward-{index}").into(),
                         ))
-                        .checked(listening)
+                        .checked(listening || can_cancel)
                         .accessibility_label(toggle_label)
-                        .disabled(state.busy())
+                        .disabled(state.busy() && !can_cancel)
                         .on_click(cx.listener(
                             move |this, enabled: &bool, _, cx| {
                                 if *enabled {
-                                    this.start_tunnel(
-                                        tab_id,
-                                        &toggle_host,
-                                        toggle_rule_id.clone(),
-                                        cx,
-                                    );
+                                    if let Some(id) = tab_id {
+                                        this.start_tunnel(id, &toggle_host, toggle_rule_id.clone(), cx);
+                                    } else {
+                                        this.start_independent(&toggle_host, toggle_rule_id.clone(), cx);
+                                    }
                                 } else {
-                                    this.stop_tunnel(tab_id, toggle_rule_id.clone(), cx);
+                                    this.stop_rule(&toggle_rule_id, cx);
                                 }
                             },
                         )),
                     )
                     .child(
                         Button::new(("more-forward-actions", index))
+                            .disabled(state.busy())
                             .auxiliary_tool()
                             .xsmall()
                             .icon(IconName::Ellipsis)
@@ -5425,7 +5406,6 @@ impl Workspace {
                                         move |_, window, cx| {
                                             let _ = workspace.update(cx, |this, cx| {
                                                 this.delete_tunnel_rule(
-                                                    tab_id,
                                                     &host,
                                                     id.clone(),
                                                     window,
@@ -5454,6 +5434,18 @@ impl Workspace {
                     .border_b_1()
                     .border_color(visual::divider(cx))
                     .justify_end()
+                    .when(tab_id.is_some(), |bar| bar.child(
+                        Button::new("manage-forwarding").small().ghost()
+                            .label(t!("Forwarding manager"))
+                            .on_click(cx.listener({
+                                let id = host.id.clone();
+                                move |this, _, window, cx| {
+                                    this.show_home(window, cx);
+                                    this.forwarding.selected = Some(id.clone());
+                                    cx.notify();
+                                }
+                            }))
+                    ))
                     .child(
                         Button::new("new-forward-rule")
                             .small()
@@ -5462,6 +5454,7 @@ impl Workspace {
                             .on_click(move |_, window, cx| {
                                 let workspace = workspace.clone();
                                 crate::forward_dialog::open_new(
+                                    tab_id.is_none(),
                                     &edit_host,
                                     edit_store.clone(),
                                     window,
@@ -6677,7 +6670,7 @@ impl Workspace {
         let edit_host = host.clone();
         let edit_panel = self.host_panel.clone();
         let forwards_host = host.clone();
-        let forwards_store = self.store.clone();
+
 
         v_flex()
             .id("host-details")
@@ -6760,14 +6753,11 @@ impl Workspace {
                             .outline()
                             .icon(IconName::ArrowLeftRight)
                             .label(t!("Port forwarding"))
-                            .on_click(cx.listener(move |_, _, window, cx| {
+                            .on_click(cx.listener(move |this, _, window, cx| {
                                 window.close_dialog(cx);
-                                crate::forward_dialog::open(
-                                    &forwards_host,
-                                    forwards_store.clone(),
-                                    window,
-                                    cx,
-                                );
+                                this.show_home(window, cx);
+                                this.forwarding.selected = Some(forwards_host.id.clone());
+                                cx.notify();
                             })),
                     ),
             )

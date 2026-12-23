@@ -24,6 +24,7 @@ impl Workspace {
         self.home_tab_open = false;
         self.home_return = None;
         self.home_import = false;
+        self.forwarding.selected = None;
         self.host_panel
             .update(cx, |panel, cx| panel.clear_selection(cx));
     }
@@ -41,6 +42,7 @@ impl Workspace {
         self.pending_focus = None;
         self.terminal_fullscreen = false;
         self.home_import = false;
+        self.forwarding.selected = None;
         self.sync_monitor(cx);
         cx.notify();
     }
@@ -54,6 +56,7 @@ impl Workspace {
         self.home_tab_open = false;
         let id = self.home_return.take();
         self.home_import = false;
+        self.forwarding.selected = None;
         if self.active_tab.is_none() {
             if let Some(index) = id
                 .and_then(|id| self.terminal_index_by_id(id))
@@ -103,6 +106,9 @@ impl Workspace {
     }
 
     pub(super) fn render_home(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        if let Some(id) = &self.forwarding.selected {
+            return self.forwarding_manager(id, cx);
+        }
         let panel = self.host_panel.clone();
         let sources = [
             (Some(Source::FinalShell), "conn · JSON".to_owned()),
@@ -147,6 +153,14 @@ impl Workspace {
                         } else {
                             t!("Recent connections")
                         }),
+                )
+                .child(
+                    Button::new("home-forwarding").outline().icon(IconName::ArrowLeftRight)
+                        .label(t!("Port forwarding"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.forwarding.selected = Some(String::new());
+                            cx.notify();
+                        })),
                 )
                 .child(
                     Button::new("home-manager")

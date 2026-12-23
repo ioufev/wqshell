@@ -20,7 +20,7 @@ mod socks;
 mod transport;
 mod recovery;
 use recovery::Route;
-pub use transport::{ForwardLease, Transport};
+pub use transport::{ForwardLease, Transport, connect_forwarding};
 #[cfg(test)]
 mod proxy_test;
 pub use host_key::HostKeyChallenge;

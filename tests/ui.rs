@@ -2495,17 +2495,15 @@ fn forward_rules_are_managed_through_the_dialog(cx: &mut TestAppContext) {
         window.render_frame(cx);
         window.click("open-forwards", cx);
         window.render_frame(cx);
-        assert!(
-            window.try_find("forward-rules").is_some(),
-            "the rules dialog opens"
-        );
-
+        assert!(window.find("forward-manager").visible());
+        window.click("new-forward-rule", cx);
+        window.render_frame(cx);
         // Negative case: a non-numeric port is rejected without saving.
         window.click("rule-listen-port", cx);
         window.input("abc", cx);
         window.click("add-rule", cx);
         window.render_frame(cx);
-        assert!(window.try_find("delete-rule-0").is_none());
+        assert!(window.try_find("forward-row-0").is_none());
 
         window.click("rule-listen-port", cx);
         window.press("cmd-a", cx);
@@ -2518,7 +2516,7 @@ fn forward_rules_are_managed_through_the_dialog(cx: &mut TestAppContext) {
         window.click("add-rule", cx);
         window.render_frame(cx);
         assert!(
-            window.try_find("delete-rule-0").is_some(),
+            window.try_find("forward-row-0").is_some(),
             "the new rule is listed"
         );
     })
@@ -2533,21 +2531,25 @@ fn forward_rules_are_managed_through_the_dialog(cx: &mut TestAppContext) {
 
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
-        window.click("delete-rule-0", cx);
+        assert!(!rules[0].enabled);
+        window.click(("more-forward-actions", 0usize), cx);
         window.render_frame(cx);
-        assert!(
-            window.try_find("delete-rule-0").is_none(),
-            "the rule is removed from the list"
-        );
-        assert!(window.try_find("done").is_none());
-        window.within("dialog-close").click("close", cx);
+        window.press("down", cx);
+        window.press("enter", cx);
+    }).unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
-        assert!(
-            window.try_find("forward-rules").is_none(),
-            "the dialog closes"
-        );
-    })
-    .unwrap();
+        window.click("ok", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("forward-row-0").is_none());
+        window.click("back-from-forwarding", cx);
+        window.render_frame(cx);
+        assert!(window.find("home-heading").visible());
+        window.click("home-forwarding", cx);
+        window.render_frame(cx);
+        assert!(window.find("forward-manager").visible());
+    }).unwrap();
     assert!(store_check.forward_rules(&host_id).unwrap().is_empty());
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);

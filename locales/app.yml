@@ -4724,3 +4724,18 @@ _version: 2
 "Command ended without an exit code":
   en: "Command ended without an exit code"
   zh-CN: "命令已结束，未返回退出码"
+"Independent":
+  en: "Independent"
+  zh-CN: "独立"
+"Forwarding manager":
+  en: "Forwarding manager"
+  zh-CN: "端口转发管理"
+"Rules started here run without a terminal until stopped or this window closes.":
+  en: "Rules started here run without a terminal until stopped or this window closes."
+  zh-CN: "在这里启动的转发独立于终端运行。手动停止或关闭此窗口时结束。"
+"SSH connection closed":
+  en: "SSH connection closed"
+  zh-CN: "SSH 连接已断开"
+"After saving, use the switch to start forwarding. This rule will not start with a terminal.":
+  en: "After saving, use the switch to start forwarding. This rule will not start with a terminal."
+  zh-CN: "保存后请使用开关启动转发。连接终端时不会自动启动此规则。"
