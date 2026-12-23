@@ -725,9 +725,6 @@ _version: 2
 "Delete {name}?":
   en: "Delete %{name}?"
   zh-CN: "删除“%{name}”？"
-"Only empty folders can be deleted.":
-  en: Only empty folders can be deleted.
-  zh-CN: 只能删除空文件夹。
 "This cannot be undone.":
   en: This cannot be undone.
   zh-CN: 此操作无法撤销。
@@ -4896,3 +4893,47 @@ _version: 2
 "Connections exported. Click to open folder.":
   en: "Connections exported. Click to open folder."
   zh-CN: "连接已导出，点击打开所在文件夹。"
+
+"The folder and all its contents will be permanently deleted.":
+  en: "The folder and all its contents will be permanently deleted."
+  zh-CN: "此文件夹及其中的所有内容将被永久删除，无法撤销。"
+
+"Finish or discard the related transfer before deleting.":
+  en: "Finish or discard the related transfer before deleting."
+  zh-CN: "请先完成或放弃相关传输任务，再删除。"
+
+"Deleted {count} items":
+  en: "Deleted {count} items"
+  zh-CN: "已删除 {count} 项"
+
+"Stopped. Deleted {count} items.":
+  en: "Stopped. Deleted {count} items."
+  zh-CN: "已停止，已删除 {count} 项。"
+
+"Deleting… {count} removed":
+  en: "Deleting… {count} removed"
+  zh-CN: "正在删除，已删除 {count} 项"
+
+"Reconnect to discard this transfer.":
+  en: "Reconnect to discard this transfer."
+  zh-CN: "请重新连接文件服务后再放弃传输。"
+
+"Cleanup failed. Retry Discard progress. {error}":
+  en: "Cleanup failed. Retry Discard progress. {error}"
+  zh-CN: "清理失败，请重试“放弃进度”。{error}"
+
+"Cannot verify temporary files using the login account.":
+  en: "Cannot verify temporary files using the login account."
+  zh-CN: "当前登录用户无法验证临时文件。"
+
+"Clean up upload remnants":
+  en: "Clean up upload remnants"
+  zh-CN: "清理上传残留文件"
+
+"Only remove temporary hard links to completed files in this folder. Keep unverified and resumable files.":
+  en: "Only remove temporary hard links to completed files in this folder. Keep unverified and resumable files."
+  zh-CN: "仅删除当前目录内与正式文件指向同一文件的临时硬链接。保留未能验证和可续传的文件。"
+
+"Removed {count} temporary links.":
+  en: "Removed {count} temporary links."
+  zh-CN: "已清理 {count} 个临时硬链接。"

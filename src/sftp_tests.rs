@@ -237,7 +237,8 @@ fn rebuilding_a_tree_keeps_expansion_but_uses_the_fresh_listing() {
     super::tree_node_mut(&mut previous, "/home/deploy/app/keep")
         .unwrap()
         .expanded = true;
-    let mut current = fallback_tree("/home/deploy/app", &[directory("/home/deploy/app/new")]);
+    let mut current = fallback_tree("/home/deploy/app", &[directory("/home/deploy/app/new"), directory("/home/deploy/app/keep")]);
+    super::tree_node_mut(&mut previous, "/home/deploy/app/old").unwrap().expanded = true;
     merge_tree_state(&previous, &mut current, "/home/deploy/app");
     let names: Vec<_> = super::tree_node_mut(&mut current, "/home/deploy/app")
         .unwrap()
@@ -293,6 +294,7 @@ fn toolbar_starts_with_path_and_inline_bookmarks_before_navigation() {
         "sftp-open-terminal",
         "sftp-new-folder",
         "sftp-upload",
+        "sftp-upload-folder",
         "sftp-download",
     ];
     let positions: Vec<_> = actions
@@ -515,7 +517,7 @@ fn new_file_prompts_for_a_name_and_creates_an_empty_remote_file() {
         .0;
     assert!(create.contains("sftp.create_file(&path).await"));
     assert!(create.contains("t!(\"File created.\")"));
-    assert!(create.contains("this.load_remote(refresh.clone(), cx)"));
+    assert!(create.contains("this.refresh_changed(&refresh, cx)"));
 
     let sftp = include_str!("../crates/wqshell-sftp/src/lib.rs");
     assert!(sftp.contains("OpenFlags::CREATE | OpenFlags::WRITE | OpenFlags::EXCLUDE"));

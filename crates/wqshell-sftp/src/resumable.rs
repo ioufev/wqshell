@@ -67,6 +67,13 @@ enum Partial {
 }
 
 impl SavedProgress {
+    pub fn upload_stage(&self) -> Option<&str> {
+        match &self.0 {
+            Partial::Upload(path, ..) => Some(path),
+            _ => None,
+        }
+    }
+
     pub fn download(&self, local: &Path) -> anyhow::Result<DownloadCheckpoint> {
         let Partial::Download(path, source, target) = &self.0 else {
             return Err(TransferChanged.into());
@@ -188,12 +195,13 @@ impl DownloadCheckpoint {
 }
 
 impl UploadCheckpoint {
-    pub fn discard(&mut self, session: &Arc<Sftp>) {
-        if let Some((mut stage, _)) = self.partial.take() {
-            stage.session = Arc::downgrade(session);
-            stage.runtime = tokio::runtime::Handle::current();
-            stage.keep = false;
+    pub async fn cancel(&mut self, session: &Arc<Sftp>) -> anyhow::Result<()> {
+        if let Some((stage, _)) = self.partial.as_mut() {
+            session.remove_stage(&stage.path).await?;
+            stage.keep = true;
         }
+        self.partial = None;
+        Ok(())
     }
 }
 
@@ -287,7 +295,7 @@ impl Sftp {
                 .as_ref()
                 .is_some_and(|(_, stamp)| *stamp != source)
         {
-            checkpoint.discard(self);
+            checkpoint.cancel(self).await?;
             return Err(TransferChanged.into());
         }
 
@@ -374,7 +382,7 @@ impl Sftp {
             || LocalStamp::from_metadata(tokio::fs::metadata(local).await?)? != source
             || self.upload_target(remote).await?.as_ref() != target
         {
-            checkpoint.discard(self);
+            checkpoint.cancel(self).await?;
             return Err(TransferChanged.into());
         }
         let staged = self.upload_target(staged_path).await?;
@@ -389,13 +397,17 @@ impl Sftp {
                 .replace_uploaded_file(staged_path, remote, target)
                 .await?
             {
-                checkpoint.discard(self);
+                checkpoint.cancel(self).await?;
                 return Err(TransferChanged.into());
             }
         } else {
             self.publish_new_upload(staged_path, remote).await?;
         }
-        checkpoint.partial = None;
+        // Both rename and hardlink publication consumed the temporary name.
+        // A delayed Drop cleanup must never remove a newly created file there.
+        if let Some((mut stage, _)) = checkpoint.partial.take() {
+            stage.keep = true;
+        }
         Ok(complete)
     }
 }

@@ -67,14 +67,15 @@ impl Upload {
             .sum()
     }
 
-    pub fn discard(&mut self, sftp: &Arc<Sftp>, root: &str) {
-        if let Some(saved) = self.saved.take()
+    pub async fn cancel(&mut self, sftp: &Arc<Sftp>, root: &str) -> anyhow::Result<()> {
+        if let Some(saved) = &self.saved
             && let Some(item) = self.items.get(self.next)
-            && let Ok((mut state, _)) = saved.upload(&join_posix(root, &item.path), sftp)
         {
-            state.discard(sftp);
+            let (mut state, _) = saved.upload(&join_posix(root, &item.path), sftp)?;
+            state.cancel(sftp).await?;
+            self.saved = None;
         }
-        self.current.discard(sftp);
+        self.current.cancel(sftp).await
     }
 
     pub async fn run(
@@ -369,6 +370,7 @@ mod tests {
             .await?;
         assert!(resumed.unwrap() >= 4 * 1024 * 1024 + 5);
         assert!(dest.join("empty").is_dir());
+        assert!(!std::fs::read_dir(&dest)?.flatten().any(|e| e.file_name().to_string_lossy().ends_with(".part")));
         assert_eq!(
             std::fs::read(dest.join("b"))?,
             std::fs::read(source.join("b"))?

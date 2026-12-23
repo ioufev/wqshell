@@ -286,3 +286,33 @@ fn directory_plan_reloads_with_its_cursor_and_is_removed_on_discard() {
     jobs[0].job.clear();
     assert!(!path.exists() && !path.with_extension("plan").exists());
 }
+
+// Include jobs claimed by other tabs. Never infer ownership from a size match.
+pub(super) fn protected_stages() -> anyhow::Result<std::collections::HashSet<String>> {
+    let mut protected = std::collections::HashSet::new();
+    let Some(dir) = directory() else {
+        return Ok(protected);
+    };
+    if !dir.try_exists()? {
+        return Ok(protected);
+    }
+    for file in std::fs::read_dir(dir)? {
+        let file = file?;
+        if file.path().extension().and_then(|s| s.to_str()) != Some("json") {
+            continue;
+        }
+        anyhow::ensure!(
+            file.file_type()?.is_file() && file.metadata()?.len() <= 65536,
+            "Invalid transfer journal"
+        );
+        let entry: Entry<Progress> = serde_json::from_slice(&std::fs::read(file.path())?)?;
+        let saved = match entry.progress {
+            Progress::File(p) => Some(p),
+            Progress::Directory(c) => c.partial,
+        };
+        if let Some(path) = saved.as_ref().and_then(SavedProgress::upload_stage) {
+            protected.insert(path.rsplit('/').next().unwrap().to_owned());
+        }
+    }
+    Ok(protected)
+}

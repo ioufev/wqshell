@@ -764,9 +764,19 @@ impl Sftp {
         }
     }
 
+    async fn remove_stage(&self, path: &str) -> anyhow::Result<()> {
+        match self.session.remove_file(path).await {
+            Ok(()) => Ok(()),
+            Err(SftpError::Status(s)) if s.status_code == StatusCode::NoSuchFile => Ok(()),
+            Err(e) => Err(e).with_context(|| format!("cannot remove temporary file {path}")),
+        }
+    }
+
     /// Publish a staged upload at an unoccupied name.
     pub async fn publish_new_upload(&self, from: &str, to: &str) -> anyhow::Result<()> {
         if self.session.hardlink(from, to).await? {
+            // A hard link publishes without clobbering. Both names still exist.
+            self.remove_stage(from).await.with_context(||format!("published {to}, but failed to clean up {from}"))?;
             return Ok(());
         }
         // SFTP v3 rename fails when the destination already exists.
