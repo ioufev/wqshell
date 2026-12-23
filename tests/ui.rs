@@ -2564,7 +2564,7 @@ fn forward_rules_are_managed_through_the_dialog(cx: &mut TestAppContext) {
         gpui_kit::component::WindowExt::close_dialog(window, cx);
         window.render_frame(cx);
         assert!(window.try_find("forward-manager").is_none());
-        window.click("home-forwarding", cx);
+        window.click("global-forwarding", cx);
         window.render_frame(cx);
         assert!(window.find("forward-manager").visible());
     }).unwrap();
@@ -4387,15 +4387,7 @@ fn connection_manager_returns_after_deselecting_a_host(cx: &mut TestAppContext) 
         assert!(saved.last_connections().unwrap().contains_key(&host.id));
         assert!(window.find(row.clone()).visible());
         assert!(window.try_find("home-import-FinalShell").is_none());
-        window.click("home-import-toggle",cx);
-        window.render_frame(cx);
-        for source in ["FinalShell","Xshell","SecureCRT","MobaXterm","OpenSSH","WqShell"] {
-            assert!(window.find(format!("home-import-{source}")).visible());
-        }
-    }).unwrap();
-    cx.update_window(handle.into(), |_,window,cx| {
-        window.render_frame(cx);
-        window.click("home-import-toggle",cx);
+        assert!(window.try_find("home-import-toggle").is_none());
         for back in ["host-tree-blank", row.as_str()] {
             window.render_frame(cx);
             window.click(row.clone(), cx);
@@ -4594,4 +4586,36 @@ fn host_key_manager_removes_only_confirmed_alias(cx: &mut TestAppContext) {
     }).unwrap();
     cx.run_until_parked();
     assert_eq!(std::fs::read_to_string(&path).unwrap(), format!("alpha {key}\n"));
+}
+
+#[gpui_kit::test]
+fn manager_offers_import_and_export_cards(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let store = Store::open_in_memory().unwrap();
+    store.save_host(&Host::new("web", "example.test", "ops")).unwrap();
+    let handle = cx.open_window(size(px(1120.), px(800.)), |window, cx| {
+        let workspace = cx.new(|cx| Workspace::new(store, Arc::new(MemorySecretStore::default()), window, cx));
+        Root::new(workspace, window, cx)
+    });
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("home-manager",cx);
+        window.render_frame(cx);
+        window.click("manager-import",cx);
+        window.render_frame(cx);
+        for source in ["FinalShell","Xshell","SecureCRT","MobaXterm","OpenSSH","WqShell"] {
+            assert!(window.find(format!("import-{source}")).visible());
+        }
+        gpui_kit::component::WindowExt::close_dialog(window, cx);
+        window.render_frame(cx);
+        window.click("manager-export",cx);
+        window.render_frame(cx);
+        for source in ["FinalShell","Xshell","WqShell"] {
+            assert!(window.find(format!("export-{source}")).visible());
+        }
+        window.click("export-Xshell",cx);
+    }).unwrap();
+    cx.run_until_parked();
+    assert!(cx.did_prompt_for_paths());
+    cx.simulate_path_prompt_response(|_| None);
 }

@@ -1,5 +1,4 @@
 use super::*;
-use crate::import_dialog::{self, Source};
 
 fn home_wordmark(dark: bool) -> StyledText {
     let colors = if dark {
@@ -23,7 +22,6 @@ impl Workspace {
     pub(super) fn reset_home(&mut self, cx: &mut Context<Self>) {
         self.home_tab_open = false;
         self.home_return = None;
-        self.home_import = false;
         self.host_panel
             .update(cx, |panel, cx| panel.clear_selection(cx));
     }
@@ -40,7 +38,6 @@ impl Workspace {
         self.active_tab = None;
         self.pending_focus = None;
         self.terminal_fullscreen = false;
-        self.home_import = false;
         self.sync_monitor(cx);
         cx.notify();
     }
@@ -53,7 +50,6 @@ impl Workspace {
     pub(super) fn close_home(&mut self, cx: &mut Context<Self>) {
         self.home_tab_open = false;
         let id = self.home_return.take();
-        self.home_import = false;
         if self.active_tab.is_none() {
             if let Some(index) = id
                 .and_then(|id| self.terminal_index_by_id(id))
@@ -104,19 +100,8 @@ impl Workspace {
 
     pub(super) fn render_home(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let panel = self.host_panel.clone();
-        let sources = [
-            (Some(Source::FinalShell), "conn · JSON".to_owned()),
-            (Some(Source::Xshell), "Sessions · .xsh".to_owned()),
-            (Some(Source::SecureCRT), "Sessions · .ini".to_owned()),
-            (
-                Some(Source::MobaXterm),
-                ".ini · .mxtsessions · .moba".to_owned(),
-            ),
-            (Some(Source::OpenSSH), "~/.ssh/config".to_owned()),
-            (None, format!("{} · .toml", t!("Connection backup"))),
-        ];
         let content = v_flex().w_full().max_w(px(680.)).gap_3()
-            .when(!self.home_import, |page| page.child(
+            .child(
                 v_flex()
                     .id("home-brand")
                     .test_support()
@@ -129,8 +114,8 @@ impl Workspace {
                     .child(img(settings_dialog::app_icon()).size(px(if window.viewport_size().height < px(600.) { 64. } else { 88. })).object_fit(ObjectFit::Contain))
                     .child(div().text_size(px(32.)).line_height(px(38.)).font_weight(FontWeight::BOLD)
                         .child(home_wordmark(cx.theme().is_dark()))),
-            ))
-            .when(!self.home_import, |view| view.children(self.previous_session_card(cx)))
+            )
+            .children(self.previous_session_card(cx))
             .child(
             h_flex()
                 .items_center()
@@ -143,18 +128,7 @@ impl Workspace {
                         .min_w_0()
                         .text_xl()
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child(if self.home_import {
-                            t!("Import connections")
-                        } else {
-                            t!("Recent connections")
-                        }),
-                )
-                .child(
-                    Button::new("home-forwarding").outline().icon(IconName::ArrowLeftRight)
-                        .label(t!("Port forwarding"))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.open_forwarding_manager(String::new(), window, cx);
-                        })),
+                        .child(t!("Recent connections")),
                 )
                 .child(
                     Button::new("home-manager")
@@ -198,41 +172,8 @@ impl Workspace {
             .items_center()
             .gap_1()
             .text_color(cx.theme().muted_foreground)
-            .child(
-                Button::new("home-sync")
-                    .small()
-                    .ghost()
-                    .icon(IconName::Cloud)
-                    .label(t!("Sync"))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.open_settings_section(
-                            Some(settings_dialog::SettingsSection::Sync),
-                            window,
-                            cx,
-                        )
-                    })),
-            )
-            .child(
-                Button::new("home-import-toggle")
-                    .small()
-                    .ghost()
-                    .icon(if self.home_import {
-                        IconName::ArrowLeft
-                    } else {
-                        IconName::FileInput
-                    })
-                    .label(if self.home_import {
-                        t!("Back")
-                    } else {
-                        t!("Import connections")
-                    })
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.home_import = !this.home_import;
-                        cx.notify();
-                    })),
-            )
             .child(div().flex_1())
-            .when(!self.home_import && !self.recent_hosts.is_empty(), |row| {
+            .when(!self.recent_hosts.is_empty(), |row| {
                 row.child(
                     Button::new("clear-recent")
                         .small()
@@ -253,90 +194,7 @@ impl Workspace {
                         })),
                 )
             });
-        let content = if self.home_import {
-            content
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(t!(
-                            "Choose a source to preview connections before importing."
-                        )),
-                )
-                .children(sources.chunks(2).map(|row| {
-                    h_flex()
-                        .gap_3()
-                        .children(row.iter().cloned().map(|(source, description)| {
-                            let title = source.map(Source::label).unwrap_or("WqShell");
-                            let store = self.store.clone();
-                            let panel = self.host_panel.clone();
-                            let icon = match source {
-                                Some(Source::OpenSSH) => IconName::Terminal,
-                                Some(s) if s.directory() => IconName::Folder,
-                                Some(_) => IconName::FileInput,
-                                None => IconName::Archive,
-                            };
-                            h_flex()
-                                .id(ElementId::Name(format!("home-import-{title}").into()))
-                                .test_support()
-                                .flex_1()
-                                .min_w_0()
-                                .items_center()
-                                .gap_3()
-                                .p_3()
-                                .rounded_lg()
-                                .border_1()
-                                .border_color(visual::divider(cx))
-                                .bg(visual::surface(cx))
-                                .cursor_pointer()
-                                .hover(|style| {
-                                    style
-                                        .bg(visual::hover(cx))
-                                        .border_color(cx.theme().primary.opacity(0.5))
-                                })
-                                .child(div().p_2().rounded_md().bg(visual::selected(cx)).child(
-                                    Icon::new(icon).size(px(18.)).text_color(cx.theme().primary),
-                                ))
-                                .child(
-                                    v_flex()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .gap_1()
-                                        .child(
-                                            div()
-                                                .truncate()
-                                                .text_sm()
-                                                .font_weight(FontWeight::MEDIUM)
-                                                .child(title),
-                                        )
-                                        .child(
-                                            div()
-                                                .truncate()
-                                                .text_xs()
-                                                .text_color(cx.theme().muted_foreground)
-                                                .child(description),
-                                        ),
-                                )
-                                .child(
-                                    Icon::new(IconName::ChevronRight)
-                                        .small()
-                                        .text_color(cx.theme().muted_foreground),
-                                )
-                                .on_click(move |_, window, cx| match source {
-                                    Some(kind) => import_dialog::choose(
-                                        kind,
-                                        store.clone(),
-                                        panel.clone(),
-                                        window,
-                                        cx,
-                                    ),
-                                    None => panel.update(cx, |panel, cx| {
-                                        panel.import_connections(None, window, cx)
-                                    }),
-                                })
-                        }))
-                }))
-        } else {
+        let content = {
             let hosts = self.host_panel.read(cx);
             let recent = self
                 .recent_hosts

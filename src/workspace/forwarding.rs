@@ -24,6 +24,34 @@ impl Manager {
 }
 
 impl Workspace {
+    pub(super) fn forwarding_button(&self, cx: &Context<Self>) -> impl IntoElement {
+        // A rule may have an old failure in one tab and an active owner in another.
+        let mut running = BTreeSet::new();
+        let mut failed = BTreeSet::new();
+        for (id, state) in self.forwarding.entries.iter().map(|(id, entry)| (id, &entry.state))
+            .chain(self.tool_states.values().flat_map(|tool| tool.tunnels.iter()))
+        {
+            match state {
+                TunnelState::Listening { .. } => { running.insert(id); }
+                TunnelState::Error(_) => { failed.insert(id); }
+                _ => {}
+            }
+        }
+        let errors = failed.difference(&running).count();
+        let label = t!("Port forwarding · {running} running · {failed} failed", running = running.len(), failed = errors);
+        div().relative()
+            .child(Button::new("global-forwarding").small().tool()
+                .icon(Icon::new(IconName::ArrowLeftRight).size(px(16.)))
+                .tooltip(label.clone()).accessibility_label(label)
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.open_forwarding_manager(String::new(), window, cx);
+                })))
+            .when(errors > 0 || !running.is_empty(), |view| view.child(
+                div().absolute().bottom(px(2.)).right(px(2.)).size(px(6.)).rounded_full()
+                    .bg(rgb(if errors > 0 { 0xf59e0b } else { 0x22c55e }))
+            ))
+    }
+
     pub(super) fn forward_request(
         &self,
         host: &Host,

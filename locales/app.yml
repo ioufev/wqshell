@@ -4880,3 +4880,19 @@ _version: 2
 "No matching hosts or rules":
   en: "No matching hosts or rules"
   zh-CN: "没有匹配的主机或规则"
+
+"Port forwarding · {running} running · {failed} failed":
+  en: "Port forwarding · {running} running · {failed} failed"
+  zh-CN: "端口转发 · 运行中 {running} · 异常 {failed}"
+"Export connections ({count})":
+  en: "Export connections ({count})"
+  zh-CN: "导出连接（{count} 台主机）"
+"Third-party files include connection details and notes only. No passwords, keys or groups.":
+  en: "Third-party files include connection details and notes only. No passwords, keys or groups."
+  zh-CN: "第三方格式仅导出连接信息和备注，不含密码、密钥和分组。"
+"Configure jump hosts again after importing.":
+  en: "Configure jump hosts again after importing."
+  zh-CN: "部分连接使用了跳板机，导入后请重新配置。"
+"Connections exported. Click to open folder.":
+  en: "Connections exported. Click to open folder."
+  zh-CN: "连接已导出，点击打开所在文件夹。"

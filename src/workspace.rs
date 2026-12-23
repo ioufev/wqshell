@@ -136,7 +136,6 @@ pub struct Workspace {
     window_handle: AnyWindowHandle,
     monitor: Entity<MonitorPanel>,
     recent_hosts: Vec<String>,
-    home_import: bool,
     forwarding: forwarding::Manager,
     home_tab_open: bool,
     manager_panel: Entity<HostPanel>,
@@ -1042,7 +1041,6 @@ impl Workspace {
         let download_directory = settings.effective_download_directory();
         Self {
             recent_hosts: store.recent_host_ids().unwrap_or_default(),
-            home_import: false,
             forwarding: Default::default(),
             home_tab_open: false,
             manager_panel,
@@ -3997,7 +3995,7 @@ impl Workspace {
             .gap_0p5()
             .px_2()
             .when(!fullscreen, |toolbar| {
-                toolbar.child(self.quick_popover(true, cx))
+                toolbar.child(self.forwarding_button(cx)).child(self.quick_popover(true, cx))
                     .child(self.quick_popover(false, cx))
                     .child(div().w(px(1.)).h(px(14.)).mx_1().bg(visual::divider(cx)))
                     .child(
@@ -4216,7 +4214,7 @@ impl Workspace {
 
         let show_expand = !self.terminal_fullscreen && !self.sidebar_visible();
         let leading = if show_expand { 32. } else { 0. };
-        let layout_controls_width = if self.terminal_fullscreen { 44. } else { 138. };
+        let layout_controls_width = if self.terminal_fullscreen { 44. } else { 168. };
         let panel_offset = if !self.sidebar_visible() {
             0.
         } else {
@@ -4406,7 +4404,7 @@ impl Workspace {
                             .w(px(layout_controls_width))
                             .child(if self.active_tab.is_none() {
                                 h_flex().justify_end().px_2().gap_1()
-                                    .child(self.quick_popover(true,cx))
+                                    .child(self.forwarding_button(cx)).child(self.quick_popover(true,cx))
                                     .child(self.quick_popover(false,cx)).into_any_element()
                             } else {
                                 self.render_terminal_layout_controls(cx).into_any_element()
@@ -7553,7 +7551,7 @@ impl Render for Workspace {
                             .when(self.showing_home_tab(), |bar| bar.child(self.home_controls(cx)))
                             .child(div().flex_1().h_full().window_control_area(WindowControlArea::Drag))
                             .child(h_flex().gap_1().px_2().items_center()
-                                .child(self.quick_popover(true, cx))
+                                .child(self.forwarding_button(cx)).child(self.quick_popover(true, cx))
                                 .child(div().h(px(14.)).w(px(1.)).bg(visual::divider(cx)))
                                 .child(self.quick_popover(false, cx)))
                             .when(cfg!(target_os = "windows") && !window.is_fullscreen(), |bar| {
@@ -7611,7 +7609,6 @@ impl Render for Workspace {
                 if event.keystroke.key == "escape" && this.active_tab.is_none()
                     && !window.has_active_dialog(cx) && this.dragged_tab.get().is_none()
                 {
-                    this.home_import = false;
                     let panel = &this.host_panel;
                     panel.update(cx, |panel, cx| panel.clear_selection(cx));
                     cx.notify();

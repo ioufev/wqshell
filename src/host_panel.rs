@@ -1,4 +1,5 @@
 mod manager;
+mod export;
 use crate::visual::ToolbarButton as _;
 use std::collections::{HashMap, HashSet};
 use std::io::{Read as _, Write as _};
@@ -253,6 +254,7 @@ pub(crate) fn system_icon(family: &str, mark: HostMark, size: Pixels, cx: &App) 
     badge.child(Icon::default().data(file).size(px((size.as_f32() * scale).round())).text_color(tint)).into_any_element()
 }
 
+#[derive(Clone)]
 enum BackupScope {
     Selected(HashSet<String>),
     All,
@@ -574,7 +576,7 @@ impl HostPanel {
         cx.notify();
     }
 
-    fn export_connections(&self, scope: BackupScope, window: &mut Window, cx: &mut Context<Self>) {
+    fn export_native(&self, scope: BackupScope, window: &mut Window, cx: &mut Context<Self>) {
         let directory = dirs::download_dir()
             .or_else(dirs::home_dir)
             .unwrap_or_default();
@@ -2633,6 +2635,8 @@ mod tests {
             panel.update(cx, |panel, cx| {
                 panel.export_connections(super::BackupScope::Host(host_id), window, cx)
             });
+            window.render_frame(cx);
+            window.click("export-WqShell", cx);
         })
         .unwrap();
         cx.run_until_parked();

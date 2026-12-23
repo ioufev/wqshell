@@ -1,5 +1,5 @@
 mod sources;
-pub(crate) use sources::Source;
+use sources::Source;
 use std::path::PathBuf;
 
 use gpui_kit::assets::IconName;
@@ -54,6 +54,29 @@ pub fn open_path(
     );
 }
 
+pub(crate) fn format_card(action: &str, title: &'static str, hint: &str, cx: &App) -> impl StatefulInteractiveElement + IntoElement {
+    use gpui_kit::component::Icon;
+    let (mark, color) = match title {
+        "FinalShell" => ("F", 0x3386da),
+        "Xshell" => ("X", 0xe25454),
+        "SecureCRT" => ("S", 0x129981),
+        "MobaXterm" => ("M", 0xd68825),
+        "OpenSSH" => (">_", 0x63728a),
+        _ => ("WQ", 0x8661df),
+    };
+    let accent = rgb(color);
+    h_flex().id(ElementId::Name(format!("{action}-{title}").into())).test_support()
+        .aria_label(title).w_full().min_w_0().items_center().gap_3().p_3().cursor_pointer()
+        .rounded_lg().border_1().border_color(crate::visual::divider(cx)).bg(crate::visual::surface(cx))
+        .hover(|card| card.bg(crate::visual::hover(cx)).border_color(cx.theme().primary.opacity(0.5)))
+        .child(div().flex().flex_none().size(px(36.)).items_center().justify_center().rounded_lg()
+            .bg(accent.opacity(0.14)).text_color(accent).font_weight(FontWeight::BOLD).child(mark))
+        .child(v_flex().flex_1().min_w_0().gap_1()
+            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(title))
+            .child(div().text_xs().truncate().text_color(cx.theme().muted_foreground).child(hint.to_owned())))
+        .child(Icon::new(IconName::ChevronRight).small().text_color(cx.theme().muted_foreground))
+}
+
 pub(crate) fn choose_source(
     panel: Entity<HostPanel>,
     destination: Option<String>,
@@ -67,10 +90,10 @@ pub(crate) fn choose_source(
         let store = store.clone();
         dialog
             .title(t!("Import connections"))
-            .width(px(420.))
-            .content(move |body, _, _| {
+            .width(px(560.))
+            .content(move |body, _, cx| {
                 body.child(
-                    v_flex().gap_2().children(
+                    div().grid().grid_cols(2).gap_2().w_full().children(
                         [
                             Some(Source::FinalShell),
                             Some(Source::Xshell),
@@ -85,7 +108,15 @@ pub(crate) fn choose_source(
                             let panel = panel.clone();
                             let destination = destination.clone();
                             let store = store.clone();
-                            Button::new(title).outline().label(title).on_click(
+                            let hint = match kind {
+                                Some(Source::FinalShell) => "conn · JSON",
+                                Some(Source::Xshell) => "Sessions · .xsh",
+                                Some(Source::SecureCRT) => "Sessions · .ini",
+                                Some(Source::MobaXterm) => ".ini · .mxtsessions · .moba",
+                                Some(Source::OpenSSH) => "~/.ssh/config",
+                                None => "WqShell · TOML",
+                            };
+                            format_card("import", title, hint, cx).on_click(
                                 move |_, window, cx| {
                                     window.close_dialog(cx);
                                     if let Some(source) = kind {
@@ -187,16 +218,6 @@ pub(crate) fn restore(
                 },
             ))
     });
-}
-
-pub(crate) fn choose(
-    source: Source,
-    store: Store,
-    panel: Entity<HostPanel>,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    choose_into(source, store, panel, None, window, cx);
 }
 
 pub(crate) fn choose_into(
@@ -544,4 +565,12 @@ mod preview_tests {
             assert_eq!(store.hosts().unwrap().len(), count);
         }
     }
+}
+
+#[cfg(test)]
+pub(crate) fn read_session_export(path: &std::path::Path, xshell: bool) -> Vec<ssh_config::SshConfigEntry> {
+    let source = if xshell { Source::Xshell } else { Source::FinalShell };
+    let data = source.read(path).unwrap();
+    assert!(data.folders.iter().all(Vec::is_empty));
+    data.entries
 }
