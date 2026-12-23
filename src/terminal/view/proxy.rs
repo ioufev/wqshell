@@ -326,7 +326,12 @@ impl TerminalView {
                     child
                 });
                 let observer = cx.observe_in(&terminal, window, move |this, term, window, cx| {
-                    if !term.read(cx).is_connected() {
+                    if term.read(cx).is_connected() {
+                        if let Some(result) = term.update(cx, |t, _| t.reports.commands.take_update()) {
+                            cx.emit(super::CommandUpdate(result));
+                            cx.notify();
+                        }
+                    } else {
                         if endpoint.is_none() && matches!(term.read(cx).status, super::super::TerminalStatus::Disconnected {reason: Some(_)}) {
                             window.push_notification(t!("Temporary shell ended with an error. Check Bash or Zsh availability."), cx);
                         }
@@ -388,6 +393,14 @@ fn proxy_directory_and_history_follow_visible_terminal(cx: &mut gpui_kit::TestAp
         original.update(cx, |t, _| t.feed(b"\x1b[?1049h"));
         assert_eq!(parent.read(cx).directory_query(cx).unwrap().0, proxy);
         assert_eq!(parent.read(cx).directory_query(cx).unwrap().3, original);
+        proxy.update(cx, |term, _| {
+            term.status = super::super::TerminalStatus::Connected;
+            term.feed(b"\x1b]133;C\x07");
+        });
+        assert_eq!(
+            parent.read(cx).command_status(cx),
+            Some(super::super::CommandStatus::Running)
+        );
         let command = "cd -- '/srv/example folder'";
         let output = cx.new(|_| crate::group_task::TerminalOutput {
             command: "echo test".into(),

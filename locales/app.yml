@@ -4712,3 +4712,15 @@ _version: 2
 "Source or destination changed. Review conflicts and start a new transfer.":
   en: "Source or destination changed. Review conflicts and start a new transfer."
   zh-CN: "源文件或目标已发生变化，请重新发起传输并确认冲突。"
+"Command running":
+  en: "Command running"
+  zh-CN: "命令执行中"
+"Command succeeded":
+  en: "Command succeeded"
+  zh-CN: "命令执行成功"
+"Command failed (exit {code})":
+  en: "Command failed (exit %{code})"
+  zh-CN: "命令执行失败（退出码 %{code}）"
+"Command ended without an exit code":
+  en: "Command ended without an exit code"
+  zh-CN: "命令已结束，未返回退出码"

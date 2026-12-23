@@ -639,6 +639,7 @@ impl Default for ProcessWidths {
 
 #[derive(Default)]
 struct ToolState {
+    command_updates: Option<Subscription>,
     // A moved SSH session is still running on the source workspace runtime.
     session_runtime: Option<Arc<tokio::runtime::Runtime>>,
     tools_hidden: bool,
@@ -2924,6 +2925,7 @@ impl Workspace {
                         cx,
                     );
                 });
+                state.command_updates = Some(Self::watch_commands(&view, terminal_tab_id, cx));
                 tab.state = TabState::Open(view);
                 let active = state.active;
                 if matches!(active, ToolKind::Network | ToolKind::Command | ToolKind::Processes)
@@ -3458,6 +3460,7 @@ impl Workspace {
         let destination = cx.entity().downgrade();
         if let TabState::Open(view) = &session.terminal.state {
             let destination = destination.clone();
+            session.tools.command_updates = Some(Self::watch_commands(view, id, cx));
             view.update(cx, |view, _| {
                 view.set_reconnect(Rc::new(move |action, cx| {
                     let _ = destination.update(cx, |workspace, cx| {
@@ -3981,6 +3984,39 @@ impl Workspace {
             )
     }
 
+    fn watch_commands(
+        view: &Entity<TerminalView>,
+        id: usize,
+        cx: &mut Context<Self>,
+    ) -> Subscription {
+        cx.subscribe(
+            view,
+            move |this, view, update: &crate::terminal::view::CommandUpdate, cx| {
+                cx.notify();
+                let Some(result) = update.0 else { return };
+                let visible = this
+                    .active_terminal_id()
+                    .is_some_and(|active| active == id || this.split_partner(active) == Some(id));
+                let host = view.read(cx).host.name.clone();
+                let handle = this.window_handle;
+                cx.defer(move |cx| {
+                    let _ = handle.update(cx, |_, window, cx| {
+                        if !visible || !window.is_window_active() {
+                            window.push_notification(format!("{host} · {}", result.label()), cx);
+                        }
+                    });
+                });
+            },
+        )
+    }
+
+    fn tab_command(tab: &Tab, cx: &App) -> Option<crate::terminal::CommandStatus> {
+        let TabState::Open(view) = &tab.state else {
+            return None;
+        };
+        view.read(cx).command_status(cx)
+    }
+
     fn render_terminal_tab(
         &self,
         index: usize,
@@ -3992,7 +4028,11 @@ impl Workspace {
         let workspace = cx.entity().downgrade();
         let active = self.active_tab == Some(index);
         let label = tab.host.name.clone();
-        let full_name = label.clone();
+        let command = Self::tab_command(tab, cx);
+        let full_name = command.map_or_else(
+            || label.clone(),
+            |status| format!("{label} · {}", status.label()),
+        );
         let dragged_tab = self.dragged_tab.clone();
         let drop_layout = self.tab_drop_layout.clone();
         let group = format!("session-tab-{}", tab.id);
@@ -4012,6 +4052,9 @@ impl Workspace {
             .id(ElementId::Name(format!("tab-{}", tab.id).into()))
             .test_support()
             .aria_label(label.clone())
+            .when_some(command, |tab,status|tab.child(
+                div().absolute().bottom_0().left(px(8.)).right(px(8.)).h(px(2.)).bg(status.color(cx))
+            ))
             .tooltip(move |_, cx| cx.new(|_| Tooltip::new(full_name.clone())).into())
             .group(group.as_str())
             .relative()
@@ -5460,6 +5503,11 @@ impl Workspace {
         } else {
             t!("No matching commands.")
         };
+        let command = self
+            .tabs
+            .iter()
+            .find(|tab| tab.id == tab_id)
+            .and_then(|tab| Self::tab_command(tab, cx));
         let timing_hint = t!("Bash history may update when the remote shell exits.");
         let failed = output.is_some_and(|output| output.error.is_some()) && connected;
         let status = if loading {
@@ -5502,6 +5550,14 @@ impl Workspace {
                             })),
                     ),
             )
+            .when_some(command, |panel, status| {
+                panel.child(
+                    div()
+                        .text_xs()
+                        .text_color(status.color(cx))
+                        .child(status.label()),
+                )
+            })
             .when_some(status, |panel, message| {
                 panel.child(
                     div()

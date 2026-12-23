@@ -1,5 +1,86 @@
 //! Passive, untrusted shell metadata. Never use a report as a local path.
+use crate::i18n::t;
 use percent_encoding::percent_decode_str;
+use std::time::{Duration, Instant};
+
+const NOTIFY_AFTER: Duration = Duration::from_secs(10);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CommandStatus {
+    Running,
+    Finished {
+        code: Option<i32>,
+        elapsed: Duration,
+    },
+}
+
+impl CommandStatus {
+    pub fn label(self) -> String {
+        let Self::Finished { code, elapsed } = self else {
+            return t!("Command running").into_owned();
+        };
+        let duration = if elapsed.as_secs() == 0 {
+            format!("{} ms", elapsed.as_millis())
+        } else if elapsed.as_secs() < 60 {
+            format!("{:.1} s", elapsed.as_secs_f64())
+        } else {
+            format!(
+                "{} min {:02} s",
+                elapsed.as_secs() / 60,
+                elapsed.as_secs() % 60
+            )
+        };
+        let result = match code {
+            Some(0) => t!("Command succeeded").into_owned(),
+            Some(code) => t!("Command failed (exit {code})", code = code).into_owned(),
+            None => t!("Command ended without an exit code").into_owned(),
+        };
+        format!("{result} · {duration}")
+    }
+}
+
+// A single update may contain both the end marker and the next prompt.
+// Keep only the last long completion, without retaining any command text.
+#[derive(Default)]
+pub(super) struct Commands {
+    started: Option<Instant>,
+    pub status: Option<CommandStatus>,
+    dirty: bool,
+    notify: Option<CommandStatus>,
+}
+
+impl Commands {
+    fn start(&mut self, now: Instant) {
+        if self.started.is_none() {
+            self.started = Some(now);
+            self.status = Some(CommandStatus::Running);
+            self.dirty = true;
+        }
+    }
+
+    fn prompt(&mut self) {
+        if self.started.take().is_some() {
+            self.status = None;
+            self.dirty = true;
+        }
+    }
+
+    fn end(&mut self, code: Option<i32>, now: Instant) {
+        let Some(start) = self.started.take() else {
+            return;
+        };
+        let elapsed = now.saturating_duration_since(start);
+        self.status = Some(CommandStatus::Finished { code, elapsed });
+        self.dirty = true;
+        if elapsed >= NOTIFY_AFTER {
+            self.notify = self.status;
+        }
+    }
+
+    pub fn take_update(&mut self) -> Option<Option<CommandStatus>> {
+        std::mem::take(&mut self.dirty).then(|| self.notify.take())
+    }
+}
 
 /// Remote markers are advisory, never permission to send input.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -23,6 +104,7 @@ pub struct ShellState {
 #[derive(Default)]
 pub(super) struct Reports {
     pub state: ShellState,
+    pub commands: Commands,
     pub prompt_offsets: Vec<usize>,
     escape: bool,
     collecting: bool,
@@ -86,6 +168,7 @@ impl Reports {
             let mut parts = marker.split(|b| *b == b';');
             match parts.next() {
                 Some(b"A") => {
+                    self.commands.prompt();
                     self.state.phase = ShellPhase::Prompt;
                     if self.prompt_offsets.len() < 512 {
                         self.prompt_offsets.push(offset);
@@ -93,6 +176,7 @@ impl Reports {
                 }
                 Some(b"B") => self.state.phase = ShellPhase::Input,
                 Some(b"C") => {
+                    self.commands.start(Instant::now());
                     self.state.phase = ShellPhase::Running;
                     self.state.last_exit_code = None;
                 }
@@ -102,6 +186,7 @@ impl Reports {
                         .next()
                         .and_then(|p| std::str::from_utf8(p).ok())
                         .and_then(|code| code.parse().ok());
+                    self.commands.end(self.state.last_exit_code, Instant::now());
                 }
                 _ => {}
             }
@@ -170,6 +255,49 @@ fn parse_directory(raw: &[u8]) -> Option<(String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn long_completion_is_reported_once_at_threshold() {
+        let mut commands = Commands::default();
+        let now = Instant::now();
+        commands.start(now);
+        commands.start(now + Duration::from_secs(1));
+        commands.end(Some(42), now + NOTIFY_AFTER);
+        commands.end(Some(0), now + NOTIFY_AFTER);
+        commands.prompt();
+        commands.start(now + NOTIFY_AFTER);
+        assert_eq!(
+            commands.take_update(),
+            Some(Some(CommandStatus::Finished {
+                code: Some(42),
+                elapsed: NOTIFY_AFTER,
+            }))
+        );
+        assert_eq!(commands.take_update(), None);
+        assert_eq!(commands.status, Some(CommandStatus::Running));
+        commands.prompt();
+        commands.end(Some(0), now + NOTIFY_AFTER * 3);
+        assert_eq!(commands.status, None);
+        assert_eq!(commands.take_update(), Some(None));
+    }
+
+    #[test]
+    fn fragmented_results_survive_prompt_without_short_notifications() {
+        let mut reports = Reports::default();
+        for code in [Some(0), Some(17), None] {
+            reports.feed(b"\x1b]633;C\x07\x1b]633;D;");
+            assert_eq!(reports.commands.status, Some(CommandStatus::Running));
+            reports.feed(
+                code.map_or("unknown".into(), |n: i32| n.to_string())
+                    .as_bytes(),
+            );
+            reports.feed(b"\x07\x1b]633;A\x07\x1b]633;B\x07");
+            assert!(
+                matches!(reports.commands.status, Some(CommandStatus::Finished { code: got, .. }) if got == code)
+            );
+            assert_eq!(reports.commands.take_update(), Some(None));
+        }
+    }
+
     #[test]
     fn fragmented_and_isolated() {
         let mut terminal = super::super::Terminal::new(80, 24);

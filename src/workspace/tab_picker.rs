@@ -115,7 +115,10 @@ impl Workspace {
                     let dismiss = popup.clone();
                     let hover = visual::hover(cx);
                     let name = tab.host.name.clone();
-                    let full = name.clone();
+                    let full = Self::tab_command(tab, cx).map_or_else(
+                        || name.clone(),
+                        |status| format!("{name} · {}", status.label()),
+                    );
                     list = list.child(
                         h_flex()
                             .id(("pick-session", id))

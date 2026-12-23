@@ -5,6 +5,7 @@ pub(crate) mod background;
 pub mod highlight;
 pub mod input;
 mod shell;
+pub(crate) use shell::CommandStatus;
 pub mod theme;
 pub mod view;
 

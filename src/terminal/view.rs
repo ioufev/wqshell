@@ -71,6 +71,20 @@ impl RecoveryWindow {
     }
 }
 
+impl super::CommandStatus {
+    pub(crate) fn color(self, cx: &App) -> Hsla {
+        match self {
+            Self::Running => cx.theme().warning,
+            Self::Finished { code: Some(0), .. } => cx.theme().success,
+            Self::Finished { code: Some(_), .. } => cx.theme().danger,
+            Self::Finished { code: None, .. } => cx.theme().muted_foreground,
+        }
+    }
+}
+
+pub(crate) struct CommandUpdate(pub Option<super::CommandStatus>);
+impl gpui_kit::EventEmitter<CommandUpdate> for TerminalView {}
+
 pub struct TerminalView {
     pub host: Host,
     pub terminal: Entity<Terminal>,
@@ -168,7 +182,20 @@ impl TerminalView {
                 if !terminal.read(cx).is_connected() {
                     view.proxy_shell = None;
                 }
-                if terminal.update(cx, |terminal, _| terminal.take_transport_loss())
+                let (lost, update) = terminal.update(cx, |term, _| {
+                    // The parent observes temporary shells. Drain hidden root updates silently.
+                    let update = view
+                        .reconnect
+                        .as_ref()
+                        .and_then(|_| term.reports.commands.take_update());
+                    (term.take_transport_loss(), update)
+                });
+                if let Some(result) = update
+                    && view.proxy_shell.is_none()
+                {
+                    cx.emit(CommandUpdate(result));
+                }
+                if lost
                     && let Some(reconnect) = view.reconnect.clone()
                     && view.recoveries.allow(std::time::Instant::now())
                 {
@@ -178,6 +205,15 @@ impl TerminalView {
                 cx.notify();
             }),
         }
+    }
+
+    pub(crate) fn command_status(&self, cx: &App) -> Option<super::CommandStatus> {
+        let visible = self.proxy_shell.as_ref().map_or(self, |s| s.view.read(cx));
+        let terminal = visible.terminal.read(cx);
+        terminal
+            .is_connected()
+            .then_some(terminal.reports.commands.status)
+            .flatten()
     }
 
     pub(crate) fn set_reconnect(&mut self, reconnect: Reconnect) {
@@ -707,6 +743,9 @@ impl Render for TerminalView {
             return v_flex().flex_1().min_h_0()
                 .child(h_flex().px_2().justify_between().bg(cx.theme().secondary)
                     .child(div().text_sm().child(if integrated { t!("Temporary shell integration") } else { t!("Local proxy · Temporary shell") }))
+                    .when_some(self.command_status(cx), |row,status| row.child(
+                        div().min_w_0().truncate().text_xs().text_color(status.color(cx)).child(status.label())
+                    ))
                     .child(Button::new("stop-terminal-proxy").small().tool().label(if integrated { t!("Exit temporary shell") } else { t!("Exit proxy shell") })
                         .on_click(cx.listener(|this, _, window, cx| {
                             if this.integration_active() { this.request_integration(window, cx); } else { this.request_proxy(None, window, cx); }
