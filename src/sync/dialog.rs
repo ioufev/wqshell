@@ -21,6 +21,7 @@ use super::{
     proxy::{Mode, Settings as ProxySettings},
 };
 use crate::i18n::t;
+use gpui_kit::{assets::IconName, component::{Icon, button::ButtonCustomVariant, h_flex, v_flex}};
 
 mod network;
 type Reload = Rc<dyn Fn(&mut App)>;
@@ -228,6 +229,7 @@ fn build_form(
             system_proxy: None,
             source: proxy.source,
             compact: false,
+            success_timer: None,
             profiles: super::config::profiles(&root).unwrap_or_default(),
             active_location: location,
             forgetting: None,
@@ -273,6 +275,7 @@ pub(crate) struct SyncForm {
     system_proxy: Option<ureq::Proxy>,
     source: super::proxy::Source,
     compact: bool,
+    success_timer: Option<Task<()>>,
     profiles: Vec<Location>,
     active_location: Option<Location>,
     forgetting: Option<Location>,
@@ -661,8 +664,16 @@ impl SyncForm {
                     this.cancel_setup(window, cx);
                 }
                 this.handle_result(result);
-                if this.compact && let Some((error, true)) = &this.status {
-                    window.push_notification(error.clone(), cx);
+                if this.compact && matches!(this.status, Some((_, false))) {
+                    this.success_timer = Some(cx.spawn(async move |form, cx| {
+                        cx.background_executor().timer(std::time::Duration::from_secs(2)).await;
+                        let _ = form.update(cx, |form, cx| {
+                            if matches!(form.status, Some((_, false))) {
+                                form.status = None;
+                                cx.notify();
+                            }
+                        });
+                    }));
                 }
                 reload(cx);
                 cx.notify();
@@ -815,35 +826,87 @@ impl SyncForm {
         self.running
     }
 
+    pub(crate) fn settings_action(&self, cx: &App) -> Option<(std::borrow::Cow<'static, str>, IconName)> {
+        if !self.connected {
+            Some((t!("Configure sync"), IconName::Cloud))
+        } else if !self.conflicts.is_empty() {
+            Some((t!("View sync conflicts"), IconName::TriangleAlert))
+        } else if self.saved_password.is_none() || (self.provider.requires_credentials()
+            && self.token.read(cx).value().trim().is_empty()) {
+            Some((t!("Sync settings"), IconName::Settings))
+        } else {
+            None
+        }
+    }
+
     fn compact_view(&self, cx: &mut Context<Self>) -> AnyElement {
-        let mut body = gpui_kit::component::v_flex().gap_2().text_sm();
-        if self.connected {
-            body = body.child(gpui_kit::component::h_flex().items_center().justify_between()
-                .child(div().font_weight(FontWeight::SEMIBOLD).child(self.provider.label()))
-                .child(div().text_xs().text_color(cx.theme().muted_foreground).child(t!("Configured"))))
-                .child(div().text_xs().text_color(cx.theme().muted_foreground).child(
-                    self.last_success.map_or_else(|| t!("No recent sync result").into_owned(),
-                        |date| t!("Last successful sync: {date}", date = date.format("%Y-%m-%d %H:%M").to_string()).into_owned())))
-                .child(self.sync_button(t!("Sync now"), false, cx).loading(self.running).w_full());
-            if self.saved_password.is_none() || (self.provider.requires_credentials()
-                && self.token.read(cx).value().trim().is_empty()) {
-                body = body.child(div().text_xs().text_color(cx.theme().danger)
-                    .child(t!("Check credentials in Sync settings.")));
+        let theme = cx.theme();
+        let icon = if !self.connected { IconName::Cloud } else {
+            match self.provider {
+                Provider::Gist => IconName::Github,
+                Provider::WebDav => IconName::Server,
+                Provider::GoogleDrive => IconName::HardDrive,
+                Provider::Jianguoyun => IconName::Cloud,
+                Provider::S3 => IconName::Package,
+            }
+        };
+        let (name, detail) = if self.connected {
+            (self.provider.label(), self.last_success.map_or_else(
+                || t!("No recent sync result").into_owned(),
+                |date| t!("Last successful sync: {date}", date = date.format("%Y-%m-%d %H:%M").to_string()).into_owned()))
+        } else {
+            (t!("Sync is not configured"), t!("Sync connections and groups between devices. Your data is encrypted before upload.").into_owned())
+        };
+        let mut body = v_flex().gap(px(10.)).text_sm().child(
+            h_flex().id("quick-sync-service").test_support().items_center().gap_2().p_3().min_h(px(64.)).rounded(px(10.))
+                .bg(theme.foreground.opacity(0.055))
+                .child(h_flex().flex_none().size(px(34.)).rounded_full().bg(theme.background)
+                    .items_center().justify_center().child(Icon::new(icon).size(px(18.))))
+                .child(v_flex().flex_1().min_w_0().gap_1()
+                    .child(div().font_weight(FontWeight::MEDIUM).child(name))
+                    .child(div().text_xs().text_color(theme.muted_foreground).child(detail)))
+        );
+        if self.settings_action(cx).is_some() {
+            if self.connected {
+                let conflict = !self.conflicts.is_empty();
+                body = body.child(div().text_xs()
+                    .text_color(if conflict { theme.warning } else { theme.danger })
+                    .child(if conflict { t!("Resolve conflicts in Sync settings.") }
+                        else { t!("Check credentials in Sync settings.") }));
             }
         } else {
-            body = body.child(div().font_weight(FontWeight::SEMIBOLD).child(t!("Sync is not configured")))
-                .child(t!("Sync connections and groups between devices. Your data is encrypted before upload."));
-        }
-        if let Some((status, error)) = &self.status {
-            body = body.child(div().text_xs().when(*error, |line| line.text_color(cx.theme().danger))
-                .child(if self.conflicts.is_empty() {
-                    status.clone()
-                } else {
-                    t!("Resolve conflicts in Sync settings.").into_owned()
+            let (label, icon) = match (&self.status, self.running) {
+                (_, true) => (t!("Sync in progress"), IconName::RefreshCw),
+                (Some((_, true)), _) => (t!("Retry sync"), IconName::RefreshCw),
+                (Some((_, false)), _) => (t!("Sync complete"), IconName::Check),
+                _ => (t!("Sync now"), IconName::RefreshCw),
+            };
+            let action = quick_action("sync-now", cx).icon(icon).label(label)
+                .when(icon == IconName::Check, |button| button.text_color(theme.success))
+                .loading(self.running).disabled(self.running)
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.success_timer = None;
+                    this.submit(false, window, cx);
                 }));
+            body = body.child(action);
+            if let Some((error, true)) = &self.status {
+                body = body.child(div().text_xs().text_center().text_color(theme.danger)
+                    .child(error.clone()));
+            }
         }
         body.into_any_element()
     }
+}
+
+pub(crate) fn quick_action(id: &'static str, cx: &App) -> Button {
+    let theme = cx.theme();
+    Button::new(id).custom(ButtonCustomVariant::new(cx)
+        .color(theme.foreground.opacity(0.065))
+        .foreground(theme.foreground)
+        .hover(theme.primary.opacity(0.12))
+        .hover_foreground(theme.primary)
+        .active(theme.primary.opacity(0.18)))
+        .w_full().h(px(38.)).rounded(px(10.))
 }
 
 impl Render for SyncForm {

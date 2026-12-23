@@ -4838,3 +4838,18 @@ _version: 2
 "Container root directory":
   en: "Container root directory"
   zh-CN: "容器根目录"
+"Configure sync":
+  en: "Configure sync"
+  zh-CN: "配置同步"
+"View sync conflicts":
+  en: "View conflicts"
+  zh-CN: "查看冲突"
+"Sync in progress":
+  en: "Syncing…"
+  zh-CN: "正在同步…"
+"Retry sync":
+  en: "Retry sync"
+  zh-CN: "重新同步"
+"Sync complete":
+  en: "Sync successful"
+  zh-CN: "同步成功"

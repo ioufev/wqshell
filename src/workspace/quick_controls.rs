@@ -143,21 +143,22 @@ impl Workspace {
                 let popup = cx.entity().downgrade();
                 let proxy_popup=popup.clone();
                 let settings_owner = workspace.clone();
+                let open_settings = move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                    let _ = popup.update(cx, |state, cx| state.dismiss(window, cx));
+                    settings_owner.update(cx, |this, cx| {
+                        this.open_settings_section(
+                            sync.then_some(settings_dialog::SettingsSection::Sync),
+                            window,
+                            cx,
+                        )
+                    });
+                };
                 let settings = Button::new("quick-settings")
                     .small()
                     .tool_action(IconName::Settings, false)
                     .tooltip(t!("Open settings"))
                     .accessibility_label(t!("Open settings"))
-                    .on_click(move |_, window, cx| {
-                        let _ = popup.update(cx, |state, cx| state.dismiss(window, cx));
-                        settings_owner.update(cx, |this, cx| {
-                            this.open_settings_section(
-                                sync.then_some(settings_dialog::SettingsSection::Sync),
-                                window,
-                                cx,
-                            )
-                        });
-                    });
+                    .on_click(open_settings.clone());
                 let panel = v_flex()
                     .id(if sync { "sync-popup" } else { "controls-popup" })
                     .test_support()
@@ -165,25 +166,18 @@ impl Workspace {
                     .text_sm();
                 let title = div().font_weight(FontWeight::SEMIBOLD).child(label.clone());
                 if sync {
-                    let content = if let Some(form) = &this.quick.sync {
-                        form.clone().into_any_element()
+                    let mut panel = panel.w(px(300.)).p_3().gap(px(10.))
+                        .child(h_flex().items_center().justify_between().child(title).child(settings));
+                    if let Some(form) = &this.quick.sync {
+                        panel = panel.child(form.clone());
+                        if let Some((label, icon)) = form.read(cx).settings_action(cx) {
+                            panel = panel.child(crate::sync::dialog::quick_action("quick-sync-configure", cx)
+                                .icon(icon).label(label).on_click(open_settings));
+                        }
                     } else {
-                        div()
-                            .child(t!("Cannot locate the local sync folder."))
-                            .into_any_element()
-                    };
+                        panel = panel.child(t!("Cannot locate the local sync folder."));
+                    }
                     panel
-                        .w(px(282.))
-                        .gap_3()
-                        .child(title)
-                        .child(content)
-                        .child(
-                            div()
-                                .border_t_1()
-                                .border_color(visual::divider(cx))
-                                .pt_2()
-                                .child(settings.w_full().label(t!("Sync settings"))),
-                        )
                         .into_any_element()
                 } else {
                     panel

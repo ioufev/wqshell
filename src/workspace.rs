@@ -8553,6 +8553,13 @@ mod tests {
             window.render_frame(cx);
             assert!(window.try_find("controls-popup").is_none());
             assert!(window.find("sync-popup").visible());
+            let gear = window.find("quick-settings").bounds();
+            let service = window.find("quick-sync-service").bounds();
+            assert!(gear.bottom() <= service.top());
+            let action = window.try_find("quick-sync-configure")
+                .unwrap_or_else(|| window.find("sync-now")).bounds();
+            assert!(service.bottom() <= action.top());
+            assert!(action.size.height >= px(38.));
             window.click("quick-sync-trigger", cx);
             window.render_frame(cx);
             assert!(window.try_find("sync-popup").is_none());
