@@ -12,6 +12,7 @@ pub(super) struct PackedItem {
     name: String,
     directory: bool,
     expected: Target,
+    source: Option<(u64, std::time::SystemTime)>,
     children: Vec<PackedItem>,
 }
 
@@ -54,10 +55,41 @@ impl PackedItem {
                 local,
                 name,
                 directory,
+                source: if directory {
+                    None
+                } else {
+                    Some((metadata.len(), metadata.modified()?))
+                },
                 expected,
                 children,
             })
         })
+    }
+
+    pub(super) fn collect(
+        &self,
+        path: String,
+        overwrite: bool,
+        items: &mut Vec<super::directory::Item>,
+    ) {
+        if let Some(target) = &self.expected
+            && !(self.directory && target.directory || overwrite && self.can_replace(target))
+        {
+            return;
+        }
+        items.push(super::directory::Item {
+            path: path.clone(),
+            source: self.source,
+            expected: self.expected.clone(),
+        });
+        for item in &self.children {
+            let child = if path.is_empty() {
+                item.name.clone()
+            } else {
+                join_posix(&path, &item.name)
+            };
+            item.collect(child, overwrite, items);
+        }
     }
 
     fn can_replace(&self, target: &wqshell_sftp::UploadTarget) -> bool {
@@ -333,6 +365,7 @@ mod tests {
             local: PathBuf::from(name),
             name: name.to_owned(),
             directory,
+            source: (!directory).then_some((5, std::time::UNIX_EPOCH)),
             expected,
             children,
         };
@@ -349,6 +382,19 @@ mod tests {
         );
         let mut conflicts = Vec::new();
         tree.conflicts("/srv", &mut conflicts);
+        for overwrite in [false, true] {
+            let mut entries = vec![];
+            tree.collect(String::new(), overwrite, &mut entries);
+            let paths = entries.iter().map(|e| e.path.as_str()).collect::<Vec<_>>();
+            if overwrite {
+                assert_eq!(paths, ["", "new.yaml", "old.yaml"]);
+                assert!(entries[2].expected.is_some());
+            } else {
+                assert_eq!(paths, ["", "new.yaml"]);
+            }
+            let state = super::super::directory::Upload::new(entries, Default::default()).unwrap();
+            assert_eq!(state.total(), if overwrite { 10 } else { 5 });
+        }
         assert_eq!(
             conflicts,
             vec![

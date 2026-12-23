@@ -83,10 +83,10 @@ impl SftpView {
             };
             let view = cx.entity().downgrade();
             let plan = DroppedUpload {
+                sftp_only: paths.len() == 1,
                 paths,
                 directory,
                 name,
-                sftp_only: false,
             };
             window.open_dialog(cx, move |dialog, _, _| {
                 let target = target.clone();

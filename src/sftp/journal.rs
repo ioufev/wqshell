@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use wqshell_sftp::SavedProgress;
 
 #[derive(Serialize, Deserialize)]
-struct Entry {
+struct Entry<T> {
     scope: (String, String, u16, String, Option<String>),
     name: String,
     local: PathBuf,
@@ -11,7 +11,14 @@ struct Entry {
     total: u64,
     upload: bool,
     elevated: bool,
-    progress: SavedProgress,
+    progress: T,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Progress {
+    File(SavedProgress),
+    Directory(super::directory::Cursor),
 }
 
 fn scope(host: &Host) -> (String, String, u16, String, Option<String>) {
@@ -62,19 +69,38 @@ impl Journal {
             closed: Default::default(),
         }))
     }
+    pub(super) fn save_plan(&self, items: &[super::directory::Item]) -> anyhow::Result<()> {
+        let Some(path) = &self.path else {
+            return Ok(());
+        };
+        let closed = self.closed.lock().unwrap();
+        anyhow::ensure!(!*closed, "cancelled");
+        let plan = path.with_extension("plan");
+        if plan.try_exists()? {
+            return Ok(());
+        }
+        let dir = path.parent().unwrap();
+        std::fs::create_dir_all(dir)?;
+        let mut file = tempfile::NamedTempFile::new_in(dir)?;
+        serde_json::to_writer(&mut file, items)?;
+        file.persist_noclobber(plan)?;
+        Ok(())
+    }
+
     pub(super) fn clear(&self) {
         let mut closed = self.closed.lock().unwrap();
         *closed = true;
         if let Some(path) = &self.path {
             let _ = std::fs::remove_file(path);
+            let _ = std::fs::remove_file(path.with_extension("plan"));
         }
     }
 }
 impl PendingFileTransfer {
-    pub(super) fn recorder(
+    pub(super) fn recorder<T: Serialize + Clone>(
         &self,
         host: &Host,
-    ) -> impl Fn(&SavedProgress) -> anyhow::Result<()> + Send + Sync + use<> {
+    ) -> impl Fn(&T) -> anyhow::Result<()> + Send + Sync + use<T> {
         let scope = scope(host);
         let (name, local, remote, total, upload, elevated, job) = (
             self.name.clone(),
@@ -129,10 +155,23 @@ fn load_from(host: &Host, dir: std::fs::ReadDir) -> Vec<PendingFileTransfer> {
             }
             uuid::Uuid::parse_str(path.file_stem()?.to_str()?).ok()?;
             let job = Journal::claim(Some(path.clone()))?;
-            let e: Entry = serde_json::from_slice(&std::fs::read(&path).ok()?).ok()?;
+            let e: Entry<Progress> = serde_json::from_slice(&std::fs::read(&path).ok()?).ok()?;
             if e.scope != scope(host) || !e.local.is_absolute() || !e.remote.starts_with('/') {
                 return None;
             }
+            let checkpoint = match e.progress {
+                Progress::File(progress) => FileCheckpoint::Saved(progress),
+                Progress::Directory(cursor) if e.upload => {
+                    let plan = path.with_extension("plan");
+                    let meta = plan.symlink_metadata().ok()?;
+                    if !meta.is_file() || meta.len() > 128 * 1024 * 1024 {
+                        return None;
+                    }
+                    let items = serde_json::from_slice(&std::fs::read(plan).ok()?).ok()?;
+                    FileCheckpoint::Folder(super::directory::Upload::new(items, cursor)?)
+                }
+                _ => return None,
+            };
             Some(PendingFileTransfer {
                 job,
                 name: e.name,
@@ -141,7 +180,7 @@ fn load_from(host: &Host, dir: std::fs::ReadDir) -> Vec<PendingFileTransfer> {
                 total: e.total,
                 upload: e.upload,
                 elevated: e.elevated,
-                checkpoint: Arc::new(tokio::sync::Mutex::new(FileCheckpoint::Saved(e.progress))),
+                checkpoint: Arc::new(tokio::sync::Mutex::new(checkpoint)),
             })
         })
         .collect()
@@ -199,4 +238,51 @@ fn restart_reloads_only_matching_jobs_and_discard_is_final() {
     jobs[0].job.clear();
     drop(jobs);
     assert_eq!(load(&host).len(), 1);
+}
+
+#[test]
+fn directory_plan_reloads_with_its_cursor_and_is_removed_on_discard() {
+    use super::directory::{Cursor, Item, Upload};
+    let tmp = tempfile::tempdir().unwrap();
+    let host = Host::new("test", "localhost", "alice");
+    let path = tmp.path().join(format!("{}.json", uuid::Uuid::new_v4()));
+    let items = vec![
+        Item {
+            path: String::new(),
+            source: None,
+            expected: None,
+        },
+        Item {
+            path: "item".into(),
+            source: Some((123, std::time::UNIX_EPOCH)),
+            expected: None,
+        },
+    ];
+    let job = Journal::claim(Some(path.clone())).unwrap();
+    job.save_plan(&items).unwrap();
+    let pending = PendingFileTransfer {
+        name: "tree".into(),
+        local: tmp.path().join("tree"),
+        remote: "/tmp/tree".into(),
+        total: 123,
+        upload: true,
+        elevated: false,
+        job,
+        checkpoint: Arc::new(tokio::sync::Mutex::new(FileCheckpoint::Folder(
+            Upload::new(items, Default::default()).unwrap(),
+        ))),
+    };
+    pending.recorder(&host)(&Cursor {
+        next: 1,
+        partial: None,
+    })
+    .unwrap();
+    drop(pending);
+    let jobs = load_from(&host, std::fs::read_dir(tmp.path()).unwrap());
+    assert_eq!(jobs.len(), 1);
+    assert!(
+        matches!(&*jobs[0].checkpoint.blocking_lock(),FileCheckpoint::Folder(state) if state.total()==123)
+    );
+    jobs[0].job.clear();
+    assert!(!path.exists() && !path.with_extension("plan").exists());
 }

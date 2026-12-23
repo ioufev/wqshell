@@ -4703,3 +4703,12 @@ _version: 2
 "File connection lost before transfer.":
   en: "File connection lost before transfer."
   zh-CN: "文件连接已断开，任务未开始。"
+"No transferable folder entries.":
+  en: "No transferable folder entries."
+  zh-CN: "已跳过冲突，没有可上传的目录。"
+"The download destination already exists.":
+  en: "The archive already exists. Choose another name."
+  zh-CN: "压缩包已存在，请选择其他名称。"
+"Source or destination changed. Review conflicts and start a new transfer.":
+  en: "Source or destination changed. Review conflicts and start a new transfer."
+  zh-CN: "源文件或目标已发生变化，请重新发起传输并确认冲突。"

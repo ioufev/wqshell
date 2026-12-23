@@ -254,32 +254,6 @@ fn rebuilding_a_tree_keeps_expansion_but_uses_the_fresh_listing() {
 }
 
 #[test]
-fn local_folder_size_counts_nested_files_without_following_symlinks() {
-    let root = tempfile::tempdir().unwrap();
-    std::fs::create_dir(root.path().join("nested")).unwrap();
-    std::fs::write(root.path().join("a.txt"), b"abc").unwrap();
-    std::fs::write(root.path().join("nested/b.txt"), b"de").unwrap();
-    let outside = tempfile::tempdir().unwrap();
-    std::fs::write(outside.path().join("outside.txt"), b"ignored").unwrap();
-    #[cfg(unix)]
-    std::os::unix::fs::symlink(
-        outside.path().join("outside.txt"),
-        root.path().join("linked.txt"),
-    )
-    .unwrap();
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
-    assert_eq!(
-        runtime
-            .block_on(super::local_folder_size(root.path()))
-            .unwrap(),
-        5
-    );
-}
-
-#[test]
 fn directory_history_traverses_and_branches_only_after_success() {
     let mut history = super::DirectoryHistory::default();
     for path in ["/", "/home", "/tmp"] {
@@ -503,7 +477,7 @@ fn blank_file_list_context_menu_offers_current_folder_actions() {
     let blank = list.split_once(".id(\"remote-files-blank\")").unwrap().1;
     assert!(blank.contains("PopupMenuItem::new(t!(\"New file\"))"));
     assert!(blank.contains("view.new_file(window, cx)"));
-    assert!(blank.contains("view.select_upload_folder(cx)"));
+    assert!(blank.contains("view.select_upload_folder(window.window_handle()"));
     let packed = blank
         .split_once("PopupMenuItem::new(t!(\"Upload as Archive…\"))")
         .unwrap()
@@ -512,7 +486,7 @@ fn blank_file_list_context_menu_offers_current_folder_actions() {
         .unwrap()
         .0;
     assert!(packed.contains("view.choose_upload_folder("));
-    assert!(packed.contains("Some(window.window_handle())"));
+    assert!(packed.contains("window.window_handle()"));
     assert!(blank.contains(".item(open_in_terminal_item("));
     assert!(!blank.contains("view.confirm_delete_entry("));
     assert!(blank.contains(".disabled(transferring || loading)"));

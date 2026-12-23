@@ -1,3 +1,4 @@
+mod directory;
 mod journal;
 mod terminal_drop;
 mod packed_upload;
@@ -43,14 +44,7 @@ use wqshell_hosts::{DIRECTORY_BOOKMARK_LIMIT, Host, Store};
 #[derive(Clone, Copy)]
 enum TransferSource {
     Download,
-    Folder,
     PackedDownload,
-}
-
-impl TransferSource {
-    fn is_upload(self) -> bool {
-        !matches!(self, Self::Download | Self::PackedDownload)
-    }
 }
 
 #[derive(Clone)]
@@ -226,6 +220,8 @@ struct PendingFileTransfer {
 }
 
 enum FileCheckpoint {
+    Folder(directory::Upload),
+    Archive(directory::Archive),
     Saved(wqshell_sftp::SavedProgress),
     Download(wqshell_sftp::DownloadCheckpoint),
     Upload {
@@ -390,6 +386,9 @@ impl TransferLog {
                         if let Ok(mut state) = saved.download(&pending.local) {
                             state.discard();
                         }
+                    }
+                    FileCheckpoint::Folder(state) if pending.elevated == sftp.is_elevated() => {
+                        state.discard(&sftp, &pending.remote)
                     }
                     FileCheckpoint::Download(state) => state.discard(),
                     FileCheckpoint::Upload { state, .. }
@@ -1598,7 +1597,7 @@ impl SftpView {
                     paths: paths.paths().to_vec(),
                     directory,
                     name: String::new(),
-                    sftp_only: false,
+                    sftp_only: paths.paths().len() == 1,
                 },
                 window.window_handle(),
                 cx,
@@ -1699,6 +1698,7 @@ impl SftpView {
         let can_overwrite = conflicts.iter().any(|(_, replaceable)| *replaceable);
         let has_incompatible = conflicts.iter().any(|(_, replaceable)| !replaceable);
         let view = cx.entity().downgrade();
+        let identity = self.sftp.clone();
         let paths = conflicts
             .iter()
             .take(8)
@@ -1711,9 +1711,16 @@ impl SftpView {
                 let view = view.clone();
                 let plan = plan.clone();
                 let items = items.clone();
+                let identity = identity.clone();
                 move |overwrite, window: &mut Window, cx: &mut App| {
                     window.close_dialog(cx);
                     let _ = view.update(cx, |this, cx| {
+                        if !Arc::ptr_eq(&identity, &this.sftp)
+                            || this.switching_identity
+                            || this.closed
+                        {
+                            return;
+                        }
                         this.start_packed_upload(
                             plan.clone(),
                             items.clone(),
@@ -1779,6 +1786,29 @@ impl SftpView {
         cx: &mut Context<Self>,
     ) {
         plan.sftp_only |= self.sftp.is_elevated();
+        if plan.sftp_only && items.len() == 1 && plan.paths.len() == 1 {
+            let mut entries = Vec::new();
+            items[0].collect(String::new(), overwrite, &mut entries);
+            let Some(state) = directory::Upload::new(entries, Default::default()) else {
+                self.status = Some(t!("No transferable folder entries.").into_owned());
+                cx.notify();
+                return;
+            };
+            self.run_resumable_file(
+                PendingFileTransfer {
+                    job: journal::Journal::new(),
+                    remote: plan.remote_path(),
+                    name: plan.name,
+                    local: plan.paths[0].clone(),
+                    total: state.total(),
+                    upload: true,
+                    elevated: self.sftp.is_elevated(),
+                    checkpoint: Arc::new(tokio::sync::Mutex::new(FileCheckpoint::Folder(state))),
+                },
+                cx,
+            );
+            return;
+        }
         let sftp = self.sftp.clone();
         self.run_transfer(
             plan.name.clone(),
@@ -1951,9 +1981,7 @@ impl SftpView {
     }
 
     fn select_upload(&mut self, window: AnyWindowHandle, cx: &mut Context<Self>) {
-        if self.remote.loading
-            || self.remote.path.is_empty()
-        {
+        if self.remote.loading || self.remote.path.is_empty() {
             return;
         }
         let directory = self.remote.path.clone();
@@ -1993,18 +2021,17 @@ impl SftpView {
         .detach();
     }
 
-    fn select_upload_folder(&mut self, cx: &mut Context<Self>) {
-        self.choose_upload_folder(None, cx);
+    fn select_upload_folder(&mut self, window: AnyWindowHandle, cx: &mut Context<Self>) {
+        self.choose_upload_folder(window, false, cx);
     }
 
     fn choose_upload_folder(
         &mut self,
-        packed_window: Option<AnyWindowHandle>,
+        window: AnyWindowHandle,
+        archive: bool,
         cx: &mut Context<Self>,
     ) {
-        if self.remote.loading
-            || self.remote.path.is_empty()
-        {
+        if self.remote.loading || self.remote.path.is_empty() {
             return;
         }
         let destination = self.remote.path.clone();
@@ -2022,27 +2049,16 @@ impl SftpView {
             let _ = this.update(cx, |this, cx| match result {
                 Ok(Some(paths)) => {
                     if let Some(local) = paths.into_iter().next() {
-                        let Some(name) = local
-                            .file_name()
-                            .map(|name| name.to_string_lossy().into_owned())
-                        else {
-                            return;
-                        };
-                        if let Some(window) = packed_window {
-                            this.check_dropped_upload(
-                                DroppedUpload {
-                                    paths: vec![local],
-                                    directory: destination,
-                                    name: String::new(),
-                                    sftp_only: false,
-                                },
-                                window,
-                                cx,
-                            );
-                        } else {
-                            let remote = join_posix(&destination, &name);
-                            this.prepare_folder_upload(local, remote, cx);
-                        }
+                        this.check_dropped_upload(
+                            DroppedUpload {
+                                paths: vec![local],
+                                directory: destination,
+                                name: String::new(),
+                                sftp_only: !archive,
+                            },
+                            window,
+                            cx,
+                        );
                     }
                 }
                 Ok(None) => {}
@@ -2123,8 +2139,10 @@ impl SftpView {
         remote: String,
         cx: &mut Context<Self>,
     ) {
-        if !self.ask_download_destination {
-            let local = self.download_directory.join(&name);
+        let local = self.download_directory.join(&name);
+        if !self.ask_download_destination
+            && !(matches!(source, TransferSource::PackedDownload) && local.exists())
+        {
             self.begin_transfer_task(name, source, total, local, remote, cx);
             return;
         }
@@ -2149,41 +2167,6 @@ impl SftpView {
         .detach();
     }
 
-    fn prepare_folder_upload(&self, local: PathBuf, remote: String, cx: &mut Context<Self>) {
-        let name = local
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        let local_for_size = local.clone();
-        self.spawn(
-            async move {
-                let metadata = tokio::fs::symlink_metadata(&local_for_size).await?;
-                anyhow::ensure!(metadata.is_dir(), "only folders can be uploaded");
-                let size = local_folder_size(&local_for_size).await?;
-                Ok((size,))
-            },
-            move |this, result, cx| match result {
-                Ok((size,)) => this.begin_folder_transfer(name, local, remote, size, cx),
-                Err(err) => {
-                    this.status = Some(format!("{err:#}"));
-                    cx.notify();
-                }
-            },
-            cx,
-        );
-    }
-
-    fn begin_folder_transfer(
-        &mut self,
-        name: String,
-        local: PathBuf,
-        remote: String,
-        total: u64,
-        cx: &mut Context<Self>,
-    ) {
-        self.begin_transfer_task(name, TransferSource::Folder, total, local, remote, cx);
-    }
-
     fn begin_transfer_task(
         &mut self,
         name: String,
@@ -2193,58 +2176,30 @@ impl SftpView {
         remote: String,
         cx: &mut Context<Self>,
     ) {
-        if matches!(source, TransferSource::Download) {
-            let checkpoint = match wqshell_sftp::DownloadCheckpoint::for_destination(&local) {
-                Ok(checkpoint) => checkpoint,
-                Err(error) => {
-                    self.status = Some(file_transfer_error(&error, false));
-                    cx.notify();
-                    return;
-                }
-            };
-            self.run_resumable_file(
-                PendingFileTransfer {
-                    job: journal::Journal::new(),
-                    name,
-                    local,
-                    remote,
-                    total,
-                    checkpoint: Arc::new(tokio::sync::Mutex::new(FileCheckpoint::Download(
-                        checkpoint,
-                    ))),
-                    upload: false,
-                    elevated: self.sftp.is_elevated(),
-                },
-                cx,
-            );
-            return;
-        }
-        let sftp = self.sftp.clone();
-        let download_path = (!source.is_upload()).then(|| local.clone());
-        self.run_transfer(
-            name,
-            source.is_upload(),
-            total,
-            download_path,
-            move |progress_tx| async move {
-                match source {
-                    TransferSource::Folder => {
-                        upload_folder(&sftp, &local, &remote, &mut |bytes| {
-                            let _ = progress_tx.send(TransferUpdate::Bytes(bytes));
-                        })
-                        .await
+        let checkpoint = match source {
+            TransferSource::Download => {
+                match wqshell_sftp::DownloadCheckpoint::for_destination(&local) {
+                    Ok(state) => FileCheckpoint::Download(state),
+                    Err(error) => {
+                        self.status = Some(file_transfer_error(&error, false));
+                        cx.notify();
+                        return;
                     }
-                    TransferSource::PackedDownload => {
-                        download_packed_folder(&sftp, &remote, &local, |bytes| {
-                            let _ = progress_tx.send(TransferUpdate::Bytes(bytes));
-                        })
-                        .await
-                    }
-                    TransferSource::Download => unreachable!("single files use a checkpoint"),
                 }
+            }
+            TransferSource::PackedDownload => FileCheckpoint::Archive(Default::default()),
+        };
+        self.run_resumable_file(
+            PendingFileTransfer {
+                job: journal::Journal::new(),
+                name,
+                local,
+                remote,
+                total,
+                upload: false,
+                elevated: self.sftp.is_elevated(),
+                checkpoint: Arc::new(tokio::sync::Mutex::new(checkpoint)),
             },
-            None,
-            false,
             cx,
         );
     }
@@ -2352,7 +2307,8 @@ impl SftpView {
             log.active_job = Some(transfer.job.clone());
             log.remember(transfer.clone());
         });
-        let record = transfer.recorder(&self.host);
+        let record = transfer.recorder::<wqshell_sftp::SavedProgress>(&self.host);
+        let folder_record = transfer.recorder::<directory::Cursor>(&self.host);
         let sftp = self.sftp.clone();
         self.run_transfer(
             transfer.name.clone(),
@@ -2373,6 +2329,23 @@ impl SftpView {
                     };
                 }
                 match &mut *checkpoint {
+                    FileCheckpoint::Folder(state) => {
+                        state
+                            .run(
+                                &sftp,
+                                &transfer.local,
+                                &transfer.remote,
+                                &transfer.job,
+                                folder_record,
+                                report,
+                            )
+                            .await
+                    }
+                    FileCheckpoint::Archive(state) => {
+                        state
+                            .run(&sftp, &transfer.remote, &transfer.local, report)
+                            .await
+                    }
                     FileCheckpoint::Saved(_) => unreachable!(),
                     FileCheckpoint::Download(state) => {
                         state.record = Some(Box::new(record));
@@ -3037,7 +3010,7 @@ impl SftpView {
                             .icon(IconName::FolderInput)
                             .tooltip(t!("Upload folder"))
                             .disabled(!can_upload)
-                            .on_click(cx.listener(|this, _, _, cx| this.select_upload_folder(cx))),
+                            .on_click(cx.listener(|this, _, window, cx| this.select_upload_folder(window.window_handle(), cx))),
                     )
                     .child(
                         Button::new("sftp-download")
@@ -3534,9 +3507,9 @@ impl SftpView {
                                 PopupMenuItem::new(t!("Upload folder…"))
                                     .icon(Icon::new(IconName::FolderInput))
                                     .disabled(loading)
-                                    .on_click(move |_, _, cx| {
+                                    .on_click(move |_, window, cx| {
                                         upload_folder_view
-                                            .update(cx, |view, cx| view.select_upload_folder(cx));
+                                            .update(cx, |view, cx| view.select_upload_folder(window.window_handle(), cx));
                                     }),
                             )
                             .item(
@@ -3546,7 +3519,8 @@ impl SftpView {
                                     .on_click(move |_, window, cx| {
                                         pack_view.update(cx, |view, cx| {
                                             view.choose_upload_folder(
-                                                Some(window.window_handle()),
+                                                window.window_handle(),
+                                                true,
                                                 cx,
                                             );
                                         });
@@ -3642,7 +3616,9 @@ impl SftpView {
 }
 
 fn file_transfer_error(error: &anyhow::Error, upload: bool) -> String {
-    if wqshell_sftp::is_remote_permission_denied(error) {
+    if error.is::<wqshell_sftp::TransferChanged>() {
+        t!("Source or destination changed. Review conflicts and start a new transfer.").into_owned()
+    } else if wqshell_sftp::is_remote_permission_denied(error) {
         if upload {
             t!("Permission denied. You may lack write access to the remote destination.")
                 .into_owned()
@@ -4681,132 +4657,6 @@ fn archive_member(name: &str) -> anyhow::Result<&str> {
         "unsupported archive member name: {name:?}"
     );
     Ok(name)
-}
-
-async fn download_packed_folder(
-    sftp: &wqshell_sftp::Sftp,
-    remote: &str,
-    local: &Path,
-    mut progress: impl FnMut(u64),
-) -> anyhow::Result<u64> {
-    let parent = local
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    let archive = tempfile::NamedTempFile::new_in(parent)?;
-    let staging = tempfile::tempdir()?;
-    let root = staging.path().join(archive_member(
-        remote.rsplit('/').next().unwrap_or_default(),
-    )?);
-    tokio::fs::create_dir(&root).await?;
-    let mut pending = vec![(remote.to_owned(), root.clone())];
-    let mut transferred = 0;
-    while let Some((remote, directory)) = pending.pop() {
-        for entry in sftp.list_dir(&remote).await? {
-            let name = archive_member(&entry.name)?;
-            let child = directory.join(name);
-            let remote_path = join_posix(&remote, name);
-            anyhow::ensure!(
-                !entry.is_symlink
-                    && !entry
-                        .permissions
-                        .as_deref()
-                        .is_some_and(|mode| mode.starts_with('?')),
-                "cannot pack a symbolic link or special file: {remote_path}"
-            );
-            if entry.is_dir {
-                tokio::fs::create_dir(&child).await?;
-                pending.push((remote_path, child));
-            } else {
-                tokio::fs::OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .open(&child)
-                    .await?;
-                let before = transferred;
-                transferred += sftp
-                    .download(&remote_path, &child, |bytes| progress(before + bytes))
-                    .await?;
-            }
-        }
-    }
-    pack_directory(&root, archive.path()).await?;
-    let size = archive.as_file().metadata()?.len();
-    archive
-        .persist_noclobber(local)
-        .map_err(|error| error.error)?;
-    Ok(size)
-}
-
-async fn local_folder_size(path: &std::path::Path) -> anyhow::Result<u64> {
-    let mut entries = tokio::fs::read_dir(path).await?;
-    let mut total = 0;
-    while let Some(entry) = entries.next_entry().await? {
-        let metadata = tokio::fs::symlink_metadata(entry.path()).await?;
-        if metadata.is_dir() {
-            total += Box::pin(local_folder_size(&entry.path())).await?;
-        } else if metadata.is_file() {
-            total += metadata.len();
-        }
-    }
-    Ok(total)
-}
-
-async fn upload_folder(
-    sftp: &wqshell_sftp::Sftp,
-    local: &std::path::Path,
-    remote: &str,
-    mut progress: impl FnMut(u64),
-) -> anyhow::Result<u64> {
-    ensure_remote_dir(sftp, remote).await?;
-    upload_folder_contents(sftp, local, remote, &mut progress).await
-}
-
-async fn ensure_remote_dir(sftp: &wqshell_sftp::Sftp, path: &str) -> anyhow::Result<()> {
-    if let Err(error) = sftp.create_dir(path).await {
-        sftp.list_dir(path)
-            .await
-            .map_err(|_| anyhow::anyhow!("{error:#}"))?;
-    }
-    Ok(())
-}
-
-async fn upload_folder_contents(
-    sftp: &wqshell_sftp::Sftp,
-    local: &std::path::Path,
-    remote: &str,
-    progress: &mut impl FnMut(u64),
-) -> anyhow::Result<u64> {
-    let mut entries = tokio::fs::read_dir(local).await?;
-    let mut children = Vec::new();
-    while let Some(entry) = entries.next_entry().await? {
-        children.push(entry);
-    }
-    children.sort_by_key(|entry| entry.file_name());
-    let mut transferred = 0;
-    for entry in children {
-        let metadata = tokio::fs::symlink_metadata(entry.path()).await?;
-        let name = entry.file_name().to_string_lossy().into_owned();
-        let remote_path = join_posix(remote, &name);
-        if metadata.is_dir() {
-            ensure_remote_dir(sftp, &remote_path).await?;
-            transferred += Box::pin(upload_folder_contents(
-                sftp,
-                &entry.path(),
-                &remote_path,
-                progress,
-            ))
-            .await?;
-        } else if metadata.is_file() {
-            let before = transferred;
-            transferred += sftp
-                .upload(&entry.path(), &remote_path, |bytes| {
-                    progress(before + bytes);
-                })
-                .await?;
-        }
-    }
-    Ok(transferred)
 }
 
 async fn list_remote(sftp: &wqshell_sftp::Sftp, path: &str) -> anyhow::Result<Vec<FileEntry>> {
