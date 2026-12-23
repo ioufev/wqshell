@@ -186,10 +186,10 @@ impl TerminalView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.proxy_pending || self.integration_active() {
+        if self.proxy_pending {
             return;
         }
-        let stopping = self.proxy_shell.is_some();
+        let stopping = self.proxy_endpoint().is_some();
         if stopping != endpoint.is_none() {
             return;
         }
@@ -225,7 +225,7 @@ impl TerminalView {
                             if skip_ok.get() && let Err(err)=proxy::remember_confirmation(){window.push_notification(err.to_string(),cx);}
                             this.start_temporary(Some(endpoint),window,cx);
                         }else{
-                            this.proxy_shell=None;
+                            this.exit_proxy();
                             cx.refresh_windows();
                             this.focus(window,cx);
                             cx.notify();
@@ -236,21 +236,33 @@ impl TerminalView {
         });
     }
 
-    fn start_temporary(
+    fn install_temporary(&mut self, shell: ProxyShell) {
+        if shell.proxy.is_some() {
+            self.parked_integration = self.proxy_shell.take();
+        }
+        self.proxy_shell = Some(shell);
+    }
+
+    fn exit_proxy(&mut self) {
+        self.proxy_shell = self.parked_integration.take();
+    }
+
+    pub(super) fn start_temporary(
         &mut self,
         endpoint: Option<Endpoint>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.proxy_pending || self.proxy_shell.is_some() {
+        if self.proxy_pending || self.proxy_endpoint().is_some() || (endpoint.is_none() && self.integration_active()) {
             return;
         }
         let Some(writer) = self.terminal.read(cx).session_writer() else {
             return;
         };
         let generation = self.terminal.read(cx).session_generation();
-        let terminal = self.terminal.read(cx);
-        let report = if self.mode(cx).contains(TermMode::ALT_SCREEN) {
+        let visible = self.proxy_shell.as_ref().map_or(&*self, |p| p.view.read(cx));
+        let terminal = visible.terminal.read(cx);
+        let report = if visible.mode(cx).contains(TermMode::ALT_SCREEN) {
             None
         } else {
             terminal.reported_directory()
@@ -326,6 +338,12 @@ impl TerminalView {
                     child
                 });
                 let observer = cx.observe_in(&terminal, window, move |this, term, window, cx| {
+                    if endpoint.is_none() && this.parked_integration.is_some() {
+                        if !term.read(cx).is_connected() {
+                            this.parked_integration = None;
+                        }
+                        return;
+                    }
                     if term.read(cx).is_connected() {
                         if let Some(result) = term.update(cx, |t, _| t.reports.commands.take_update()) {
                             cx.emit(super::CommandUpdate(result));
@@ -335,19 +353,18 @@ impl TerminalView {
                         if endpoint.is_none() && matches!(term.read(cx).status, super::super::TerminalStatus::Disconnected {reason: Some(_)}) {
                             window.push_notification(t!("Temporary shell ended with an error. Check Bash or Zsh availability."), cx);
                         }
-                        this.proxy_shell = None;
+                        this.exit_proxy();
                         cx.refresh_windows();
                         cx.notify();
                     }
                 });
                 cx.refresh_windows();
-                this.proxy_shell = Some(ProxyShell {
+                this.install_temporary(ProxyShell {
                     proxy: endpoint.zip(tunnel.as_ref().map(|(_, port)| *port)),
                     view: child,
                     _tunnel: Subscription::new(move || drop(tunnel)),
                     _observer: observer,
                 });
-                this.focus(window, cx);
             });
         })
         .detach();
@@ -424,6 +441,19 @@ fn proxy_directory_and_history_follow_visible_terminal(cx: &mut gpui_kit::TestAp
         parent.update(cx, |v, cx| {
             assert!(v.enter_history_command(command, true, window, cx).is_err());
             assert!(v.directory_query(cx).is_none());
+            let active = v.proxy_shell.take().unwrap();
+            let integrated = cx.new(|_| Terminal::new(80, 24));
+            v.install_temporary(ProxyShell {
+                proxy: None,
+                view: cx.new(|cx| TerminalView::new(v.host.clone(), integrated.clone(), cx)),
+                _observer: cx.observe(&integrated, |_, _, cx| cx.notify()),
+                _tunnel: Subscription::new(|| {}),
+            });
+            v.install_temporary(active);
+            assert!(v.proxy_endpoint().is_some());
+            v.exit_proxy();
+            assert!(v.integration_active());
+            assert_eq!(v.directory_query(cx).unwrap().0, integrated);
             v.proxy_shell = None;
             assert_eq!(v.directory_query(cx).unwrap().0, original);
             assert!(v.enter_history_command(command, true, window, cx).unwrap());

@@ -92,6 +92,8 @@ pub struct TerminalView {
     batch_output: Option<(Entity<crate::group_task::TerminalOutput>, Subscription)>,
     batch_output_expanded: bool,
     focus_handle: FocusHandle,
+    pub(crate) integrate_on_open: bool,
+    parked_integration: Option<proxy::ProxyShell>,
     proxy_pending: bool,
     proxy_shell: Option<proxy::ProxyShell>,
     reconnect: Option<Reconnect>,
@@ -150,6 +152,8 @@ impl TerminalView {
             batch_output: None,
             batch_output_expanded: true,
             focus_handle: cx.focus_handle(),
+            integrate_on_open: false,
+            parked_integration: None,
             proxy_pending: false,
             proxy_shell: None,
             reconnect: None,
@@ -181,6 +185,7 @@ impl TerminalView {
             _subscription: cx.observe(&terminal, |view, terminal, cx| {
                 if !terminal.read(cx).is_connected() {
                     view.proxy_shell = None;
+                    view.parked_integration = None;
                 }
                 let (lost, update) = terminal.update(cx, |term, _| {
                     // The parent observes temporary shells. Drain hidden root updates silently.
@@ -221,6 +226,8 @@ impl TerminalView {
     }
 
     pub(crate) fn reset_session_input(&mut self) {
+        self.proxy_shell = None;
+        self.parked_integration = None;
         self.find = None;
         self.scroll_remainder = 0.;
         self.marked_text.clear();
@@ -244,6 +251,18 @@ impl TerminalView {
         }
     }
 
+    fn temporary_views(&self) -> impl Iterator<Item = &Entity<TerminalView>> {
+        self.proxy_shell.iter().chain(&self.parked_integration).map(|shell| &shell.view)
+    }
+
+    pub(crate) fn set_palette(&self, palette: super::theme::Palette, cx: &mut Context<Self>) {
+        self.terminal.update(cx, |terminal, _| terminal.set_palette(palette));
+        for child in self.temporary_views() {
+            child.update(cx, |child, cx| child.set_palette(palette, cx));
+        }
+        cx.notify();
+    }
+
     pub fn set_terminal_font(
         &mut self,
         family: String,
@@ -251,6 +270,9 @@ impl TerminalView {
         line_height: u32,
         cx: &mut Context<Self>,
     ) {
+        for child in self.temporary_views() {
+            child.update(cx, |child, cx| child.set_terminal_font(family.clone(), size, line_height, cx));
+        }
         self.font_family = family;
         self.font_size = size;
         self.line_height = line_height;
@@ -258,6 +280,9 @@ impl TerminalView {
     }
 
     pub(crate) fn set_terminal_cjk_font(&mut self, family: Option<&str>, cx: &mut Context<Self>) {
+        for child in self.temporary_views() {
+            child.update(cx, |child, cx| child.set_terminal_cjk_font(family, cx));
+        }
         self.chinese_font_family = family.map(|name| name.to_owned().into());
         cx.notify();
     }
@@ -268,6 +293,9 @@ impl TerminalView {
         image: Option<std::sync::Arc<gpui_kit::RenderImage>>,
         cx: &mut Context<Self>,
     ) {
+        for child in self.temporary_views() {
+            child.update(cx, |child, cx| child.set_terminal_visuals(visuals.clone(), image.clone(), cx));
+        }
         self.visuals = visuals;
         self.background_image = image;
         cx.notify();
@@ -284,10 +312,9 @@ impl TerminalView {
         self.cursor_style = cursor_style;
         self.cursor_blinking = cursor_blinking;
         self.preview_paste = preview_paste;
-        if let Some(shell) = &self.proxy_shell {
-            shell.view.update(cx, |child, cx| {
-                child.preview_paste = preview_paste;
-                cx.notify();
+        for child in self.temporary_views() {
+            child.update(cx, |child, cx| {
+                child.set_terminal_interaction(cursor_style, cursor_blinking, preview_paste, highlights.clone(), cx);
             });
         }
         self.cursor_visible = true;
@@ -763,7 +790,11 @@ impl TerminalView {
 }
 
 impl Render for TerminalView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.integrate_on_open && !self.proxy_pending && self.terminal.read(cx).is_connected() {
+            self.integrate_on_open = false;
+            self.start_temporary(None, window, cx);
+        }
         if let Some(shell) = &self.proxy_shell {
             let integrated = self.integration_active();
             return v_flex().flex_1().min_h_0()

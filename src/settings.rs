@@ -339,6 +339,8 @@ pub struct SettingsExtras {
     #[serde(default)]
     pub show_host_address: bool,
     #[serde(default)]
+    pub shell_integration: bool,
+    #[serde(default)]
     pub minimize_on_close: bool,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub host_icons: HostIcons,
@@ -376,6 +378,7 @@ pub struct Settings {
     pub appearance: Appearance,
     pub interface_font_size: u32,
     pub show_host_address: bool,
+    pub shell_integration: bool,
     pub minimize_on_close: bool,
     pub host_icons: HostIcons,
     pub host_icon_style: HostIconStyle,
@@ -405,6 +408,7 @@ impl Default for Settings {
             appearance: Appearance::default(),
             interface_font_size: 14,
             show_host_address: false,
+            shell_integration: false,
             minimize_on_close: false,
             host_icons: HostIcons::new(),
             host_icon_style: HostIconStyle::default(),
@@ -498,6 +502,7 @@ impl Settings {
         }
         settings.file_icon_theme = extras.file_icon_theme;
         settings.show_host_address = extras.show_host_address;
+        settings.shell_integration = extras.shell_integration;
         settings.minimize_on_close = extras.minimize_on_close;
         settings.host_icons = extras.host_icons;
         settings.host_icon_style = extras.host_icon_style;
@@ -595,6 +600,7 @@ impl Settings {
             http_forward_port: Some(self.http_forward_port),
             file_icon_theme: self.file_icon_theme,
             show_host_address: self.show_host_address,
+            shell_integration: self.shell_integration,
             minimize_on_close: self.minimize_on_close,
             host_icons: self.host_icons.clone(),
             host_icon_style: self.host_icon_style,
@@ -901,6 +907,7 @@ mod tests {
             ask_download_destination: true,
             file_icon_theme: crate::file_icons::FileIconTheme::Monochrome,
             show_host_address: true,
+            shell_integration: true,
             minimize_on_close: true,
             host_icons: HostIcons::from([("ubuntu".into(), HostMark::Heritage), ("debian".into(), HostMark::Circle)]),
             hidden_tool_tabs: BTreeSet::from(["network".into(), "docker".into()]),

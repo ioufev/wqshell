@@ -59,6 +59,7 @@ pub(crate) enum SettingsSection {
     TerminalFont,
     TerminalColors,
     TerminalBackground,
+    ShellIntegration,
     TerminalInteraction,
     Transfers,
     PortForwarding,
@@ -673,6 +674,25 @@ fn build_settings(
                                 SettingsSection::TerminalBackground => {
                                     background_editor.clone().into_any_element()
                                 }
+                                SettingsSection::ShellIntegration => {
+                                    let settings = extended_settings.clone();
+                                    let change = on_extended_change_for_content.clone();
+                                    let enabled = settings.borrow().shell_integration;
+                                    let toggle = Switch::new("enable-shell-integration").small()
+                                        .checked(enabled)
+                                        .accessibility_label(t!("Enable shell integration"))
+                                        .on_click(move |enabled, window, cx| {
+                                            let mut next = settings.borrow().clone();
+                                            next.shell_integration = *enabled;
+                                            change(next, window, cx);
+                                        });
+                                    v_flex().gap_3()
+                                        .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(t!("Shell integration")))
+                                        .child(preference_row(t!("Enable shell integration"), toggle))
+                                        .child(div().text_sm().text_color(cx.theme().muted_foreground)
+                                            .child(t!("Shell integration behavior")))
+                                        .into_any_element()
+                                }
                                 SettingsSection::TerminalInteraction => {
                                     settings_pages::interaction_page(
                                         extended_settings.borrow().clone(),
@@ -827,6 +847,12 @@ fn settings_navigation(
         )
         .when(expanded, |this| {
             this.child(item(
+                "settings-shell-integration",
+                t!("Shell integration"),
+                SettingsSection::ShellIntegration,
+                true,
+            ))
+            .child(item(
                 "settings-terminal-interaction",
                 t!("Cursor"),
                 SettingsSection::TerminalInteraction,

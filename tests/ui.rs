@@ -887,7 +887,7 @@ fn connected_workspace_has_monitoring_connections_and_split_tools(cx: &mut TestA
     cx.update(|window, cx| {
         workspace.update(cx, |workspace, cx| {
             workspace.insert_monitor_output_for_layout_test(
-                "hostname=web-1\nos=Linux 6.8.0\nos_name=Ubuntu 24.04\nos_id=ubuntu\nip=10.0.0.8\nmodel=PowerEdge R650\ncpu_model=Intel Xeon\ncores=16\narch=x86_64\nuptime=90061\nload=0.10 0.20 0.30\ncpu=4.0\nmemory=1073741824 4294967296\nswap=0 2147483648\nlatency=12.5\ninterface=eth0 1048576 2097152\ninterface=eth1 4096 8192\nmount=1073741824\t53687091200\t/\nmount=1073741824\t2147483648\t/mnt/Team Share\nprocess=2048\t55.0\tjava -jar app.jar\nprocess=1024\t82.5\tpython worker.py\n",
+                "hostname=web-1\nos=Linux 6.8.0\nos_name=Ubuntu 24.04\nos_id=ubuntu\nip=10.0.0.8\nmodel=PowerEdge R650\ncpu_model=Intel Xeon\ncores=16\narch=x86_64\nuptime=90061\nload=0.10 0.20 0.30\ncpu=4.0\nmemory=1073741824 4294967296\nswap=0 2147483648\nlatency=12.5\ninterface=eth0 1048576 2097152\ninterface=eth1 4096 8192\nmount=1073741824\t53687091200\t/\nmount=1073741824\t2147483648\t/mnt/Team Share\nprocess=2048\t55.0\tjava -jar app.jar\tdeploy\nprocess=1024\t82.5\tpython worker.py\n",
                 cx,
             );
         });
@@ -1174,6 +1174,22 @@ fn connected_workspace_has_monitoring_connections_and_split_tools(cx: &mut TestA
     cx.update(|window, cx| {
         window.render_frame(cx);
         assert!(terminal_view.read(cx).focus_handle().is_focused(window));
+    });
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        let bounds = window.find("connection-sidebar").bounds();
+        if bounds.size.width < px(248.) {
+            assert!(window.try_find(("monitor-process-user", 0usize)).is_none());
+            let divider = point(bounds.right(), bounds.top() + px(100.));
+            window.drag(divider, divider + point(px(100.), px(0.)), cx);
+            window.render_frame(cx);
+            window.render_frame(cx);
+        }
+    });
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(window.find("connection-sidebar").bounds().size.width >= px(248.), "after drag {:?}", window.find("connection-sidebar").bounds());
+        assert_eq!(window.find(("monitor-process-user", 0usize)).label(), Some("deploy"));
     });
 }
 
@@ -2528,6 +2544,8 @@ fn forward_rules_are_managed_through_the_dialog(cx: &mut TestAppContext) {
     assert_eq!(rules[0].listen_port, 8080);
     assert_eq!(rules[0].target_host, "db.internal");
     assert_eq!(rules[0].target_port, 5432);
+    assert_eq!(store_check.matching_forward_rules("DB.internal").unwrap(), vec![(host_id.clone(), rules[0].id.clone())]);
+    assert_eq!(store_check.matching_forward_rules("8080").unwrap().len(), 1);
 
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
@@ -2543,9 +2561,9 @@ fn forward_rules_are_managed_through_the_dialog(cx: &mut TestAppContext) {
         window.click("ok", cx);
         window.render_frame(cx);
         assert!(window.try_find("forward-row-0").is_none());
-        window.click("back-from-forwarding", cx);
+        gpui_kit::component::WindowExt::close_dialog(window, cx);
         window.render_frame(cx);
-        assert!(window.find("home-heading").visible());
+        assert!(window.try_find("forward-manager").is_none());
         window.click("home-forwarding", cx);
         window.render_frame(cx);
         assert!(window.find("forward-manager").visible());
@@ -3744,6 +3762,12 @@ fn extended_settings_pages_apply_and_persist_changes(cx: &mut TestAppContext) {
         assert!(window.try_find("settings-terminal-interaction").is_none());
         window.click("settings-terminal-group", cx);
         window.render_frame(cx);
+        window.click("settings-shell-integration", cx);
+        window.render_frame(cx);
+        assert!(!settings.borrow().shell_integration);
+        window.click("enable-shell-integration", cx);
+        window.render_frame(cx);
+        assert!(settings.borrow().shell_integration);
         window.click("settings-terminal-interaction", cx);
         window.render_frame(cx);
         let style = window.find("cursor-Block").bounds();

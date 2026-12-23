@@ -4853,3 +4853,21 @@ _version: 2
 "Sync complete":
   en: "Sync successful"
   zh-CN: "同步成功"
+"Closing this dialog keeps forwarding active. Stop rules here or close the main window.":
+  en: "Closing this dialog keeps forwarding active. Stop rules here or close the main window."
+  zh-CN: "关闭弹窗后，独立转发仍会运行。可在这里停止转发，或退出应用。"
+"Shell integration":
+  en: "Shell integration"
+  zh-CN: "Shell 集成"
+"Enable shell integration":
+  en: "Enable shell integration"
+  zh-CN: "启用 Shell 集成"
+"Shell integration behavior":
+  en: "New SSH sessions use a temporary Bash or Zsh shell for directory tracking, command status and output folding. Startup files stay unchanged. Unsupported shells use the original session. Changes apply on the next connection."
+  zh-CN: "新建 SSH 连接时，使用临时 Bash 或 Zsh 会话跟踪当前目录和命令状态，支持折叠命令输出。不会修改启动文件。不支持时保留原始会话。更改将在下次连接时生效。"
+"Search hosts or forwarding rules":
+  en: "Search hosts or forwarding rules"
+  zh-CN: "搜索主机、转发规则或端口"
+"No matching hosts or rules":
+  en: "No matching hosts or rules"
+  zh-CN: "没有匹配的主机或规则"

@@ -175,6 +175,7 @@ pub struct Workspace {
     cursor_style: CursorStyle,
     cursor_blinking: bool,
     preview_paste: bool,
+    shell_integration: bool,
     highlights: HighlightSettings,
     terminal_highlights: Rc<HighlightSet>,
     shortcut_overrides: BTreeMap<String, Option<String>>,
@@ -961,6 +962,7 @@ impl Workspace {
                     panel.remember_system(host, family, label, cx);
                 });
             });
+            monitor.sidebar_width = sidebar_layout.width as f32;
             monitor.set_open_processes(move |window, cx| {
                 let _ = workspace.update(cx, |this, cx| {
                     if let Some(tab_id) = this.active_terminal_id() {
@@ -1024,6 +1026,10 @@ impl Workspace {
                 && width != this.workspace_sidebar_width
             {
                 this.workspace_sidebar_width = width;
+                this.monitor.update(cx, |monitor, cx| {
+                    monitor.sidebar_width = width.as_f32();
+                    cx.notify();
+                });
                 this.host_panel.update(cx, |panel, cx| {
                     panel.sidebar_layout.width = width.as_f32().round() as u32;
                     cx.notify();
@@ -1084,6 +1090,7 @@ impl Workspace {
             cursor_style: settings.cursor_style,
             cursor_blinking: settings.cursor_blinking,
             preview_paste: settings.preview_paste,
+            shell_integration: settings.shell_integration,
             terminal_highlights: Rc::new(HighlightSet::from_settings(
                 &settings.highlights,
                 settings.language,
@@ -1122,6 +1129,7 @@ impl Workspace {
             cursor_style: self.cursor_style,
             cursor_blinking: self.cursor_blinking,
             preview_paste: self.preview_paste,
+            shell_integration: self.shell_integration,
             highlights: self.highlights.clone(),
             shortcut_overrides: self.shortcut_overrides.clone(),
             disabled_shortcut_keys: self.disabled_shortcut_keys.clone(),
@@ -1253,9 +1261,7 @@ impl Workspace {
         for tab in &self.tabs {
             if let TabState::Open(view) = &tab.state {
                 view.update(cx, |view, cx| {
-                    view.terminal
-                        .update(cx, |terminal, _| terminal.set_palette(palette));
-                    cx.notify();
+                    view.set_palette(palette, cx);
                 });
             }
         }
@@ -1362,6 +1368,7 @@ impl Workspace {
         self.cursor_style = next.cursor_style;
         self.cursor_blinking = next.cursor_blinking;
         self.preview_paste = next.preview_paste;
+        self.shell_integration = next.shell_integration;
         self.highlights = next.highlights;
         self.terminal_highlights =
             Rc::new(HighlightSet::from_settings(&self.highlights, self.language));
@@ -2934,6 +2941,7 @@ impl Workspace {
                     })
                 });
                 view.update(cx, |view, cx| {
+                    view.integrate_on_open = self.shell_integration;
                     view.set_terminal_font(
                         terminal_font.0.clone(),
                         terminal_font.1,
@@ -4914,7 +4922,7 @@ impl Workspace {
                 .get(&tab_id)
                 .and_then(|state| state.transfers.clone())
                 .map_or_else(|| div().into_any_element(), IntoElement::into_any_element),
-            ToolKind::Forwarding => self.render_forwarding_panel(host, Some(tab_id), cx),
+            ToolKind::Forwarding => self.render_forwarding_panel(host, Some(tab_id), None, cx),
             ToolKind::RouteTrace => self
                 .tool_states
                 .get(&tab_id)
@@ -5170,11 +5178,15 @@ impl Workspace {
         &self,
         host: &Host,
         tab_id: Option<usize>,
+        filter: Option<&BTreeSet<String>>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let saved_host = self.store.host(&host.id).ok().flatten();
         let host_alias = saved_host.as_ref().unwrap_or(host).http_alias.as_deref();
-        let rules = self.store.forward_rules(&host.id).unwrap_or_default();
+        let mut rules = self.store.forward_rules(&host.id).unwrap_or_default();
+        if let Some(filter) = filter {
+            rules.retain(|rule| filter.contains(&rule.id));
+        }
         let edit_host = host.clone();
         let edit_store = self.store.clone();
         let workspace = cx.entity().downgrade();
@@ -5454,9 +5466,7 @@ impl Workspace {
                             .on_click(cx.listener({
                                 let id = host.id.clone();
                                 move |this, _, window, cx| {
-                                    this.show_home(window, cx);
-                                    this.forwarding.selected = Some(id.clone());
-                                    cx.notify();
+                                    this.open_forwarding_manager(id.clone(), window, cx);
                                 }
                             }))
                     ))
@@ -6769,9 +6779,7 @@ impl Workspace {
                             .label(t!("Port forwarding"))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 window.close_dialog(cx);
-                                this.show_home(window, cx);
-                                this.forwarding.selected = Some(forwards_host.id.clone());
-                                cx.notify();
+                                this.open_forwarding_manager(forwards_host.id.clone(), window, cx);
                             })),
                     ),
             )

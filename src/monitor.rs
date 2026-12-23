@@ -29,8 +29,8 @@ use crate::terminal::Terminal;
 use crate::visual;
 
 const LATENCY_COMMAND: &str = "printf wqshell-latency";
-const PROCESS_MEMORY_COLUMN_WIDTH: f32 = 74.;
-const PROCESS_CPU_COLUMN_WIDTH: f32 = 54.;
+const PROCESS_MEMORY_COLUMN_WIDTH: f32 = 58.;
+const PROCESS_CPU_COLUMN_WIDTH: f32 = 46.;
 // Keep one SSH channel open. Each sample covers the entire preceding interval.
 const CPU_STREAM: &str = r#"
 while read -r tag user nice system idle wait irq soft steal rest < /proc/stat; do
@@ -192,6 +192,15 @@ if [ -r /proc/self/stat ] && [ -r /proc/uptime ] &&
   printf 'process_clock=%s %s %s\n' "$up" "$hz" "$pagesize"
   find /proc -maxdepth 2 -path '/proc/[0-9]*/stat' -exec cat {} + 2>/dev/null |
     awk -v self="$$" '
+      BEGIN {
+        cmd="ps -eo pid=,user:64= 2>/dev/null || ps -o pid,user 2>/dev/null"
+        while ((cmd | getline entry) > 0 && ++n <= 32768) {
+          sub(/^[[:space:]]+/, "", entry)
+          split(entry, fields, /[[:space:]]+/)
+          users[fields[1]]=fields[2]
+        }
+        close(cmd)
+      }
       NF > 24 && $1 ~ /^[0-9]+$/ {
         pid=$1
         line=$0
@@ -200,17 +209,17 @@ if [ -r /proc/self/stat ] && [ -r /proc/uptime ] &&
         if ($2 == self || pid == self || $22 < 0 || NF < 22) next
         gsub(/\t/, " ", name)
         if (++count > 32768) { print "process_truncated=1"; exit }
-        printf "process_sample=%s\t%s\t%.0f\t%s\t%s\n", pid, $20, $12 + $13, $22, name
+        printf "process_sample=%s\t%s\t%.0f\t%s\t%s\t%s\n", pid, $20, $12 + $13, $22, name, users[pid]
       }'
-elif processes=$(ps -axo pid=,rss=,pcpu=,comm= 2>/dev/null); then
+elif processes=$(ps -axo pid=,rss=,pcpu=,user=,comm= 2>/dev/null); then
   {
     printf '%s\n' "$processes" | sort -k2,2nr -k3,3nr -k1,1n | head -n 4
     printf '%s\n' "$processes" | sort -k3,3nr -k2,2nr -k1,1n | head -n 4
-  } | awk 'NF >= 4 && $2 ~ /^[0-9]+$/ && !seen[$1]++ {
+  } | awk 'NF >= 5 && $2 ~ /^[0-9]+$/ && !seen[$1]++ {
     name=$0
     sub(/^[[:space:]]*/, "", name)
-    for (i=1; i<=3; i++) sub(/^[^[:space:]]+[[:space:]]+/, "", name)
-    printf "process=%s\t%s\t%s\n", $2, $3, name
+    for (i=1; i<=4; i++) sub(/^[^[:space:]]+[[:space:]]+/, "", name)
+    printf "process=%s\t%s\t%s\t%s\n", $2, $3, name, $4
   }'
 fi
 "#;
@@ -253,6 +262,7 @@ struct MountUsage {
 
 #[derive(Clone, Debug, PartialEq)]
 struct MonitorProcess {
+    user: String,
     memory: u64,
     cpu: f32,
     name: String,
@@ -464,6 +474,7 @@ type OpenProcesses = Box<dyn Fn(&mut Window, &mut App)>;
 struct MountColumnDrag;
 
 pub struct MonitorPanel {
+    pub(crate) sidebar_width: f32,
     mount_path_fraction: f32,
     open_processes: Option<OpenProcesses>,
     system_detected: Option<SystemDetected>,
@@ -496,6 +507,7 @@ impl MonitorPanel {
             host: None,
             terminal: None,
             metrics: None,
+            sidebar_width: 270.,
             process_sort: ProcessSort::default(),
             process_generation: None,
             error: None,
@@ -1320,6 +1332,8 @@ impl MonitorPanel {
                 .into_any_element(),
         ];
         if !metrics.processes.is_empty() {
+            let show_user = self.sidebar_width >= 248.;
+            let user_width = px(((self.sidebar_width - 180.) * 0.42).clamp(48., 112.));
             children.push(
                 v_flex()
                     .id("monitor-process-card")
@@ -1339,7 +1353,7 @@ impl MonitorPanel {
                         h_flex()
                             .id("monitor-process-header")
                             .test_support()
-                            .gap_2()
+                            .gap_1()
                             .px_1p5()
                             .py_1()
                             .rounded_sm()
@@ -1368,6 +1382,9 @@ impl MonitorPanel {
                                         this.open_process_details(window, cx);
                                     })),
                             )
+                            .when(show_user, |row| row.child(
+                                div().flex_none().w(user_width).truncate().child(t!("User"))
+                            ))
                             .child(self.process_sort_button(ProcessSort::Memory, cx))
                             .child(self.process_sort_button(ProcessSort::Cpu, cx)),
                     )
@@ -1401,7 +1418,9 @@ impl MonitorPanel {
                                     }
                                     metrics.join(" · ")
                                 });
-                                let memory = format_bytes(process.memory);
+                                let memory = format_bytes_compact(process.memory);
+                                let info = format!("{} · {}", process.name, process.user);
+                                let detail = detail.map(|d| format!("{info} · {d}")).unwrap_or(info);
                                 let cpu = if process.cpu.is_finite() {
                                     format!("{:.1}%", process.cpu)
                                 } else {
@@ -1411,14 +1430,13 @@ impl MonitorPanel {
                                     .id(ElementId::Name(format!("monitor-process-{index}").into()))
                                     .test_support()
                                     .px_1p5()
-                                    .gap_2()
+                                    .gap_1()
                                     .text_xs()
-                                    .when_some(detail, |this, detail| {
-                                        this.rounded_sm()
-                                            .bg(visual::usage_amber_meter().opacity(0.19))
-                                            .tooltip(move |_, cx| {
-                                                cx.new(|_| Tooltip::new(detail.clone())).into()
-                                            })
+                                    .when(cpu_spike || memory_spike, |row| {
+                                        row.rounded_sm().bg(visual::usage_amber_meter().opacity(0.19))
+                                    })
+                                    .tooltip(move |_, cx| {
+                                        cx.new(|_| Tooltip::new(detail.clone())).into()
                                     })
                                     .child(
                                         div()
@@ -1431,6 +1449,12 @@ impl MonitorPanel {
                                             .text_ellipsis()
                                             .child(process.name.clone()),
                                     )
+                                    .when(show_user, |row| row.child(
+                                        div().id(("monitor-process-user", index)).test_support().aria_label(process.user.clone())
+                                            .flex_none().w(user_width).truncate()
+                                            .text_color(cx.theme().muted_foreground)
+                                            .child(process.user.clone())
+                                    ))
                                     .child(
                                         div()
                                             .id(("monitor-process-memory", index))
@@ -1946,6 +1970,10 @@ fn render_usage(
         .into_any_element()
 }
 
+fn process_user(value: Option<&&str>) -> String {
+    value.copied().filter(|s| !s.is_empty()).unwrap_or("—").to_owned()
+}
+
 fn parse_metrics(output: &str) -> anyhow::Result<SystemMetrics> {
     let mut hostname = None;
     let mut os = None;
@@ -2063,8 +2091,8 @@ fn parse_metrics(output: &str) -> anyhow::Result<SystemMetrics> {
             "process_truncated" => process_truncated = true,
             "process_sample" => {
                 if let Some(clock) = process_clock {
-                    let values: Vec<_> = value.splitn(5, '\t').collect();
-                    if let [pid, start, ticks, pages, name] = values.as_slice()
+                    let values: Vec<_> = value.splitn(6, '\t').collect();
+                    if let [pid, start, ticks, pages, name, ..] = values.as_slice()
                         && let (Ok(pid), Ok(start), Ok(ticks), Ok(pages)) = (
                             pid.parse(),
                             start.parse(),
@@ -2073,6 +2101,7 @@ fn parse_metrics(output: &str) -> anyhow::Result<SystemMetrics> {
                         )
                     {
                         processes.push(MonitorProcess {
+                            user: process_user(values.get(5)),
                             memory: pages.saturating_mul(clock.page_size),
                             cpu: f32::NAN,
                             name: name.to_string(),
@@ -2084,8 +2113,9 @@ fn parse_metrics(output: &str) -> anyhow::Result<SystemMetrics> {
             }
             "process" => {
                 let values = value.split('\t').collect::<Vec<_>>();
-                if values.len() == 3 {
+                if matches!(values.len(), 3 | 4) {
                     processes.push(MonitorProcess {
+                        user: process_user(values.get(3)),
                         memory: values[0].parse::<u64>()? * 1024,
                         cpu: values[1].parse::<f32>()?,
                         name: values[2].to_string(),
@@ -2718,6 +2748,15 @@ mod tests {
         assert!(localized.contains("IP：203.0.113.10"));
         assert!(localized.contains("逻辑处理器：16"));
         assert!(localized.contains("运行时间：1天 1小时"));
+    }
+
+    #[test]
+    fn process_users_are_preserved_with_and_without_procfs() {
+        let metrics = parse_metrics("hostname=web\nos=Linux\nuptime=0\nload=0 0 0\nprocess_clock=1 100 4096\nprocess_sample=1\t1\t0\t500\tworker\twww-data\nprocess=512\t1.2\tjava worker\tubuntu\nprocess=300\t0\tlegacy\n").unwrap();
+        assert_eq!(metrics.processes[0].user, "www-data");
+        assert_eq!(metrics.processes[1].name, "java worker");
+        assert_eq!(metrics.processes[1].user, "ubuntu");
+        assert_eq!(metrics.processes[2].user, "—");
     }
 
     #[test]

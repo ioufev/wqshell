@@ -3,9 +3,12 @@ use wqshell_hosts::ForwardRule;
 
 #[derive(Default)]
 pub(super) struct Manager {
-    pub(super) selected: Option<String>,
+    selected: String,
     entries: HashMap<String, Entry>,
 }
+
+#[derive(Clone)]
+struct ForwardResize;
 
 struct Entry {
     host: String,
@@ -278,8 +281,100 @@ impl Workspace {
         .detach();
     }
 
-    pub(super) fn forwarding_manager(&self, id: &str, cx: &mut Context<Self>) -> AnyElement {
-        let hosts = self.store.hosts().unwrap_or_default();
+    pub(super) fn open_forwarding_manager(
+        &mut self,
+        id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.forwarding.selected = id;
+        let owner = cx.entity().downgrade();
+        let search = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(t!("Search hosts or forwarding rules"))
+        });
+        let watch = Rc::new(
+            cx.subscribe_in(&search, window, |_, _, _: &InputEvent, window, _| {
+                window.refresh()
+            }),
+        );
+        let dimensions = Rc::new(Cell::new((900., 490.)));
+        window.open_dialog(cx, move |dialog, window, _| {
+            let viewport = window.viewport_size();
+            let (w, h) = dimensions.get();
+            let width = px(w).min(viewport.width - px(40.)).max(px(1.));
+            let height = px(h).min(viewport.height - px(152.)).max(px(1.));
+            let resize = dimensions.clone();
+            let search = search.clone();
+            let _watch = &watch;
+            let owner = owner.clone();
+            dialog
+                .title(t!("Forwarding manager"))
+                .width(width)
+                .content(move |content, _, cx| {
+                    let resize = resize.clone();
+                    let body = owner
+                        .update(cx, |this, cx| {
+                            this.forwarding_manager(&this.forwarding.selected, &search, cx)
+                        })
+                        .ok();
+                    content.child(
+                        v_flex()
+                            .relative()
+                            .w_full()
+                            .h(height)
+                            .children(body)
+                            .child(
+                                div()
+                                    .id("forward-resize")
+                                    .absolute()
+                                    .bottom_0()
+                                    .right_0()
+                                    .size(px(16.))
+                                    .cursor(gpui_kit::CursorStyle::ResizeUpLeftDownRight)
+                                    .child(Icon::new(IconName::Grip).xsmall())
+                                    .on_drag(ForwardResize, |_, _, _, cx| {
+                                        cx.new(|_| gpui_kit::Empty)
+                                    }),
+                            )
+                            .on_drag_move(
+                                move |event: &gpui_kit::DragMoveEvent<ForwardResize>, window, _| {
+                                    let pos = event.event.position;
+                                    let viewport = window.viewport_size();
+                                    resize.set((
+                                        (2. * pos.x.as_f32() - viewport.width.as_f32() + 48.)
+                                            .max(580.),
+                                        (height + pos.y - event.bounds.bottom()).as_f32().max(240.),
+                                    ));
+                                    window.refresh();
+                                },
+                            ),
+                    )
+                })
+        });
+    }
+
+    fn forwarding_manager(
+        &self,
+        id: &str,
+        search: &Entity<InputState>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let mut hosts = self.store.hosts().unwrap_or_default();
+        let query = search.read(cx).value().trim().to_lowercase();
+        let matches_host = |h: &Host| {
+            h.name.to_lowercase().contains(&query) || h.address.to_lowercase().contains(&query)
+        };
+        let mut matches = HashMap::<String, BTreeSet<String>>::new();
+        if !query.is_empty() {
+            for (host, rule) in self
+                .store
+                .matching_forward_rules(&query)
+                .unwrap_or_default()
+            {
+                matches.entry(host).or_default().insert(rule);
+            }
+            hosts.retain(|h| matches_host(h) || matches.contains_key(&h.id));
+        }
         let selected = hosts
             .iter()
             .find(|h| h.id == id)
@@ -326,13 +421,24 @@ impl Workspace {
                         )
                     })
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.forwarding.selected = Some(key.clone());
+                        this.forwarding.selected = key.clone();
                         cx.notify();
                     })),
             );
         }
         let content = if let Some(host) = selected {
-            self.render_forwarding_panel(host, None, cx)
+            let filter = if matches_host(host) {
+                None
+            } else {
+                matches.get(&host.id)
+            };
+            self.render_forwarding_panel(host, None, filter, cx)
+        } else if !query.is_empty() {
+            div()
+                .p_3()
+                .text_sm()
+                .child(t!("No matching hosts or rules"))
+                .into_any_element()
         } else {
             let panel = self.host_panel.clone();
             div()
@@ -348,30 +454,15 @@ impl Workspace {
                 )
                 .into_any_element()
         };
-        let back = Button::new("back-from-forwarding")
-            .small()
-            .outline()
-            .label(t!("Home"))
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.forwarding.selected = None;
-                this.home_import = false;
-                cx.notify();
-            }));
-        let hint =
-            t!("Rules started here run without a terminal until stopped or this window closes.");
+        let hint = t!(
+            "Closing this dialog keeps forwarding active. Stop rules here or close the main window."
+        );
         v_flex()
             .id("forward-manager")
             .test_support()
             .flex_1()
             .min_h_0()
             .w_full()
-            .child(
-                h_flex().p_3().gap_3().child(back).child(
-                    div()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(t!("Forwarding manager")),
-                ),
-            )
             .child(
                 div()
                     .px_3()
@@ -380,8 +471,10 @@ impl Workspace {
                     .text_color(cx.theme().muted_foreground)
                     .child(hint),
             )
+            .child(tool_search(search, "forward-search", cx))
             .child(
                 h_flex()
+                    .mt_2()
                     .flex_1()
                     .min_h_0()
                     .child(sidebar)

@@ -1343,6 +1343,18 @@ impl Store {
 
     // Forward rules
 
+    /// Match literal text across hosts without issuing one query per host.
+    pub fn matching_forward_rules(&self, query: &str) -> Result<Vec<(String, String)>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT host_id, id FROM forward_rules
+             WHERE instr(lower(name || ' ' || listen_host || ':' || listen_port || ' ' ||
+                         target_host || ':' || target_port || ' ' || direction), lower(?1)) > 0",
+        )?;
+        let rows = stmt.query_map([query], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+    }
+
     pub fn forward_rules(&self, host_id: &str) -> Result<Vec<ForwardRule>> {
         Self::read_forward_rules(&self.conn(), host_id)
     }
