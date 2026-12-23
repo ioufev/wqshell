@@ -1039,6 +1039,30 @@ fn transfer_toolbar_popover_uses_live_session_history(cx: &mut gpui_kit::TestApp
         window.render_frame(cx);
         assert!(window.try_find(("open-downloaded-file", 0usize)).is_none());
         assert!(log.read(cx).history.is_empty());
+
+        let queued_id = log.update(cx, |log, cx| {
+            let file = queue_file("broken");
+            let id = log.begin(file.name.clone(), "host".into(), false, 100, None);
+            log.active_job = Some(file.job.clone());
+            log.remember(file);
+            log.finish(id, None, Some("offline".into()), false);
+            let active = queue_file("active");
+            log.begin(active.name.clone(), "host".into(), false, 100, None);
+            log.active_job = Some(active.job.clone());
+            log.remember(active);
+            log.enqueue("next".into(), true, None, Box::new(|_, _| {}));
+            cx.notify();
+            log.waiting[0].id as usize
+        });
+        window.render_frame(cx);
+        assert!(window.try_find("pause-transfer").is_some());
+        assert!(window.try_find("retry-failed-transfers").is_some());
+        assert!(window.try_find(("resume-single-file", 0usize)).is_some());
+        assert!(window.try_find(("resume-single-file", 1usize)).is_none());
+        window.click(("cancel-queued", queued_id), cx);
+        window.render_frame(cx);
+        assert!(log.read(cx).waiting.is_empty());
+        assert!(log.read(cx).active.is_some());
     })
     .unwrap();
 }
@@ -1077,4 +1101,72 @@ fn tree_drag_reserves_space_for_the_file_list() {
     assert_eq!(tree_drag_width(800., 840.), 420.);
     assert_eq!(tree_drag_width(1250., 1800.), 520.);
     assert_eq!(tree_drag_width(300., 200.), 140.);
+}
+
+fn queue_file(name: &str) -> super::PendingFileTransfer {
+    super::PendingFileTransfer {
+        job: super::journal::Journal::new(),
+        name: name.into(),
+        local: name.into(),
+        remote: format!("/{name}"),
+        total: 100,
+        upload: false,
+        elevated: false,
+        checkpoint: std::sync::Arc::new(tokio::sync::Mutex::new(
+            super::FileCheckpoint::Download(Default::default()),
+        )),
+    }
+}
+
+#[tokio::test]
+async fn pause_stops_worker_keeps_checkpoint_and_skips_batch_retry() {
+    let mut log = TransferLog::default();
+    let task = queue_file("paused");
+    log.remember(task.clone());
+    let id = log.begin(task.name.clone(), "host".into(), false, 100, None);
+    log.active_job = Some(task.job.clone());
+    let worker = tokio::spawn(std::future::pending::<()>());
+    log.set_cancel(worker.abort_handle());
+    log.pause(id + 1);
+    assert!(!log.pausing);
+    log.pause(id);
+    assert!(worker.await.unwrap_err().is_cancelled());
+    assert!(!log.complete_pause(id + 1));
+    assert!(log.complete_pause(id));
+    assert!(log.active.is_none() && log.history.is_empty());
+    assert!(!log.scheduled(&task.job));
+    assert!(std::sync::Arc::ptr_eq(
+        &log.pending_files[0].checkpoint,
+        &task.checkpoint
+    ));
+    assert!(log.retryable().is_empty());
+}
+
+#[test]
+fn queue_preserves_order_and_only_retries_failed_files_for_current_identity() {
+    let mut log = TransferLog::default();
+    log.remember(queue_file("restored"));
+    for name in ["one", "cancel", "root", "two"] {
+        let mut task = queue_file(name);
+        task.elevated = name == "root";
+        log.remember(task.clone());
+        let id = log.begin(task.name, "host".into(), false, 100, None);
+        log.active_job = Some(task.job);
+        log.finish(id, None, Some("offline".into()), false);
+    }
+    for task in log.retryable() {
+        log.remember(task.clone());
+        log.enqueue(task.name, false, Some(task.job.clone()), Box::new(|_, _| {}));
+        assert!(log.scheduled(&task.job));
+        if log.waiting.back().unwrap().name == "cancel" {
+            log.discard(&task.job);
+        }
+    }
+    log.clear_history();
+    assert!(log.retryable().is_empty());
+    assert_eq!(log.waiting.pop_front().unwrap().name, "one");
+    assert_eq!(log.waiting.pop_front().unwrap().name, "two");
+    assert!(log.waiting.is_empty());
+    log.file_view_elevated = true;
+    assert_eq!(log.retryable()[0].name, "root");
 }

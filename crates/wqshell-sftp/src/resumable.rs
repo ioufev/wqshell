@@ -19,6 +19,7 @@ impl std::error::Error for TransferChanged {}
 
 #[derive(Default)]
 pub struct DownloadCheckpoint {
+    approved: Option<Option<LocalStamp>>,
     pub record: Option<Recorder>,
     partial: Option<(tempfile::NamedTempFile, FileStamp, Option<LocalStamp>)>,
 }
@@ -89,6 +90,7 @@ impl SavedProgress {
         let mut temp = tempfile::TempPath::try_from_path(path)?;
         temp.disable_cleanup(true);
         Ok(DownloadCheckpoint {
+            approved: None,
             partial: Some((
                 tempfile::NamedTempFile::from_parts(file, temp),
                 source.clone(),
@@ -157,6 +159,27 @@ impl Drop for RemoteStage {
 }
 
 impl DownloadCheckpoint {
+    /// Capture the destination before queueing, including the absence of a file.
+    pub fn for_destination(path: &Path) -> anyhow::Result<Self> {
+        let target = match std::fs::symlink_metadata(path) {
+            Ok(metadata) => Some(LocalStamp::from_metadata(metadata)?),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => return Err(error.into()),
+        };
+        Ok(Self {
+            approved: Some(target),
+            ..Default::default()
+        })
+    }
+
+    async fn checked_target(&self, path: &Path) -> anyhow::Result<Option<LocalStamp>> {
+        let target = LocalStamp::destination(path).await?;
+        if self.partial.is_none() && self.approved.is_some_and(|expected| expected != target) {
+            return Err(TransferChanged.into());
+        }
+        Ok(target)
+    }
+
     pub fn discard(&mut self) {
         if let Some((mut temp, _, _)) = self.partial.take() {
             temp.disable_cleanup(false);
@@ -184,7 +207,7 @@ impl Sftp {
     ) -> anyhow::Result<u64> {
         let mut input = self.session.open(remote).await?;
         let stamp = file_stamp(&input.metadata().await?).context("remote file size unavailable")?;
-        let target = LocalStamp::destination(local).await?;
+        let target = checkpoint.checked_target(local).await?;
         if let Some((_, previous, destination)) = &checkpoint.partial {
             if (previous, destination) != (&stamp, &target) {
                 checkpoint.discard();
@@ -407,6 +430,31 @@ async fn copy_remaining(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn queued_download_rejects_new_or_changed_destination() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("file");
+        let first = DownloadCheckpoint::for_destination(&path).unwrap();
+        std::fs::write(&path, "created").unwrap();
+        assert!(
+            first
+                .checked_target(&path)
+                .await
+                .unwrap_err()
+                .is::<TransferChanged>()
+        );
+        let second = DownloadCheckpoint::for_destination(&path).unwrap();
+        assert!(second.checked_target(&path).await.is_ok());
+        std::fs::write(&path, "changed length").unwrap();
+        assert!(
+            second
+                .checked_target(&path)
+                .await
+                .unwrap_err()
+                .is::<TransferChanged>()
+        );
+    }
 
     #[tokio::test]
     async fn copies_only_remaining_bytes_and_rejects_short_sources() {

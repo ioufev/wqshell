@@ -234,6 +234,17 @@ enum FileCheckpoint {
     },
 }
 
+type Job = Arc<journal::Journal>;
+type StartTask = Box<dyn FnOnce(&mut SftpView, &mut Context<SftpView>)>;
+
+struct WaitingTask {
+    id: u64,
+    name: String,
+    upload: bool,
+    job: Option<Job>,
+    start: StartTask,
+}
+
 #[derive(Default)]
 pub struct TransferLog {
     next_id: u64,
@@ -241,6 +252,10 @@ pub struct TransferLog {
     history: Vec<TransferRecord>,
     cancel: Option<tokio::task::AbortHandle>,
     pending_files: Vec<PendingFileTransfer>,
+    waiting: std::collections::VecDeque<WaitingTask>,
+    failed: Vec<Job>,
+    reconnect_jobs: Vec<Job>,
+    pausing: bool,
     loaded_jobs: bool,
     active_job: Option<Arc<journal::Journal>>,
     file_view: Option<WeakEntity<SftpView>>,
@@ -248,9 +263,66 @@ pub struct TransferLog {
 }
 
 impl TransferLog {
+    pub(crate) fn reconnect_failed(&mut self, cx: &mut Context<Self>) {
+        self.failed.append(&mut self.reconnect_jobs);
+        cx.notify();
+    }
+
+    fn enqueue(&mut self, name: String, upload: bool, job: Option<Job>, start: StartTask) {
+        self.next_id += 1;
+        self.waiting.push_back(WaitingTask {
+            id: self.next_id,
+            name,
+            upload,
+            job,
+            start,
+        });
+    }
+
+    fn scheduled(&self, job: &Job) -> bool {
+        self.active_job
+            .iter()
+            .chain(self.reconnect_jobs.iter())
+            .chain(self.waiting.iter().filter_map(|w| w.job.as_ref()))
+            .any(|other| Arc::ptr_eq(other, job))
+    }
+
+    fn retryable(&self) -> Vec<PendingFileTransfer> {
+        self.pending_files
+            .iter()
+            .filter(|p| {
+                p.elevated == self.file_view_elevated
+                    && self.failed.iter().any(|j| Arc::ptr_eq(j, &p.job))
+            })
+            .cloned()
+            .collect()
+    }
+
+    fn pause(&mut self, id: u64) {
+        if self.active_job.is_some()
+            && self.active.as_ref().is_some_and(|a| a.id == id)
+            && self.cancel.is_some()
+        {
+            self.pausing = true;
+            self.cancel_active();
+        }
+    }
+
+    fn complete_pause(&mut self, id: u64) -> bool {
+        if !self.pausing || self.active.as_ref().map(|a| a.id) != Some(id) {
+            return false;
+        }
+        self.active = None;
+        self.active_job = None;
+        self.pausing = false;
+        true
+    }
+
     fn activity_badge(&self, cx: &App) -> Option<impl IntoElement + use<>> {
         let active = self.active.as_ref()?;
-        let (uploading, downloading) = if active.upload { (1, 0) } else { (0, 1) };
+        let uploading =
+            self.waiting.iter().filter(|task| task.upload).count() + usize::from(active.upload);
+        let downloading = self.waiting.len() + 1 - uploading;
         Some(
             h_flex()
                 .flex_none()
@@ -333,12 +405,17 @@ impl TransferLog {
     }
 
     fn discard(&mut self, job: &Arc<journal::Journal>) {
+        self.failed.retain(|j| !Arc::ptr_eq(j, job));
+        self.waiting
+            .retain(|w| !w.job.as_ref().is_some_and(|j| Arc::ptr_eq(j, job)));
+        self.reconnect_jobs.retain(|j| !Arc::ptr_eq(j, job));
         job.clear();
         self.pending_files
             .retain(|pending| !Arc::ptr_eq(&pending.job, job));
     }
 
     fn remember(&mut self, transfer: PendingFileTransfer) {
+        self.failed.retain(|j| !Arc::ptr_eq(j, &transfer.job));
         self.pending_files
             .retain(|pending| !Arc::ptr_eq(&pending.job, &transfer.job));
         self.pending_files.push(transfer);
@@ -368,7 +445,12 @@ impl TransferLog {
 
     fn finish(&mut self, id: u64, bytes: Option<u64>, error: Option<String>, offer_sudo: bool) {
         if self.active.as_ref().is_some_and(|a| a.id == id) {
-            self.active_job = None;
+            self.pausing = false;
+            if let Some(job) = self.active_job.take()
+                && error.is_some()
+            {
+                self.failed.push(job);
+            }
         }
         let Some(active) = self.active.take() else {
             return;
@@ -667,6 +749,7 @@ impl SftpView {
         if let Some(id) = self.transfer_id.take() {
             self.transfers.update(cx, |log, cx| {
                 log.cancel_active();
+                log.active_job = None;
                 log.finish(
                     id,
                     None,
@@ -677,6 +760,8 @@ impl SftpView {
             });
         }
         self.transfers.update(cx, |log, cx| {
+            // Drop closures bound to the old channel. Single files stay manually resumable.
+            log.waiting.clear();
             log.file_view = None;
             cx.notify();
         });
@@ -1521,8 +1606,8 @@ impl SftpView {
         }
     }
 
-    fn can_drop_upload(&self, cx: &App) -> bool {
-        !self.remote.loading && self.transfers.read(cx).active.is_none()
+    fn can_drop_upload(&self, _cx: &App) -> bool {
+        !self.remote.loading && !self.closed && !self.switching_identity
     }
 
     fn check_dropped_upload(
@@ -1845,15 +1930,9 @@ impl SftpView {
         plan: DroppedUpload,
         size: u64,
         expected: Option<wqshell_sftp::UploadTarget>,
-        window: AnyWindowHandle,
+        _window: AnyWindowHandle,
         cx: &mut Context<Self>,
     ) {
-        if self.transfers.read(cx).active.is_some() {
-            let _ = cx.update_window(window, |_, window, cx| {
-                window.push_notification(t!("Please wait for the current operation to finish."), cx)
-            });
-            return;
-        }
         let remote = plan.remote_path();
         let transfer = PendingFileTransfer {
             job: journal::Journal::new(),
@@ -1872,8 +1951,7 @@ impl SftpView {
     }
 
     fn select_upload(&mut self, window: AnyWindowHandle, cx: &mut Context<Self>) {
-        if self.transfers.read(cx).active.is_some()
-            || self.remote.loading
+        if self.remote.loading
             || self.remote.path.is_empty()
         {
             return;
@@ -1924,8 +2002,7 @@ impl SftpView {
         packed_window: Option<AnyWindowHandle>,
         cx: &mut Context<Self>,
     ) {
-        if self.transfers.read(cx).active.is_some()
-            || self.remote.loading
+        if self.remote.loading
             || self.remote.path.is_empty()
         {
             return;
@@ -2004,9 +2081,6 @@ impl SftpView {
     }
 
     fn choose_download_entry(&mut self, entry: FileEntry, cx: &mut Context<Self>) {
-        if self.transfers.read(cx).active.is_some() {
-            return;
-        }
         if entry.is_dir {
             self.status =
                 Some(t!("Only files can be transferred; open the folder first.").into_owned());
@@ -2024,7 +2098,7 @@ impl SftpView {
     }
 
     fn choose_packed_download(&mut self, entry: FileEntry, cx: &mut Context<Self>) {
-        if !entry.is_dir || self.remote.loading || self.transfers.read(cx).active.is_some() {
+        if !entry.is_dir || self.remote.loading {
             return;
         }
         if let Err(error) = archive_member(&entry.name) {
@@ -2120,6 +2194,14 @@ impl SftpView {
         cx: &mut Context<Self>,
     ) {
         if matches!(source, TransferSource::Download) {
+            let checkpoint = match wqshell_sftp::DownloadCheckpoint::for_destination(&local) {
+                Ok(checkpoint) => checkpoint,
+                Err(error) => {
+                    self.status = Some(file_transfer_error(&error, false));
+                    cx.notify();
+                    return;
+                }
+            };
             self.run_resumable_file(
                 PendingFileTransfer {
                     job: journal::Journal::new(),
@@ -2128,7 +2210,7 @@ impl SftpView {
                     remote,
                     total,
                     checkpoint: Arc::new(tokio::sync::Mutex::new(FileCheckpoint::Download(
-                        Default::default(),
+                        checkpoint,
                     ))),
                     upload: false,
                     elevated: self.sftp.is_elevated(),
@@ -2172,14 +2254,63 @@ impl SftpView {
     }
 
     pub(crate) fn resume_pending_file(&mut self, cx: &mut Context<Self>) {
-        let pending = self.transfers.read(cx).pending_files.last().cloned();
-        if let Some(pending) = pending {
+        let jobs = self.transfers.update(cx, |log, cx| {
+            cx.notify();
+            std::mem::take(&mut log.reconnect_jobs)
+        });
+        for job in jobs {
+            let Some(pending) = self
+                .transfers
+                .read(cx)
+                .pending_files
+                .iter()
+                .find(|p| Arc::ptr_eq(&p.job, &job))
+                .cloned()
+            else {
+                continue;
+            };
             self.run_resumable_file(pending, cx);
         }
     }
 
+    fn advance_queue(&mut self, cx: &mut Context<Self>) {
+        if self.closed || self.switching_identity || self.transfers.read(cx).active.is_some() {
+            return;
+        }
+        // A lost channel must not trigger one reconnect per waiting item.
+        if self.sftp.is_closed() {
+            self.transfers.update(cx, |log, cx| {
+                while let Some(task) = log.waiting.pop_front() {
+                    if let Some(job) = task.job {
+                        log.failed.push(job);
+                    } else {
+                        let id = log.begin(task.name, self.host.name.clone(), task.upload, 0, None);
+                        log.finish(
+                            id,
+                            None,
+                            Some(t!("File connection lost before transfer.").into_owned()),
+                            false,
+                        );
+                    }
+                }
+                cx.notify();
+            });
+            return;
+        }
+        let next = self.transfers.update(cx, |log, cx| {
+            cx.notify();
+            log.waiting.pop_front()
+        });
+        if let Some(task) = next {
+            (task.start)(self, cx);
+        }
+    }
+
     fn run_resumable_file(&mut self, transfer: PendingFileTransfer, cx: &mut Context<Self>) {
-        if self.switching_identity || self.transfers.read(cx).active.is_some() {
+        if self.closed
+            || self.switching_identity
+            || self.transfers.read(cx).scheduled(&transfer.job)
+        {
             return;
         }
         if transfer.elevated != self.sftp.is_elevated() {
@@ -2189,14 +2320,32 @@ impl SftpView {
             cx.notify();
             return;
         }
+        if self.transfers.read(cx).active.is_some() {
+            self.transfers.update(cx, |log, cx| {
+                log.remember(transfer.clone());
+                log.enqueue(
+                    transfer.name.clone(),
+                    transfer.upload,
+                    Some(transfer.job.clone()),
+                    Box::new(move |view, cx| view.run_resumable_file(transfer, cx)),
+                );
+                cx.notify();
+            });
+            cx.notify();
+            return;
+        }
         if self.sftp.is_closed()
             && let Some(reconnect) = self.reconnect_files.clone()
         {
-            self.transfers.update(cx, |log, cx| {
+            let first = self.transfers.update(cx, |log, cx| {
+                log.reconnect_jobs.push(transfer.job.clone());
                 log.remember(transfer);
                 cx.notify();
+                log.reconnect_jobs.len() == 1
             });
-            cx.defer(move |cx| reconnect(cx));
+            if first {
+                cx.defer(move |cx| reconnect(cx));
+            }
             return;
         }
         self.transfers.update(cx, |log, _| {
@@ -2262,7 +2411,31 @@ impl SftpView {
     ) where
         F: Future<Output = anyhow::Result<u64>> + Send + 'static,
     {
-        if self.closed || self.switching_identity || self.transfers.read(cx).active.is_some() {
+        if self.closed || self.switching_identity {
+            return;
+        }
+        if self.transfers.read(cx).active.is_some() {
+            self.transfers.update(cx, |log, cx| {
+                log.enqueue(
+                    name.clone(),
+                    upload,
+                    None,
+                    Box::new(move |view, cx| {
+                        view.run_transfer(
+                            name,
+                            upload,
+                            total,
+                            download_path,
+                            transfer,
+                            retry_drop,
+                            resumable,
+                            cx,
+                        );
+                    }),
+                );
+                cx.notify();
+            });
+            cx.notify();
             return;
         }
         let host = self.host.name.clone();
@@ -2317,11 +2490,25 @@ impl SftpView {
             |(plan, _)| plan.directory.clone(),
         );
         cx.spawn(async move |this, cx| {
-            let result = rx
-                .await
+            let received = rx.await;
+            let aborted = received.is_err();
+            let result = received
                 .map_err(|_| anyhow::anyhow!(t!("the transfer was cancelled")))
                 .and_then(|r| r);
             let _ = this.update(cx, |this, cx| {
+                if this.transfer_id != Some(id) {
+                    return;
+                }
+                if aborted && this.transfers.read(cx).pausing {
+                    this.transfer_id = None;
+                    this.transfers.update(cx, |log, cx| {
+                        log.complete_pause(id);
+                        cx.notify();
+                    });
+                    this.advance_queue(cx);
+                    cx.notify();
+                    return;
+                }
                 let extraction_failed = result
                     .as_ref()
                     .err()
@@ -2343,6 +2530,7 @@ impl SftpView {
                     });
                 }
                 this.finish_transfer(result, upload, refresh_path.clone(), cx);
+                this.advance_queue(cx);
                 if refresh_failed_upload && this.remote.path == refresh_path && !this.remote.loading
                 {
                     this.load_remote(refresh_path, cx);
@@ -2674,7 +2862,7 @@ impl SftpView {
 
     fn render_path_bar(&self, cx: &mut Context<Self>) -> AnyElement {
         let transferring = self.transfers.read(cx).active.is_some();
-        let idle = !transferring && !self.remote.loading && self.remote.error.is_none();
+        let idle = !self.closed && !self.remote.loading && self.remote.error.is_none();
         let can_upload = idle && !self.remote.path.is_empty();
         let can_download = idle
             && self
@@ -3141,7 +3329,7 @@ impl SftpView {
                     } else {
                         IconName::CloudDownload
                     }))
-                    .disabled(transferring || loading)
+                    .disabled(loading)
                     .on_click(move |_, _, cx| {
                         open_view.update(cx, |view, cx| view.open_entry(open_entry.clone(), cx));
                     }),
@@ -3150,7 +3338,7 @@ impl SftpView {
                     menu.item(
                         PopupMenuItem::new(t!("Download as Archive"))
                             .icon(Icon::new(IconName::CloudDownload))
-                            .disabled(transferring || loading)
+                            .disabled(loading)
                             .on_click(move |_, _, cx| {
                                 pack_view.update(cx, |view, cx| {
                                     view.choose_packed_download(pack_entry.clone(), cx)
@@ -3335,7 +3523,7 @@ impl SftpView {
                             .item(
                                 PopupMenuItem::new(t!("Upload file…"))
                                     .icon(Icon::new(IconName::FolderInput))
-                                    .disabled(transferring || loading)
+                                    .disabled(loading)
                                     .on_click(move |_, window, cx| {
                                         upload_view.update(cx, |view, cx| {
                                             view.select_upload(window.window_handle(), cx)
@@ -3345,7 +3533,7 @@ impl SftpView {
                             .item(
                                 PopupMenuItem::new(t!("Upload folder…"))
                                     .icon(Icon::new(IconName::FolderInput))
-                                    .disabled(transferring || loading)
+                                    .disabled(loading)
                                     .on_click(move |_, _, cx| {
                                         upload_folder_view
                                             .update(cx, |view, cx| view.select_upload_folder(cx));
@@ -3354,7 +3542,7 @@ impl SftpView {
                             .item(
                                 PopupMenuItem::new(t!("Upload as Archive…"))
                                     .icon(Icon::new(IconName::CloudUpload))
-                                    .disabled(transferring || loading)
+                                    .disabled(loading)
                                     .on_click(move |_, window, cx| {
                                         pack_view.update(cx, |view, cx| {
                                             view.choose_upload_folder(
@@ -3856,14 +4044,39 @@ impl TransferLog {
                                             format!("{:.0}%", transfer_percent(&transfer))
                                         },
                                     ))
+                                    .when(self.active_job.is_some(), |row| {
+                                        let pause = log.clone();
+                                        let id = transfer.id;
+                                        row.child(
+                                            Button::new("pause-transfer")
+                                                .outline()
+                                                .xsmall()
+                                                .label(t!("Pause transfer"))
+                                                .disabled(self.pausing)
+                                                .on_click(move |_, _, cx| {
+                                                    pause.update(cx, |log, cx| {
+                                                        log.pause(id);
+                                                        cx.notify();
+                                                    })
+                                                }),
+                                        )
+                                    })
                                     .child(
                                         Button::new("cancel-transfer")
+                                            .disabled(self.pausing)
                                             .ghost()
                                             .xsmall()
                                             .icon(IconName::X)
                                             .label(t!("Cancel"))
                                             .on_click(move |_, _, cx| {
                                                 log.update(cx, |this, cx| {
+                                                    if !this
+                                                        .active
+                                                        .as_ref()
+                                                        .is_some_and(|a| a.id == transfer.id)
+                                                    {
+                                                        return;
+                                                    }
                                                     if let Some(job) = this.active_job.take() {
                                                         this.cancel_job(&job, cx);
                                                     }
@@ -3905,65 +4118,154 @@ impl TransferLog {
                     this
                 }
             })
-            .children(
-                self.pending_files
-                    .iter()
-                    .filter(|_| idle)
-                    .cloned()
-                    .enumerate()
-                    .map(|(index, pending)| {
-                        let job = pending.job.clone();
-                        let view = self.file_view.clone();
-                        let discard = resume_log.clone();
-                        div().child(
-                            h_flex()
-                                .gap_2()
-                                .px_3()
-                                .py_1()
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .text_xs()
-                                        .overflow_hidden()
-                                        .text_ellipsis()
-                                        .child(format!(
-                                            "{} {} ↔ {}",
-                                            if pending.upload { "↑" } else { "↓" },
-                                            pending.local.display(),
-                                            pending.remote
-                                        )),
-                                )
-                                .child(
-                                    Button::new(("resume-single-file", index))
-                                        .outline()
-                                        .xsmall()
-                                        .label(t!("Resume transfer"))
-                                        .disabled(
-                                            view.as_ref().and_then(WeakEntity::upgrade).is_none(),
-                                        )
-                                        .on_click(move |_, _, cx| {
-                                            if let Some(view) = &view {
-                                                let _ = view.update(cx, |view, cx| {
-                                                    view.run_resumable_file(pending.clone(), cx)
-                                                });
-                                            }
-                                        }),
-                                )
-                                .child(
-                                    Button::new(("discard-transfer-progress", index))
-                                        .destructive_tool(cx)
-                                        .xsmall()
-                                        .label(t!("Discard progress"))
-                                        .on_click(move |_, _, cx| {
-                                            discard.update(cx, |log, cx| {
+            .when(!self.retryable().is_empty(), |list| {
+                let view = self.file_view.clone();
+                list.child(
+                    h_flex().px_3().py_1().child(
+                        Button::new("retry-failed-transfers")
+                            .outline()
+                            .small()
+                            .label(t!("Retry failed transfers"))
+                            .disabled(view.as_ref().and_then(WeakEntity::upgrade).is_none())
+                            .on_click(move |_, _, cx| {
+                                if let Some(view) = &view {
+                                    let _ = view.update(cx, |view, cx| {
+                                        let tasks = view.transfers.read(cx).retryable();
+                                        for task in tasks {
+                                            view.run_resumable_file(task, cx);
+                                        }
+                                    });
+                                }
+                            }),
+                    ),
+                )
+            })
+            .child(
+                v_flex()
+                    .id("waiting-transfers")
+                    .min_h(px(0.))
+                    .max_h(px(160.))
+                    .overflow_y_scroll()
+                    .children(self.waiting.iter().map(|task| {
+                        let id = task.id;
+                        let cancel = resume_log.clone();
+                        h_flex()
+                            .flex_none()
+                            .px_3()
+                            .py_1()
+                            .gap_2()
+                            .text_xs()
+                            .child(t!("Queued transfer"))
+                            .child(div().flex_1().min_w_0().truncate().child(format!(
+                                "{} {}",
+                                if task.upload { "↑" } else { "↓" },
+                                task.name
+                            )))
+                            .child(
+                                Button::new(("cancel-queued", id as usize))
+                                    .ghost()
+                                    .xsmall()
+                                    .label(t!("Cancel"))
+                                    .on_click(move |_, _, cx| {
+                                        cancel.update(cx, |log, cx| {
+                                            if let Some(index) =
+                                                log.waiting.iter().position(|w| w.id == id)
+                                                && let Some(task) = log.waiting.remove(index)
+                                                && let Some(job) = task.job
+                                            {
                                                 log.cancel_job(&job, cx);
-                                                cx.notify();
-                                            });
-                                        }),
-                                ),
-                        )
-                    }),
+                                            }
+                                            cx.notify();
+                                        })
+                                    }),
+                            )
+                    }))
+                    .children(
+                        self.pending_files
+                            .iter()
+                            .filter(|p| !self.scheduled(&p.job))
+                            .cloned()
+                            .enumerate()
+                            .map(|(index, pending)| {
+                                let job = pending.job.clone();
+                                let view = self.file_view.clone();
+                                let discard = resume_log.clone();
+                                let failed = self.failed.iter().any(|j| Arc::ptr_eq(j, &job));
+                                div().flex_none().child(
+                                    h_flex()
+                                        .gap_2()
+                                        .px_3()
+                                        .py_1()
+                                        .child(div().text_xs().child(if failed {
+                                            t!("Failed")
+                                        } else {
+                                            t!("Paused")
+                                        }))
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .text_xs()
+                                                .overflow_hidden()
+                                                .text_ellipsis()
+                                                .child(format!(
+                                                    "{} {} ↔ {}",
+                                                    if pending.upload { "↑" } else { "↓" },
+                                                    pending.local.display(),
+                                                    pending.remote
+                                                )),
+                                        )
+                                        .child(
+                                            Button::new(("resume-single-file", index))
+                                                .outline()
+                                                .xsmall()
+                                                .label(t!("Resume transfer"))
+                                                .disabled(
+                                                    view.as_ref()
+                                                        .and_then(WeakEntity::upgrade)
+                                                        .is_none(),
+                                                )
+                                                .on_click(move |_, _, cx| {
+                                                    if let Some(view) = &view {
+                                                        let _ = view.update(cx, |view, cx| {
+                                                            if view
+                                                                .transfers
+                                                                .read(cx)
+                                                                .pending_files
+                                                                .iter()
+                                                                .any(|p| {
+                                                                    Arc::ptr_eq(
+                                                                        &p.job,
+                                                                        &pending.job,
+                                                                    )
+                                                                })
+                                                            {
+                                                                view.run_resumable_file(
+                                                                    pending.clone(),
+                                                                    cx,
+                                                                );
+                                                            }
+                                                        });
+                                                    }
+                                                }),
+                                        )
+                                        .child(
+                                            Button::new(("discard-transfer-progress", index))
+                                                .destructive_tool(cx)
+                                                .xsmall()
+                                                .label(t!("Discard progress"))
+                                                .on_click(move |_, _, cx| {
+                                                    discard.update(cx, |log, cx| {
+                                                        if !log.scheduled(&job) {
+                                                            log.cancel_job(&job, cx);
+                                                            cx.notify();
+                                                        }
+                                                    });
+                                                }),
+                                        ),
+                                )
+                            }),
+                    ),
             )
             .when(
                 history.is_empty() && idle && self.pending_files.is_empty(),

@@ -4691,3 +4691,15 @@ _version: 2
 "Enter to refresh":
   en: "Enter to refresh"
   zh-CN: "回车刷新"
+"Pause transfer":
+  en: "Pause"
+  zh-CN: "暂停"
+"Queued transfer":
+  en: "Queued"
+  zh-CN: "排队中"
+"Retry failed transfers":
+  en: "Retry failed transfers"
+  zh-CN: "重试失败任务"
+"File connection lost before transfer.":
+  en: "File connection lost before transfer."
+  zh-CN: "文件连接已断开，任务未开始。"

@@ -4,15 +4,64 @@ use russh::{
     keys::{PrivateKey, ssh_key::private::Ed25519Keypair},
     server,
 };
-use russh_sftp::protocol::{File, Name, StatusCode};
+use russh_sftp::protocol::{
+    Attrs, Data, File, FileAttributes, Handle, Name, OpenFlags, Status, StatusCode,
+};
 use std::{sync::Arc, time::Duration};
 use wqshell_ssh::{Auth, SessionEvent};
+
+const SIZE: u64 = 512 * 1024;
+fn bytes(offset: u64, end: u64) -> Vec<u8> {
+    (offset..end).map(|n| (n % 251) as u8).collect()
+}
 
 struct Files;
 impl russh_sftp::server::Handler for Files {
     type Error = StatusCode;
     fn unimplemented(&self) -> Self::Error {
         StatusCode::Failure
+    }
+    async fn open(
+        &mut self,
+        id: u32,
+        path: String,
+        _: OpenFlags,
+        _: FileAttributes,
+    ) -> Result<Handle, StatusCode> {
+        Ok(Handle { id, handle: path })
+    }
+    async fn close(&mut self, id: u32, _: String) -> Result<Status, StatusCode> {
+        Ok(Status {
+            id,
+            status_code: StatusCode::Ok,
+            error_message: String::new(),
+            language_tag: String::new(),
+        })
+    }
+    async fn stat(&mut self, id: u32, _: String) -> Result<Attrs, StatusCode> {
+        let mut attrs = FileAttributes::empty();
+        attrs.size = Some(SIZE);
+        attrs.atime = Some(1);
+        attrs.mtime = Some(1);
+        Ok(Attrs { id, attrs })
+    }
+    async fn fstat(&mut self, id: u32, handle: String) -> Result<Attrs, StatusCode> {
+        self.stat(id, handle).await
+    }
+    async fn read(
+        &mut self,
+        id: u32,
+        _: String,
+        offset: u64,
+        len: u32,
+    ) -> Result<Data, StatusCode> {
+        if offset >= SIZE {
+            return Err(StatusCode::Eof);
+        }
+        Ok(Data {
+            id,
+            data: bytes(offset, SIZE.min(offset + u64::from(len))),
+        })
     }
     async fn realpath(&mut self, id: u32, _: String) -> Result<Name, StatusCode> {
         Ok(Name {
@@ -106,6 +155,30 @@ fn shared_transport_lifetime() -> anyhow::Result<()> {
         .block_on(async { tokio::time::timeout(Duration::from_secs(12), check()).await? })
 }
 
+async fn interrupted_download(files: &wqshell_sftp::Sftp) -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("download");
+    let mut state = wqshell_sftp::DownloadCheckpoint::for_destination(&path)?;
+    let pause = tokio::sync::Notify::new();
+    tokio::select! {
+        biased;
+        _ = pause.notified() => {}
+        result = files.download_resumable("/file", &path, &mut state, |n| {
+            if n >= SIZE / 4 { pause.notify_one(); }
+        }) => panic!("expected an interruption, got {result:?}"),
+    }
+    assert!(!path.exists());
+    let mut resumed = None;
+    files
+        .download_resumable("/file", &path, &mut state, |n| {
+            resumed.get_or_insert(n);
+        })
+        .await?;
+    assert!(resumed.is_some_and(|n| n > 0 && n < SIZE));
+    assert_eq!(std::fs::read(path)?, bytes(0, SIZE));
+    Ok(())
+}
+
 async fn check() -> anyhow::Result<()> {
     let key = PrivateKey::new(Ed25519Keypair::from_seed(&[39; 32]).into(), "")?;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
@@ -135,6 +208,7 @@ async fn check() -> anyhow::Result<()> {
     let port = listening.await??;
     let files = wqshell_sftp::connect_shared(writer.transport().unwrap()).await?;
     assert_eq!(files.canonicalize(".").await?, "/srv/shared");
+    interrupted_download(&files).await?;
     files.close().await;
     drop(files);
     let addr = ("127.0.0.1", port);

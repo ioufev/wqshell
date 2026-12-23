@@ -3005,6 +3005,13 @@ impl Workspace {
                         tab_host.username, tab_host.address, tab_host.port
                     ),
                 );
+                if let TabKind::Sftp { terminal_id } = tab.kind
+                    && let Some(state) = self.tool_states.get_mut(&terminal_id)
+                    && std::mem::take(&mut state.resume_file_transfer)
+                    && let Some(log) = &state.transfers
+                {
+                    log.update(cx, TransferLog::reconnect_failed);
+                }
                 tab.connection_failed(err, cx);
             }
         }
