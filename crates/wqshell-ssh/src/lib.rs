@@ -18,6 +18,8 @@ mod http_forward;
 pub use http_forward::{DEFAULT_HTTP_FORWARD_PORT, http_forward_origin, valid_domain as valid_http_domain};
 mod socks;
 mod transport;
+mod recovery;
+use recovery::Route;
 pub use transport::{ForwardLease, Transport};
 #[cfg(test)]
 mod proxy_test;
@@ -538,18 +540,19 @@ pub async fn open_handle(
     )
     .await
     .with_context(|| format!("connection to {host}:{port} timed out"))?
+    .map(|(handle, _)| handle)
 }
 
-pub(crate) async fn open_handle_shared(
+async fn open_handle_shared(
     host: &str,
     port: u16,
     username: &str,
     auth: Auth,
     forwards: ForwardTargets,
-) -> anyhow::Result<Handle<ClientHandler>> {
-    let mut handle = direct_handshake(host, port, forwards).await?;
+) -> anyhow::Result<(Handle<ClientHandler>, Route)> {
+    let (mut handle, route) = direct_handshake(host, port, forwards).await?;
     authenticate_at(&mut handle, host, port, username, &auth).await?;
-    Ok(handle)
+    Ok((handle, route))
 }
 
 /// Test direct SSH negotiation without sending credentials or accepting unknown keys.
@@ -565,7 +568,7 @@ async fn direct_handshake(
     host: &str,
     port: u16,
     forwards: ForwardTargets,
-) -> anyhow::Result<Handle<ClientHandler>> {
+) -> anyhow::Result<(Handle<ClientHandler>, Route)> {
     retry_direct_handshake(|| {
         let handler = ClientHandler {
             host: host.to_string(),
@@ -583,8 +586,10 @@ async fn direct_handshake(
             stream
                 .set_nodelay(true)
                 .with_context(|| ConnectionFailure::new(ConnectionStage::Tcp, host, port))?;
+            let route = Route::new(stream.peer_addr()?, stream.local_addr()?.ip());
             client::connect_stream(client_config(), stream, handler)
                 .await
+                .map(|handle| (handle, route))
                 .with_context(|| ConnectionFailure::new(ConnectionStage::Handshake, host, port))
         }
     })
@@ -614,6 +619,14 @@ async fn retry_direct_handshake<T, F: Future<Output = anyhow::Result<T>>>(
 /// Whether a failed recovery attempt may succeed after the network settles.
 pub fn is_transient_connection_error(error: &anyhow::Error) -> bool {
     use std::io::ErrorKind::*;
+    if let Some(failure) = ConnectionFailure::from_error(error) {
+        match failure.stage {
+            ConnectionStage::Dns => return true,
+            ConnectionStage::Tcp | ConnectionStage::Handshake | ConnectionStage::Shell
+            | ConnectionStage::JumpChannel => {}
+            _ => return false,
+        }
+    }
     error.chain().any(|cause| {
         if cause.is::<tokio::time::error::Elapsed>() {
             return true;
@@ -632,6 +645,8 @@ pub fn is_transient_connection_error(error: &anyhow::Error) -> bool {
                     | BrokenPipe
                     | TimedOut
                     | NotConnected
+                    | AddrNotAvailable
+                    | UnexpectedEof
                     | NetworkDown
                     | NetworkUnreachable
                     | HostUnreachable
@@ -659,8 +674,8 @@ async fn connect_inner(
     rows: u32,
 ) -> anyhow::Result<Session> {
     let forwards: ForwardTargets = Arc::new(Mutex::new(HashMap::new()));
-    let handle = open_handle_shared(host, port, username, auth, forwards.clone()).await?;
-    open_shell_session(handle, cols, rows, forwards, Vec::new())
+    let (handle, route) = open_handle_shared(host, port, username, auth, forwards.clone()).await?;
+    open_shell_session(handle, cols, rows, forwards, Vec::new(), route)
         .await
         .with_context(|| ConnectionFailure::new(ConnectionStage::Shell, host, port))
 }
@@ -694,25 +709,24 @@ async fn connect_jumps_inner(
     cols: u32,
     rows: u32,
 ) -> anyhow::Result<Session> {
-    let mut handles: Vec<Handle<ClientHandler>> = Vec::new();
-    for hop in jumps {
-        let handle = match handles.last() {
-            None => open_handle(&hop.host, hop.port, &hop.username, hop.auth.clone()).await?,
-            Some(prev) => {
-                open_handle_through(prev, &hop.host, hop.port, &hop.username, hop.auth.clone())
-                    .await?
-            }
-        };
+    let Some((first, rest)) = jumps.split_first() else {
+        return connect_inner(host, port, username, auth, cols, rows).await;
+    };
+    let (first, route) = tokio::time::timeout(
+        Duration::from_secs(30),
+        open_handle_shared(&first.host, first.port, &first.username, first.auth.clone(), Default::default()),
+    ).await.context("jump connection timed out")??;
+    let mut handles = vec![first];
+    for hop in rest {
+        let handle = open_handle_through(handles.last().unwrap(), &hop.host, hop.port,
+            &hop.username, hop.auth.clone()).await?;
         handles.push(handle);
     }
     let forwards: ForwardTargets = Arc::new(Mutex::new(HashMap::new()));
-    let handle = match handles.last() {
-        None => open_handle_shared(host, port, username, auth, forwards.clone()).await?,
-        Some(prev) => {
-            open_handle_through_shared(prev, host, port, username, auth, forwards.clone()).await?
-        }
-    };
-    open_shell_session(handle, cols, rows, forwards, handles)
+    let handle = open_handle_through_shared(
+        handles.last().unwrap(), host, port, username, auth, forwards.clone(),
+    ).await?;
+    open_shell_session(handle, cols, rows, forwards, handles, route)
         .await
         .with_context(|| ConnectionFailure::new(ConnectionStage::Shell, host, port))
 }
@@ -772,6 +786,7 @@ async fn open_shell_session(
     rows: u32,
     forwards: ForwardTargets,
     keep_alive: Vec<Handle<ClientHandler>>,
+    route: Route,
 ) -> anyhow::Result<Session> {
     let channel = handle
         .channel_open_session()
@@ -790,7 +805,7 @@ async fn open_shell_session(
     let (event_tx, event_rx) = mpsc::channel(OUTPUT_QUEUE_DEPTH);
     let transport = Transport::new(handle, keep_alive, forwards.clone());
     let weak = Arc::downgrade(&transport);
-    tokio::spawn(pump(transport, channel, cmd_rx, event_tx, forwards));
+    tokio::spawn(pump(transport, channel, cmd_rx, event_tx, forwards, route));
     Ok(Session {
         transport: weak,
         cmd_tx,
@@ -1344,8 +1359,12 @@ async fn pump<H: client::Handler<Error = anyhow::Error> + 'static>(
     mut cmd_rx: mpsc::UnboundedReceiver<Command>,
     event_tx: mpsc::Sender<SessionEvent>,
     forwards: ForwardTargets,
+    route: Route,
 ) {
     let handle = &transport.handle;
+    let probe_handle = handle.clone();
+    let lost = route.lost(&probe_handle);
+    tokio::pin!(lost);
     let mut forward_tasks: HashMap<u64, RunningForward> = HashMap::new();
     let mut exit_status: Option<u32> = None;
     let mut reason: Option<String> = None;
@@ -1353,6 +1372,10 @@ async fn pump<H: client::Handler<Error = anyhow::Error> + 'static>(
     let mut transport_lost = false;
     loop {
         tokio::select! {
+            _ = &mut lost, if exit_status.is_none() && reason.is_none() => {
+                transport_lost = true;
+                break;
+            }
             cmd = cmd_rx.recv() => match cmd {
                 Some(Command::Write(bytes)) => {
                     if channel.data_bytes(bytes).await.is_err() {
@@ -1448,8 +1471,10 @@ async fn pump<H: client::Handler<Error = anyhow::Error> + 'static>(
             reason = Some("the connection was lost".into());
         }
     }
-    let _ = channel.eof().await;
-    let _ = channel.close().await;
+    let _ = tokio::time::timeout(Duration::from_secs(2), async {
+        let _ = channel.eof().await;
+        let _ = channel.close().await;
+    }).await;
     release_listeners(handle, &forwards, forward_tasks).await;
     drop(transport);
     let _ = event_tx.send(SessionEvent::Disconnected {
@@ -1741,6 +1766,17 @@ mod tests {
         let refused = std::io::Error::from(std::io::ErrorKind::ConnectionRefused);
         let network = anyhow::Error::new(refused).context("cannot connect");
         assert!(is_transient_connection_error(&network));
+        for (stage, expected) in [
+            (ConnectionStage::Dns, true),
+            (ConnectionStage::Tcp, true),
+            (ConnectionStage::HostKeyChanged, false),
+            (ConnectionStage::PrivateKey, false),
+            (ConnectionStage::PasswordRejected, false),
+        ] {
+            let failure = anyhow::Error::new(std::io::Error::from(std::io::ErrorKind::TimedOut))
+                .context(ConnectionFailure::new(stage, "example.test", 22));
+            assert_eq!(is_transient_connection_error(&failure), expected);
+        }
         assert!(!is_transient_connection_error(&anyhow!(
             "authentication failed"
         )));

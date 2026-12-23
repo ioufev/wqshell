@@ -207,6 +207,7 @@ async fn saturated_output_keeps_input_live_and_delivers_tail() -> anyhow::Result
             commands,
             tx,
             Default::default(),
+            Route::new(addr, addr.ip()),
         ));
         while rx.len() < OUTPUT_QUEUE_DEPTH {
             tokio::time::sleep(Duration::from_millis(1)).await;
@@ -241,4 +242,48 @@ async fn saturated_output_keeps_input_live_and_delivers_tail() -> anyhow::Result
         Ok::<_, anyhow::Error>(())
     })
     .await?
+}
+
+// Stop polling the relay without closing either endpoint. TCP-like streams
+// remain open while the SSH peer can no longer acknowledge any requests.
+#[tokio::test]
+async fn route_probe_distinguishes_live_shell_from_silent_transport() -> anyhow::Result<()> {
+    tokio::time::timeout(Duration::from_secs(25), async {
+        let key = PrivateKey::new(Ed25519Keypair::from_seed(&[25; 32]).into(), "")?;
+        let public = key.public_key().clone();
+        let (client_side, mut left) = tokio::io::duplex(65536);
+        let (mut right, server_side) = tokio::io::duplex(65536);
+        let (stop, stopped) = oneshot::channel();
+        let relay = tokio::spawn(async move {
+            tokio::select! {
+                _ = copy_bidirectional(&mut left, &mut right) => return,
+                _ = stopped => {}
+            }
+            std::future::pending::<()>().await;
+        });
+        let server = tokio::spawn(async move {
+            let config = Arc::new(server::Config {
+                keys: vec![key],
+                ..Default::default()
+            });
+            let _ = server::run_stream(config, server_side, Burst(None)).await.unwrap().await;
+        });
+        let mut handle = client::connect_stream(client_config(), client_side, Pinned(public)).await?;
+        assert!(handle.authenticate_none("test").await?.success());
+        let channel = handle.channel_open_session().await?;
+        handle.send_ping().await?;
+        stop.send(()).unwrap();
+        let (_cmd, commands) = mpsc::unbounded_channel();
+        let (tx, mut rx) = mpsc::channel(OUTPUT_QUEUE_DEPTH);
+        let route = Route::new("127.0.0.1:22".parse()?, "192.0.2.1".parse()?);
+        let task = tokio::spawn(pump(
+            Transport::new(handle, Vec::new(), Default::default()),
+            channel, commands, tx, Default::default(), route,
+        ));
+        assert!(matches!(rx.recv().await, Some(SessionEvent::Disconnected {transport_lost:true,..})));
+        task.await?;
+        server.abort();
+        relay.abort();
+        Ok::<_, anyhow::Error>(())
+    }).await?
 }

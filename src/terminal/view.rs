@@ -50,7 +50,26 @@ use crate::settings::{CursorStyle, Settings, TerminalVisuals};
 const TERMINAL_PADDING_X: f32 = 24.;
 const TERMINAL_PADDING_Y: f32 = 12.;
 
-type Reconnect = Rc<dyn Fn(bool, &mut App)>;
+pub(crate) enum ReconnectAction {
+    Automatic(u64),
+    Manual(u64),
+    Cancel(u64),
+}
+type Reconnect = Rc<dyn Fn(ReconnectAction, &mut App)>;
+
+#[derive(Default)]
+struct RecoveryWindow(std::collections::VecDeque<std::time::Instant>);
+
+impl RecoveryWindow {
+    fn allow(&mut self, now: std::time::Instant) -> bool {
+        self.0.retain(|at| now.duration_since(*at) < Duration::from_secs(60));
+        if self.0.len() >= 3 {
+            return false;
+        }
+        self.0.push_back(now);
+        true
+    }
+}
 
 pub struct TerminalView {
     pub host: Host,
@@ -62,7 +81,7 @@ pub struct TerminalView {
     proxy_pending: bool,
     proxy_shell: Option<proxy::ProxyShell>,
     reconnect: Option<Reconnect>,
-    last_auto_recovery: Option<std::time::Instant>,
+    recoveries: RecoveryWindow,
     font_family: String,
     chinese_font_family: Option<gpui_kit::SharedString>,
     font_size: u32,
@@ -120,7 +139,7 @@ impl TerminalView {
             proxy_pending: false,
             proxy_shell: None,
             reconnect: None,
-            last_auto_recovery: None,
+            recoveries: Default::default(),
             font_family: settings.terminal_font,
             chinese_font_family: None,
             font_size: settings.terminal_font_size,
@@ -150,13 +169,11 @@ impl TerminalView {
                     view.proxy_shell = None;
                 }
                 if terminal.update(cx, |terminal, _| terminal.take_transport_loss())
-                    && view
-                        .last_auto_recovery
-                        .is_none_or(|last| last.elapsed() >= Duration::from_secs(60))
                     && let Some(reconnect) = view.reconnect.clone()
+                    && view.recoveries.allow(std::time::Instant::now())
                 {
-                    view.last_auto_recovery = Some(std::time::Instant::now());
-                    cx.defer(move |cx| reconnect(true, cx));
+                    let generation = terminal.read(cx).session_generation();
+                    cx.defer(move |cx| reconnect(ReconnectAction::Automatic(generation), cx));
                 }
                 cx.notify();
             }),
@@ -186,7 +203,8 @@ impl TerminalView {
                 TerminalStatus::Disconnected { .. }
             )
         {
-            cx.defer(move |cx| reconnect(false, cx));
+            let generation = self.terminal.read(cx).session_generation();
+            cx.defer(move |cx| reconnect(ReconnectAction::Manual(generation), cx));
         }
     }
 
@@ -868,6 +886,18 @@ impl Render for TerminalView {
                         .bg(color.opacity(0.15))
                         .text_xs()
                         .child(div().flex_1().min_w_0().text_color(color).child(message))
+                        .when(self.reconnect.is_some() && matches!(status, TerminalStatus::Reconnecting), |row| {
+                            let generation = self.terminal.read(cx).session_generation();
+                            row.child(Button::new("cancel-terminal-reconnect")
+                                .outline()
+                                .xsmall()
+                                .label(t!("Cancel"))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if let Some(reconnect) = this.reconnect.clone() {
+                                        cx.defer(move |cx| reconnect(ReconnectAction::Cancel(generation), cx));
+                                    }
+                                })))
+                        })
                         .when(
                             self.reconnect.is_some()
                                 && matches!(status, TerminalStatus::Disconnected { .. }),
@@ -2035,4 +2065,15 @@ mod tests {
         assert!(source.contains("terminal_font.weight = FontWeight::NORMAL;"));
         assert!(source.contains(".font(terminal_font)"));
     }
+}
+
+#[test]
+fn repeated_network_switches_are_allowed_but_reconnect_loops_are_bounded() {
+    let mut recovery = RecoveryWindow::default();
+    let now = std::time::Instant::now();
+    for _ in 0..3 {
+        assert!(recovery.allow(now));
+    }
+    assert!(!recovery.allow(now + Duration::from_secs(59)));
+    assert!(recovery.allow(now + Duration::from_secs(60)));
 }

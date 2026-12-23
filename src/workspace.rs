@@ -1,4 +1,6 @@
 mod quick_controls;
+mod recovery;
+use crate::terminal::view::ReconnectAction;
 mod tab_picker;
 mod home;
 mod layout;
@@ -2563,16 +2565,9 @@ impl Workspace {
                     None => Self::prepare_connection(&store, &*secrets, &host)?,
                 };
                 if automatic {
-                    for seconds in [1, 2] {
-                        tokio::time::sleep(Duration::from_secs(seconds)).await;
-                        match connect_host(&host, auth.clone(), &jumps, kind).await {
-                            Err(error) if wqshell_ssh::is_transient_connection_error(&error) => {
-                                continue;
-                            }
-                            result => return result,
-                        }
-                    }
-                    tokio::time::sleep(Duration::from_secs(4)).await;
+                    return recovery::reconnect(tab_id, || {
+                        connect_host(&host, auth.clone(), &jumps, kind)
+                    }).await;
                 }
                 connect_host(&host, auth, &jumps, kind).await
             }
@@ -2900,9 +2895,9 @@ impl Workspace {
                     let workspace = cx.entity().downgrade();
                     cx.new(|cx| {
                         let mut view = TerminalView::new(host.clone(), terminal, cx);
-                        view.set_reconnect(Rc::new(move |automatic, cx| {
+                        view.set_reconnect(Rc::new(move |action, cx| {
                             let _ = workspace.update(cx, |workspace, cx| {
-                                workspace.reconnect_terminal_inner(terminal_tab_id, automatic, cx);
+                                workspace.handle_reconnect(terminal_tab_id, action, cx);
                             });
                         }));
                         view
@@ -3155,6 +3150,33 @@ impl Workspace {
         self.tabs
             .iter()
             .position(|tab| tab.id == tab_id && tab.kind == TabKind::Terminal)
+    }
+
+    fn handle_reconnect(&mut self, tab_id: usize, action: ReconnectAction, cx: &mut Context<Self>) {
+        let Some(index) = self.terminal_index_by_id(tab_id) else { return };
+        let tab = &mut self.tabs[index];
+        let TabState::Open(view) = &tab.state else { return };
+        let terminal = view.read(cx).terminal.clone();
+        let generation = terminal.read(cx).session_generation();
+        match action {
+            ReconnectAction::Cancel(id) => {
+                if generation == id && terminal.read(cx).status == TerminalStatus::Reconnecting
+                    && let Some(task) = tab.connection_task.take()
+                {
+                    task.abort();
+                    terminal.update(cx, |terminal, cx| {
+                        terminal.close();
+                        cx.notify();
+                    });
+                    cx.notify();
+                }
+            }
+            ReconnectAction::Automatic(id) | ReconnectAction::Manual(id) => {
+                if generation == id && matches!(terminal.read(cx).status, TerminalStatus::Disconnected { .. }) {
+                    self.reconnect_terminal_inner(tab_id, matches!(action, ReconnectAction::Automatic(_)), cx);
+                }
+            }
+        }
     }
 
     fn reconnect_terminal(&mut self, tab_id: usize, cx: &mut Context<Self>) {
@@ -3437,9 +3459,9 @@ impl Workspace {
         if let TabState::Open(view) = &session.terminal.state {
             let destination = destination.clone();
             view.update(cx, |view, _| {
-                view.set_reconnect(Rc::new(move |automatic, cx| {
+                view.set_reconnect(Rc::new(move |action, cx| {
                     let _ = destination.update(cx, |workspace, cx| {
-                        workspace.reconnect_terminal_inner(id, automatic, cx);
+                        workspace.handle_reconnect(id, action, cx);
                     });
                 }));
             });
