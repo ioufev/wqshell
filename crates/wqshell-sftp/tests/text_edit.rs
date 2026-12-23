@@ -37,8 +37,18 @@ async fn remote_text_round_trip_and_conflict_detection() -> anyhow::Result<()> {
         assert!(loaded.crlf);
         assert_eq!(loaded.stamp.size, original.len() as u64);
 
-        let saved = sftp
-            .write_text(&remote, "first\nthird\r\n", &loaded.stamp, true, true)
+        // Supply a current stamp but stale bytes to simulate a same-second edit.
+        let other = b"\xef\xbb\xbffirst\r\nSECOND\r\n";
+        tokio::fs::write(&local, other).await?;
+        let fresh = sftp.read_text(&remote).await?;
+        assert_eq!(fresh.stamp.size, loaded.stamp.size);
+        let conflict = sftp.write_checked_edit(
+            &remote, "stale", &fresh.stamp, loaded.encoding, true, Some(&loaded.original),
+        ).await.unwrap_err();
+        assert!(conflict.to_string().contains("remote file changed"));
+        assert_eq!(tokio::fs::read(&local).await?, other);
+        let (saved, written) = sftp
+            .write_checked_edit(&remote, "first\nthird\r\n", &fresh.stamp, fresh.encoding, true, Some(&fresh.original))
             .await?;
         assert_eq!(
             tokio::fs::read(&local).await?,
@@ -47,6 +57,7 @@ async fn remote_text_round_trip_and_conflict_detection() -> anyhow::Result<()> {
         let reloaded = sftp.read_text(&remote).await?;
         assert_eq!(reloaded.text, "first\nthird\n");
         assert_eq!(reloaded.stamp, saved);
+        assert_eq!(reloaded.original, written);
 
         tokio::fs::write(&local, b"external edit").await?;
         let conflict = sftp

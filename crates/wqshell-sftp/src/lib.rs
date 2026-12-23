@@ -61,6 +61,7 @@ impl TextEncoding {
 /// A decoded remote text file and its on-disk format.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TextFile {
+    pub original: Arc<[u8]>,
     pub text: String,
     pub stamp: FileStamp,
     pub bom: bool,
@@ -491,6 +492,7 @@ impl Sftp {
                 size: bytes.len() as u64,
                 modified: metadata.mtime.map(u64::from),
             },
+            original: bytes.into(),
             bom,
             crlf,
             preview,
@@ -524,6 +526,20 @@ impl Sftp {
         encoding: TextEncoding,
         crlf: bool,
     ) -> anyhow::Result<FileStamp> {
+        self.write_checked_edit(path, text, expected, encoding, crlf, None)
+            .await.map(|(stamp, _)| stamp)
+    }
+
+    /// Check the original bytes too, since SFTP modification times can be coarse.
+    pub async fn write_checked_edit(
+        &self,
+        path: &str,
+        text: &str,
+        expected: &FileStamp,
+        encoding: TextEncoding,
+        crlf: bool,
+        original: Option<&[u8]>,
+    ) -> anyhow::Result<(FileStamp, Arc<[u8]>)> {
         let bytes = encode_with_encoding(text, encoding, crlf)?;
         let (target, metadata) = tokio::time::timeout(Duration::from_secs(30), async {
             // Keeping the link path separate preserves the link itself.
@@ -590,6 +606,13 @@ impl Sftp {
                 self.canonicalize(path).await? == target,
                 "{REMOTE_FILE_CHANGED}"
             );
+            if let Some(original) = original {
+                let mut current = self.session.open(&target).await?;
+                let mut source = Vec::with_capacity(original.len());
+                (&mut current).take(original.len() as u64 + 1).read_to_end(&mut source).await?;
+                current.close().await?;
+                verify_source(&source, original)?;
+            }
             let confirmed = UploadTarget {
                 regular: true,
                 directory: false,
@@ -600,7 +623,7 @@ impl Sftp {
                     .await?,
                 "{REMOTE_FILE_CHANGED}"
             );
-            Ok(stamp)
+            Ok((stamp, bytes.into()))
         })
         .await
         .context("saving remote text timed out")
@@ -977,7 +1000,20 @@ fn stamp_matches(actual: Option<FileStamp>, expected: &FileStamp) -> bool {
     actual.is_some_and(|stamp| stamp == *expected)
 }
 
-fn decode_with_encoding(bytes: &[u8], encoding: TextEncoding) -> anyhow::Result<(String, bool)> {
+fn verify_source(current: &[u8], original: &[u8]) -> anyhow::Result<()> {
+    anyhow::ensure!(current == original, "{REMOTE_FILE_CHANGED}");
+    Ok(())
+}
+
+#[test]
+fn same_length_edits_and_appends_are_conflicts() {
+    assert!(verify_source(b"abc", b"abc").is_ok());
+    for bytes in [&b"abd"[..], b"abcd", b"ab"] {
+        assert!(verify_source(bytes, b"abc").is_err());
+    }
+}
+
+pub fn decode_with_encoding(bytes: &[u8], encoding: TextEncoding) -> anyhow::Result<(String, bool)> {
     let text = match encoding {
         TextEncoding::Utf8 | TextEncoding::Utf8Bom => {
             let (text, _, crlf) = decode_text(bytes)?;

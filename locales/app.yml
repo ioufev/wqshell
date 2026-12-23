@@ -4739,3 +4739,60 @@ _version: 2
 "After saving, use the switch to start forwarding. This rule will not start with a terminal.":
   en: "After saving, use the switch to start forwarding. This rule will not start with a terminal."
   zh-CN: "保存后请使用开关启动转发。连接终端时不会自动启动此规则。"
+"Local backup failed. Save cancelled.":
+  en: "Local backup failed. Save cancelled."
+  zh-CN: "本地备份失败，已取消保存。"
+"Compare":
+  en: "Compare"
+  zh-CN: "比较差异"
+"Backups":
+  en: "Backups"
+  zh-CN: "备份"
+"Backup on save":
+  en: "Backup on save"
+  zh-CN: "保存前备份 ✓"
+"No text changes.":
+  en: "No text changes."
+  zh-CN: "文本内容相同。"
+"Too many lines to compare.":
+  en: "Too many lines to compare."
+  zh-CN: "文件超过 10 万行，无法预览差异。"
+"Partial preview. More changes are not shown.":
+  en: "Partial preview. More changes are not shown."
+  zh-CN: "仅显示部分差异，后续内容已省略。"
+"Back up locally before saving this tab":
+  en: "Back up locally before saving this tab"
+  zh-CN: "此标签保存前自动备份到本机"
+"Back up last saved version":
+  en: "Back up last saved version"
+  zh-CN: "备份上次保存的版本"
+"Local · Unencrypted · Last 5 versions":
+  en: "Local · Unencrypted · Last 5 versions"
+  zh-CN: "本机存储 · 未加密 · 保留最近 5 份"
+"Delete local backups":
+  en: "Delete local backups"
+  zh-CN: "删除本地备份"
+"Delete local backups for this file?":
+  en: "Delete local backups for this file?"
+  zh-CN: "删除此文件的全部本地备份？"
+"Local backup saved.":
+  en: "Local backup saved."
+  zh-CN: "已保存本地备份。"
+"Editor → Local backup":
+  en: "Editor → Local backup"
+  zh-CN: "编辑器 → 本地备份"
+"Remote file → Editor":
+  en: "Remote file → Editor"
+  zh-CN: "当前远端文件 → 编辑器"
+"Remote content changed. Copy your edits before reloading.":
+  en: "Remote content changed. Copy your edits before reloading."
+  zh-CN: "远端内容已变化。重新加载前，请先复制你的修改。"
+"Save or discard edits before restoring.":
+  en: "Save or discard edits before restoring."
+  zh-CN: "恢复前请先保存修改或重新加载文件。"
+"Restoring only changes the editor. Save to update the remote file.":
+  en: "Restoring only changes the editor. Save to update the remote file."
+  zh-CN: "恢复只会替换编辑器内容，保存后才会更新远端文件。"
+"Invalid backup":
+  en: "Invalid backup"
+  zh-CN: "备份损坏或格式无效。"

@@ -10202,6 +10202,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "similar",
  "sys-locale",
  "tempfile",
  "tokio",

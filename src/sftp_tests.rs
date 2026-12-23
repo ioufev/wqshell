@@ -557,7 +557,7 @@ fn editor_binds_save_and_guards_dirty_close_operations() {
     );
     assert!(
         source.contains(
-            ".write_editor_text(&operation_path, &transfer_text, &stamp, encoding, crlf)"
+            ".write_checked_edit(&operation_path, &transfer_text, &stamp, encoding, crlf, Some(&original))"
         )
     );
     assert!(source.contains("this.saved_text = text;"));

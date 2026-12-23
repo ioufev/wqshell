@@ -1,3 +1,4 @@
+mod revisions;
 use crate::visual::ToolbarButton as _;
 use sha2::{Digest, Sha256};
 use std::future::Future;
@@ -43,6 +44,8 @@ struct EditorDraft {
     baseline: String,
     text: String,
     encoding: usize,
+    #[serde(default)]
+    crlf: Option<bool>,
 }
 
 fn draft_hash(text: &str) -> String {
@@ -86,6 +89,9 @@ pub struct RemoteTextEditor {
     draft_path: Option<PathBuf>,
     draft_task: Option<Task<()>>,
     saved_text: String,
+    original: Arc<[u8]>,
+    saved_crlf: bool,
+    backup_on_save: bool,
     stamp: Option<FileStamp>,
     encoding: TextEncoding,
     saved_encoding: TextEncoding,
@@ -131,6 +137,7 @@ impl RemoteTextEditor {
             .as_ref()
             .and_then(|draft| TextEncoding::ALL.get(draft.encoding).copied())
             .unwrap_or(file.encoding);
+        let crlf = draft.as_ref().and_then(|draft| draft.crlf).unwrap_or(file.crlf);
         let initial_text = draft.map_or_else(|| file.text.clone(), |draft| draft.text);
         let language = language_for_name(&path);
         let input = cx.new(|cx| {
@@ -167,7 +174,10 @@ impl RemoteTextEditor {
             stamp: (!conflict).then_some(file.stamp),
             encoding,
             saved_encoding: file.encoding,
-            crlf: file.crlf,
+            crlf,
+            original: file.original,
+            saved_crlf: file.crlf,
+            backup_on_save: false,
             preview: file.preview,
             soft_wrap: true,
             busy: false,
@@ -190,7 +200,8 @@ impl RemoteTextEditor {
     }
 
     fn dirty(&self, cx: &App) -> bool {
-        self.encoding != self.saved_encoding
+        self.crlf != self.saved_crlf
+            || self.encoding != self.saved_encoding
             || self.input.read(cx).value().as_ref() != self.saved_text
     }
 
@@ -216,6 +227,7 @@ impl RemoteTextEditor {
         }
         let draft = EditorDraft {
             baseline: draft_hash(&self.saved_text),
+            crlf: Some(self.crlf),
             text: self.input.read(cx).value().to_string(),
             encoding: TextEncoding::ALL
                 .iter()
@@ -365,15 +377,25 @@ impl RemoteTextEditor {
         );
         cx.notify();
         let transfer_text = text.clone();
+        let original = self.original.clone();
+        let backup = self.backup_on_save.then(|| self.backup_dir()).flatten();
+        let old_encoding = self.saved_encoding;
         self.spawn(
             async move {
-                sftp.write_editor_text(&operation_path, &transfer_text, &stamp, encoding, crlf)
+                if let Some(dir) = backup {
+                    let bytes = original.clone();
+                    tokio::task::spawn_blocking(move || revisions::store_backup(&dir, &bytes, old_encoding))
+                        .await?.map_err(|err| anyhow::anyhow!("{} {err}", t!("Local backup failed. Save cancelled.")))?;
+                }
+                sftp.write_checked_edit(&operation_path, &transfer_text, &stamp, encoding, crlf, Some(&original))
                     .await
             },
             move |this, result, window, cx| {
                 this.busy = false;
                 match result {
-                    Ok(stamp) => {
+                    Ok((stamp, original)) => {
+                        this.original = original;
+                        this.saved_crlf = crlf;
                         this.saved_text = text;
                         this.saved_encoding = encoding;
                         this.remove_draft();
@@ -443,6 +465,8 @@ impl RemoteTextEditor {
         self.encoding = file.encoding;
         self.saved_encoding = file.encoding;
         self.crlf = file.crlf;
+        self.saved_crlf = file.crlf;
+        self.original = file.original;
         self.preview = file.preview;
         self.input.update(cx, |input, cx| {
             input.set_value(file.text, window, cx);
@@ -971,6 +995,11 @@ impl Render for RemoteTextEditor {
                             reload_editor.update(cx, |this, cx| this.reload(window, cx));
                         }),
                     )
+                    .when(!self.preview, |bar| bar
+                        .child(Button::new("editor-diff").small().ghost().label(t!("Compare"))
+                            .disabled(busy)
+                            .on_click(cx.listener(|this, _, window, cx| this.compare_remote(window,cx))))
+                        .child(self.backup_menu(cx)))
                     .child(div().flex_1())
                     .when(busy, |this| {
                         this.child(
@@ -1385,6 +1414,7 @@ mod tests {
                     baseline: baseline.clone(),
                     text: text.into(),
                     encoding: 2,
+                    crlf: None,
                 },
             )
             .unwrap();
