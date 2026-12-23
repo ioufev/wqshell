@@ -4427,3 +4427,59 @@ fn manager_filters_linked_hosts_and_returns_home(cx: &mut TestAppContext) {
         assert!(window.find("home-manager").visible());
     }).unwrap();
 }
+
+#[gpui_kit::test]
+fn terminal_find_escape_and_multiline_preview(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let terminal = cx.new(|_| Terminal::new(80, 24));
+    terminal.update(cx, |term, _| term.feed(b"first error\r\nsecond ERROR"));
+    let handle = cx.open_window(size(px(960.), px(640.)), |window, cx| {
+        let view =
+            cx.new(|cx| TerminalView::new(Host::new("test", "localhost", "user"), terminal, cx));
+        let harness = cx.new(|_| TerminalLayoutHarness { view });
+        Root::new(harness, window, cx)
+    });
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("terminal-view", cx);
+        window.press("ctrl-shift-f", cx);
+        window.render_frame(cx);
+        window.find("terminal-find-bar");
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.input("error", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("terminal-find-count").value().as_deref(),
+            Some("2/2")
+        );
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("terminal-find-count").value().as_deref(),
+            Some("1/2")
+        );
+        window.press("escape", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("terminal-find-bar").is_none());
+        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string("pwd\nls".into()));
+        window.press("ctrl-shift-v", cx);
+        window.render_frame(cx);
+        window.find("paste-preview-editor");
+    })
+    .unwrap();
+}

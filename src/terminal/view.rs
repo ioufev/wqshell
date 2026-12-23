@@ -168,7 +168,7 @@ impl TerminalView {
     }
 
     pub(crate) fn reset_session_input(&mut self) {
-        self.find=None;
+        self.find = None;
         self.scroll_remainder = 0.;
         self.marked_text.clear();
         self.marked_selection = 0..0;
@@ -526,9 +526,11 @@ impl TerminalView {
             cx.notify();
         }
         let keystroke = &event.keystroke;
-        let m=keystroke.modifiers;
-        if keystroke.key=="f" && !m.alt && ((cfg!(target_os="macos") && m.platform && !m.control && !m.shift) || (m.control && m.shift && !m.platform)) {
-            self.open_find(window,cx);
+        let m = keystroke.modifiers;
+        let ctrl_shift = m.control && m.shift && !m.alt && !m.platform;
+        let mac_command = cfg!(target_os = "macos") && m.platform && !m.control && !m.shift && !m.alt;
+        if keystroke.key == "f" && (mac_command || ctrl_shift) {
+            self.open_find(window, cx);
             cx.stop_propagation();
             return;
         }
@@ -562,7 +564,8 @@ impl TerminalView {
             self.select_all(window, cx);
             return;
         }
-        if keystroke.modifiers.platform && keystroke.key == "v" {
+        if (m.platform || ctrl_shift) && keystroke.key == "v" {
+            cx.stop_propagation();
             if let Some(item) = cx.read_from_clipboard() {
                 self.paste(item, window, cx);
             }
@@ -942,8 +945,11 @@ impl EntityInputHandler for TerminalView {
         if let Some(text) = item.text() {
             self.stop_drag();
             self.selection = None;
-            if self.preview_paste && text.contains(['\n','\r']) && !self.mode(cx).contains(TermMode::ALT_SCREEN) {
-                self.preview_multiline(text,window,cx);
+            if self.preview_paste
+                && text.contains(['\n', '\r'])
+                && !self.mode(cx).contains(TermMode::ALT_SCREEN)
+            {
+                self.preview_multiline(text, window, cx);
             } else {
                 self.send_paste(text, cx);
             }

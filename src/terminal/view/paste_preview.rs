@@ -30,10 +30,13 @@ impl TerminalView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let prepared = prepare(&text);
+        let original = text.replace("\r\n", "\n").replace('\r', "\n");
+        let restore = (prepared != original).then(|| Rc::new(original));
         let input = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .rows(9)
-                .default_value(prepare(&text))
+                .default_value(prepared)
         });
         let generation = self.terminal.read(cx).session_generation();
         let view = cx.entity().downgrade();
@@ -44,6 +47,7 @@ impl TerminalView {
         let bracketed = self.mode(cx).contains(TermMode::BRACKETED_PASTE);
         window.open_dialog(cx, move |dialog, _, _| {
             let edit = input.clone();
+            let restore = restore.clone();
             let input = input.clone();
             let view = view.clone();
             let target = target.clone();
@@ -52,25 +56,45 @@ impl TerminalView {
                 .width(px(580.))
                 .content(move |body, _, cx| {
                     let value = edit.read(cx).value().to_string();
-                    body.child(div().text_sm().child(target.clone()))
-                        .child(
+                    body.child(
+                        h_flex()
+                            .justify_between()
+                            .child(div().text_sm().child(target.clone()))
+                            .when_some(restore.clone(), |row, original| {
+                                let editor = edit.clone();
+                                row.child(
+                                    Button::new("restore-original")
+                                        .small()
+                                        .ghost()
+                                        .label(t!("Restore original text"))
+                                        .on_click(move |_, window, cx| {
+                                            editor.update(cx, |editor, cx| {
+                                                editor.set_value((*original).clone(), window, cx)
+                                            });
+                                        }),
+                                )
+                            }),
+                    )
+                    .child(
+                        div().id("paste-preview-editor").test_support().child(
                             Textarea::new(&edit)
                                 .w_full()
                                 .h(px(208.))
                                 .font(font(cx.theme().mono_font_family.clone())),
+                        ),
+                    )
+                    .child(div().text_xs().child(if value.ends_with('\n') {
+                        t!("Ends with a newline")
+                    } else {
+                        t!("No trailing newline")
+                    }))
+                    .when(!bracketed, |b| {
+                        b.child(
+                            div()
+                                .text_sm()
+                                .child(t!("Newlines may execute commands immediately.")),
                         )
-                        .child(div().text_xs().child(if value.ends_with('\n') {
-                            t!("Ends with a newline")
-                        } else {
-                            t!("No trailing newline")
-                        }))
-                        .when(!bracketed, |b| {
-                            b.child(
-                                div()
-                                    .text_sm()
-                                    .child(t!("Newlines may execute commands immediately.")),
-                            )
-                        })
+                    })
                 })
                 .footer(
                     DialogFooter::new()

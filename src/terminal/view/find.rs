@@ -38,19 +38,20 @@ fn matches(
     let mut search = RegexSearch::new(&format!("(?{flags}:{pattern})")).ok()?;
     let start = GridPoint::new(term.topmost_line(), Column(0));
     let end = GridPoint::new(term.bottommost_line(), term.last_column());
-    Some(
-        RegexIter::new(start, end, Direction::Right, term, &mut search)
-            .take(10001)
-            .map(|m| {
-                let mut end = *m.end();
-                if term.grid()[end].flags.contains(Flags::WIDE_CHAR) {
-                    end.column.0 += 1;
-                }
+    // Keep the most recent matches when a broad query fills the result budget.
+    let mut hits = RegexIter::new(end, start, Direction::Left, term, &mut search)
+        .take(10001)
+        .map(|m| {
+            let mut end = *m.start().max(m.end());
+            if term.grid()[end].flags.contains(Flags::WIDE_CHAR) {
                 end.column.0 += 1;
-                (*m.start(), end)
-            })
-            .collect(),
-    )
+            }
+            end.column.0 += 1;
+            (*m.start().min(m.end()), end)
+        })
+        .collect::<Vec<_>>();
+    hits.reverse();
+    Some(hits)
 }
 
 impl TerminalView {
@@ -123,7 +124,11 @@ impl TerminalView {
 
     pub(super) fn find_bar(&self, cx: &Context<Self>) -> Option<impl IntoElement> {
         let f = self.find.as_ref()?;
-        let count = if f.invalid {
+        let count = if self.terminal.read(cx).revision != f.revision
+            && !f.input.read(cx).value().is_empty()
+        {
+            t!("Enter to refresh").into_owned()
+        } else if f.invalid {
             t!("Invalid regex").into_owned()
         } else if f.hits.is_empty() {
             "0/0".into()
@@ -137,6 +142,8 @@ impl TerminalView {
         };
         Some(
             h_flex()
+                .id("terminal-find-bar")
+                .test_support()
                 .absolute()
                 .top_1()
                 .right_1()
@@ -149,7 +156,14 @@ impl TerminalView {
                 .text_color(cx.theme().foreground)
                 .on_action(cx.listener(|this, _: &Escape, w, cx| this.close_find(w, cx)))
                 .child(div().flex_1().min_w_0().child(Input::new(&f.input).small()))
-                .child(div().text_xs().child(count))
+                .child(
+                    div()
+                        .id("terminal-find-count")
+                        .test_support()
+                        .aria_value(count.clone())
+                        .text_xs()
+                        .child(count),
+                )
                 .child(
                     Button::new("find-case")
                         .small()
@@ -217,6 +231,13 @@ mod tests {
         assert_eq!(matches(&term, "foo.", false, false).unwrap().len(), 1);
         assert_eq!(matches(&term, "foo.", true, true).unwrap().len(), 1);
         assert!(matches(&term, "[", false, true).is_none());
-        assert!(matches(&term, "中文abc", false, false).unwrap()[0].0.line.0 < 0);
+        let (start, end) = matches(&term, "中文abc", false, false).unwrap()[0];
+        assert!(start.line.0 < 0);
+        assert_eq!(start.column.0, 4);
+        assert_eq!(end.column.0, 3);
+        assert_eq!(
+            matches(&term, "中文", false, false).unwrap()[0].1.column.0,
+            8
+        );
     }
 }

@@ -4683,3 +4683,11 @@ _version: 2
 "Invalid file name.":
   en: "Invalid file name."
   zh-CN: "文件名无效。"
+
+"Restore original text":
+  en: "Restore original text"
+  zh-CN: "恢复原文"
+
+"Enter to refresh":
+  en: "Enter to refresh"
+  zh-CN: "回车刷新"
