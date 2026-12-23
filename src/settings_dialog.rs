@@ -1,3 +1,4 @@
+pub(crate) mod host_keys;
 use crate::visual::ToolbarButton as _;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -549,6 +550,10 @@ fn build_settings(
                                                     .label(t!("Choose icons"))
                                                     .on_click(move |_, window, cx| open_host_icons(state.clone(), apply.clone(), window, cx))))
                                         })
+                                        .child(preference_row(t!("Host fingerprints"),
+                                            Button::new("manage-host-keys").small().outline()
+                                                .label(t!("Manage"))
+                                                .on_click(|_, window, cx| host_keys::open(window, cx, String::new()))))
                                         .into_any_element()
                                 }
                                 SettingsSection::Appearance => {

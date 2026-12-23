@@ -2692,12 +2692,23 @@ impl Workspace {
                 }
                 let width = px(620.).min(window.viewport_size().width - px(32.));
                 if changed {
+                    let query = if key.previous_fingerprints().len() == 1 {
+                        key.previous_fingerprints()[0].clone()
+                    } else if key.port() == 22 {
+                        key.host().to_owned()
+                    } else {
+                        format!("[{}]:{}", key.host(), key.port())
+                    };
                     window.open_alert_dialog(cx, move |alert, _, _| {
+                        let query = query.clone();
                         alert.width(width).title(t!("SSH host key changed"))
                             .description(v_flex().gap_3()
                                 .child(t!("Connection blocked. Verify the new key with the server administrator before updating known_hosts."))
                                 .child(render_details())
-                                .child(t!("Previously trusted fingerprints:\n{fingerprints}", fingerprints = previous)))
+                                .child(t!("Previously trusted fingerprints:\n{fingerprints}", fingerprints = previous))
+                                .child(Button::new("review-host-keys").outline().small()
+                                    .label(t!("Host fingerprints"))
+                                    .on_click(move |_, window, cx| crate::settings_dialog::host_keys::open(window, cx, query.clone()))))
                             .button_props(DialogButtonProps::default().show_cancel(false).ok_text(t!("Close")))
                     });
                     return;

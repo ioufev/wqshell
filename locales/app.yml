@@ -4796,3 +4796,27 @@ _version: 2
 "Invalid backup":
   en: "Invalid backup"
   zh-CN: "备份损坏或格式无效。"
+"Host fingerprints":
+  en: "Host fingerprints"
+  zh-CN: "主机指纹"
+"Search host, port, algorithm or fingerprint":
+  en: "Search host, port, algorithm or fingerprint"
+  zh-CN: "搜索主机、端口、算法或指纹"
+"Could not remove fingerprint. Refresh and check known_hosts.":
+  en: "Could not remove fingerprint. Refresh and check known_hosts."
+  zh-CN: "无法移除指纹，请刷新列表并检查 known_hosts。"
+"Could not read known_hosts.":
+  en: "Could not read known_hosts."
+  zh-CN: "无法读取 known_hosts。"
+"Remove this host fingerprint?":
+  en: "Remove this host fingerprint?"
+  zh-CN: "移除此主机指纹？"
+"This edits the shared OpenSSH known_hosts file. Existing sessions stay connected. Verify the server fingerprint before trusting a new key.":
+  en: "This edits the shared OpenSSH known_hosts file. Existing sessions stay connected. Verify the server fingerprint before trusting a new key."
+  zh-CN: "此操作会修改与 OpenSSH 共用的 known_hosts 文件，不会断开已有会话。请在信任新密钥前核实服务器指纹。"
+"Copy fingerprint":
+  en: "Copy fingerprint"
+  zh-CN: "复制指纹"
+"No saved host fingerprints.":
+  en: "No saved host fingerprints."
+  zh-CN: "暂无已保存的主机指纹。"

@@ -23,7 +23,7 @@ use recovery::Route;
 pub use transport::{ForwardLease, Transport, connect_forwarding};
 #[cfg(test)]
 mod proxy_test;
-pub use host_key::HostKeyChallenge;
+pub use host_key::{HostKeyChallenge, KnownHosts, KnownKey};
 use russh::keys::{PrivateKeyWithHashAlg, load_secret_key};
 use russh::{ChannelMsg, Disconnect, Preferred};
 use tokio::io::copy_bidirectional;

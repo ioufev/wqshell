@@ -4485,3 +4485,89 @@ fn terminal_find_escape_and_multiline_preview(cx: &mut TestAppContext) {
     })
     .unwrap();
 }
+
+#[cfg(unix)]
+#[gpui_kit::test]
+fn host_key_manager_removes_only_confirmed_alias(cx: &mut TestAppContext) {
+    // Isolate known_hosts and the home directory from concurrent settings tests.
+    let Ok(home) = std::env::var("WQSHELL_HOST_KEY_TEST_HOME") else {
+        let dir = tempfile::tempdir().unwrap();
+        let result = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "host_key_manager_removes_only_confirmed_alias", "--nocapture"])
+            .env("HOME", dir.path())
+            .env("WQSHELL_HOST_KEY_TEST_HOME", dir.path())
+            .status().unwrap();
+        assert!(result.success());
+        return;
+    };
+    let home = std::path::PathBuf::from(home);
+    assert_eq!(std::env::home_dir().unwrap(), home);
+    std::fs::create_dir(home.join(".ssh")).unwrap();
+    let path = home.join(".ssh/known_hosts");
+    let key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEB";
+    let initial = format!("alpha,[beta]:2202 {key}\n");
+    std::fs::write(&path, &initial).unwrap();
+    cx.update(gpui_kit::init);
+    cx.update(|_| Language::English.apply());
+    let settings = Rc::new(RefCell::new(Settings {
+        highlights: wqshell::settings::HighlightSettings {
+            enabled: true,
+            builtins_enabled: true,
+            preset: Default::default(),
+            rules: Vec::new(),
+        },
+        ..Settings::default()
+    }));
+    let language = Rc::new(Cell::new(Language::English));
+    let appearance = Rc::new(Cell::new(Appearance::System));
+    let terminal_scheme = Rc::new(Cell::new(TerminalScheme::WQSHELL));
+    let handle = cx.open_window(size(px(1100.), px(800.)), |window, cx| {
+        let harness = cx.new(|_| SettingsHarness {
+            language: language.clone(),
+            appearance: appearance.clone(),
+            terminal_scheme: terminal_scheme.clone(),
+            terminal_font: Rc::new(RefCell::new((
+                Settings::default().terminal_font,
+                Settings::default().terminal_font_size,
+                Settings::default().terminal_line_height,
+            ))),
+            settings: settings.clone(),
+        });
+        Root::new(harness, window, cx)
+    });
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("open-settings", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("settings-hosts", cx);
+        window.render_frame(cx);
+        window.click("manage-host-keys", cx);
+    }).unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.find("host-key-manager").visible());
+        window.click("host-key-search", cx);
+        window.input("2202", cx);
+    }).unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find(("remove-host-key",0usize)).is_none());
+        window.click(("remove-host-key",1usize), cx);
+        window.render_frame(cx);
+        window.click("cancel", cx);
+        window.render_frame(cx);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), initial);
+        window.click(("remove-host-key",1usize), cx);
+        window.render_frame(cx);
+        window.click("ok", cx);
+    }).unwrap();
+    cx.run_until_parked();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), format!("alpha {key}\n"));
+}

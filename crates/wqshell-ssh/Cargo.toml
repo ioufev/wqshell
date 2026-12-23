@@ -14,8 +14,9 @@ zeroize = "1"
 russh = { version = "0.63", default-features = false, features = ["flate2", "ring", "rsa"] }
 tokio = { version = "1", features = ["rt", "net", "sync", "time", "macros", "fs"] }
 
-[dev-dependencies]
 tempfile = "3"
+
+[dev-dependencies]
 tokio = { version = "1", features = ["rt-multi-thread"] }
 [dependencies.hyper]
 version = "1"

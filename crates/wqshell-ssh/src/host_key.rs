@@ -234,3 +234,6 @@ mod tests {
         assert!(verify_key("example.test", 2222, &stored, &path).is_ok());
     }
 }
+
+mod management;
+pub use management::{KnownHosts, KnownKey};
