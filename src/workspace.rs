@@ -4597,6 +4597,7 @@ impl Workspace {
                 )
                 .into_any_element(),
             TabState::Open(view) => {
+                let drop_id = tab.id;
                 let split = self.terminal_splits.iter().find(|split| split.tabs.contains(&tab.id));
                 let left_margin = if split.is_some_and(|split| split.tabs[1] == tab.id) { 0. } else { self.terminal_left_inset() };
                 let right_margin = if split.is_some_and(|split| split.tabs[0] == tab.id) { 0. } else { TERMINAL_OUTER_INSET };
@@ -4622,6 +4623,16 @@ impl Workspace {
                             .pl(px(left_margin))
                             .pr(px(right_margin))
                             .pb(px(bottom_inset))
+                            .on_drop(cx.listener(move |this, paths: &gpui_kit::ExternalPaths, window, cx| {
+                                cx.stop_propagation();
+                                if let Some(index) = this.files_tab_index(drop_id)
+                                    && let TabState::Sftp(files) = &this.tabs[index].state
+                                {
+                                    files.update(cx, |files, cx| files.terminal_drop(paths, window, cx));
+                                } else {
+                                    window.push_notification(t!("File session unavailable. Open Files and retry."), cx);
+                                }
+                            }))
                             .child(view.clone()),
                     )
                     .into_any_element()

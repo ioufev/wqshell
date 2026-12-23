@@ -1,4 +1,5 @@
 mod journal;
+mod terminal_drop;
 mod packed_upload;
 
 use crate::visual::ToolbarButton as _;
@@ -1016,32 +1017,7 @@ impl SftpView {
     }
 
     fn locate_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(query) = self.directory_query.clone() else { return };
-        let Some(snapshot) = query(cx) else {
-            window.push_notification(t!("Terminal directory unavailable for this session."), cx);
-            return;
-        };
-        let request = self.listing_request;
-        // Temporary PTYs only handle interactive input. Query via the owning SSH session.
-        let reply = snapshot.3.read(cx).exec(snapshot.2.clone());
-        cx.spawn_in(window, async move |view, cx| {
-            let result = match reply {
-                Some(receiver) => receiver.await.ok().and_then(Result::ok),
-                None => None,
-            };
-            let _ = view.update_in(cx, |this, window, cx| {
-                if request != this.listing_request || query(cx).as_ref() != Some(&snapshot) {
-                    return;
-                }
-                let path = result.as_deref().and_then(|s| s.strip_suffix('\n'))
-                    .filter(|s| s.starts_with('/') && !s.chars().any(char::is_control) && !s.contains('\u{fffd}'));
-                if let Some(path) = path {
-                    this.submit_path(path.to_owned(), cx);
-                } else {
-                    window.push_notification(t!("Cannot verify the current directory on this SSH host."), cx);
-                }
-            });
-        }).detach();
+        self.with_terminal_directory(window,cx,|this,path,_,cx|this.submit_path(path,cx));
     }
 
     fn next_listing_request(&mut self) -> u64 {

@@ -4669,3 +4669,17 @@ _version: 2
 "Session changed. Paste again.":
   en: "Session changed. Paste again."
   zh-CN: "会话状态已变化，请重新粘贴。"
+
+"File session unavailable. Open Files and retry.":
+  en: "File session unavailable. Open Files and retry."
+  zh-CN: "文件会话不可用，请打开文件页后重试。"
+"Upload to terminal directory":
+  en: "Upload to terminal directory"
+  zh-CN: "上传到终端当前目录"
+"Upload session changed or busy. Drop the files again.":
+  en: "Upload session changed or busy. Drop the files again."
+  zh-CN: "文件会话已变化或正忙，请重新拖入文件。"
+
+"Invalid file name.":
+  en: "Invalid file name."
+  zh-CN: "文件名无效。"
