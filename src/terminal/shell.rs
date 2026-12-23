@@ -105,7 +105,7 @@ pub struct ShellState {
 pub(super) struct Reports {
     pub state: ShellState,
     pub commands: Commands,
-    pub prompt_offsets: Vec<usize>,
+    pub markers: Vec<(usize, u8)>,
     escape: bool,
     collecting: bool,
     payload: Vec<u8>,
@@ -114,7 +114,7 @@ pub(super) struct Reports {
 
 impl Reports {
     pub fn feed(&mut self, bytes: &[u8]) {
-        self.prompt_offsets.clear();
+        self.markers.clear();
         let mut remaining = bytes;
         while !remaining.is_empty() {
             if !self.collecting && !self.escape {
@@ -166,13 +166,16 @@ impl Reports {
             .or_else(|| data.strip_prefix(b"633;"))
         {
             let mut parts = marker.split(|b| *b == b';');
-            match parts.next() {
+            let kind = parts.next();
+            if let Some(k @ (b"A" | b"C" | b"D")) = kind {
+                if self.markers.len() <= 512 {
+                    self.markers.push((offset, k[0]));
+                }
+            }
+            match kind {
                 Some(b"A") => {
                     self.commands.prompt();
                     self.state.phase = ShellPhase::Prompt;
-                    if self.prompt_offsets.len() < 512 {
-                        self.prompt_offsets.push(offset);
-                    }
                 }
                 Some(b"B") => self.state.phase = ShellPhase::Input,
                 Some(b"C") => {

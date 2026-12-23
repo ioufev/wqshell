@@ -56,6 +56,9 @@ fn matches(
 
 impl TerminalView {
     pub(super) fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.terminal.read(cx).folds.any() {
+            self.toggle_fold(None, cx);
+        }
         let find = self.find.get_or_insert_with(|| {
             let input = cx.new(|cx| InputState::new(window, cx).placeholder(t!("Search terminal")));
             let subscription =

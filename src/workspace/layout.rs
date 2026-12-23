@@ -7,6 +7,10 @@ struct Layout {
     tabs: Vec<(String, Option<String>)>,
     splits: Vec<[usize; 2]>,
     active: Option<usize>,
+    #[serde(default)]
+    split_ratios: Vec<f32>,
+    #[serde(default)]
+    tools_hidden: Vec<bool>,
 }
 
 fn location() -> Option<std::path::PathBuf> {
@@ -18,6 +22,20 @@ impl Layout {
         anyhow::ensure!(
             !self.tabs.is_empty() && self.tabs.len() <= 512,
             "Invalid workspace size"
+        );
+        anyhow::ensure!(
+            self.active.is_none_or(|i| i < self.tabs.len()),
+            "Invalid active tab"
+        );
+        anyhow::ensure!(
+            self.tools_hidden.is_empty() || self.tools_hidden.len() == self.tabs.len(),
+            "Invalid tool states"
+        );
+        anyhow::ensure!(
+            self.split_ratios.is_empty()
+                || (self.split_ratios.len() == self.splits.len()
+                    && self.split_ratios.iter().all(|&r| r > 0. && r < 1.)),
+            "Invalid split ratios"
         );
         let mut used = BTreeSet::new();
         for pair in &self.splits {
@@ -45,7 +63,26 @@ impl Workspace {
             .filter(|tab| tab.kind == TabKind::Terminal)
             .collect::<Vec<_>>();
         let index = |id| tabs.iter().position(|t| t.id == id);
+        let (splits, split_ratios) = self
+            .terminal_splits
+            .iter()
+            .filter_map(|s| {
+                let pair = [index(s.tabs[0])?, index(s.tabs[1])?];
+                let sizes = s.divider.read(cx).sizes();
+                let ratio = match &sizes[..] {
+                    [a, b] if *a > px(0.) && *b > px(0.) => a.as_f32() / (a.as_f32() + b.as_f32()),
+                    _ => s.initial_ratio,
+                };
+                Some((pair, ratio))
+            })
+            .unzip();
         let layout = Layout {
+            splits,
+            split_ratios,
+            tools_hidden: tabs
+                .iter()
+                .map(|t| self.tool_states.get(&t.id).is_some_and(|s| s.tools_hidden))
+                .collect(),
             tabs: tabs
                 .iter()
                 .map(|t| {
@@ -59,11 +96,6 @@ impl Workspace {
                         });
                     (t.host.id.clone(), dir)
                 })
-                .collect(),
-            splits: self
-                .terminal_splits
-                .iter()
-                .filter_map(|s| Some([index(s.tabs[0])?, index(s.tabs[1])?]))
                 .collect(),
             active: self
                 .active_terminal_id()
@@ -91,10 +123,13 @@ impl Workspace {
                 continue;
             };
             let tab = self.push_connecting_tab(host.clone(), TabKind::Terminal);
-            self.tool_states
-                .entry(tab)
-                .or_default()
-                .reconnect_files_path = dir;
+            let state = self.tool_states.entry(tab).or_default();
+            state.tools_hidden = layout
+                .tools_hidden
+                .get(ids.len())
+                .copied()
+                .unwrap_or_default();
+            state.reconnect_files_path = dir;
             ids.push(Some(tab));
         }
         let first = ids
@@ -103,9 +138,10 @@ impl Workspace {
             .next()
             .copied()
             .ok_or_else(|| anyhow::anyhow!("{}", t!("Saved hosts are unavailable.")))?;
-        for [a, b] in layout.splits {
+        for (i, [a, b]) in layout.splits.into_iter().enumerate() {
             if let (Some(left), Some(right)) = (ids[a], ids[b]) {
                 self.terminal_splits.push(TerminalSplit {
+                    initial_ratio: layout.split_ratios.get(i).copied().unwrap_or(0.5),
                     tabs: [left, right],
                     divider: cx.new(|_| ResizableState::default()),
                     right_offset: Rc::new(Cell::new(None)),
@@ -161,8 +197,16 @@ mod tests {
             tabs: vec![("h".into(), Some("/tmp/test".into())), ("h".into(), None)],
             splits: vec![[0, 1]],
             active: Some(1),
+            tools_hidden: vec![true, false],
+            split_ratios: vec![0.37],
         };
         layout.validate().unwrap();
+        let saved: Layout = serde_json::from_slice(&serde_json::to_vec(&layout).unwrap()).unwrap();
+        assert_eq!(saved.split_ratios, vec![0.37]);
+        assert_eq!(saved.tools_hidden, vec![true, false]);
+        layout.split_ratios = vec![1.];
+        assert!(layout.validate().is_err());
+        layout.split_ratios.clear();
         layout.splits.push([1, 0]);
         assert!(layout.validate().is_err());
         layout.splits = vec![[0, 2]];

@@ -5,6 +5,7 @@ pub(crate) mod background;
 pub mod highlight;
 pub mod input;
 mod shell;
+mod folds;
 pub(crate) use shell::CommandStatus;
 pub mod theme;
 pub mod view;
@@ -69,6 +70,7 @@ pub struct Terminal {
     processor: Processor,
     revision:u64,
     reports: shell::Reports,
+    folds: folds::Folds,
     prompts: std::collections::VecDeque<i32>,
     event_rx: std::sync::mpsc::Receiver<Event>,
     size: TermSize,
@@ -118,6 +120,7 @@ impl Terminal {
             processor: Processor::new(),
             revision:0,
             reports: Default::default(),
+            folds: Default::default(),
             prompts: Default::default(),
             event_rx,
             size,
@@ -231,18 +234,14 @@ impl Terminal {
         self.reports.feed(bytes);
         let mut term = self.term.lock();
         let mut start = 0;
-        for (index, end) in self
-            .reports
-            .prompt_offsets
-            .iter()
-            .copied()
-            .chain(std::iter::once(bytes.len()))
-            .enumerate()
+        for (end, marker) in self.reports.markers.iter().copied()
+            .chain(std::iter::once((bytes.len(), 0)))
         {
             let history = term.history_size() as i32;
             // Once scrollback fills, history_size stops growing. Track the previous
             // top row by its backing allocation without copying any terminal text.
-            let anchor = (!self.prompts.is_empty() && !term.mode().contains(TermMode::ALT_SCREEN))
+            let anchor = ((!self.prompts.is_empty() || self.folds.tracking())
+                && !term.mode().contains(TermMode::ALT_SCREEN))
                 .then(|| std::ptr::from_ref(&term.grid()[Line(0)][Column(0)]));
             self.processor.advance(&mut *term, &bytes[start..end]);
             start = end;
@@ -253,11 +252,13 @@ impl Terminal {
             if let Some(anchor) = anchor {
                 if now < history {
                     self.prompts.clear();
+                    self.folds.clear();
                 } else if now == 10_000 && !std::ptr::eq(anchor, &term.grid()[Line(0)][Column(0)]) {
                     // Bound work after large bursts or a screen reset.
                     if let Some(shift) = (1..=now.min(512))
                         .find(|i| std::ptr::eq(anchor, &term.grid()[Line(-*i)][Column(0)]))
                     {
+                        self.folds.shift(shift - (now - history));
                         for row in &mut self.prompts {
                             *row -= shift - (now - history);
                         }
@@ -266,11 +267,13 @@ impl Terminal {
                         }
                     } else {
                         self.prompts.clear();
+                        self.folds.clear();
                     }
                 }
             }
-            if index < self.reports.prompt_offsets.len() {
-                let row = now + term.grid().cursor.point.line.0;
+            let row = now + term.grid().cursor.point.line.0;
+            self.folds.mark(marker, row, term.grid().cursor.point.column.0);
+            if marker == b'A' {
                 if self.prompts.back() != Some(&row) {
                     if self.prompts.len() == 512 {
                         self.prompts.pop_front();
@@ -278,6 +281,9 @@ impl Terminal {
                     self.prompts.push_back(row);
                 }
             }
+        }
+        if self.reports.markers.len() > 512 {
+            self.folds.clear();
         }
         while let Ok(event) = self.event_rx.try_recv() {
             match event {
@@ -352,7 +358,11 @@ impl Terminal {
             return None;
         }
         let mut text = String::new();
+        let folded = !term.mode().contains(TermMode::ALT_SCREEN) && self.folds.any();
         for line in first_line..=last_line {
+            if folded && self.folds.hidden(line + term.history_size() as i32) {
+                continue;
+            }
             let first = if line == start.line.0 {
                 start.column.0.min(term.columns())
             } else {
@@ -398,6 +408,7 @@ impl Terminal {
         }
 
         self.prompts.clear();
+        self.folds.clear();
         self.revision=self.revision.wrapping_add(1);
         let last_column = Column(term.columns() - 1);
         let screen_end = Line(term.screen_lines() as i32);
@@ -489,14 +500,14 @@ impl Terminal {
         if self.prompts.is_empty() || term.mode().contains(TermMode::ALT_SCREEN) {
             return false;
         }
-        let bottom = term.history_size() as i32;
+        let bottom = self.folds.bottom(&term);
         let top = bottom - term.grid().display_offset() as i32;
         let target = if previous {
-            self.prompts.iter().copied().filter(|r| *r < top).max()
+            self.prompts.iter().map(|r| self.folds.compressed(*r)).filter(|r| *r < top).max()
         } else {
             self.prompts
                 .iter()
-                .copied()
+                .map(|r| self.folds.compressed(*r))
                 .filter(|r| *r > top)
                 .min()
                 .or(Some(bottom))
@@ -508,7 +519,13 @@ impl Terminal {
     }
 
     pub fn scroll(&mut self, delta: i32) {
-        self.term.lock().scroll_display(Scroll::Delta(delta));
+        let mut term = self.term.lock();
+        let delta = if self.folds.any() && !term.mode().contains(TermMode::ALT_SCREEN) {
+            delta.min(self.folds.bottom(&term) - term.grid().display_offset() as i32)
+        } else {
+            delta
+        };
+        term.scroll_display(Scroll::Delta(delta));
     }
 
     pub fn resize(&mut self, columns: usize, rows: usize) {
@@ -517,6 +534,7 @@ impl Terminal {
         }
         if columns != self.size.columns {
             self.prompts.clear();
+            self.folds.clear();
         }
         self.revision=self.revision.wrapping_add(1);
         self.size = TermSize { columns, rows };
@@ -545,6 +563,7 @@ impl Terminal {
         self.term = fresh.term;
         self.processor = fresh.processor;
         self.prompts.clear();
+        self.folds.clear();
         self.reports = fresh.reports;
         self.event_rx = fresh.event_rx;
         self.title = None;

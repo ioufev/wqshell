@@ -201,6 +201,7 @@ pub(crate) fn http_mapping_port(cx: &App) -> u16 {
 }
 
 struct TerminalSplit {
+    initial_ratio: f32,
     tabs: [usize; 2],
     divider: Entity<ResizableState>,
     right_offset: Rc<Cell<Option<Pixels>>>,
@@ -3729,6 +3730,7 @@ impl Workspace {
             !split.tabs.contains(&active) && !split.tabs.contains(&tab_id)
         });
         self.terminal_splits.push(TerminalSplit {
+            initial_ratio: 0.5,
             tabs: [active, tab_id],
             divider: cx.new(|_| ResizableState::default()),
             right_offset: Rc::new(Cell::new(None)),
@@ -4212,7 +4214,7 @@ impl Workspace {
         let right_tab = split.and_then(|split| self.terminal_index_by_id(split.tabs[1]));
         let left_tab = split.and_then(|split| self.terminal_index_by_id(split.tabs[0]));
         let right_offset = split.map_or(0., |split| {
-            split.right_offset.get().map_or(width / 2., |offset| offset.as_f32())
+            split.right_offset.get().map_or(width * split.initial_ratio, |offset| offset.as_f32())
         }).clamp(0., (width - 48.).max(0.));
         let mut indices = self
             .tabs
@@ -4431,7 +4433,8 @@ impl Workspace {
         let drop_layout = self.tab_drop_layout.clone();
         let workspace = cx.entity().downgrade();
         let sidebar_width = if !self.sidebar_visible() { px(0.) } else { self.workspace_sidebar_width };
-        let half_width = (window.viewport_size().width - sidebar_width) / 2.;
+        let available = window.viewport_size().width - sidebar_width;
+        let left_width = available * split.initial_ratio;
         let mut panes = h_resizable(("terminal-horizontal-split", left))
             .with_state(&divider)
             .with_handle_appearance(Rc::new(|handle, _, _| {
@@ -4456,7 +4459,7 @@ impl Workspace {
             let panel = self.render_terminal_panel(Some(index), &host, bottom_inset, window, cx);
             panes = panes.child(
                 resizable_panel()
-                    .size(half_width)
+                    .size(if id == left { left_width } else { available - left_width })
                     .size_range(px(140.)..Pixels::MAX)
                     .child(v_flex()
                         .id(("split-terminal-pane", id))

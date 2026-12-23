@@ -4820,3 +4820,15 @@ _version: 2
 "No saved host fingerprints.":
   en: "No saved host fingerprints."
   zh-CN: "暂无已保存的主机指纹。"
+"Fold command output":
+  en: "Fold command output"
+  zh-CN: "折叠命令输出"
+"Expand command output":
+  en: "Expand command output"
+  zh-CN: "展开命令输出"
+"Expand all outputs":
+  en: "Expand all outputs"
+  zh-CN: "展开全部输出"
+"Folded lines":
+  en: "[+] %{count} lines · Click to expand"
+  zh-CN: "[+] %{count} 行 · 点击展开"

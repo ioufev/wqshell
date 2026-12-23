@@ -438,6 +438,24 @@ impl TerminalView {
         cx.notify();
     }
 
+    fn fold_target(&self, point: GridPoint, cx: &App) -> Option<(u64, bool)> {
+        let terminal = self.terminal.read(cx);
+        let term = terminal.term().lock();
+        if self.find.is_some() || term.mode().contains(TermMode::ALT_SCREEN) { return None; }
+        terminal.folds.at(point.line.0 + term.history_size() as i32)
+    }
+
+    fn toggle_fold(&mut self, id: Option<u64>, cx: &mut Context<Self>) {
+        self.stop_drag();
+        self.selection = None;
+        self.selection_toolbar = None;
+        self.terminal.update(cx, |terminal, cx| {
+            terminal.folds.toggle(&mut terminal.term.lock(), id);
+            cx.notify();
+        });
+        cx.notify();
+    }
+
     fn grid_point(&self, position: Point<Pixels>, cx: &App) -> Option<GridPoint> {
         let (bounds, cell_width, row_height) = self.paint_metrics?;
 
@@ -448,7 +466,7 @@ impl TerminalView {
         let row = (((position.y - bounds.top()) / row_height).floor() as usize)
             .min(term.screen_lines().saturating_sub(1));
         Some(GridPoint::new(
-            alacritty_terminal::index::Line(row as i32 - term.grid().display_offset() as i32),
+            alacritty_terminal::index::Line(terminal.folds.viewport(&term).get(row)?.0),
             Column(column),
         ))
     }
@@ -468,6 +486,14 @@ impl TerminalView {
         cx.notify();
         self.focus(window, cx);
         let Some(point) = self.grid_point(event.position, cx) else { return };
+        if let Some((id, true)) = self.fold_target(point, cx) {
+            let terminal = self.terminal.read(cx);
+            let history = terminal.term().lock().history_size() as i32;
+            if terminal.folds.hidden(point.line.0 + history) {
+                self.toggle_fold(Some(id), cx);
+                return;
+            }
+        }
         let words = event.click_count == 2;
         let anchor = if words {
             self.terminal.read(cx).word_range(point)
@@ -786,7 +812,21 @@ impl Render for TerminalView {
             .on_scroll(cx.listener(Self::on_scroll_wheel))
             .context_menu({
                 let view = cx.entity();
-                move |menu, _, cx| {
+                move |mut menu, window, cx| {
+                    let v = view.read(cx);
+                    let target = v.grid_point(window.mouse_position(), cx)
+                        .and_then(|point| v.fold_target(point, cx));
+                    let any = v.terminal.read(cx).folds.any();
+                    if let Some((id, folded)) = target {
+                        let handle = view.clone();
+                        menu = menu.item(PopupMenuItem::new(if folded {
+                            t!("Expand command output")
+                        } else {
+                            t!("Fold command output")
+                        }).on_click(move |_, _, cx| {
+                            handle.update(cx, |v, cx| v.toggle_fold(Some(id), cx));
+                        }));
+                    }
                     let (selected_text, has_clipboard, alt_screen) = view.update(cx, |view, cx| {
                         let has_clipboard = cx
                             .read_from_clipboard()
@@ -800,6 +840,13 @@ impl Render for TerminalView {
                             term.mode().contains(TermMode::ALT_SCREEN),
                         )
                     });
+                    if any && !alt_screen {
+                        let handle = view.clone();
+                        menu = menu.item(PopupMenuItem::new(t!("Expand all outputs"))
+                            .on_click(move |_, _, cx| {
+                                handle.update(cx, |v, cx| v.toggle_fold(None, cx));
+                            }));
+                    }
                     let copy_view = view.clone();
                     let paste_view = view.clone();
                     let select_view = view.clone();
@@ -1172,40 +1219,47 @@ impl Element for TermElement {
                 ]
             })
             .collect();
-        for indexed in content.display_iter {
-            let row = indexed.point.line.0 + display_offset as i32;
-            let column = indexed.point.column.0;
-            if row < 0 || row as usize >= rows || column >= columns {
+        let projected = terminal.folds.viewport(&term);
+        for (row, &(line, count)) in projected.iter().take(rows).enumerate() {
+            if count > 0 {
+                let label = t!("Folded lines", count = count);
+                for (cell, ch) in grid[row].iter_mut().zip(label.chars()) {
+                    cell.text = ch.to_string();
+                    cell.flags = Flags::DIM;
+                }
                 continue;
             }
-            let cell = &indexed.cell;
-            let mut fg = resolve_color(cell.fg, content.colors, &palette);
-            let mut bg = resolve_color(cell.bg, content.colors, &palette);
-            if cell.flags.contains(Flags::INVERSE) {
-                (fg, bg) = (bg, fg);
-            }
-            let mut text = if cell.flags.intersects(
-                Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER | Flags::HIDDEN,
-            ) {
-                " ".to_string()
-            } else {
-                cell.c.to_string()
-            };
-            if let Some(zerowidth) = cell.zerowidth() {
-                for c in zerowidth {
-                    text.push(*c);
+            let source = &term.grid()[alacritty_terminal::index::Line(line)];
+            for column in 0..columns.min(term.columns()) {
+                let cell = &source[Column(column)];
+                let mut fg = resolve_color(cell.fg, content.colors, &palette);
+                let mut bg = resolve_color(cell.bg, content.colors, &palette);
+                if cell.flags.contains(Flags::INVERSE) {
+                    (fg, bg) = (bg, fg);
                 }
+                let mut text = if cell.flags.intersects(
+                    Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER | Flags::HIDDEN,
+                ) {
+                    " ".to_string()
+                } else {
+                    cell.c.to_string()
+                };
+                if let Some(zerowidth) = cell.zerowidth() {
+                    for c in zerowidth {
+                        text.push(*c);
+                    }
+                }
+                grid[row][column] = RenderCell {
+                    paste_echo: false,
+                    text,
+                    fg,
+                    bg,
+                    flags: cell.flags,
+                };
             }
-            grid[row as usize][column] = RenderCell {
-                paste_echo: false,
-                text,
-                fg,
-                bg,
-                flags: cell.flags,
-            };
         }
-
-        let cursor_row = content.cursor.point.line.0 + display_offset as i32;
+        let cursor_row = projected.iter().position(|&(line, _)| line == content.cursor.point.line.0)
+            .map_or(-1, |row| row as i32);
         let cursor_column = content.cursor.point.column.0;
         let alt_screen = term.mode().contains(TermMode::ALT_SCREEN);
         // A keypress reaches the server later. Keep tinting until the shell redraws.
@@ -1224,7 +1278,8 @@ impl Element for TermElement {
                     content.colors,
                     &palette,
                 );
-                if !echo.paint(&mut grid, term.history_size(), foreground, background) {
+                let shift = (content.cursor.point.line.0 - cursor_row).max(0) as usize;
+                if !echo.paint(&mut grid, term.history_size() + shift, foreground, background) {
                     *pending = None;
                 }
             }
@@ -1239,7 +1294,7 @@ impl Element for TermElement {
         let mut selection = Vec::new();
         for (start, end) in selection_ranges {
             for row in 0..rows {
-                let line = row as i32 - display_offset as i32;
+                let Some(&(line, 0)) = projected.get(row) else { continue };
                 if line < start.line.0 || line > end.line.0 {
                     continue;
                 }
