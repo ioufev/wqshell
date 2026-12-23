@@ -19,8 +19,9 @@ fn open_main_window(store: Store, secrets: Arc<EncryptedSecretStore>, cx: &mut A
             },
             |window, cx| {
                 let view = cx.new(|cx| {
-                    let workspace =
+                    let mut workspace =
                         Workspace::new_with_settings(store, secrets, settings, window, cx);
+                    workspace.enable_session_history(window, cx);
                     #[cfg(target_os = "macos")]
                     let workspace = {
                         let mut workspace = workspace;

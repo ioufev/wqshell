@@ -1,8 +1,23 @@
-//! Explicit local snapshot. Never serialize Host, terminal contents or shell input.
+//! Main window session snapshot. Never serialize Host, terminal contents or shell input.
 use super::*;
 use serde::{Deserialize, Serialize};
 
-#[derive(Serialize, Deserialize)]
+#[derive(Default)]
+pub(super) struct SessionHistory {
+    path: Option<std::path::PathBuf>,
+    previous: Option<Layout>,
+    pub(super) opened: bool,
+    expanded: bool,
+}
+
+fn remove_snapshot(path: &std::path::Path) -> std::io::Result<()> {
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        result => result,
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
 struct Layout {
     tabs: Vec<(String, Option<String>)>,
     splits: Vec<[usize; 2]>,
@@ -56,12 +71,48 @@ impl Layout {
 }
 
 impl Workspace {
-    fn save_layout(&self, cx: &App) -> anyhow::Result<()> {
+    pub fn enable_session_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(path) = location() else { return };
+        self.session.previous = std::fs::read(&path)
+            .ok()
+            .and_then(|data| serde_json::from_slice::<Layout>(&data).ok())
+            .filter(|layout| layout.validate().is_ok());
+        self.session.path = Some(path);
+        self._subscriptions
+            .push(cx.on_release(|this, cx| this.finish_session(cx)));
+        self._subscriptions.push(cx.on_app_quit(|this, cx| {
+            this.finish_session(cx);
+            async {}
+        }));
+        if self.restore_last_session && self.session.previous.is_some() {
+            let owner = cx.weak_entity();
+            window.defer(cx, move |window, cx| {
+                let _ = owner.update(cx, |this, cx| this.resume_session(window, cx));
+            });
+        }
+    }
+
+    fn finish_session(&mut self, cx: &App) {
+        let Some(path) = self.session.path.take() else {
+            return;
+        };
+        if let Err(e) = self.save_layout(&path, cx) {
+            eprintln!("Failed to save last session: {e}");
+        }
+    }
+
+    fn save_layout(&self, path: &std::path::Path, cx: &App) -> anyhow::Result<()> {
         let tabs = self
             .tabs
             .iter()
             .filter(|tab| tab.kind == TabKind::Terminal)
             .collect::<Vec<_>>();
+        if tabs.is_empty() {
+            if self.session.opened {
+                remove_snapshot(path)?;
+            }
+            return Ok(());
+        }
         let index = |id| tabs.iter().position(|t| t.id == id);
         let (splits, split_ratios) = self
             .terminal_splits
@@ -103,7 +154,6 @@ impl Workspace {
                 .and_then(index),
         };
         layout.validate()?;
-        let path = location().ok_or_else(|| anyhow::anyhow!("No data directory"))?;
         let dir = path.parent().unwrap();
         std::fs::create_dir_all(dir)?;
         let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
@@ -112,8 +162,9 @@ impl Workspace {
         Ok(())
     }
     fn restore_layout(&mut self, cx: &mut Context<Self>) -> anyhow::Result<()> {
-        let path = location().ok_or_else(|| anyhow::anyhow!("No data directory"))?;
-        let layout: Layout = serde_json::from_slice(&std::fs::read(path)?)?;
+        let Some(layout) = self.session.previous.clone() else {
+            return Ok(());
+        };
         layout.validate()?;
         let hosts = self.store.hosts()?;
         let mut ids = Vec::new();
@@ -162,29 +213,120 @@ impl Workspace {
         Ok(())
     }
 
-    pub(super) fn layout_button(&self, cx: &Context<Self>) -> impl IntoElement {
-        let save = self.tabs.iter().any(|t| t.kind == TabKind::Terminal);
-        Button::new("home-layout")
-            .small()
-            .ghost()
-            .label(if save {
-                t!("Save workspace")
-            } else {
-                t!("Restore workspace")
-            })
-            .disabled(!save && !location().is_some_and(|p| p.is_file()))
-            .on_click(cx.listener(move |this, _, window, cx| {
-                let result = if save {
-                    this.save_layout(cx)
-                } else {
-                    this.restore_layout(cx)
-                };
-                match result {
-                    Ok(()) if save => window.push_notification(t!("Workspace saved."), cx),
-                    Err(e) => window.push_notification(e.to_string(), cx),
-                    _ => {}
-                }
-            }))
+    fn resume_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.restore_layout(cx) {
+            Ok(()) => self.session.previous = None,
+            Err(e) => window.push_notification(e.to_string(), cx),
+        }
+    }
+
+    pub(super) fn previous_session_card(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let layout = self.session.previous.as_ref()?;
+        let panel = self.host_panel.read(cx);
+        let hosts = layout
+            .tabs
+            .iter()
+            .filter_map(|(id, _)| panel.saved_host(id))
+            .collect::<Vec<_>>();
+        if hosts.is_empty() {
+            return None;
+        }
+        let mut preview = hosts
+            .iter()
+            .take(3)
+            .map(|h| h.name.as_str())
+            .collect::<Vec<_>>()
+            .join(" · ");
+        if hosts.len() > 3 {
+            preview.push_str(" …");
+        }
+        Some(
+            v_flex()
+                .w_full()
+                .gap_2()
+                .p_3()
+                .rounded_lg()
+                .border_1()
+                .border_color(visual::divider(cx))
+                .bg(visual::surface(cx))
+                .child(
+                    h_flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            Button::new("last-session-targets")
+                                .small()
+                                .ghost()
+                                .icon(if self.session.expanded {
+                                    IconName::ChevronDown
+                                } else {
+                                    IconName::ChevronRight
+                                })
+                                .label(format!("{} ({})", t!("Last session"), hosts.len()))
+                                .tooltip(t!("Session targets"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.session.expanded = !this.session.expanded;
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_sm()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(preview),
+                        )
+                        .child(
+                            Button::new("restore-last-session")
+                                .small()
+                                .outline()
+                                .label(t!("Restore"))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.resume_session(window, cx)
+                                })),
+                        )
+                        .child(
+                            Button::new("clear-last-session")
+                                .small()
+                                .ghost()
+                                .icon(IconName::Trash)
+                                .tooltip(t!("Clear last session"))
+                                .accessibility_label(t!("Clear last session"))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    if let Some(path) = &this.session.path {
+                                        if let Err(e) = remove_snapshot(path) {
+                                            window.push_notification(e.to_string(), cx);
+                                            return;
+                                        }
+                                    }
+                                    this.session.previous = None;
+                                    cx.notify();
+                                })),
+                        ),
+                )
+                .when(self.session.expanded, |card| {
+                    card.child(
+                        v_flex()
+                            .id("session-hosts")
+                            .max_h(px(168.))
+                            .overflow_y_scroll()
+                            .gap_1()
+                            .children(hosts.iter().enumerate().map(|(i, h)| {
+                                div().flex_shrink_0().text_sm().child(format!(
+                                    "{}. {} · {}@{}:{}",
+                                    i + 1,
+                                    h.name,
+                                    h.username,
+                                    h.address,
+                                    h.port
+                                ))
+                            })),
+                    )
+                })
+                .into_any_element(),
+        )
     }
 }
 
@@ -211,5 +353,50 @@ mod tests {
         assert!(layout.validate().is_err());
         layout.splits = vec![[0, 2]];
         assert!(layout.validate().is_err());
+    }
+
+    #[gpui_kit::test]
+    fn home_only_exit_preserves_snapshot_and_closed_tabs_clear_it(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::{AppContext as _, component::Root, px, size};
+        use wqshell_hosts::{Host, MemorySecretStore, Store};
+        assert!(!crate::settings::Settings::default().restore_last_session);
+        cx.update(gpui_kit::init);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("workspace.json");
+        std::fs::write(&path, b"prior").unwrap();
+        let _handle = cx.open_window(size(px(1000.), px(720.)), |window, cx| {
+            let workspace = cx.new(|cx| {
+                let store = Store::open_in_memory().unwrap();
+                let host = Host::new("demo", "localhost", "user");
+                store.save_host(&host).unwrap();
+                let mut w = super::Workspace::new(
+                    store,
+                    std::sync::Arc::new(MemorySecretStore::default()),
+                    window,
+                    cx,
+                );
+                w.save_layout(&path, cx).unwrap();
+                assert_eq!(std::fs::read(&path).unwrap(), b"prior");
+                assert!(w.previous_session_card(cx).is_none());
+                w.push_connecting_tab(host.clone(), super::TabKind::Terminal);
+                w.push_connecting_tab(host.clone(), super::TabKind::Terminal);
+                w.active_tab = Some(1);
+                w.save_layout(&path, cx).unwrap();
+                let saved: Layout = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+                assert_eq!(saved.active, Some(1));
+                assert_eq!(saved.tabs, vec![(host.id, None); 2]);
+                w.session.previous = Some(saved);
+                assert!(w.previous_session_card(cx).is_some());
+                w.tabs.clear();
+                w.active_tab = None;
+                w.session.path = Some(path.clone());
+                w.finish_session(cx);
+                assert!(!path.exists());
+                w
+            });
+            Root::new(workspace, window, cx)
+        });
     }
 }

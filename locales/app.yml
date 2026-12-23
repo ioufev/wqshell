@@ -4631,18 +4631,27 @@ _version: 2
   en: "A rule already uses this local port or domain. Change it or use the existing rule."
   zh-CN: "已有规则使用该本地端口或域名，请修改或使用已有规则。"
 
-"Save workspace":
-  en: "Save workspace"
-  zh-CN: "保存工作区"
-"Restore workspace":
-  en: "Restore workspace"
-  zh-CN: "恢复工作区"
-"Workspace saved.":
-  en: "Workspace saved."
-  zh-CN: "工作区已保存。"
+"On startup":
+  en: "On startup"
+  zh-CN: "启动时"
+"Open home":
+  en: "Open home"
+  zh-CN: "打开首页"
+"Restore last session":
+  en: "Restore last session"
+  zh-CN: "恢复上次会话"
+"Last session":
+  en: "Last session"
+  zh-CN: "上次会话"
+"Clear last session":
+  en: "Clear last session"
+  zh-CN: "清除上次会话"
+"Session targets":
+  en: "Session targets"
+  zh-CN: "会话主机"
 "Saved hosts are unavailable.":
   en: "Saved hosts are unavailable."
-  zh-CN: "工作区中的主机均已移除。"
+  zh-CN: "上次会话中的主机均已移除。"
 
 "Search terminal":
   en: "Search terminal"

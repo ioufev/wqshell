@@ -342,6 +342,8 @@ pub struct SettingsExtras {
     pub shell_integration: bool,
     #[serde(default)]
     pub minimize_on_close: bool,
+    #[serde(default)]
+    pub restore_last_session: bool,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub host_icons: HostIcons,
     #[serde(default)]
@@ -380,6 +382,7 @@ pub struct Settings {
     pub show_host_address: bool,
     pub shell_integration: bool,
     pub minimize_on_close: bool,
+    pub restore_last_session: bool,
     pub host_icons: HostIcons,
     pub host_icon_style: HostIconStyle,
     pub hidden_tool_tabs: BTreeSet<String>,
@@ -410,6 +413,7 @@ impl Default for Settings {
             show_host_address: false,
             shell_integration: false,
             minimize_on_close: false,
+            restore_last_session: false,
             host_icons: HostIcons::new(),
             host_icon_style: HostIconStyle::default(),
             hidden_tool_tabs: BTreeSet::new(),
@@ -504,6 +508,7 @@ impl Settings {
         settings.show_host_address = extras.show_host_address;
         settings.shell_integration = extras.shell_integration;
         settings.minimize_on_close = extras.minimize_on_close;
+        settings.restore_last_session = extras.restore_last_session;
         settings.host_icons = extras.host_icons;
         settings.host_icon_style = extras.host_icon_style;
         if let Some(mark) = extras.ubuntu_icon {
@@ -602,6 +607,7 @@ impl Settings {
             show_host_address: self.show_host_address,
             shell_integration: self.shell_integration,
             minimize_on_close: self.minimize_on_close,
+            restore_last_session: self.restore_last_session,
             host_icons: self.host_icons.clone(),
             host_icon_style: self.host_icon_style,
             ubuntu_icon: None,
@@ -909,6 +915,7 @@ mod tests {
             show_host_address: true,
             shell_integration: true,
             minimize_on_close: true,
+            restore_last_session: true,
             host_icons: HostIcons::from([("ubuntu".into(), HostMark::Heritage), ("debian".into(), HostMark::Circle)]),
             hidden_tool_tabs: BTreeSet::from(["network".into(), "docker".into()]),
             cursor_style: CursorStyle::Beam,

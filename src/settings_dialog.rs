@@ -1180,6 +1180,25 @@ fn general_page(
                 })
         }))
         .child(preference_row(
+            t!("On startup"),
+            ButtonGroup::new("settings-startup-action")
+                .small().outline().w(px(260.))
+                .children([(false, t!("Open home")), (true, t!("Restore last session"))]
+                    .into_iter().map(|(restore, label)| {
+                        let state = settings.clone();
+                        let change = change.clone();
+                        preference_segment(
+                            format!("startup-action-{restore}"),
+                            settings.borrow().restore_last_session == restore,
+                            cx,
+                        ).label(label).on_click(move |_, window, cx| {
+                            let mut next = state.borrow().clone();
+                            next.restore_last_session = restore;
+                            change(next, window, cx);
+                        })
+                    })),
+        ))
+        .child(preference_row(
             t!("When closing the main window"),
             ButtonGroup::new("settings-close-action")
                 .small().outline().w(px(if cfg!(windows) { 280. } else { 228. }))

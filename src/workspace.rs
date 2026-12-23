@@ -141,6 +141,7 @@ pub struct Workspace {
     home_tab_open: bool,
     manager_panel: Entity<HostPanel>,
     home_return: Option<usize>,
+    session: layout::SessionHistory,
     home_focus: FocusHandle,
     tabs: Vec<Tab>,
     active_tab: Option<usize>,
@@ -176,6 +177,7 @@ pub struct Workspace {
     cursor_blinking: bool,
     preview_paste: bool,
     shell_integration: bool,
+    restore_last_session: bool,
     highlights: HighlightSettings,
     terminal_highlights: Rc<HighlightSet>,
     shortcut_overrides: BTreeMap<String, Option<String>>,
@@ -1052,6 +1054,7 @@ impl Workspace {
             window_handle: window.window_handle(),
             monitor,
             home_return: None,
+            session: Default::default(),
             home_focus: cx.focus_handle(),
             tabs: Vec::new(),
             active_tab: None,
@@ -1091,6 +1094,7 @@ impl Workspace {
             cursor_blinking: settings.cursor_blinking,
             preview_paste: settings.preview_paste,
             shell_integration: settings.shell_integration,
+            restore_last_session: settings.restore_last_session,
             terminal_highlights: Rc::new(HighlightSet::from_settings(
                 &settings.highlights,
                 settings.language,
@@ -1130,6 +1134,7 @@ impl Workspace {
             cursor_blinking: self.cursor_blinking,
             preview_paste: self.preview_paste,
             shell_integration: self.shell_integration,
+            restore_last_session: self.restore_last_session,
             highlights: self.highlights.clone(),
             shortcut_overrides: self.shortcut_overrides.clone(),
             disabled_shortcut_keys: self.disabled_shortcut_keys.clone(),
@@ -1369,6 +1374,7 @@ impl Workspace {
         self.cursor_blinking = next.cursor_blinking;
         self.preview_paste = next.preview_paste;
         self.shell_integration = next.shell_integration;
+        self.restore_last_session = next.restore_last_session;
         self.highlights = next.highlights;
         self.terminal_highlights =
             Rc::new(HighlightSet::from_settings(&self.highlights, self.language));
@@ -2358,6 +2364,7 @@ impl Workspace {
     }
 
     fn push_connecting_tab(&mut self, host: Host, kind: TabKind) -> usize {
+        self.session.opened |= kind == TabKind::Terminal;
         let id = self.next_tab_id;
         self.next_tab_id += 1;
         self.tabs.push(Tab {

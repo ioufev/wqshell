@@ -130,6 +130,7 @@ impl Workspace {
                     .child(div().text_size(px(32.)).line_height(px(38.)).font_weight(FontWeight::BOLD)
                         .child(home_wordmark(cx.theme().is_dark()))),
             ))
+            .when(!self.home_import, |view| view.children(self.previous_session_card(cx)))
             .child(
             h_flex()
                 .items_center()
@@ -376,7 +377,7 @@ impl Workspace {
                     .items_center()
                     .justify_center()
                     .p_6()
-                    .child(content.child(footer).child(self.layout_button(cx))),
+                    .child(content.child(footer)),
             )
             .into_any_element()
     }
