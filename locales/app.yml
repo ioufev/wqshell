@@ -4941,9 +4941,9 @@ _version: 2
   en: "Removed {count} temporary links."
   zh-CN: "已清理 {count} 个临时硬链接。"
 
-"Show port forwarding in toolbar":
-  en: "Show port forwarding in toolbar"
-  zh-CN: "在工具栏显示端口转发按钮"
+"Port forwarding shortcut":
+  en: "Port forwarding shortcut"
+  zh-CN: "端口转发快捷方式"
 
 "Open manager":
   en: "Open manager"

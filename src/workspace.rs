@@ -4030,6 +4030,8 @@ impl Workspace {
             t!("Terminal fullscreen")
         };
         h_flex()
+            .w_full()
+            .justify_end()
             .flex_none()
             .gap_0p5()
             .px_2()
@@ -8614,6 +8616,52 @@ mod tests {
             assert!(window.try_find("command-panel").is_some());
         })
         .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn forwarding_shortcut_keeps_toolbar_buttons_in_place(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::{AppContext as _, component::Root, test::TestWindowExt as _, px, size};
+        use wqshell_hosts::{Host, MemorySecretStore, Store};
+        cx.update(gpui_kit::init);
+        let mut owner = None;
+        let handle = cx.open_window(size(px(1000.), px(720.)), |window, cx| {
+            let workspace = cx.new(|cx| super::Workspace::new(
+                Store::open_in_memory().unwrap(),
+                std::sync::Arc::new(MemorySecretStore::default()), window, cx,
+            ));
+            owner = Some(workspace.clone());
+            Root::new(workspace, window, cx)
+        });
+        let owner = owner.unwrap();
+        cx.update_window(handle.into(), |_, window, cx| {
+            for terminal in [false, true] {
+                owner.update(cx, |ws, cx| {
+                    ws.show_forwarding_button = false;
+                    if terminal {
+                        let host = Host::new("dev", "dev.example", "user");
+                        let tty = cx.new(|_| crate::terminal::Terminal::new(80, 24));
+                        let view = cx.new(|cx| crate::terminal::TerminalView::new(host.clone(), tty, cx));
+                        ws.insert_terminal_for_layout_test(host, view, cx);
+                    }
+                    cx.notify();
+                });
+                window.render_frame(cx);
+                let mut ids = vec!["quick-sync-trigger", "quick-controls-trigger"];
+                if terminal {
+                    ids.extend(["terminal-tools-toggle", "terminal-fullscreen-toggle"]);
+                }
+                let before: Vec<_> = ids.iter().map(|id| window.find(*id).bounds()).collect();
+                owner.update(cx, |ws, cx| {
+                    ws.show_forwarding_button = true;
+                    cx.notify();
+                });
+                window.render_frame(cx);
+                assert!(window.find("global-forwarding").bounds().right() <= before[0].left());
+                for (id, bounds) in ids.into_iter().zip(before) {
+                    assert_eq!(window.find(id).bounds(), bounds, "{id}");
+                }
+            }
+        }).unwrap();
     }
 
     #[gpui_kit::test]

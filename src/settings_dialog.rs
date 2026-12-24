@@ -718,10 +718,10 @@ fn build_settings(
                                                 let open = open_forwarding.clone();
                                                 move |_, _, cx| open(cx)
                                             })))
-                                    .child(preference_row(t!("Show port forwarding in toolbar"),
+                                    .child(preference_row(t!("Port forwarding shortcut"),
                                         Switch::new("show-forwarding-button").small()
                                             .checked(extended_settings.borrow().show_forwarding_button)
-                                            .accessibility_label(t!("Show port forwarding in toolbar"))
+                                            .accessibility_label(t!("Port forwarding shortcut"))
                                             .on_click({
                                                 let settings = extended_settings.clone();
                                                 let change = on_extended_change_for_content.clone();
