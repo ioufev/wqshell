@@ -8,7 +8,7 @@ use gpui_kit::component::{
     form::{field, v_form},
     h_flex,
     input::{Input, InputEvent, InputState},
-    select::{Select, SelectState},
+    select::{SearchableVec, Select, SelectEvent, SelectItem, SelectState},
     v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -91,7 +91,7 @@ struct RulesModel {
 
 /// Manage the port forwarding rules applied when this host's terminal connects.
 pub fn open(host: &Host, store: Store, window: &mut Window, cx: &mut App) {
-    open_form(host, store, false, None, None, None, window, cx);
+    open_form(Some(host), store, false, None, None, None, window, cx);
 }
 
 type RuleAdded = Rc<dyn Fn(String, &mut Window, &mut App)>;
@@ -100,7 +100,13 @@ pub(crate) fn open_target(
     host: &Host, store: Store, target: crate::forward_target::Target, http: bool,
     window: &mut Window, cx: &mut App, on_added: RuleAdded,
 ) {
-    open_form(host, store, false, None, Some((target, http)), Some(on_added), window, cx);
+    open_form(Some(host), store, false, None, Some((target, http)), Some(on_added), window, cx);
+}
+
+pub(crate) fn open_manager_rule(
+    host: Option<&Host>, store: Store, window: &mut Window, cx: &mut App, on_added: RuleAdded,
+) {
+    open_form(host, store, true, None, None, Some(on_added), window, cx);
 }
 
 pub(crate) fn open_new(
@@ -111,7 +117,7 @@ pub(crate) fn open_new(
     cx: &mut App,
     on_added: RuleAdded,
 ) {
-    open_form(host, store, independent, None, None, Some(on_added), window, cx);
+    open_form(Some(host), store, independent, None, None, Some(on_added), window, cx);
 }
 
 pub(crate) fn open_edit(
@@ -122,11 +128,23 @@ pub(crate) fn open_edit(
     cx: &mut App,
     on_saved: RuleAdded,
 ) {
-    open_form(host, store, false, Some(rule), None, Some(on_saved), window, cx);
+    open_form(Some(host), store, false, Some(rule), None, Some(on_saved), window, cx);
+}
+
+#[derive(Clone)]
+struct HostChoice {
+    label: SharedString,
+    id: String,
+}
+
+impl SelectItem for HostChoice {
+    type Value = String;
+    fn title(&self) -> SharedString { self.label.clone() }
+    fn value(&self) -> &String { &self.id }
 }
 
 fn open_form(
-    host: &Host,
+    host: Option<&Host>,
     store: Store,
     independent: bool,
     existing: Option<ForwardRule>,
@@ -136,16 +154,16 @@ fn open_form(
     cx: &mut App,
 ) {
     let independent = independent || existing.as_ref().is_some_and(|r| !r.enabled);
-    let rules = store.forward_rules(&host.id).unwrap_or_default();
+    let host_id = host.map(|h| h.id.clone()).unwrap_or_default();
+    let host_name = host.map(|h| h.name.clone()).unwrap_or_default();
+    let rules = if on_added.is_none() {store.forward_rules(&host_id).unwrap_or_default()} else {Vec::new()};
     let model = cx.new(|_| RulesModel { rules });
-    let host_id = host.id.clone();
-    let host_name = host.name.clone();
     let title = if existing.is_some() {
         t!("Edit forwarding rule")
     } else if on_added.is_some() {
         t!("New forwarding rule")
     } else {
-        t!("Port forwarding — {name}", name = &host.name)
+        t!("Port forwarding — {name}", name = &host_name)
     }
     .into_owned();
 
@@ -186,12 +204,31 @@ fn open_form(
             .placeholder("excalidraw")
             .default_value(preset.as_ref().map(|(target, _)| target.service()).unwrap_or_else(|| service.to_owned()))
     });
+    let picker = (independent && existing.is_none()).then(|| {
+        let groups = store.groups().unwrap_or_default();
+        let paths = crate::host_dialog::group_choices(&groups, String::new());
+        let mut choices = store.hosts().unwrap_or_default().into_iter().map(|h| {
+            let path = h.group_id.as_ref()
+                .and_then(|id| groups.iter().position(|g| &g.id == id))
+                .map_or(String::new(), |i| format!("{} / ", paths[i + 1]));
+            HostChoice {
+                label: format!("{path}{}  ·  {}@{}:{}", h.name, h.username, h.address, h.port).into(),
+                id: h.id,
+            }
+        }).collect::<Vec<_>>();
+        choices.sort_by(|a,b| a.label.cmp(&b.label));
+        let initial = choices.iter().position(|c| c.id == host_id).map(IndexPath::new);
+        let select = crate::dialog_input::new_select(window, cx, |window, cx| {
+            SelectState::new(SearchableVec::new(choices), initial, window, cx).searchable(true)
+        });
+        let watch = cx.subscribe(&select, |_, _: &SelectEvent<_>, cx| cx.refresh_windows());
+        (select, Rc::new(watch))
+    });
     let saved_host = store.host(&host_id).ok().flatten();
     let alias = saved_host
         .as_ref()
-        .unwrap_or(host)
-        .http_alias
-        .clone()
+        .or(host)
+        .and_then(|h| h.http_alias.clone())
         .unwrap_or_else(|| alias.to_owned());
 
     let address_preview = Rc::new(cx.subscribe(&domain, |_, event, cx| {
@@ -204,6 +241,7 @@ fn open_form(
         let existing = existing.clone();
         let domain = domain.clone();
         let address_preview = address_preview.clone();
+        let picker = picker.clone();
         let content_model = model.clone();
         let content_store = store.clone();
         let host_id = host_id.clone();
@@ -219,6 +257,14 @@ fn open_form(
             .title(title.clone())
             .width(px(560.))
             .content(move |content, window, cx| {
+                let (host_id, host_name, alias) = if let Some((select, _)) = &picker {
+                    match select.read(cx).selected_value().and_then(|id| content_store.host(id).ok().flatten()) {
+                        Some(h) => (h.id, h.name, h.http_alias.unwrap_or_default()),
+                        None => (String::new(), t!("Select SSH host").into_owned(), String::new()),
+                    }
+                } else {
+                    (host_id.clone(), host_name.clone(), alias.clone())
+                };
                 let _address_preview = &address_preview;
                 let rules = content_model.read(cx).rules.clone();
                 let selected_direction = content_direction
@@ -407,6 +453,11 @@ fn open_form(
                         .max_h(px((window.viewport_size().height.as_f32() - 130.).max(160.)))
                         .overflow_y_scroll()
                         .gap_3()
+                        .when_some(picker.as_ref(), |pane, (select, _)| {
+                            pane.child(v_form().child(field().label(t!("SSH host").into_owned())
+                                .child(Select::new(select).focus_ring(false).id("forward-host-picker")
+                                    .placeholder(t!("Select SSH host").into_owned()))))
+                        })
                         .when(!creating, |pane| pane.child(list))
                         .when(creating, |pane| {
                             pane.child(direction_picker(&content_direction, selected_direction, cx))
@@ -439,6 +490,10 @@ fn open_form(
                                             t!("Add rule")
                                         })
                                         .on_click(move |_, window, cx| {
+                                            if host_id.is_empty() {
+                                                window.push_notification(t!("Select SSH host").into_owned(), cx);
+                                                return;
+                                            }
                                             let row = selected_direction;
                                             let title = draft.name.read(cx).value().trim().to_owned();
                                             let mut listen_address = draft.listen_host.read(cx).value().to_string();

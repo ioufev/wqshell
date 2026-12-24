@@ -3,7 +3,9 @@ use wqshell_hosts::ForwardRule;
 
 #[derive(Default)]
 pub(super) struct Manager {
-    selected: String,
+    selected: Scope,
+    newest: Option<String>,
+    collapsed: BTreeSet<String>,
     entries: HashMap<String, Entry>,
 }
 
@@ -11,7 +13,6 @@ pub(super) struct Manager {
 struct ForwardResize;
 
 struct Entry {
-    host: String,
     state: TunnelState,
     stop: Option<tokio::sync::oneshot::Sender<()>>,
     generation: tokio::task::Id,
@@ -25,31 +26,54 @@ impl Manager {
 
 impl Workspace {
     pub(super) fn forwarding_button(&self, cx: &Context<Self>) -> impl IntoElement {
-        // A rule may have an old failure in one tab and an active owner in another.
-        let mut running = BTreeSet::new();
-        let mut failed = BTreeSet::new();
-        for (id, state) in self.forwarding.entries.iter().map(|(id, entry)| (id, &entry.state))
-            .chain(self.tool_states.values().flat_map(|tool| tool.tunnels.iter()))
-        {
-            match state {
-                TunnelState::Listening { .. } => { running.insert(id); }
-                TunnelState::Error(_) => { failed.insert(id); }
+        let ids: BTreeSet<_> = self
+            .forwarding
+            .entries
+            .keys()
+            .chain(
+                self.tool_states
+                    .values()
+                    .flat_map(|tool| tool.tunnels.keys()),
+            )
+            .collect();
+        let mut running = 0;
+        let mut errors = 0;
+        for id in ids {
+            match self.rule_state(None, id) {
+                TunnelState::Listening { .. } => running += 1,
+                TunnelState::Error(_) => errors += 1,
                 _ => {}
             }
         }
-        let errors = failed.difference(&running).count();
-        let label = t!("Port forwarding · {running} running · {failed} failed", running = running.len(), failed = errors);
-        div().relative()
-            .child(Button::new("global-forwarding").small().tool()
-                .icon(Icon::new(IconName::ArrowLeftRight).size(px(16.)))
-                .tooltip(label.clone()).accessibility_label(label)
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.open_forwarding_manager(String::new(), window, cx);
-                })))
-            .when(errors > 0 || !running.is_empty(), |view| view.child(
-                div().absolute().bottom(px(2.)).right(px(2.)).size(px(6.)).rounded_full()
-                    .bg(rgb(if errors > 0 { 0xf59e0b } else { 0x22c55e }))
-            ))
+        let label = t!(
+            "Port forwarding · {running} running · {failed} failed",
+            running = running,
+            failed = errors
+        );
+        div()
+            .relative()
+            .child(
+                Button::new("global-forwarding")
+                    .small()
+                    .tool()
+                    .icon(Icon::new(IconName::ArrowLeftRight).size(px(16.)))
+                    .tooltip(label.clone())
+                    .accessibility_label(label)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.open_forwarding_manager(String::new(), window, cx);
+                    })),
+            )
+            .when(errors > 0 || running > 0, |view| {
+                view.child(
+                    div()
+                        .absolute()
+                        .bottom(px(2.))
+                        .right(px(2.))
+                        .size(px(6.))
+                        .rounded_full()
+                        .bg(rgb(if errors > 0 { 0xf59e0b } else { 0x22c55e })),
+                )
+            })
     }
 
     pub(super) fn forward_request(
@@ -111,14 +135,23 @@ impl Workspace {
         if let Some(owner) = self.tab_owner(id) {
             return &self.tool_states[&owner].tunnels[id];
         }
-        if self.forwarding.running(id) || tab.is_none() {
-            return self
-                .forwarding
-                .entries
-                .get(id)
-                .map_or(&TunnelState::Stopped, |e| &e.state);
+        if let Some(entry) = self.forwarding.entries.get(id)
+            && (entry.state.active()
+                || (tab.is_none() && matches!(entry.state, TunnelState::Error(_))))
+        {
+            return &entry.state;
         }
-        tab.and_then(|tab| self.tool_states.get(&tab)?.tunnels.get(id))
+        if let Some(tab) = tab {
+            return self
+                .tool_states
+                .get(&tab)
+                .and_then(|t| t.tunnels.get(id))
+                .unwrap_or(&TunnelState::Stopped);
+        }
+        self.tool_states
+            .values()
+            .filter_map(|t| t.tunnels.get(id))
+            .find(|s| matches!(s, TunnelState::Error(_)))
             .unwrap_or(&TunnelState::Stopped)
     }
 
@@ -159,7 +192,6 @@ impl Workspace {
         };
         let (request, http_domain) = self.forward_request(host, rule.clone(), cx);
         let host = host.clone();
-        let host_id = host.id.clone();
         let retry = (host.clone(), rule.clone());
         let store = self.store.clone();
         let secrets = self.secrets.clone();
@@ -222,7 +254,6 @@ impl Workspace {
         self.forwarding.entries.insert(
             id.clone(),
             Entry {
-                host: host_id,
                 state: TunnelState::Starting,
                 stop: Some(stop),
                 generation,
@@ -315,7 +346,12 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.forwarding.selected = id;
+        self.forwarding.newest = None;
+        self.forwarding.selected = if id.is_empty() {
+            Scope::All
+        } else {
+            Scope::Host(id)
+        };
         let owner = cx.entity().downgrade();
         let search = cx.new(|cx| {
             InputState::new(window, cx).placeholder(t!("Search hosts or forwarding rules"))
@@ -341,9 +377,7 @@ impl Workspace {
                 .content(move |content, _, cx| {
                     let resize = resize.clone();
                     let body = owner
-                        .update(cx, |this, cx| {
-                            this.forwarding_manager(&this.forwarding.selected, &search, cx)
-                        })
+                        .update(cx, |this, cx| this.forwarding_manager(&search, cx))
                         .ok();
                     content.child(
                         v_flex()
@@ -383,131 +417,493 @@ impl Workspace {
 
     fn forwarding_manager(
         &self,
-        id: &str,
         search: &Entity<InputState>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let mut hosts = self.store.hosts().unwrap_or_default();
-        let query = search.read(cx).value().trim().to_lowercase();
-        let matches_host = |h: &Host| {
-            h.name.to_lowercase().contains(&query) || h.address.to_lowercase().contains(&query)
-        };
-        let mut matches = HashMap::<String, BTreeSet<String>>::new();
-        if !query.is_empty() {
-            for (host, rule) in self
-                .store
-                .matching_forward_rules(&query)
-                .unwrap_or_default()
-            {
-                matches.entry(host).or_default().insert(rule);
+        let (hosts, groups, rules) = match self.forwarding_data() {
+            Ok(data) => data,
+            Err(err) => {
+                return div()
+                    .p_3()
+                    .text_color(cx.theme().danger)
+                    .child(err)
+                    .into_any_element();
             }
-            hosts.retain(|h| matches_host(h) || matches.contains_key(&h.id));
+        };
+        let query = search.read(cx).value().trim().to_lowercase();
+        let mut by_host: HashMap<&str, Vec<&ForwardRule>> = HashMap::new();
+        for rule in &rules {
+            by_host.entry(&rule.host_id).or_default().push(rule);
         }
-        let selected = hosts
-            .iter()
-            .find(|h| h.id == id)
+        let scoped_host = match &self.forwarding.selected {
+            Scope::Host(id) => hosts.iter().find(|h| &h.id == id),
+            _ => None,
+        };
+        let default_host = scoped_host
             .or_else(|| {
-                hosts
-                    .iter()
-                    .find(|h| self.forwarding.entries.values().any(|e| e.host == h.id))
+                let tab = self.tabs.get(self.active_tab?)?;
+                hosts.iter().find(|h| h.id == tab.host.id)
             })
-            .or(hosts.first());
+            .or_else(|| {
+                if hosts.len() == 1 {
+                    hosts.first()
+                } else {
+                    None
+                }
+            })
+            .cloned();
+        let panel = self.host_panel.clone();
+        let empty = hosts.is_empty();
+        let search_input = search.clone();
+        let create = Button::new("new-forward-rule")
+            .small()
+            .primary()
+            .icon(IconName::Plus)
+            .label(if empty {
+                t!("New host")
+            } else {
+                t!("New forwarding rule")
+            })
+            .on_click(cx.listener(move |this, _, window, cx| {
+                if empty {
+                    crate::host_dialog::open_new(window, cx, panel.clone());
+                    return;
+                }
+                let weak = cx.entity().downgrade();
+                let input = search_input.clone();
+                crate::forward_dialog::open_manager_rule(
+                    default_host.as_ref(),
+                    this.store.clone(),
+                    window,
+                    cx,
+                    Rc::new(move |id, window, cx| {
+                        input.update(cx, |i, cx| i.set_value("", window, cx));
+                        let _ = weak.update(cx, |ws, cx| {
+                            if let Some(rule) = ws
+                                .store
+                                .all_forward_rules()
+                                .unwrap_or_default()
+                                .into_iter()
+                                .find(|r| r.id == id)
+                            {
+                                ws.forwarding.selected = Scope::Host(rule.host_id);
+                                ws.forwarding.newest = Some(id);
+                                ws.forwarding.collapsed.clear();
+                            }
+                            cx.notify();
+                        });
+                    }),
+                );
+            }));
+        let body = v_flex()
+            .id("forward-manager")
+            .test_support()
+            .size_full()
+            .min_h_0();
+        if rules.is_empty() {
+            return body
+                .items_center()
+                .justify_center()
+                .gap_3()
+                .child(
+                    Icon::new(IconName::ArrowLeftRight)
+                        .large()
+                        .text_color(visual::icon(cx)),
+                )
+                .child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(t!("No forwarding rules yet.")),
+                )
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(t!("Access remote services securely over SSH.")),
+                )
+                .child(create)
+                .into_any_element();
+        }
+        let mut sections = Vec::new();
+        let mut running = 0;
+        let mut failed = 0;
+        let mut stopped = 0;
+        let mut counts = vec![0usize; groups.len()];
+        for host in &hosts {
+            let Some(host_rules) = by_host.get(host.id.as_str()) else {
+                continue;
+            };
+            let path = group_path(host, &groups);
+            let matches_host = query.is_empty()
+                || [&host.name, &host.address]
+                    .iter()
+                    .any(|s| s.to_lowercase().contains(&query))
+                || path
+                    .iter()
+                    .any(|&i| groups[i].name.to_lowercase().contains(&query));
+            let visible: Vec<_> = host_rules
+                .iter()
+                .copied()
+                .filter(|r| {
+                    let state = self.rule_state(None, &r.id);
+                    matches_host || rule_matches(r, host, state, http_mapping_port(cx), &query)
+                })
+                .collect();
+            if visible.is_empty() {
+                continue;
+            }
+            for rule in &visible {
+                match self.rule_state(None, &rule.id) {
+                    TunnelState::Listening { .. } => running += 1,
+                    TunnelState::Error(_) => failed += 1,
+                    TunnelState::Stopped => stopped += 1,
+                    _ => {}
+                }
+            }
+            for &i in &path {
+                counts[i] += visible.len();
+            }
+            sections.push((path, host, visible));
+        }
+        sections.sort_by(|a, b| a.0.cmp(&b.0));
+        let total: usize = sections.iter().map(|s| s.2.len()).sum();
+        let scope = match &self.forwarding.selected {
+            Scope::Host(id) if !sections.iter().any(|(_, h, _)| &h.id == id) => &Scope::All,
+            Scope::Group(i)
+                if !groups
+                    .iter()
+                    .enumerate()
+                    .any(|(n, g)| &g.id == i && counts[n] > 0) =>
+            {
+                &Scope::All
+            }
+            Scope::Failed if failed == 0 => &Scope::All,
+            s => s,
+        };
         let mut sidebar = v_flex()
             .id("forward-hosts")
-            .w(px(190.))
+            .w(px(208.))
             .flex_none()
             .h_full()
             .overflow_y_scroll()
             .gap_1()
-            .p_2()
+            .pr_2()
             .border_r_1()
             .border_color(visual::divider(cx));
-        for (i, h) in hosts.iter().enumerate() {
-            let key = h.id.clone();
-            let count = self
-                .forwarding
-                .entries
-                .values()
-                .filter(|e| e.host == key && e.state.active())
-                .count();
+        for (key, label, count, icon) in [
+            (Scope::All, t!("All rules"), total, IconName::ArrowLeftRight),
+            (Scope::Running, t!("Running"), running, IconName::Play),
+            (
+                Scope::Failed,
+                t!("Forwarding errors"),
+                failed,
+                IconName::TriangleAlert,
+            ),
+        ] {
+            if key == Scope::Failed && failed == 0 {
+                continue;
+            }
             sidebar = sidebar.child(
-                h_flex()
-                    .id(("forward-host", i))
-                    .cursor_pointer()
-                    .rounded_md()
-                    .px_2()
-                    .py_1()
-                    .gap_1()
-                    .when(selected == Some(h), |row| row.bg(visual::selected(cx)))
-                    .hover(|row| row.bg(visual::hover(cx)))
-                    .child(div().flex_1().min_w_0().truncate().child(h.name.clone()))
-                    .when(count > 0, |row| {
-                        row.child(
-                            div()
-                                .text_color(visual::success_icon(cx))
-                                .child(count.to_string()),
-                        )
-                    })
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.forwarding.selected = key.clone();
-                        cx.notify();
-                    })),
+                self.forward_nav(
+                    scope,
+                    key,
+                    label.into_owned(),
+                    count,
+                    0,
+                    Icon::new(icon)
+                        .small()
+                        .text_color(visual::icon(cx))
+                        .into_any_element(),
+                    cx,
+                ),
             );
         }
-        let content = if let Some(host) = selected {
-            let filter = if matches_host(host) {
-                None
-            } else {
-                matches.get(&host.id)
-            };
-            self.render_forwarding_panel(host, None, filter, cx)
-        } else if !query.is_empty() {
-            div()
-                .p_3()
-                .text_sm()
-                .child(t!("No matching hosts or rules"))
-                .into_any_element()
-        } else {
-            let panel = self.host_panel.clone();
-            div()
-                .p_3()
-                .child(
-                    Button::new("forward-add-host")
-                        .primary()
-                        .icon(IconName::Plus)
-                        .label(t!("New host"))
-                        .on_click(move |_, window, cx| {
-                            crate::host_dialog::open_new(window, cx, panel.clone())
-                        }),
+        let mut shown = BTreeSet::new();
+        let mut list = v_flex()
+            .id(ElementId::Name(
+                format!(
+                    "manager-{}-{}",
+                    scope.element_id(),
+                    self.forwarding.newest.as_deref().unwrap_or_default()
                 )
-                .into_any_element()
-        };
-        let hint = t!(
-            "Closing this dialog keeps forwarding active. Stop rules here or close the main window."
-        );
-        v_flex()
-            .id("forward-manager")
+                .into(),
+            ))
             .test_support()
             .flex_1()
-            .min_h_0()
-            .w_full()
-            .child(
-                div()
+            .min_w_0()
+            .h_full()
+            .overflow_y_scroll();
+        let mut index = 0;
+        for (path, host, mut visible) in sections {
+            let mut hidden = false;
+            for (depth, &n) in path.iter().enumerate() {
+                let group = &groups[n];
+                let folded = self.forwarding.collapsed.contains(&group.id);
+                if shown.insert(n) {
+                    let id = group.id.clone();
+                    let arrow = Button::new(("forward-collapse", n))
+                        .ghost()
+                        .xsmall()
+                        .icon(if folded {
+                            IconName::ChevronRight
+                        } else {
+                            IconName::ChevronDown
+                        })
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            if !this.forwarding.collapsed.remove(&id) {
+                                this.forwarding.collapsed.insert(id.clone());
+                            }
+                            cx.notify();
+                        }));
+                    sidebar = sidebar.child(
+                        self.forward_nav(
+                            scope,
+                            Scope::Group(group.id.clone()),
+                            group.name.clone(),
+                            counts[n],
+                            depth,
+                            h_flex()
+                                .gap_1()
+                                .child(arrow)
+                                .child(Icon::new(IconName::Folder).xsmall())
+                                .into_any_element(),
+                            cx,
+                        ),
+                    );
+                }
+                if folded {
+                    hidden = true;
+                    break;
+                }
+            }
+            if !hidden {
+                sidebar = sidebar.child(self.forward_nav(
+                    scope,
+                    Scope::Host(host.id.clone()),
+                    host.name.clone(),
+                    visible.len(),
+                    path.len(),
+                    self.host_panel.read(cx).recent_host_icon(host, cx),
+                    cx,
+                ));
+            }
+            match scope {
+                Scope::Host(id) if *id != host.id => continue,
+                Scope::Group(id) if !path.iter().any(|&n| groups[n].id == *id) => continue,
+                Scope::Running => visible.retain(|r| {
+                    matches!(self.rule_state(None, &r.id), TunnelState::Listening { .. })
+                }),
+                Scope::Failed => visible
+                    .retain(|r| matches!(self.rule_state(None, &r.id), TunnelState::Error(_))),
+                _ => {}
+            }
+            if visible.is_empty() {
+                continue;
+            }
+            list = list.child(
+                h_flex()
+                    .flex_none()
+                    .gap_2()
                     .px_3()
-                    .pb_2()
+                    .py_1p5()
+                    .bg(visual::chrome(cx))
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(host.name.clone()),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(host.address.clone()),
+                    )
+                    .child(div().flex_1())
+                    .child(div().text_xs().child(visible.len().to_string())),
+            );
+            if let Some(id) = &self.forwarding.newest {
+                visible.sort_by_key(|rule| rule.id != *id);
+            }
+            for rule in visible {
+                list = list.child(self.forward_row(
+                    host,
+                    host.http_alias.as_deref(),
+                    rule,
+                    None,
+                    index,
+                    cx,
+                ));
+                index += 1;
+            }
+        }
+        if index == 0 {
+            list = list.child(
+                div()
+                    .p_4()
                     .text_sm()
                     .text_color(cx.theme().muted_foreground)
-                    .child(hint),
-            )
-            .child(tool_search(search, "forward-search", cx))
+                    .child(if *scope == Scope::Running {
+                        t!("No forwarding rules are running.")
+                    } else {
+                        t!("No matching hosts or rules")
+                    }),
+            );
+        }
+        body.gap_3()
             .child(
                 h_flex()
-                    .mt_2()
+                    .gap_3()
+                    .flex_none()
+                    .child(div().flex_1().min_w_0().child(tool_search(
+                        search,
+                        "forward-search",
+                        cx,
+                    )))
+                    .child(create),
+            )
+            .child(
+                h_flex()
                     .flex_1()
                     .min_h_0()
+                    .gap_2()
                     .child(sidebar)
-                    .child(div().flex_1().min_w_0().h_full().child(content)),
+                    .child(list),
+            )
+            .child(
+                h_flex()
+                    .flex_none()
+                    .gap_3()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(format!("{} {running}", t!("Running")))
+                    .child(format!("{} {stopped}", t!("Stopped")))
+                    .child(format!("{} {failed}", t!("Forwarding errors")))
+                    .child(div().flex_1())
+                    .child(t!("Closing this dialog keeps forwarding active.")),
             )
             .into_any_element()
     }
+
+    fn forwarding_data(
+        &self,
+    ) -> Result<(Vec<Host>, Vec<wqshell_hosts::Group>, Vec<ForwardRule>), String> {
+        Ok((
+            self.store.hosts().map_err(|e| e.to_string())?,
+            self.store.groups().map_err(|e| e.to_string())?,
+            self.store.all_forward_rules().map_err(|e| e.to_string())?,
+        ))
+    }
+
+    fn forward_nav(
+        &self,
+        selected: &Scope,
+        key: Scope,
+        label: String,
+        count: usize,
+        depth: usize,
+        icon: AnyElement,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        h_flex()
+            .id(ElementId::Name(key.element_id().into()))
+            .test_support()
+            .flex_none()
+            .cursor_pointer()
+            .rounded_md()
+            .gap_1p5()
+            .pl(px(8. + (depth.min(6) * 12) as f32))
+            .pr_2()
+            .h(px(30.))
+            .when(&key == selected, |row| {
+                row.bg(visual::selected(cx)).text_color(visual::icon(cx))
+            })
+            .hover(|row| row.bg(visual::hover(cx)))
+            .child(icon)
+            .child(div().min_w_0().flex_1().truncate().text_sm().child(label))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(count.to_string()),
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.forwarding.selected = key.clone();
+                cx.notify();
+            }))
+    }
+}
+
+#[derive(Clone, Default, PartialEq, Eq)]
+enum Scope {
+    #[default]
+    All,
+    Running,
+    Failed,
+    Group(String),
+    Host(String),
+}
+impl Scope {
+    fn element_id(&self) -> String {
+        match self {
+            Self::All => "forward-all".into(),
+            Self::Running => "forward-running".into(),
+            Self::Failed => "forward-failed".into(),
+            Self::Group(id) => format!("forward-group-{id}"),
+            Self::Host(id) => format!("forward-host-{id}"),
+        }
+    }
+}
+
+fn group_path(host: &Host, groups: &[wqshell_hosts::Group]) -> Vec<usize> {
+    let mut path = vec![];
+    let mut parent = host.group_id.as_ref();
+    while let Some(n) = parent.and_then(|id| groups.iter().position(|g| g.id == *id)) {
+        if path.contains(&n) {
+            break;
+        }
+        path.push(n);
+        parent = groups[n].parent_id.as_ref();
+    }
+    path.reverse();
+    path
+}
+
+fn rule_matches(
+    rule: &ForwardRule,
+    host: &Host,
+    state: &TunnelState,
+    shared_port: u16,
+    query: &str,
+) -> bool {
+    let domain = if rule.direction == ForwardDirection::Http {
+        crate::forward_dialog::effective_http_domain(&rule.listen_host, host.http_alias.as_deref())
+    } else {
+        String::new()
+    };
+    let (port, live) = match state {
+        TunnelState::Listening {
+            port, http_domain, ..
+        } => (*port, http_domain.as_deref().unwrap_or_default()),
+        _ => (
+            if domain.is_empty() {
+                rule.listen_port
+            } else {
+                shared_port
+            },
+            "",
+        ),
+    };
+    format!(
+        "{} {} {}:{} {}:{} {domain}:{port} {live}",
+        rule.name,
+        forward_rule_label(rule),
+        rule.listen_host,
+        port,
+        rule.target_host,
+        rule.target_port
+    )
+    .to_lowercase()
+    .contains(query)
 }

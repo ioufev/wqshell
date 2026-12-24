@@ -337,6 +337,8 @@ pub struct SettingsExtras {
     #[serde(default)]
     pub file_icon_theme: crate::file_icons::FileIconTheme,
     #[serde(default)]
+    pub show_forwarding_button: bool,
+    #[serde(default)]
     pub show_host_address: bool,
     #[serde(default)]
     pub shell_integration: bool,
@@ -379,6 +381,7 @@ pub struct Settings {
     pub language: Language,
     pub appearance: Appearance,
     pub interface_font_size: u32,
+    pub show_forwarding_button: bool,
     pub show_host_address: bool,
     pub shell_integration: bool,
     pub minimize_on_close: bool,
@@ -410,6 +413,7 @@ impl Default for Settings {
             language: Language::default(),
             appearance: Appearance::default(),
             interface_font_size: 14,
+            show_forwarding_button: false,
             show_host_address: false,
             shell_integration: false,
             minimize_on_close: false,
@@ -505,6 +509,7 @@ impl Settings {
             settings.http_forward_port = port;
         }
         settings.file_icon_theme = extras.file_icon_theme;
+        settings.show_forwarding_button = extras.show_forwarding_button;
         settings.show_host_address = extras.show_host_address;
         settings.shell_integration = extras.shell_integration;
         settings.minimize_on_close = extras.minimize_on_close;
@@ -604,6 +609,7 @@ impl Settings {
             ask_download_destination: self.ask_download_destination,
             http_forward_port: Some(self.http_forward_port),
             file_icon_theme: self.file_icon_theme,
+            show_forwarding_button: self.show_forwarding_button,
             show_host_address: self.show_host_address,
             shell_integration: self.shell_integration,
             minimize_on_close: self.minimize_on_close,
@@ -889,6 +895,9 @@ mod tests {
     #[test]
     fn http_forward_port_round_trips_and_defaults_for_old_settings() {
         let default = wqshell_ssh::DEFAULT_HTTP_FORWARD_PORT;
+        assert!(!Settings::parse("").show_forwarding_button);
+        let enabled = Settings { show_forwarding_button: true, ..Settings::default() };
+        assert!(Settings::parse(&enabled.serialize()).show_forwarding_button);
         assert_eq!(Settings::parse("").http_forward_port, default);
         assert_eq!(
             Settings::parse("http_forward_port = 0").http_forward_port,

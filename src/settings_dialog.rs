@@ -44,6 +44,7 @@ pub struct SettingsCallbacks {
     pub scheme: Rc<SchemeCallback>,
     pub font: Rc<FontCallback>,
     pub extended: Rc<ExtendedCallback>,
+    pub open_forwarding: Rc<dyn Fn(&mut App)>,
     pub http_forward_port: Rc<HttpForwardPortCallback>,
     pub sync: Option<Rc<dyn Fn(bool, &mut Window, &mut App) -> AnyElement>>,
 }
@@ -146,6 +147,7 @@ fn build_settings(
         scheme: change_scheme_inner,
         font: change_font_inner,
         extended: change_extended,
+        open_forwarding,
         http_forward_port: change_http_forward_port,
         sync,
     } = callbacks;
@@ -709,6 +711,27 @@ fn build_settings(
                                     .gap_3()
                                     .child(div().text_lg().font_weight(FontWeight::SEMIBOLD)
                                         .child(t!("Port forwarding")))
+                                    .child(preference_row(t!("Forwarding manager"),
+                                        Button::new("settings-open-forwarding").small().outline()
+                                            .label(t!("Open manager"))
+                                            .on_click({
+                                                let open = open_forwarding.clone();
+                                                move |_, _, cx| open(cx)
+                                            })))
+                                    .child(preference_row(t!("Show port forwarding in toolbar"),
+                                        Switch::new("show-forwarding-button").small()
+                                            .checked(extended_settings.borrow().show_forwarding_button)
+                                            .accessibility_label(t!("Show port forwarding in toolbar"))
+                                            .on_click({
+                                                let settings = extended_settings.clone();
+                                                let change = on_extended_change_for_content.clone();
+                                                move |show, window, cx| {
+                                                    let mut next = settings.borrow().clone();
+                                                    next.show_forwarding_button = *show;
+                                                    change(next, window, cx);
+                                                }
+                                            })))
+                                    .child(div().my_1().h(px(1.)).bg(visual::divider(cx)))
                                     .child(div().text_sm().font_weight(FontWeight::MEDIUM)
                                         .child(t!("HTTP mapping")))
                                     .child(h_flex()

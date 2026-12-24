@@ -47,7 +47,7 @@ fn group_index(groups: &[Group], id: Option<&str>) -> usize {
         .map_or(0, |index| index + 1)
 }
 
-fn group_choices(groups: &[Group], root: String) -> Vec<String> {
+pub(crate) fn group_choices(groups: &[Group], root: String) -> Vec<String> {
     let by_id: std::collections::HashMap<_, _> = groups
         .iter()
         .map(|group| (group.id.as_str(), group))

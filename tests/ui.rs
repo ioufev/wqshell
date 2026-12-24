@@ -132,6 +132,7 @@ impl SettingsHarness {
             cx,
             next_settings,
             settings_dialog::SettingsCallbacks {
+                open_forwarding: Rc::new(|_| {}),
                 sync: None,
                 language: Rc::new(move |value, _, cx| {
                     callback_language.set(value);
@@ -2494,6 +2495,119 @@ fn repeated_double_click_opens_independent_session_tabs(cx: &mut TestAppContext)
 }
 
 #[gpui_kit::test]
+fn forwarding_manager_opens_from_settings_without_shortcut(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let handle = cx.open_window(size(px(960.), px(680.)), |window, cx| {
+        let view = cx.new(|cx| Workspace::new_with_settings(Store::open_in_memory().unwrap(),
+            Arc::new(MemorySecretStore::default()), Settings::default(), window, cx));
+        Root::new(view, window, cx)
+    });
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("global-forwarding").is_none());
+        window.click("settings", cx);
+    }).unwrap();
+    let settings = cx.windows().into_iter().find(|w| *w != handle.into()).unwrap();
+    cx.update_window(settings, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("settings-port-forwarding", cx);
+        window.render_frame(cx);
+        window.click("settings-open-forwarding", cx);
+    }).unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("forward-manager").is_some());
+        assert!(window.try_find("forward-all").is_none());
+    }).unwrap();
+}
+
+#[gpui_kit::test]
+fn forwarding_overview_groups_saved_rules_and_filters_hosts(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let store = Store::open_in_memory().unwrap();
+    let parent = store.create_group("Cloud", None).unwrap();
+    let child = store.create_group("Dev", Some(&parent.id)).unwrap();
+    let unused = store.create_group("Empty", None).unwrap();
+    let mut idle = Host::new("idle", "10.1.0.1", "ops");
+    idle.group_id = Some(unused.id.clone());
+    store.save_host(&idle).unwrap();
+    let mut web = Host::new("web", "10.1.0.2", "ops");
+    web.http_alias = Some("dev".into());
+    web.group_id = Some(child.id.clone());
+    let other = Host::new("db", "10.1.0.3", "ops");
+    for host in [&web, &other] {
+        store.save_host(host).unwrap();
+        store.save_forward_rule(&wqshell_hosts::ForwardRule {
+            id: host.id.clone(), name: host.name.clone(), host_id: host.id.clone(),
+            direction: if host == &web {ForwardDirection::Http} else {ForwardDirection::Local},
+            listen_host: if host == &web {"draw.old.localhost".into()} else {"127.0.0.1".into()},
+            listen_port: 8080, target_host: "127.0.0.1".into(), target_port: 5000, enabled: false,
+        }).unwrap();
+    }
+    let check = store.clone();
+    let handle = cx.open_window(size(px(1080.), px(760.)), |window, cx| {
+        let view = cx.new(|cx| Workspace::new_with_settings(store, Arc::new(MemorySecretStore::default()),
+            Settings { show_forwarding_button: true, ..Settings::default() }, window, cx));
+        Root::new(view, window, cx)
+    });
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("global-forwarding", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("forward-row-1").is_some());
+        assert!(window.try_find(format!("forward-host-{}", idle.id)).is_none());
+        assert!(window.try_find(format!("forward-group-{}", unused.id)).is_none());
+        assert!(window.try_find(format!("forward-host-{}", web.id)).is_some());
+        window.click(format!("forward-group-{}", parent.id), cx);
+        window.render_frame(cx);
+        assert!(window.try_find("forward-row-0").is_some());
+        assert!(window.try_find("forward-row-1").is_none());
+        window.click("forward-running", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("forward-row-0").is_none());
+        window.click("forward-all", cx);
+        window.click("forward-search", cx);
+        window.input("draw.dev.localhost", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("forward-row-0").is_some());
+        assert!(window.try_find("forward-row-1").is_none());
+        window.click("new-forward-rule", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("forward-host-picker").is_some());
+        window.click("forward-host-picker", cx);
+        window.render_frame(cx);
+    }).unwrap();
+    cx.executor().advance_clock(std::time::Duration::from_millis(200));
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.input("10.1.0.1", cx);
+        window.render_frame(cx);
+    }).unwrap();
+    cx.executor().advance_clock(std::time::Duration::from_millis(300));
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.press("enter", cx);
+    }).unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("rule-listen-port", cx);
+        window.input("19090", cx);
+        window.click("rule-target-port", cx);
+        window.input("9090", cx);
+        window.click("add-rule", cx);
+        window.render_frame(cx);
+        assert_eq!(check.forward_rules(&idle.id).unwrap().len(), 1, "{:?}", check.all_forward_rules());
+        assert!(window.try_find(format!("forward-group-{}", unused.id)).is_some());
+        assert!(window.try_find(format!("forward-host-{}", idle.id)).is_some());
+        assert!(window.try_find("forward-row-1").is_none());
+    }).unwrap();
+}
+
+#[gpui_kit::test]
 fn forward_rules_are_managed_through_the_dialog(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let store = Store::open_in_memory().unwrap();
@@ -2567,9 +2681,7 @@ fn forward_rules_are_managed_through_the_dialog(cx: &mut TestAppContext) {
         gpui_kit::component::WindowExt::close_dialog(window, cx);
         window.render_frame(cx);
         assert!(window.try_find("forward-manager").is_none());
-        window.click("global-forwarding", cx);
-        window.render_frame(cx);
-        assert!(window.find("forward-manager").visible());
+        assert!(window.try_find("global-forwarding").is_none());
     }).unwrap();
     assert!(store_check.forward_rules(&host_id).unwrap().is_empty());
     cx.update_window(handle.into(), |_, window, cx| {
@@ -3648,6 +3760,13 @@ fn extended_settings_pages_apply_and_persist_changes(cx: &mut TestAppContext) {
         window.click("close-action-false", cx);
         window.render_frame(cx);
         assert!(!settings.borrow().minimize_on_close);
+        window.click("settings-port-forwarding", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("settings-open-forwarding").is_some());
+        assert!(!settings.borrow().show_forwarding_button);
+        window.click("show-forwarding-button", cx);
+        window.render_frame(cx);
+        assert!(settings.borrow().show_forwarding_button);
         window.click("settings-hosts", cx);
         window.render_frame(cx);
         assert!(window.try_find("host-icon-style-custom").is_none());

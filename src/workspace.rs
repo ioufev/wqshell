@@ -137,6 +137,7 @@ pub struct Workspace {
     monitor: Entity<MonitorPanel>,
     recent_hosts: Vec<String>,
     forwarding: forwarding::Manager,
+    show_forwarding_button: bool,
     home_tab_open: bool,
     manager_panel: Entity<HostPanel>,
     home_return: Option<usize>,
@@ -1060,6 +1061,7 @@ impl Workspace {
         Self {
             recent_hosts: store.recent_host_ids().unwrap_or_default(),
             forwarding: Default::default(),
+            show_forwarding_button: settings.show_forwarding_button,
             home_tab_open: false,
             manager_panel,
             store,
@@ -1132,6 +1134,7 @@ impl Workspace {
             appearance: self.appearance,
             interface_font_size: (cx.theme().font_size.as_f32() * 0.875).round() as u32,
             minimize_on_close: cx.global::<MinimizeOnClose>().0,
+            show_forwarding_button: self.show_forwarding_button,
             show_host_address: self.host_panel.read(cx).show_host_address,
             host_icons: self.host_panel.read(cx).host_icons.clone(),
             host_icon_style: self.host_panel.read(cx).host_icon_style,
@@ -1317,6 +1320,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<String> {
+        self.show_forwarding_button = next.show_forwarding_button;
         gpui_kit::component::theme::Theme::global_mut(cx).font_size = px(next.interface_font_size as f32 / 0.875);
         self.host_panel.update(cx, |panel, cx| {
             if panel.show_host_address != next.show_host_address
@@ -1440,6 +1444,8 @@ impl Workspace {
         let font_workspace = cx.entity().clone();
         let extended_workspace = cx.entity().clone();
         let forwarding_workspace = cx.entity().clone();
+        let manager_workspace = cx.entity().downgrade();
+        let main_window = self.window_handle;
         let sync_store = self.store.clone();
         let sync_secrets = self.secrets.clone();
         let settings = self.current_settings(cx);
@@ -1474,6 +1480,14 @@ impl Workspace {
                         workspace.set_terminal_font(family, size, line_height, window, cx);
                     });
                     cx.refresh_windows();
+                }),
+                open_forwarding: Rc::new(move |cx| {
+                    let _ = main_window.update(cx, |_, window, cx| {
+                        window.activate_window();
+                        let _ = manager_workspace.update(cx, |this, cx| {
+                            this.open_forwarding_manager(String::new(), window, cx);
+                        });
+                    });
                 }),
                 http_forward_port: Rc::new(move |port, window, cx| {
                     forwarding_workspace.update(cx, |workspace, cx| {
@@ -4020,7 +4034,7 @@ impl Workspace {
             .gap_0p5()
             .px_2()
             .when(!fullscreen, |toolbar| {
-                toolbar.child(self.forwarding_button(cx)).child(self.quick_popover(true, cx))
+                toolbar.when(self.show_forwarding_button, |bar| bar.child(self.forwarding_button(cx))).child(self.quick_popover(true, cx))
                     .child(self.quick_popover(false, cx))
                     .child(div().w(px(1.)).h(px(14.)).mx_1().bg(visual::divider(cx)))
                     .child(
@@ -4429,7 +4443,7 @@ impl Workspace {
                             .w(px(layout_controls_width))
                             .child(if self.active_tab.is_none() {
                                 h_flex().justify_end().px_2().gap_1()
-                                    .child(self.forwarding_button(cx)).child(self.quick_popover(true,cx))
+                                    .when(self.show_forwarding_button, |bar| bar.child(self.forwarding_button(cx))).child(self.quick_popover(true,cx))
                                     .child(self.quick_popover(false,cx)).into_any_element()
                             } else {
                                 self.render_terminal_layout_controls(cx).into_any_element()
@@ -4952,7 +4966,7 @@ impl Workspace {
                 .get(&tab_id)
                 .and_then(|state| state.transfers.clone())
                 .map_or_else(|| div().into_any_element(), IntoElement::into_any_element),
-            ToolKind::Forwarding => self.render_forwarding_panel(host, Some(tab_id), None, cx),
+            ToolKind::Forwarding => self.render_forwarding_panel(host, Some(tab_id), cx),
             ToolKind::RouteTrace => self
                 .tool_states
                 .get(&tab_id)
@@ -5204,19 +5218,267 @@ impl Workspace {
         });
     }
 
+    fn forward_row(
+        &self,
+        host: &Host,
+        host_alias: Option<&str>,
+        rule: &wqshell_hosts::ForwardRule,
+        tab_id: Option<usize>,
+        index: usize,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let state = self.rule_state(tab_id, &rule.id);
+        let independent = self.forwarding.running(&rule.id);
+        let delete_host = host.clone();
+        let toggle_host = host.clone();
+        let rule_id = rule.id.clone();
+        let toggle_rule_id = rule_id.clone();
+        let configured_domain = (rule.direction == ForwardDirection::Http).then(|| {
+            crate::forward_dialog::effective_http_domain(&rule.listen_host, host_alias)
+        });
+        let active_domain = match state {
+            TunnelState::Listening { http_domain, .. } => http_domain.as_deref(),
+            _ => None,
+        };
+        let displayed_domain = active_domain.or(configured_domain.as_deref());
+        let status = match state {
+            TunnelState::Stopped => t!("Stopped").into_owned(),
+            TunnelState::Starting => t!("Starting…").into_owned(),
+            TunnelState::Listening { .. } if let Some(domain) = active_domain => {
+                if configured_domain.as_deref() == Some(domain) {
+                    t!("Running").into_owned()
+                } else {
+                    t!("Restart forwarding to use {domain}", domain = configured_domain.as_deref().unwrap_or(domain)).into_owned()
+                }
+            }
+            TunnelState::Listening { port, .. } => {
+                t!("Listening on port {port}", port = port).into_owned()
+            }
+            TunnelState::Stopping => t!("Stopping…").into_owned(),
+            TunnelState::Error(_) => t!("Failed").into_owned(),
+        };
+        let status = if state.active() {
+            let owner = if independent { t!("Independent") } else { t!("Terminal") };
+            format!("{owner} · {status}")
+        } else { status };
+        let listening = matches!(state, TunnelState::Listening { .. });
+        let can_cancel = independent && matches!(state, TunnelState::Starting);
+        let toggle_label = if listening || can_cancel {
+            t!("Stop forwarding")
+        } else {
+            t!("Start forwarding")
+        };
+        let direction = match rule.direction {
+            ForwardDirection::Http => t!("HTTP mapping"),
+            ForwardDirection::Local => t!("Local (-L)"),
+            ForwardDirection::Remote => t!("Remote (-R)"),
+            ForwardDirection::Dynamic => t!("Dynamic (-D)"),
+        };
+        let title = if rule.name.is_empty() {
+            if rule.direction == ForwardDirection::Http {
+                let domain = rule.listen_host.strip_suffix(".localhost").unwrap_or(&rule.listen_host);
+                domain.rsplit_once('.').map_or(domain, |(service, _)| service).to_owned()
+            } else if rule.direction == ForwardDirection::Dynamic {
+                direction.to_string()
+            } else {
+                format!("{}:{}", rule.target_host, rule.target_port)
+            }
+        } else {
+            rule.name.clone()
+        };
+        let port = match state {
+            TunnelState::Listening { port, .. } => *port,
+            _ if displayed_domain.is_some() => http_mapping_port(cx),
+            _ => rule.listen_port,
+        };
+        let address = match displayed_domain {
+            Some(domain) => wqshell_ssh::http_forward_origin(domain, port),
+            None if rule.direction == ForwardDirection::Remote && !rule.listen_host.is_empty() =>
+                format_forward_endpoint(&rule.listen_host, port),
+            None => format!("127.0.0.1:{port}"),
+        };
+        let is_http = displayed_domain.is_some();
+        let access = (!is_http || listening).then(|| address.clone());
+        let target = if rule.direction == ForwardDirection::Dynamic {
+            "SOCKS5".to_owned()
+        } else {
+            format_forward_endpoint(&rule.target_host, rule.target_port)
+        };
+        let rule_to_edit = rule.clone();
+        let edit_host = host.clone();
+        let store = self.store.clone();
+        let workspace = cx.entity().downgrade();
+        let status_color = match state {
+            TunnelState::Listening { .. } => visual::success_icon(cx),
+            TunnelState::Error(_) => cx.theme().danger,
+            TunnelState::Starting | TunnelState::Stopping => cx.theme().primary,
+            TunnelState::Stopped => cx.theme().muted_foreground,
+        };
+        h_flex()
+            .id(ElementId::Name(format!("forward-row-{index}").into()))
+            .test_support()
+            .items_center()
+            .gap_2()
+            .px_3()
+            .py_2()
+            .border_b_1()
+            .border_color(visual::divider(cx))
+            .child(
+                Icon::new(if is_http { IconName::Link2 } else { IconName::ArrowLeftRight })
+                    .xsmall()
+                    .text_color(visual::icon(cx)),
+            )
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_0p5()
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .items_center()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .min_w_0().truncate().child(title),
+                            )
+                            .child(div().text_xs().rounded_sm().px_1().bg(visual::chrome(cx))
+                                .text_color(cx.theme().muted_foreground).child(direction))
+                            .child(div().text_xs().text_color(status_color).child(status)),
+                    )
+                    .child(h_flex().min_w_0().gap_2().text_sm()
+                        .font(font(cx.theme().mono_font_family.clone()))
+                        .child(div().id(("forward-address",index)).min_w_0().truncate()
+                            .text_color(visual::icon(cx))
+                            .cursor_pointer().child(address.clone())
+                            .tooltip({
+                                let address = address.clone();
+                                move |_,cx| cx.new(|_| gpui_kit::component::tooltip::Tooltip::new(address.clone())).into()
+                            })
+                            .on_click(move |_,_,cx| {
+                                if is_http && listening { cx.open_url(&address); }
+                                else { cx.write_to_clipboard(ClipboardItem::new_string(address.clone())); }
+                            }))
+                        .child(div().min_w_0().truncate().text_color(cx.theme().muted_foreground)
+                            .child(format!("→ {target}"))))
+                    .when_some(match state { TunnelState::Error(error) => Some(error.clone()), _ => None },
+                        |col, error| col.child(div().text_xs().text_color(cx.theme().danger).child(error))),
+            )
+            .when_some(access, |row, address| {
+                let copy_address = address.clone();
+                row.child(
+                    Button::new(("copy-forward-address", index))
+                        .auxiliary_tool()
+                        .xsmall()
+                        .icon(IconName::Copy)
+                        .tooltip(t!("Copy address"))
+                        .on_click(move |_, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(
+                                copy_address.clone(),
+                            ))
+                        }),
+                )
+                .when(
+                    rule.direction == ForwardDirection::Http,
+                    |row| {
+                        row.child(
+                            Button::new(("open-http-forward", index))
+                                .tool()
+                                .xsmall()
+                                .icon(IconName::ExternalLink)
+                                .tooltip(t!("Open in browser"))
+                                .on_click(move |_, _, cx| cx.open_url(&address)),
+                        )
+                    },
+                )
+            })
+            .child(
+                Button::new(("edit-forward-rule", index))
+                    .tool()
+                    .xsmall()
+                    .icon(IconName::Pencil)
+                    .tooltip(if state.active() {
+                        t!("Stop the rule before editing")
+                    } else {
+                        t!("Edit forwarding rule")
+                    })
+                    .disabled(state.active() || state.busy())
+                    .on_click(move |_, window, cx| {
+                        let workspace = workspace.clone();
+                        crate::forward_dialog::open_edit(
+                            &edit_host,
+                            store.clone(),
+                            rule_to_edit.clone(),
+                            window,
+                            cx,
+                            Rc::new(move |_, _, cx| {
+                                let _ = workspace.update(cx, |_, cx| cx.notify());
+                            }),
+                        );
+                    }),
+            )
+            .child(
+                gpui_kit::component::switch::Switch::new(ElementId::Name(
+                    format!("toggle-forward-{index}").into(),
+                ))
+                .checked(listening || can_cancel)
+                .accessibility_label(toggle_label)
+                .disabled(state.busy() && !can_cancel)
+                .on_click(cx.listener(
+                    move |this, enabled: &bool, _, cx| {
+                        if *enabled {
+                            if let Some(id) = tab_id {
+                                this.start_tunnel(id, &toggle_host, toggle_rule_id.clone(), cx);
+                            } else {
+                                this.start_independent(&toggle_host, toggle_rule_id.clone(), cx);
+                            }
+                        } else {
+                            this.stop_rule(&toggle_rule_id, cx);
+                        }
+                    },
+                )),
+            )
+            .child(
+                Button::new(("more-forward-actions", index))
+                    .disabled(state.busy())
+                    .auxiliary_tool()
+                    .xsmall()
+                    .icon(IconName::Ellipsis)
+                    .tooltip(t!("More actions"))
+                    .dropdown_menu_with_anchor(Anchor::TopRight, {
+                        let workspace = cx.entity().downgrade();
+                        move |menu, _, _| {
+                            let workspace = workspace.clone();
+                            let host = delete_host.clone();
+                            let id = rule_id.clone();
+                            menu.item(PopupMenuItem::new(t!("Delete")).on_click(
+                                move |_, window, cx| {
+                                    let _ = workspace.update(cx, |this, cx| {
+                                        this.delete_tunnel_rule(
+                                            &host,
+                                            id.clone(),
+                                            window,
+                                            cx,
+                                        );
+                                    });
+                                },
+                            ))
+                        }
+                    }),
+            )
+            .into_any_element()
+    }
+
     fn render_forwarding_panel(
         &self,
         host: &Host,
         tab_id: Option<usize>,
-        filter: Option<&BTreeSet<String>>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let saved_host = self.store.host(&host.id).ok().flatten();
         let host_alias = saved_host.as_ref().unwrap_or(host).http_alias.as_deref();
-        let mut rules = self.store.forward_rules(&host.id).unwrap_or_default();
-        if let Some(filter) = filter {
-            rules.retain(|rule| filter.contains(&rule.id));
-        }
+        let rules = self.store.forward_rules(&host.id).unwrap_or_default();
         let edit_host = host.clone();
         let edit_store = self.store.clone();
         let workspace = cx.entity().downgrade();
@@ -5236,244 +5498,7 @@ impl Workspace {
             );
         } else {
             list = list.children(rules.iter().enumerate().map(|(index, rule)| {
-                let state = self.rule_state(tab_id, &rule.id);
-                let independent = self.forwarding.running(&rule.id);
-                let delete_host = host.clone();
-                let toggle_host = host.clone();
-                let rule_id = rule.id.clone();
-                let toggle_rule_id = rule_id.clone();
-                let configured_domain = (rule.direction == ForwardDirection::Http).then(|| {
-                    crate::forward_dialog::effective_http_domain(&rule.listen_host, host_alias)
-                });
-                let active_domain = match state {
-                    TunnelState::Listening { http_domain, .. } => http_domain.as_deref(),
-                    _ => None,
-                };
-                let displayed_domain = active_domain.or(configured_domain.as_deref());
-                let status = match state {
-                    TunnelState::Stopped => t!("Stopped").into_owned(),
-                    TunnelState::Starting => t!("Starting…").into_owned(),
-                    TunnelState::Listening { .. } if let Some(domain) = active_domain => {
-                        if configured_domain.as_deref() == Some(domain) {
-                            t!("Running").into_owned()
-                        } else {
-                            t!("Restart forwarding to use {domain}", domain = configured_domain.as_deref().unwrap_or(domain)).into_owned()
-                        }
-                    }
-                    TunnelState::Listening { port, .. } => {
-                        t!("Listening on port {port}", port = port).into_owned()
-                    }
-                    TunnelState::Stopping => t!("Stopping…").into_owned(),
-                    TunnelState::Error(error) => error.to_string(),
-                };
-                let status = if state.active() {
-                    let owner = if independent { t!("Independent") } else { t!("Terminal") };
-                    format!("{owner} · {status}")
-                } else { status };
-                let listening = matches!(state, TunnelState::Listening { .. });
-                let can_cancel = independent && matches!(state, TunnelState::Starting);
-                let toggle_label = if listening || can_cancel {
-                    t!("Stop forwarding")
-                } else {
-                    t!("Start forwarding")
-                };
-                let direction = match rule.direction {
-                    ForwardDirection::Http => t!("HTTP mapping"),
-                    ForwardDirection::Local => t!("Local (-L)"),
-                    ForwardDirection::Remote => t!("Remote (-R)"),
-                    ForwardDirection::Dynamic => t!("Dynamic (-D)"),
-                };
-                let title = if rule.name.is_empty() {
-                    if rule.direction == ForwardDirection::Http {
-                        let domain = rule.listen_host.strip_suffix(".localhost").unwrap_or(&rule.listen_host);
-                        domain.rsplit_once('.').map_or(domain, |(service, _)| service).to_owned()
-                    } else if rule.direction == ForwardDirection::Dynamic {
-                        direction.to_string()
-                    } else {
-                        format!("{}:{}", rule.target_host, rule.target_port)
-                    }
-                } else {
-                    rule.name.clone()
-                };
-                let port = match state {
-                    TunnelState::Listening { port, .. } => *port,
-                    _ => rule.listen_port,
-                };
-                let access = match rule.direction {
-                    ForwardDirection::Http if listening => Some(format!(
-                        "{}/",
-                        wqshell_ssh::http_forward_origin(displayed_domain.unwrap_or(&rule.listen_host), port)
-                    )),
-                    ForwardDirection::Http => None,
-                    ForwardDirection::Remote => {
-                        Some(format_forward_endpoint(&rule.listen_host, port))
-                    }
-                    _ => Some(format!("127.0.0.1:{port}")),
-                };
-                let rule_to_edit = rule.clone();
-                let edit_host = host.clone();
-                let store = self.store.clone();
-                let workspace = workspace.clone();
-                let status_color = match state {
-                    TunnelState::Listening { .. } => visual::success_icon(cx),
-                    TunnelState::Error(_) => cx.theme().danger,
-                    TunnelState::Starting | TunnelState::Stopping => cx.theme().primary,
-                    TunnelState::Stopped => cx.theme().muted_foreground,
-                };
-                h_flex()
-                    .id(ElementId::Name(format!("forward-row-{index}").into()))
-                    .test_support()
-                    .items_center()
-                    .gap_2()
-                    .px_3()
-                    .py_2()
-                    .border_b_1()
-                    .border_color(visual::divider(cx))
-                    .child(
-                        Icon::new(IconName::ArrowLeftRight)
-                            .xsmall()
-                            .text_color(visual::purple_icon(cx)),
-                    )
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .gap_0p5()
-                            .child(
-                                h_flex()
-                                    .gap_2()
-                                    .items_center()
-                                    .child(
-                                        div()
-                                            .text_sm()
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .child(title),
-                                    )
-                                    .child(div().text_xs().text_color(status_color).child(status)),
-                            )
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .font(font(cx.theme().mono_font_family.clone()))
-                                    .child(format!(
-                                        "{} · {}",
-                                        direction,
-                                        match &access {
-                                            _ if let Some(domain) = displayed_domain => format!(
-                                                "{domain} → {}",
-                                                format_forward_endpoint(&rule.target_host, rule.target_port),
-                                            ),
-                                            Some(address) =>
-                                                format!("{address} · {}", forward_rule_label(rule)),
-                                            None => forward_rule_label(rule),
-                                        }
-                                    )),
-                            ),
-                    )
-                    .when_some(access, |row, address| {
-                        let copy_address = address.clone();
-                        row.child(
-                            Button::new(("copy-forward-address", index))
-                                .auxiliary_tool()
-                                .xsmall()
-                                .icon(IconName::Copy)
-                                .tooltip(t!("Copy address"))
-                                .on_click(move |_, _, cx| {
-                                    cx.write_to_clipboard(ClipboardItem::new_string(
-                                        copy_address.clone(),
-                                    ))
-                                }),
-                        )
-                        .when(
-                            rule.direction == ForwardDirection::Http,
-                            |row| {
-                                row.child(
-                                    Button::new(("open-http-forward", index))
-                                        .tool()
-                                        .xsmall()
-                                        .icon(IconName::ExternalLink)
-                                        .tooltip(t!("Open in browser"))
-                                        .on_click(move |_, _, cx| cx.open_url(&address)),
-                                )
-                            },
-                        )
-                    })
-                    .child(
-                        Button::new(("edit-forward-rule", index))
-                            .tool()
-                            .xsmall()
-                            .icon(IconName::Pencil)
-                            .tooltip(if state.active() {
-                                t!("Stop the rule before editing")
-                            } else {
-                                t!("Edit forwarding rule")
-                            })
-                            .disabled(state.active() || state.busy())
-                            .on_click(move |_, window, cx| {
-                                let workspace = workspace.clone();
-                                crate::forward_dialog::open_edit(
-                                    &edit_host,
-                                    store.clone(),
-                                    rule_to_edit.clone(),
-                                    window,
-                                    cx,
-                                    Rc::new(move |_, _, cx| {
-                                        let _ = workspace.update(cx, |_, cx| cx.notify());
-                                    }),
-                                );
-                            }),
-                    )
-                    .child(
-                        gpui_kit::component::switch::Switch::new(ElementId::Name(
-                            format!("toggle-forward-{index}").into(),
-                        ))
-                        .checked(listening || can_cancel)
-                        .accessibility_label(toggle_label)
-                        .disabled(state.busy() && !can_cancel)
-                        .on_click(cx.listener(
-                            move |this, enabled: &bool, _, cx| {
-                                if *enabled {
-                                    if let Some(id) = tab_id {
-                                        this.start_tunnel(id, &toggle_host, toggle_rule_id.clone(), cx);
-                                    } else {
-                                        this.start_independent(&toggle_host, toggle_rule_id.clone(), cx);
-                                    }
-                                } else {
-                                    this.stop_rule(&toggle_rule_id, cx);
-                                }
-                            },
-                        )),
-                    )
-                    .child(
-                        Button::new(("more-forward-actions", index))
-                            .disabled(state.busy())
-                            .auxiliary_tool()
-                            .xsmall()
-                            .icon(IconName::Ellipsis)
-                            .tooltip(t!("More actions"))
-                            .dropdown_menu_with_anchor(Anchor::TopRight, {
-                                let workspace = cx.entity().downgrade();
-                                move |menu, _, _| {
-                                    let workspace = workspace.clone();
-                                    let host = delete_host.clone();
-                                    let id = rule_id.clone();
-                                    menu.item(PopupMenuItem::new(t!("Delete")).on_click(
-                                        move |_, window, cx| {
-                                            let _ = workspace.update(cx, |this, cx| {
-                                                this.delete_tunnel_rule(
-                                                    &host,
-                                                    id.clone(),
-                                                    window,
-                                                    cx,
-                                                );
-                                            });
-                                        },
-                                    ))
-                                }
-                            }),
-                    )
-                    .into_any_element()
+                self.forward_row(host, host_alias, rule, tab_id, index, cx)
             }));
         }
         v_flex()
@@ -7600,7 +7625,7 @@ impl Render for Workspace {
                             .when(self.showing_home_tab(), |bar| bar.child(self.home_controls(cx)))
                             .child(div().flex_1().h_full().window_control_area(WindowControlArea::Drag))
                             .child(h_flex().gap_1().px_2().items_center()
-                                .child(self.forwarding_button(cx)).child(self.quick_popover(true, cx))
+                                .when(self.show_forwarding_button, |bar| bar.child(self.forwarding_button(cx))).child(self.quick_popover(true, cx))
                                 .child(div().h(px(14.)).w(px(1.)).bg(visual::divider(cx)))
                                 .child(self.quick_popover(false, cx)))
                             .when(cfg!(target_os = "windows") && !window.is_fullscreen(), |bar| {

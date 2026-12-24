@@ -4882,8 +4882,8 @@ _version: 2
   zh-CN: "没有匹配的主机或规则"
 
 "Port forwarding · {running} running · {failed} failed":
-  en: "Port forwarding · {running} running · {failed} failed"
-  zh-CN: "端口转发 · 运行中 {running} · 异常 {failed}"
+  en: "Port forwarding · %{running} running · %{failed} failed"
+  zh-CN: "端口转发 · 运行中 %{running} · 异常 %{failed}"
 "Export connections ({count})":
   en: "Export connections ({count})"
   zh-CN: "导出连接（{count} 台主机）"
@@ -4940,3 +4940,39 @@ _version: 2
 "Removed {count} temporary links.":
   en: "Removed {count} temporary links."
   zh-CN: "已清理 {count} 个临时硬链接。"
+
+"Show port forwarding in toolbar":
+  en: "Show port forwarding in toolbar"
+  zh-CN: "在工具栏显示端口转发按钮"
+
+"Open manager":
+  en: "Open manager"
+  zh-CN: "打开管理器"
+
+"All rules":
+  en: "All rules"
+  zh-CN: "全部规则"
+
+"No forwarding rules are running.":
+  en: "No forwarding rules are running."
+  zh-CN: "暂无运行中的转发规则。"
+
+"Select SSH host":
+  en: "Select SSH host"
+  zh-CN: "选择 SSH 主机"
+
+"SSH host":
+  en: "SSH host"
+  zh-CN: "SSH 主机"
+
+"Access remote services securely over SSH.":
+  en: "Access remote services securely over SSH."
+  zh-CN: "通过 SSH 安全访问远程服务。"
+
+"Closing this dialog keeps forwarding active.":
+  en: "Closing this dialog keeps forwarding active."
+  zh-CN: "关闭弹窗后，转发仍会继续运行。"
+
+"Forwarding errors":
+  en: "Failed"
+  zh-CN: "异常"

@@ -1370,10 +1370,18 @@ impl Store {
         Self::read_forward_rules(&self.conn(), host_id)
     }
 
+    pub fn all_forward_rules(&self) -> Result<Vec<ForwardRule>> {
+        Self::query_forward_rules(&self.conn(), None)
+    }
+
     fn read_forward_rules(conn: &Connection, host_id: &str) -> Result<Vec<ForwardRule>> {
+        Self::query_forward_rules(conn, Some(host_id))
+    }
+
+    fn query_forward_rules(conn: &Connection, host_id: Option<&str>) -> Result<Vec<ForwardRule>> {
         let mut stmt = conn.prepare(
             "SELECT id, host_id, direction, listen_host, listen_port, target_host, target_port, enabled, name
-             FROM forward_rules WHERE host_id = ?1 ORDER BY rowid",
+             FROM forward_rules WHERE ?1 IS NULL OR host_id = ?1 ORDER BY rowid",
         )?;
         let rows = stmt.query_map([host_id], |row| {
             let direction: String = row.get(2)?;
