@@ -6918,7 +6918,7 @@ fn parse_processes(output: &str) -> Vec<ProcessInfo> {
                 command,
             })
         })
-        .take(500)
+        .take(32768)
         .collect()
 }
 
@@ -7087,39 +7087,63 @@ else
   mem=0
 fi
 printf '%s\n' "---WQSHELL-MEM---${mem:-0}"
-if ps -axo pid=,user=,pcpu=,rss=,args= >/dev/null 2>&1; then
-  ps -axo pid=,user=,pcpu=,rss=,args= 2>/dev/null
-elif ps -eo pid=,user=,pcpu=,rss=,args= >/dev/null 2>&1; then
-  ps -eo pid=,user=,pcpu=,rss=,args= 2>/dev/null
+if [ -r /proc/self/stat ]; then
+  # Numeric UIDs avoid blocking on directory services. Read start ticks in
+  # the same awk process, including on hosts with thousands of PIDs.
+  pagesize=$(getconf PAGESIZE 2>/dev/null || echo 4096)
+  if ps -p $$ -o uid=,pcpu=,rss= >/dev/null 2>&1; then
+    ps -eww -o pid=,uid=,pcpu=,rss=,args=
+  else
+    # BusyBox ps lacks pcpu. Live CPU samples replace the placeholder.
+    ps -o pid,user,rss,args | awk 'NR>1 { sub(/[^ ]+ +[^ ]+ +/, "&0 "); print }'
+  fi | awk -v pagesize="$pagesize" '
+    BEGIN {
+      OFS="\t"
+      while ((getline entry < "/etc/passwd") > 0) {
+        split(entry, a, ":")
+        users[a[3]]=a[1]
+      }
+      close("/etc/passwd")
+    }
+    $1 ~ /^[0-9]+$/ && NF>=4 {
+      pid=$1
+      path="/proc/" pid "/stat"
+      ok=(getline line < path)
+      close(path)
+      if (ok<=0) next
+      name=line
+      sub(/^[0-9]+ \(/, "", name)
+      sub(/\) [^)]*$/, "", name)
+      sub(/^.*\) /, "", line)
+      if (split(line, stat, " ")<22 || stat[20]!~/^[0-9]+$/) next
+      user=($2 in users ? users[$2] : $2)
+      cpu=$3
+      # BusyBox can print RSS with unit suffixes. Use the same pages as the monitor.
+      rss=sprintf("%.0f", stat[22]*pagesize/1024)
+      sub(/^[ \t]*/, "")
+      for (i=1;i<=4;i++) sub(/^[^ \t]+[ \t]*/, "")
+      gsub(/\t/, " ", name)
+      gsub(/\t/, " ")
+      print pid,user,cpu,rss,stat[20],name,substr($0,1,4096)
+      if (++count>=32768) exit
+    }
+    END { if (!count) exit 1 }'
 else
-  exit 0
-fi | {
-  count=0
-  while read -r pid user cpu rss args; do
-    count=$((count + 1))
-    [ "$count" -le 500 ] || break
-    case $pid in ''|*[!0-9]*) continue ;; esac
-    name=
-    if [ -r /proc/$pid/stat ]; then
-      stat=$(cat /proc/$pid/stat 2>/dev/null) || continue
-      name=${stat#*(}
-      name=${name%)*}
-      stat=${stat##*) }
-      set -- $stat
-      started=${20}
-      [ -n "$started" ] || continue
-      cmd=$(tr '\000\n\t' '   ' </proc/$pid/cmdline 2>/dev/null)
-      [ -n "$cmd" ] || cmd=$args
-    else
-      started=$(ps -p "$pid" -o lstart= 2>/dev/null | tr '\n\t' '  ')
-      [ -n "$started" ] || continue
-      cmd=$args
-    fi
-    args=$(printf '%s' "$cmd" | tr '\n\t' '  ')
-    name=$(printf '%s' "$name" | tr '\n\t' '  ')
-    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$pid" "$user" "$cpu" "$rss" "$started" "$name" "$args"
-  done
-}
+  # Keep the original spacing of lstart for PID reuse checks.
+  ps -axww -o pid=,user=,pcpu=,rss=,lstart=,args= | awk '
+    $1 ~ /^[0-9]+$/ && NF>=9 {
+      pid=$1; user=$2; cpu=$3; rss=$4
+      sub(/^[ \t]*/, "")
+      for (i=1;i<=4;i++) sub(/^[^ \t]+[ \t]*/, "")
+      started=substr($0,1,24)
+      cmd=substr($0,25,4096)
+      sub(/^[ \t]*/, "", cmd)
+      gsub(/\t/, " ", cmd)
+      printf "%s\t%s\t%s\t%s\t%s\t\t%s\n",pid,user,cpu,rss,started,cmd
+      if (++count>=32768) exit
+    }
+    END { if (!count) exit 1 }'
+fi
 "#
         .to_string(),
         ToolKind::Network => r#"export LC_ALL=C
@@ -7833,11 +7857,7 @@ mod tests {
                 .unwrap()
         };
         let pid = std::process::id();
-        // Scope the fixture before the production 500-row cap on busy hosts.
-        let output = run(&remote_tool_command(ToolKind::Processes).replace(
-            "    count=$((count + 1))",
-            &format!("    [ \"$pid\" = {pid} ] || continue\n    count=$((count + 1))"),
-        ));
+        let output = run(&remote_tool_command(ToolKind::Processes));
         let mut process = parse_processes(&String::from_utf8(output.stdout).unwrap())
             .into_iter()
             .find(|process| process.pid == pid)
@@ -7905,6 +7925,16 @@ mod tests {
         assert_eq!(socket_port("[::1]:443"), "443");
         assert_eq!(socket_host("*:*"), "*");
         assert_eq!(socket_port("*:*"), "*");
+    }
+
+    #[test]
+    fn process_memory_sort_includes_late_pids_on_busy_hosts() {
+        let output: String = (1..=750)
+            .map(|pid| format!("{pid}\troot\t0\t{pid}\t42\tapp\tapp\n"))
+            .collect();
+        let mut rows = parse_processes(&output);
+        rows.sort_by(|left, right| compare_processes(left, right, ProcessSort::Memory).reverse());
+        assert_eq!(rows[0].pid, 750);
     }
 
     #[test]
