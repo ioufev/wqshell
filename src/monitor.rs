@@ -68,7 +68,7 @@ impl CpuSampler {
     }
 }
 
-const MONITOR_COMMAND: &str = r#"
+const MONITOR_COMMAND: &str = concat!(r#"
 export LC_ALL=C
 printf 'hostname=%s\n' "$(hostname 2>/dev/null || uname -n)"
 printf 'os=%s %s\n' "$(uname -s)" "$(uname -r)"
@@ -192,15 +192,7 @@ if [ -r /proc/self/stat ] && [ -r /proc/uptime ] &&
   printf 'process_clock=%s %s %s\n' "$up" "$hz" "$pagesize"
   find /proc -maxdepth 2 -path '/proc/[0-9]*/stat' -exec cat {} + 2>/dev/null |
     awk -v self="$$" '
-      BEGIN {
-        cmd="ps -eo pid=,user:64= 2>/dev/null || ps -o pid,user 2>/dev/null"
-        while ((cmd | getline entry) > 0 && ++n <= 32768) {
-          sub(/^[[:space:]]+/, "", entry)
-          split(entry, fields, /[[:space:]]+/)
-          users[fields[1]]=fields[2]
-        }
-        close(cmd)
-      }
+"#, include_str!("process_users.awk"), r#"
       NF > 24 && $1 ~ /^[0-9]+$/ {
         pid=$1
         line=$0
@@ -209,7 +201,7 @@ if [ -r /proc/self/stat ] && [ -r /proc/uptime ] &&
         if ($2 == self || pid == self || $22 < 0 || NF < 22) next
         gsub(/\t/, " ", name)
         if (++count > 32768) { print "process_truncated=1"; exit }
-        printf "process_sample=%s\t%s\t%.0f\t%s\t%s\t%s\n", pid, $20, $12 + $13, $22, name, users[pid]
+        record_user(pid, "", sprintf("process_sample=%s\t%s\t%.0f\t%s\t%s\t", pid, $20, $12 + $13, $22, name), "")
       }'
 elif processes=$(ps -axo pid=,rss=,pcpu=,user=,lstart=,comm= 2>/dev/null); then
   {
@@ -225,7 +217,7 @@ elif processes=$(ps -axo pid=,rss=,pcpu=,user=,lstart=,comm= 2>/dev/null); then
     printf "process=%s\t%s\t%s\t%s\t%s\t%s\n", $2, $3, name, $4, $1, started
   }'
 fi
-"#;
+"#);
 
 async fn await_monitor_output(
     receiver: tokio::sync::oneshot::Receiver<anyhow::Result<String>>,
@@ -2763,6 +2755,43 @@ mod tests {
         assert!(localized.contains("IP：203.0.113.10"));
         assert!(localized.contains("逻辑处理器：16"));
         assert!(localized.contains("运行时间：1天 1小时"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn process_accounts_use_effective_ids_and_preserve_namespace_context() {
+        let tmp = tempfile::tempdir().unwrap();
+        let write = |name: &str, data: &str| std::fs::write(tmp.path().join(name), data).unwrap();
+        write("passwd", "root:x:0:0:::x\nlocal:x:42:42:::x\n");
+        for pid in ["42", "43", "44"] {
+            std::fs::create_dir(tmp.path().join(pid)).unwrap();
+        }
+        write("42/status", "Uid:\t42\t100998\t42\t42\n");
+        write("42/uid_map", "0 1001 1\n1 100000 65536\n");
+        write("43/uid_map", "0 0 4294967295\n");
+        write("44/uid_map", "0 1001 1\n1 100000 65536\n");
+        write("lookup", "echo \"$@\" >> calls\necho dockerroot:x:1001:1001:::x\n");
+        let script = include_str!("process_users.awk")
+            .replace("/etc/passwd", "passwd")
+            .replace("/proc/", "./")
+            .replace("timeout 1 getent passwd", "sh lookup");
+        let result = std::process::Command::new("awk")
+            .current_dir(tmp.path())
+            .arg(format!("{script}\nBEGIN {{
+                record_user(42, \"\", \"mapped=\", \"\")
+                record_user(43, 100998, \"identity=\", \"\")
+                record_user(44, 1001, \"direct=\", \"\")
+                record_user(45, 42, \"local=\", \"\")
+            }}"))
+            .stdin(std::process::Stdio::null())
+            .output().unwrap();
+        assert!(result.status.success(), "{result:?}");
+        let output = String::from_utf8(result.stdout).unwrap();
+        assert!(output.contains("mapped=dockerroot → UID 999 (100998)"), "{output}");
+        assert!(output.contains("identity=100998"));
+        assert!(output.contains("direct=dockerroot"));
+        assert!(output.contains("local=local"));
+        assert_eq!(std::fs::read_to_string(tmp.path().join("calls")).unwrap(), "100998 1001\n");
     }
 
     #[test]

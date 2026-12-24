@@ -7130,7 +7130,7 @@ fn compare_processes(left: &ProcessInfo, right: &ProcessInfo, sort: ProcessSort)
 fn remote_tool_command(kind: ToolKind) -> String {
     match kind {
         ToolKind::Command => r#"sh -c 'f=$HOME/.bash_history; if test -f "$f" && test -r "$f"; then n=$(wc -c < "$f") || exit 1; if test "$n" -gt 65536; then printf "truncated\n"; else printf "full\n"; fi; tail -c 65536 "$f"; else printf "full\n"; fi'"#.into(),
-        ToolKind::Processes => r#"export LC_ALL=C
+        ToolKind::Processes => concat!(r#"export LC_ALL=C
 if [ -r /proc/meminfo ]; then
   mem=$(awk '/MemTotal/ { printf "%.0f", $2 * 1024 }' /proc/meminfo 2>/dev/null)
 elif command -v sysctl >/dev/null 2>&1; then
@@ -7149,14 +7149,7 @@ if [ -r /proc/self/stat ]; then
     # BusyBox ps lacks pcpu. Live CPU samples replace the placeholder.
     ps -o pid,user,rss,args | awk 'NR>1 { sub(/[^ ]+ +[^ ]+ +/, "&0 "); print }'
   fi | awk -v pagesize="$pagesize" '
-    BEGIN {
-      OFS="\t"
-      while ((getline entry < "/etc/passwd") > 0) {
-        split(entry, a, ":")
-        users[a[3]]=a[1]
-      }
-      close("/etc/passwd")
-    }
+"#, include_str!("process_users.awk"), r#"
     $1 ~ /^[0-9]+$/ && NF>=4 {
       pid=$1
       path="/proc/" pid "/stat"
@@ -7168,7 +7161,7 @@ if [ -r /proc/self/stat ]; then
       sub(/\) [^)]*$/, "", name)
       sub(/^.*\) /, "", line)
       if (split(line, stat, " ")<22 || stat[20]!~/^[0-9]+$/) next
-      user=($2 in users ? users[$2] : $2)
+      user=$2
       cpu=$3
       # BusyBox can print RSS with unit suffixes. Use the same pages as the monitor.
       rss=sprintf("%.0f", stat[22]*pagesize/1024)
@@ -7176,7 +7169,7 @@ if [ -r /proc/self/stat ]; then
       for (i=1;i<=4;i++) sub(/^[^ \t]+[ \t]*/, "")
       gsub(/\t/, " ", name)
       gsub(/\t/, " ")
-      print pid,user,cpu,rss,stat[20],name,substr($0,1,4096)
+      record_user(pid,user,pid "\t",sprintf("\t%s\t%s\t%s\t%s\t%s",cpu,rss,stat[20],name,substr($0,1,4096)))
       if (++count>=32768) exit
     }
     END { if (!count) exit 1 }'
@@ -7196,7 +7189,7 @@ else
     }
     END { if (!count) exit 1 }'
 fi
-"#
+"#)
         .to_string(),
         ToolKind::Network => r#"export LC_ALL=C
 m() { printf '%s\n' "---WQSHELL-$1---"; }
