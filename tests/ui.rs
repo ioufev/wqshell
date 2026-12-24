@@ -887,7 +887,7 @@ fn connected_workspace_has_monitoring_connections_and_split_tools(cx: &mut TestA
     cx.update(|window, cx| {
         workspace.update(cx, |workspace, cx| {
             workspace.insert_monitor_output_for_layout_test(
-                "hostname=web-1\nos=Linux 6.8.0\nos_name=Ubuntu 24.04\nos_id=ubuntu\nip=10.0.0.8\nmodel=PowerEdge R650\ncpu_model=Intel Xeon\ncores=16\narch=x86_64\nuptime=90061\nload=0.10 0.20 0.30\ncpu=4.0\nmemory=1073741824 4294967296\nswap=0 2147483648\nlatency=12.5\ninterface=eth0 1048576 2097152\ninterface=eth1 4096 8192\nmount=1073741824\t53687091200\t/\nmount=1073741824\t2147483648\t/mnt/Team Share\nprocess=2048\t55.0\tjava -jar app.jar\tdeploy\nprocess=1024\t82.5\tpython worker.py\n",
+                "hostname=web-1\nos=Linux 6.8.0\nos_name=Ubuntu 24.04\nos_id=ubuntu\nip=10.0.0.8\nmodel=PowerEdge R650\ncpu_model=Intel Xeon\ncores=16\narch=x86_64\nuptime=90061\nload=0.10 0.20 0.30\ncpu=4.0\nmemory=1073741824 4294967296\nswap=0 2147483648\nlatency=12.5\ninterface=eth0 1048576 2097152\ninterface=eth1 4096 8192\nmount=1073741824\t53687091200\t/\nmount=1073741824\t2147483648\t/mnt/Team Share\nprocess=2048\t55.0\tjava -jar app.jar\tdeploy\t123\t123456\nprocess=1024\t82.5\tpython worker.py\n",
                 cx,
             );
         });
@@ -1008,6 +1008,7 @@ fn connected_workspace_has_monitoring_connections_and_split_tools(cx: &mut TestA
         }
         assert_eq!(window.find(("monitor-process-name", 0usize)).label(), Some("java -jar app.jar"));
         window.click("monitor-sort-cpu", cx);
+        window.click("monitor-sort-cpu", cx);
         assert_eq!(window.find(("monitor-process-name", 0usize)).label(), Some("python worker.py"));
         window.click("monitor-sort-memory", cx);
         assert_eq!(window.find(("monitor-process-name", 0usize)).label(), Some("java -jar app.jar"));
@@ -1016,10 +1017,12 @@ fn connected_workspace_has_monitoring_connections_and_split_tools(cx: &mut TestA
         assert!(window.try_find("tools-panel").is_none());
         window.click(("monitor-process-name", 0usize), cx);
         window.render_frame(cx);
-        assert!(window.find("processes-panel").visible());
-        window.click("terminal-tools-toggle", cx);
+        assert!(window.find("process-details").visible());
         assert!(window.try_find("tools-panel").is_none());
+        window.press("escape", cx);
         window.click_at("monitor-process-card", point(px(4.), px(4.)), cx);
+        assert!(window.try_find("tools-panel").is_none());
+        window.click("monitor-open-processes", cx);
         assert!(window.find("processes-panel").visible());
         assert!(
             window.find("monitor-process-header").bounds().origin.y

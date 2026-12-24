@@ -18,6 +18,7 @@ pub struct SidebarLayout {
     pub sidebar_hidden: bool,
     pub hosts_hidden: bool,
     pub monitor_hidden: bool,
+    pub process_sort_cpu: bool,
     pub width: u32,
     pub monitor_height: u32,
 }
@@ -28,6 +29,7 @@ impl Default for SidebarLayout {
             sidebar_hidden: false,
             hosts_hidden: false,
             monitor_hidden: false,
+            process_sort_cpu: false,
             width: 280,
             monitor_height: 440,
         }
@@ -213,6 +215,12 @@ impl Store {
         )? {
             conn.execute_batch("ALTER TABLE sidebar_layout ADD COLUMN monitor_hidden INTEGER NOT NULL DEFAULT 0;")?;
         }
+        if !conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('sidebar_layout') WHERE name='process_sort_cpu')",
+            [], |row| row.get::<_, bool>(0),
+        )? {
+            conn.execute_batch("ALTER TABLE sidebar_layout ADD COLUMN process_sort_cpu INTEGER NOT NULL DEFAULT 0;")?;
+        }
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
         })
@@ -254,10 +262,11 @@ impl Store {
     pub fn sidebar_layout(&self) -> Result<SidebarLayout> {
         use rusqlite::OptionalExtension as _;
         Ok(self.conn().query_row(
-            "SELECT sidebar_hidden, hosts_hidden, width, monitor_height, monitor_hidden FROM sidebar_layout WHERE id=1",
+            "SELECT sidebar_hidden, hosts_hidden, width, monitor_height, monitor_hidden, process_sort_cpu FROM sidebar_layout WHERE id=1",
             [],
             |row| Ok(SidebarLayout {
                 sidebar_hidden: row.get(0)?,
+                process_sort_cpu: row.get(5)?,
                 hosts_hidden: row.get(1)?,
                 monitor_hidden: row.get::<_, bool>(4)? && !row.get::<_, bool>(1)?,
                 width: row.get::<_, u32>(2)?.clamp(220, 540),
@@ -268,17 +277,19 @@ impl Store {
 
     pub fn save_sidebar_layout(&self, layout: SidebarLayout) -> Result<()> {
         self.conn().execute(
-            "INSERT INTO sidebar_layout (id, sidebar_hidden, hosts_hidden, width, monitor_height, monitor_hidden)
-             VALUES (1, ?1, ?2, ?3, ?4, ?5)
+            "INSERT INTO sidebar_layout (id, sidebar_hidden, hosts_hidden, width, monitor_height, monitor_hidden, process_sort_cpu)
+             VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6)
              ON CONFLICT(id) DO UPDATE SET sidebar_hidden=excluded.sidebar_hidden,
                  hosts_hidden=excluded.hosts_hidden, width=excluded.width,
-                 monitor_height=excluded.monitor_height, monitor_hidden=excluded.monitor_hidden",
+                 monitor_height=excluded.monitor_height, monitor_hidden=excluded.monitor_hidden,
+                 process_sort_cpu=excluded.process_sort_cpu",
             rusqlite::params![
                 layout.sidebar_hidden,
                 layout.hosts_hidden,
                 layout.width,
                 layout.monitor_height,
-                layout.monitor_hidden && !layout.hosts_hidden
+                layout.monitor_hidden && !layout.hosts_hidden,
+                layout.process_sort_cpu
             ],
         )?;
         Ok(())
@@ -1822,6 +1833,8 @@ mod tests {
         let mut layout = db.sidebar_layout().unwrap();
         assert!(!layout.monitor_hidden);
         assert_eq!((layout.width, layout.monitor_height), (315, 360));
+        assert!(!layout.process_sort_cpu);
+        layout.process_sort_cpu = true;
         layout.monitor_hidden = true;
         db.save_sidebar_layout(layout).unwrap();
         drop(db);

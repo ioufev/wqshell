@@ -509,15 +509,15 @@ impl ProcessSort {
 }
 
 #[derive(Clone, Debug)]
-struct ProcessInfo {
-    pid: u32,
-    user: String,
-    memory: u64,
-    memory_percent: f32,
-    cpu: f32,
-    started: String,
-    system_name: Option<String>,
-    command: String,
+pub(crate) struct ProcessInfo {
+    pub(crate) pid: u32,
+    pub(crate) user: String,
+    pub(crate) memory: u64,
+    pub(crate) memory_percent: f32,
+    pub(crate) cpu: f32,
+    pub(crate) started: String,
+    pub(crate) system_name: Option<String>,
+    pub(crate) command: String,
 }
 
 impl ProcessInfo {
@@ -964,11 +964,29 @@ impl Workspace {
                 });
             });
             monitor.sidebar_width = sidebar_layout.width as f32;
-            monitor.set_open_processes(move |window, cx| {
+            monitor.set_open_processes(sidebar_layout.process_sort_cpu, move |action, window, cx| {
+                use crate::monitor::ProcessAction;
                 let _ = workspace.update(cx, |this, cx| {
-                    if let Some(tab_id) = this.active_terminal_id() {
-                        this.tool_states.entry(tab_id).or_default().tools_hidden = false;
-                        this.activate_tool(tab_id, ToolKind::Processes, window, cx);
+                    match action {
+                        ProcessAction::SortByCpu(cpu) => {
+                            this.sidebar_layout.process_sort_cpu = cpu;
+                            this.save_sidebar_layout(window, cx);
+                        }
+                        ProcessAction::Detail(process, terminal) => {
+                            if let Some(tab_id) = this.active_terminal_id() {
+                                let current = this.tool_states.get(&tab_id)
+                                    .and_then(|s| s.terminal.as_ref());
+                                if terminal.is_some() && current.map(Entity::entity_id) == terminal {
+                                    this.open_process_detail(tab_id, process, window, cx);
+                                }
+                            }
+                        }
+                        ProcessAction::List => {
+                            if let Some(tab_id) = this.active_terminal_id() {
+                                this.tool_states.entry(tab_id).or_default().tools_hidden = false;
+                                this.activate_tool(tab_id, ToolKind::Processes, window, cx);
+                            }
+                        }
                     }
                 });
             });
@@ -2262,8 +2280,8 @@ impl Workspace {
         cx.spawn(async move |this, cx| {
             let result = await_remote_output(receiver, timer).await;
             let _ = this.update(cx, |this, cx| {
-                let cpu_samples = (kind == ToolKind::Processes && result.is_ok())
-                    .then(|| this.monitor.read(cx).process_cpu_samples(terminal_id));
+                let process_samples = (kind == ToolKind::Processes && result.is_ok())
+                    .then(|| this.monitor.read(cx).process_samples(terminal_id, generation));
                 if let Some(state) = this.tool_states.get_mut(&tab_id)
                     && terminal.read(cx).session_generation() == generation
                     && kind.output(state).request == request
@@ -2290,12 +2308,19 @@ impl Workspace {
                         Err(err) => output.error = Some(format!("{err:#}")),
                     }
                     if let Some(mut rows) = process_rows {
-                        if let Some(samples) = cpu_samples {
+                        if let Some(samples) = process_samples {
+                            let total = parse_process_memory(output.text.lines().find(|line| line.starts_with("---WQSHELL-MEM---")));
                             for process in &mut rows {
                                 if let Ok(start) = process.started.parse::<u64>()
-                                    && let Some(cpu) = samples.get(&(process.pid, start))
+                                    && let Some(&(cpu, memory)) = samples.get(&(process.pid, start))
                                 {
-                                    process.cpu = *cpu;
+                                    if cpu.is_finite() {
+                                        process.cpu = cpu;
+                                    }
+                                    process.memory = memory;
+                                    if total > 0 {
+                                        process.memory_percent = 100. * memory as f32 / total as f32;
+                                    }
                                 }
                             }
                         }
@@ -5972,7 +5997,7 @@ impl Workspace {
                         (t!("Status"), process_state_label(&value(1))),
                         (t!("Start time"), value(2)),
                         (t!("Running time"), value(3)),
-                        (t!("CPU"), format!("{:.1}%", process.cpu)),
+                        (t!("CPU"), if process.cpu.is_finite() { format!("{:.1}%", process.cpu) } else { "—".into() }),
                         (t!("CPU time"), value(4)),
                         (t!("Resident memory"), memory),
                         (

@@ -211,7 +211,7 @@ if [ -r /proc/self/stat ] && [ -r /proc/uptime ] &&
         if (++count > 32768) { print "process_truncated=1"; exit }
         printf "process_sample=%s\t%s\t%.0f\t%s\t%s\t%s\n", pid, $20, $12 + $13, $22, name, users[pid]
       }'
-elif processes=$(ps -axo pid=,rss=,pcpu=,user=,comm= 2>/dev/null); then
+elif processes=$(ps -axo pid=,rss=,pcpu=,user=,lstart=,comm= 2>/dev/null); then
   {
     printf '%s\n' "$processes" | sort -k2,2nr -k3,3nr -k1,1n | head -n 4
     printf '%s\n' "$processes" | sort -k3,3nr -k2,2nr -k1,1n | head -n 4
@@ -219,7 +219,10 @@ elif processes=$(ps -axo pid=,rss=,pcpu=,user=,comm= 2>/dev/null); then
     name=$0
     sub(/^[[:space:]]*/, "", name)
     for (i=1; i<=4; i++) sub(/^[^[:space:]]+[[:space:]]+/, "", name)
-    printf "process=%s\t%s\t%s\t%s\n", $2, $3, name, $4
+    started=substr(name,1,24)
+    name=substr(name,25)
+    sub(/^[[:space:]]*/, "", name)
+    printf "process=%s\t%s\t%s\t%s\t%s\t%s\n", $2, $3, name, $4, $1, started
   }'
 fi
 "#;
@@ -268,6 +271,7 @@ struct MonitorProcess {
     name: String,
     activity: Option<ProcessActivity>,
     counter: Option<ProcessCounter>,
+    ps_identity: Option<(u32, String)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -288,7 +292,6 @@ struct ProcessClock {
 struct ProcessActivity {
     cpu_gain: f32,
     memory_gain: u64,
-    score: f32,
 }
 
 fn update_process_activity(current: &mut SystemMetrics, previous: Option<&SystemMetrics>) {
@@ -333,7 +336,6 @@ fn update_process_activity(current: &mut SystemMetrics, previous: Option<&System
             process.activity = Some(ProcessActivity {
                 cpu_gain,
                 memory_gain,
-                score: (cpu_gain / 30.).max(memory_gain as f32 / memory_threshold as f32),
             });
         }
     }
@@ -342,7 +344,6 @@ fn update_process_activity(current: &mut SystemMetrics, previous: Option<&System
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum ProcessSort {
     #[default]
-    Activity,
     Memory,
     Cpu,
 }
@@ -354,22 +355,10 @@ fn activity_cpu(cpu: f32) -> f32 {
 fn rank_processes(processes: &[MonitorProcess], sort: ProcessSort) -> Vec<&MonitorProcess> {
     let mut ranked: Vec<_> = processes.iter().collect();
     ranked.sort_by(|left, right| match sort {
-        ProcessSort::Activity => right
-            .activity
-            .map_or(0., |activity| activity.score)
-            .total_cmp(&left.activity.map_or(0., |activity| activity.score))
-            .then_with(|| {
-                if left.counter.is_some() || right.counter.is_some() {
-                    activity_cpu(right.cpu).total_cmp(&activity_cpu(left.cpu))
-                } else {
-                    std::cmp::Ordering::Equal
-                }
-            })
-            .then_with(|| right.memory.cmp(&left.memory)),
         ProcessSort::Memory => right
             .memory
             .cmp(&left.memory)
-            .then_with(|| right.cpu.total_cmp(&left.cpu)),
+            .then_with(|| activity_cpu(right.cpu).total_cmp(&activity_cpu(left.cpu))),
         ProcessSort::Cpu => activity_cpu(right.cpu)
             .total_cmp(&activity_cpu(left.cpu))
             .then_with(|| right.memory.cmp(&left.memory)),
@@ -469,7 +458,13 @@ fn system_family(
 
 type SystemDetected = Box<dyn Fn(&Host, &str, &str, &mut App)>;
 
-type OpenProcesses = Box<dyn Fn(&mut Window, &mut App)>;
+pub(crate) enum ProcessAction {
+    List,
+    SortByCpu(bool),
+    Detail(crate::workspace::ProcessInfo, Option<EntityId>),
+}
+
+type OpenProcesses = Box<dyn Fn(ProcessAction, &mut Window, &mut App)>;
 
 struct MountColumnDrag;
 
@@ -530,6 +525,7 @@ impl MonitorPanel {
     #[doc(hidden)]
     pub fn insert_monitor_output_for_layout_test(&mut self, output: &str, cx: &mut Context<Self>) {
         if let Ok(metrics) = parse_metrics(output) {
+            self.process_generation = self.terminal.as_ref().map(|t| t.read(cx).session_generation());
             for interface in &metrics.interfaces {
                 self.record_network_sample(
                     interface.name.clone(),
@@ -549,7 +545,8 @@ impl MonitorPanel {
         cx.notify();
     }
 
-    pub(crate) fn set_open_processes(&mut self, open: impl Fn(&mut Window, &mut App) + 'static) {
+    pub(crate) fn set_open_processes(&mut self, cpu: bool, open: impl Fn(ProcessAction, &mut Window, &mut App) + 'static) {
+        self.process_sort = if cpu { ProcessSort::Cpu } else { ProcessSort::Memory };
         self.open_processes = Some(Box::new(open));
     }
 
@@ -714,8 +711,14 @@ impl MonitorPanel {
         }
     }
 
-    pub(crate) fn process_cpu_samples(&self, terminal: EntityId) -> HashMap<(u32, u64), f32> {
-        if self.terminal.as_ref().map(Entity::entity_id) != Some(terminal) {
+    pub(crate) fn process_samples(
+        &self,
+        terminal: EntityId,
+        generation: u64,
+    ) -> HashMap<(u32, u64), (f32, u64)> {
+        if self.terminal.as_ref().map(Entity::entity_id) != Some(terminal)
+            || self.process_generation != Some(generation)
+        {
             return HashMap::new();
         }
         self.metrics
@@ -723,10 +726,7 @@ impl MonitorPanel {
             .flat_map(|metrics| &metrics.processes)
             .filter_map(|process| {
                 let counter = process.counter?;
-                process
-                    .cpu
-                    .is_finite()
-                    .then_some(((counter.pid, counter.start), process.cpu))
+                Some(((counter.pid, counter.start), (process.cpu, process.memory)))
             })
             .collect()
     }
@@ -1344,11 +1344,6 @@ impl MonitorPanel {
                     .border_1()
                     .border_color(visual::divider(cx))
                     .bg(visual::surface(cx))
-                    .cursor_pointer()
-                    .hover(|card| card.border_color(visual::icon(cx)))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.open_process_details(window, cx);
-                    }))
                     .child(
                         h_flex()
                             .id("monitor-process-header")
@@ -1375,11 +1370,11 @@ impl MonitorPanel {
                                             .text_ellipsis()
                                             .child(t!("Processes")),
                                     )
-                                    .tooltip(t!("View process details"))
-                                    .accessibility_label(t!("View process details"))
+                                    .tooltip(t!("Open process list"))
+                                    .accessibility_label(t!("Open process list"))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         cx.stop_propagation();
-                                        this.open_process_details(window, cx);
+                                        this.process_action(ProcessAction::List, window, cx);
                                     })),
                             )
                             .when(show_user, |row| row.child(
@@ -1426,6 +1421,17 @@ impl MonitorPanel {
                                 } else {
                                     "—".into()
                                 };
+                                let identity = process.counter.map(|c| (c.pid, c.start.to_string()))
+                                    .or_else(|| process.ps_identity.clone());
+                                let terminal = self.terminal.as_ref().map(Entity::entity_id);
+                                let generation = self.process_generation;
+                                let total = metrics.memory.map_or(0, |(_, total)| total);
+                                let snapshot = identity.map(|(pid, started)| crate::workspace::ProcessInfo {
+                                    pid, started, user: process.user.clone(), memory: process.memory,
+                                    memory_percent: if total > 0 { 100. * process.memory as f32 / total as f32 } else { 0. },
+                                    cpu: process.cpu, system_name: Some(process.name.clone()),
+                                    command: String::new(),
+                                });
                                 h_flex()
                                     .id(ElementId::Name(format!("monitor-process-{index}").into()))
                                     .test_support()
@@ -1434,6 +1440,16 @@ impl MonitorPanel {
                                     .text_xs()
                                     .when(cpu_spike || memory_spike, |row| {
                                         row.rounded_sm().bg(visual::usage_amber_meter().opacity(0.19))
+                                    })
+                                    .when_some(snapshot, |row, snapshot| {
+                                        row.rounded_sm().cursor_pointer()
+                                            .hover(|row| row.bg(visual::hover(cx)))
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                if this.terminal.as_ref().map(Entity::entity_id) != terminal
+                                                    || this.terminal.as_ref().is_some_and(|t| Some(t.read(cx).session_generation()) != generation)
+                                                { return; }
+                                                this.process_action(ProcessAction::Detail(snapshot.clone(), terminal), window, cx);
+                                            }))
                                     })
                                     .tooltip(move |_, cx| {
                                         cx.new(|_| Tooltip::new(detail.clone())).into()
@@ -1693,17 +1709,14 @@ impl MonitorPanel {
         children
     }
 
-    fn open_process_details(&self, window: &mut Window, cx: &mut App) {
+    fn process_action(&self, action: ProcessAction, window: &mut Window, cx: &mut App) {
         if let Some(open) = &self.open_processes {
-            open(window, cx);
+            open(action, window, cx);
         }
     }
 
     fn process_sort_button(&self, sort: ProcessSort, cx: &mut Context<Self>) -> Button {
         let (id, label, tooltip, width) = match sort {
-            ProcessSort::Activity => {
-                unreachable!("activity is restored by clicking the selected column")
-            }
             ProcessSort::Memory => (
                 "monitor-sort-memory",
                 t!("Memory"),
@@ -1737,13 +1750,12 @@ impl MonitorPanel {
                     })
                     .child(div().min_w_0().text_ellipsis().child(label)),
             )
-            .on_click(cx.listener(move |this, _, _, cx| {
+            .when(selected, |button| button.text_color(visual::icon(cx)))
+            .on_click(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
-                this.process_sort = if selected {
-                    ProcessSort::Activity
-                } else {
-                    sort
-                };
+                if this.process_sort == sort { return; }
+                this.process_sort = sort;
+                this.process_action(ProcessAction::SortByCpu(sort == ProcessSort::Cpu), window, cx);
                 cx.notify();
             }))
     }
@@ -2106,6 +2118,7 @@ fn parse_metrics(output: &str) -> anyhow::Result<SystemMetrics> {
                             cpu: f32::NAN,
                             name: name.to_string(),
                             activity: None,
+                            ps_identity: None,
                             counter: Some(ProcessCounter { pid, start, ticks }),
                         });
                     }
@@ -2113,7 +2126,7 @@ fn parse_metrics(output: &str) -> anyhow::Result<SystemMetrics> {
             }
             "process" => {
                 let values = value.split('\t').collect::<Vec<_>>();
-                if matches!(values.len(), 3 | 4) {
+                if matches!(values.len(), 3 | 4 | 6) {
                     processes.push(MonitorProcess {
                         user: process_user(values.get(3)),
                         memory: values[0].parse::<u64>()? * 1024,
@@ -2121,6 +2134,8 @@ fn parse_metrics(output: &str) -> anyhow::Result<SystemMetrics> {
                         name: values[2].to_string(),
                         activity: None,
                         counter: None,
+                        ps_identity: values.get(4).zip(values.get(5))
+                            .and_then(|(pid, start)| Some((pid.parse().ok()?, start.to_string()))),
                     });
                 }
             }
@@ -2760,7 +2775,7 @@ mod tests {
     }
 
     #[test]
-    fn process_activity_ranks_real_spikes_and_excludes_reused_pids() {
+    fn process_activity_flags_real_spikes_and_excludes_reused_pids() {
         fn sample(seconds: u64, processes: &str) -> SystemMetrics {
             parse_metrics(&format!(
                 "hostname=web\nos=Linux\nuptime={seconds}\nload=0 0 0\nmemory=0 1073741824\nprocess_clock={seconds} 100 4096\n{processes}"
@@ -2797,11 +2812,7 @@ mod tests {
             32000 * 4096
         );
         assert_eq!(
-            rank_processes(&latest.processes, ProcessSort::Activity)[0].name,
-            "burst"
-        );
-        assert_eq!(
-            rank_processes(&latest.processes, ProcessSort::Memory)[0].name,
+            rank_processes(&latest.processes, ProcessSort::default())[0].name,
             "steady"
         );
         assert_eq!(
