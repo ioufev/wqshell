@@ -25,8 +25,8 @@ function record_user(pid, uid, prefix, suffix,    file,line,fields,owner,inner,i
         }
         close(file)
     }
-    if (uid in accounts || uid !~ /^[0-9]+$/) {
-        print prefix (uid in accounts ? accounts[uid] : (uid=="" ? "—" : uid)) suffix
+    if (uid !~ /^[0-9]+$/) {
+        print prefix (uid=="" ? "—" : uid) suffix
         return
     }
     request_uid(uid)
@@ -38,15 +38,19 @@ function record_user(pid, uid, prefix, suffix,    file,line,fields,owner,inner,i
             inner=sprintf("%.0f",uid-fields[2]+fields[1])
     }
     close(file)
+    if (uid in accounts && (inner=="" || inner+0==uid+0)) {
+        print prefix accounts[uid] ":" uid suffix
+        return
+    }
     i=++pending
     before_user[i]=prefix
     after_user[i]=suffix
     effective[i]=uid
     # A mapped root account is context, not the identity of every process.
-    if (owner+0>0 && inner!="" && inner+0!=uid+0 && owner!=uid) {
+    if (inner!="" && inner+0!=uid+0) {
         root_uid[i]=owner
         inside[i]=inner
-        request_uid(owner)
+        if (owner+0>0) request_uid(owner)
     }
 }
 END {
@@ -63,8 +67,11 @@ END {
         uid=effective[i]
         label=uid
         if (uid in accounts) label=accounts[uid]
-        else if (i in root_uid && root_uid[i] in accounts)
-            label=accounts[root_uid[i]] " → UID " inside[i] " (" uid ")"
+        else if (i in root_uid && root_uid[i]+0>0 && root_uid[i] in accounts)
+            label=accounts[root_uid[i]]
+        # The account field is name:effective_uid[:namespace_uid:root_mapping_uid].
+        label=label ":" uid
+        if (i in inside) label=label ":" inside[i] ":" root_uid[i]
         print before_user[i] label after_user[i]
     }
 }

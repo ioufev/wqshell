@@ -4976,3 +4976,13 @@ _version: 2
 "Forwarding errors":
   en: "Failed"
   zh-CN: "异常"
+
+"Host UID":
+  en: "Host UID"
+  zh-CN: "宿主机 UID"
+"Namespace UID":
+  en: "Namespace UID"
+  zh-CN: "命名空间内 UID"
+"Mapped root UID":
+  en: "Mapped root UID"
+  zh-CN: "映射根用户 UID"

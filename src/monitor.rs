@@ -257,6 +257,7 @@ struct MountUsage {
 
 #[derive(Clone, Debug, PartialEq)]
 struct MonitorProcess {
+    uids: crate::workspace::ProcessUids,
     user: String,
     memory: u64,
     cpu: f32,
@@ -1419,7 +1420,7 @@ impl MonitorPanel {
                                 let generation = self.process_generation;
                                 let total = metrics.memory.map_or(0, |(_, total)| total);
                                 let snapshot = identity.map(|(pid, started)| crate::workspace::ProcessInfo {
-                                    pid, started, user: process.user.clone(), memory: process.memory,
+                                    pid, started, user: process.user.clone(), uids: process.uids, memory: process.memory,
                                     memory_percent: if total > 0 { 100. * process.memory as f32 / total as f32 } else { 0. },
                                     cpu: process.cpu, system_name: Some(process.name.clone()),
                                     command: String::new(),
@@ -2104,8 +2105,11 @@ fn parse_metrics(output: &str) -> anyhow::Result<SystemMetrics> {
                             pages.parse::<u64>(),
                         )
                     {
+                        let account = process_user(values.get(5));
+                        let (user, uids) = crate::workspace::ProcessUids::parse(&account);
                         processes.push(MonitorProcess {
-                            user: process_user(values.get(5)),
+                            user: user.to_owned(),
+                            uids,
                             memory: pages.saturating_mul(clock.page_size),
                             cpu: f32::NAN,
                             name: name.to_string(),
@@ -2121,6 +2125,7 @@ fn parse_metrics(output: &str) -> anyhow::Result<SystemMetrics> {
                 if matches!(values.len(), 3 | 4 | 6) {
                     processes.push(MonitorProcess {
                         user: process_user(values.get(3)),
+                        uids: Default::default(),
                         memory: values[0].parse::<u64>()? * 1024,
                         cpu: values[1].parse::<f32>()?,
                         name: values[2].to_string(),
@@ -2787,16 +2792,16 @@ mod tests {
             .output().unwrap();
         assert!(result.status.success(), "{result:?}");
         let output = String::from_utf8(result.stdout).unwrap();
-        assert!(output.contains("mapped=dockerroot → UID 999 (100998)"), "{output}");
-        assert!(output.contains("identity=100998"));
-        assert!(output.contains("direct=dockerroot"));
-        assert!(output.contains("local=local"));
+        assert!(output.contains("mapped=dockerroot:100998:999:1001"), "{output}");
+        assert!(output.contains("identity=100998:100998"));
+        assert!(output.contains("direct=dockerroot:1001:0:1001"));
+        assert!(output.contains("local=local:42"));
         assert_eq!(std::fs::read_to_string(tmp.path().join("calls")).unwrap(), "100998 1001\n");
     }
 
     #[test]
     fn process_users_are_preserved_with_and_without_procfs() {
-        let metrics = parse_metrics("hostname=web\nos=Linux\nuptime=0\nload=0 0 0\nprocess_clock=1 100 4096\nprocess_sample=1\t1\t0\t500\tworker\twww-data\nprocess=512\t1.2\tjava worker\tubuntu\nprocess=300\t0\tlegacy\n").unwrap();
+        let metrics = parse_metrics("hostname=web\nos=Linux\nuptime=0\nload=0 0 0\nprocess_clock=1 100 4096\nprocess_sample=1\t1\t0\t500\tworker\twww-data:100998:999:1001\nprocess=512\t1.2\tjava worker\tubuntu\nprocess=300\t0\tlegacy\n").unwrap();
         assert_eq!(metrics.processes[0].user, "www-data");
         assert_eq!(metrics.processes[1].name, "java worker");
         assert_eq!(metrics.processes[1].user, "ubuntu");

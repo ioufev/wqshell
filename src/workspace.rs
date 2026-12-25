@@ -509,10 +509,33 @@ impl ProcessSort {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ProcessUids {
+    effective: Option<u32>,
+    namespace: Option<u32>,
+    mapped_root: Option<u32>,
+}
+
+impl ProcessUids {
+    pub(crate) fn parse(field: &str) -> (&str, Self) {
+        let mut parts = field.split(':');
+        let name = parts.next().unwrap_or_default();
+        let mut number = || parts.next().and_then(|s| s.parse().ok());
+        (name, Self { effective: number(), namespace: number(), mapped_root: number() })
+    }
+
+    fn matches(self, query: &str) -> bool {
+        query.as_bytes().first().is_some_and(u8::is_ascii_digit)
+            && [self.effective, self.namespace, self.mapped_root].into_iter()
+                .flatten().any(|uid| uid.to_string().contains(query))
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct ProcessInfo {
     pub(crate) pid: u32,
     pub(crate) user: String,
+    pub(crate) uids: ProcessUids,
     pub(crate) memory: u64,
     pub(crate) memory_percent: f32,
     pub(crate) cpu: f32,
@@ -6019,7 +6042,7 @@ impl Workspace {
                     } else {
                         format_bytes(process.memory)
                     };
-                    let fields = [
+                    let mut fields = vec![
                         (t!("Parent process"), value(0)),
                         (t!("Status"), process_state_label(&value(1))),
                         (t!("Start time"), value(2)),
@@ -6037,6 +6060,16 @@ impl Workspace {
                         ),
                         (t!("Threads"), value(6)),
                     ];
+                    if let Some(uid) = process.uids.effective {
+                        let label = if process.uids.namespace.is_some() { t!("Host UID") } else { "UID".into() };
+                        fields.push((label, uid.to_string()));
+                    }
+                    if let Some(uid) = process.uids.namespace {
+                        fields.push((t!("Namespace UID"), uid.to_string()));
+                    }
+                    if let Some(uid) = process.uids.mapped_root {
+                        fields.push((t!("Mapped root UID"), uid.to_string()));
+                    }
                     let more = [
                         (t!("Terminal"), value(7)),
                         (t!("Priority"), value(8)),
@@ -6233,6 +6266,7 @@ impl Workspace {
             .filter(|process| {
                 filter.is_empty()
                     || process.pid.to_string().contains(&filter)
+                    || process.uids.matches(&filter)
                     || process.user.to_lowercase().contains(&filter)
                     || process.command.to_lowercase().contains(&filter)
             })
@@ -6921,7 +6955,7 @@ fn parse_processes(output: &str) -> Vec<ProcessInfo> {
             if line.contains('\t') {
                 let mut fields = line.splitn(7, '\t');
                 let pid = fields.next()?;
-                let user = fields.next()?;
+                let (user, uids) = ProcessUids::parse(fields.next()?);
                 let cpu = fields.next()?;
                 let rss = fields.next()?;
                 let started = fields.next()?;
@@ -6936,6 +6970,7 @@ fn parse_processes(output: &str) -> Vec<ProcessInfo> {
                 return Some(ProcessInfo {
                     pid: pid.parse().ok()?,
                     user: user.to_string(),
+                    uids,
                     memory,
                     memory_percent: if total_memory > 0 {
                         memory as f64 * 100. / total_memory as f64
@@ -6956,6 +6991,7 @@ fn parse_processes(output: &str) -> Vec<ProcessInfo> {
             let command = fields.collect::<Vec<_>>().join(" ");
             let memory = rss.saturating_mul(1024);
             Some(ProcessInfo {
+                uids: Default::default(),
                 pid,
                 user,
                 memory,
@@ -7983,6 +8019,15 @@ mod tests {
     }
 
     #[test]
+    fn process_mapping_stays_searchable_outside_the_username() {
+        let rows = parse_processes("41\tdockerroot:100998:999:1001\t0\t200\t10\tmysql\tmysql");
+        assert_eq!(rows[0].user, "dockerroot");
+        for id in ["100998", "999", "1001"] {
+            assert!(rows[0].uids.matches(id));
+        }
+    }
+
+    #[test]
     fn process_rows_parse_and_sort_by_resource_usage() {
         let mut rows = parse_processes(
             "PID USER %CPU RSS COMMAND\n20 root 3.5 2048 java -jar app.jar\n10 deploy 12.0 4096 python worker.py\n",
@@ -8030,6 +8075,7 @@ mod tests {
         let process = ProcessInfo {
             pid: 42,
             user: "deploy".into(),
+            uids: Default::default(),
             memory: 1024,
             memory_percent: 1.,
             cpu: 0.,
