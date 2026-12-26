@@ -98,7 +98,67 @@ impl TableDelegate for Network {
         cx: &mut Context<State>,
     ) -> impl IntoElement {
         let g = &self.rows[row];
+        if col == 1 && !g.bindings.is_empty() {
+            let b = g.bindings[0].clone();
+            let owner = self.owner.clone();
+            let tab = self.tab;
+            let names = g
+                .bindings
+                .iter()
+                .map(|b| b.name.as_str())
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect::<Vec<_>>()
+                .join(", ");
+            let group = g.clone();
+            let forward = self.forward.clone();
+            let multiple = g
+                .bindings
+                .iter()
+                .any(|v| v.id != b.id || v.instance != b.instance);
+            return h_flex()
+                .id(ElementId::Name(format!("network-row-{row}-{col}").into()))
+                .test_support()
+                .gap_1()
+                .items_center()
+                .overflow_hidden()
+                .child(
+                    div()
+                        .id(("network-container", row))
+                        .test_support()
+                        .cursor_pointer()
+                        .text_color(cx.theme().primary)
+                        .truncate()
+                        .child(names)
+                        .on_click(move |_, w, cx| {
+                            cx.stop_propagation();
+                            if multiple {
+                                network_detail::open(
+                                    owner.clone(),
+                                    tab,
+                                    group.clone(),
+                                    forward.clone(),
+                                    w,
+                                    cx,
+                                );
+                            } else {
+                                network_docker::inspect(&owner, tab, &b, w, cx);
+                            }
+                        }),
+                )
+                .when(!g.process.is_empty(), |d| {
+                    d.child(
+                        div()
+                            .text_xs()
+                            .truncate()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(g.process.clone()),
+                    )
+                })
+                .into_any_element();
+        }
         let value = match col {
+            5 | 6 if g.published_only => "—".to_string(),
             0 if g.pid != 0 => g.pid.to_string(),
             1 if !g.process.is_empty() => g.process.clone(),
             2 => socket_host(&g.local).to_string(),
@@ -119,6 +179,7 @@ impl TableDelegate for Network {
             })
             .when(col == 5, |d| d.text_color(cx.theme().muted_foreground))
             .child(value)
+            .into_any_element()
     }
     fn context_menu(
         &mut self,
@@ -148,13 +209,7 @@ impl TableDelegate for Network {
                 }),
             )
             .separator();
-        let targets = g
-            .listeners
-            .iter()
-            .filter_map(|addr| {
-                crate::forward_target::Target::new(&g.process, socket_host(addr), socket_port(addr))
-            })
-            .collect::<Vec<_>>();
+        let targets = g.targets();
         menu = crate::forward_target::menu(menu, &targets, &self.forward);
         for (label, value) in [
             (t!("Copy local address"), g.local.clone()),

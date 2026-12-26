@@ -830,7 +830,87 @@ fn detail_status(
         .child(label.into())
 }
 
-fn state_label(state: &str) -> std::borrow::Cow<'static, str> {
+pub(crate) fn open_mapped_container(
+    access: Entity<DockerAccess>,
+    binding: &crate::workspace::network_docker::Binding,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let script = details_command(binding.engine, &binding.instance, &binding.id);
+    let command = format!(
+        "sh -c {} | head -c {}",
+        shell_quote(&script),
+        RESULT_LIMIT + 1
+    );
+    let rx = access.read(cx).exec(command, binding.elevated, cx);
+    let result = cx.new(|_| rx.is_none().then_some(None::<(Value, Value)>));
+    if let Some(rx) = rx {
+        let pending = result.downgrade();
+        let timer = cx
+            .background_executor()
+            .timer(std::time::Duration::from_secs(12));
+        let handle = window.window_handle();
+        cx.spawn(async move|cx|{
+        let data=tokio::select!{
+            result=rx=>result.ok().and_then(Result::ok).filter(|s|s.len()<=RESULT_LIMIT).and_then(|text|{
+                let mut lines=text.lines();
+                Some((serde_json::from_str(lines.next()?).ok()?,serde_json::from_str(lines.next().unwrap_or("null")).ok()?))
+            }),
+            _=timer=>None
+        };
+        if pending.update(cx,|v,cx|{*v=Some(data);cx.notify();}).is_ok(){
+            let _=handle.update(cx,|_,w,_|w.refresh());
+        }
+    }).detach();
+    }
+    let expanded = cx.new(|_| false);
+    let scroll = ScrollHandle::new();
+    window.open_dialog(cx, move |dialog, w, _| {
+        let result = result.clone();
+        let expanded = expanded.clone();
+        let scroll = scroll.clone();
+        let height = (w.viewport_size().height - px(150.)).clamp(px(150.), px(600.));
+        dialog
+            .title(t!("Container details"))
+            .width((w.viewport_size().width - px(56.)).min(px(700.)))
+            .content(move |body, _, cx| {
+                let data = result.read(cx).clone();
+                let content = match data {
+                    Some(Some((container, image))) => {
+                        let active = *expanded.read(cx);
+                        let toggle = expanded.clone();
+                        DockerOverview::inspection_body(
+                            &container,
+                            &image,
+                            None,
+                            active,
+                            move |_, w, cx| {
+                                toggle.update(cx, |v, _| *v = !*v);
+                                w.refresh();
+                            },
+                            cx,
+                        )
+                    }
+                    Some(None) => div().child(t!("Could not read Docker information.")),
+                    None => div().child(t!("Loading Docker information")),
+                };
+                body.child(
+                    div()
+                        .id("docker-inspection")
+                        .test_support()
+                        .h(height)
+                        .min_h_0()
+                        .child(v_flex().size_full().min_h_0().child(file_scroll_pane(
+                            "docker-container-details",
+                            &scroll,
+                            content,
+                        ))),
+                )
+            })
+    });
+}
+
+pub(crate) fn state_label(state: &str) -> std::borrow::Cow<'static, str> {
     match state {
         "running" => t!("Running"),
         "exited" => t!("Exited"),
@@ -1097,7 +1177,7 @@ impl DockerOverview {
     }
 
     fn inspection(&self, cx: &mut Context<Self>) -> Div {
-        let mut content = v_flex().gap_3().p_3();
+        let content = v_flex().gap_3().p_3();
         let Some((container, image)) = &self.detail else {
             let message = if self.busy {
                 t!("Loading Docker information")
@@ -1113,6 +1193,51 @@ impl DockerOverview {
                     .child(message),
             );
         };
+        let (engine, info) = &self.instances[self.active];
+        let open = self.open_files.clone();
+        let instance_id = info.id.clone();
+        let engine = *engine;
+        let id = self.selected.clone().unwrap_or_default();
+        let log_target = self
+            .rows
+            .iter()
+            .find(|row| row.container.id == id)
+            .and_then(|row| self.target(&row.container));
+        let state = container["state"].as_str().unwrap_or("");
+        let actions = h_flex().gap_2().child(Self::log_button(log_target)).child(
+            Button::new("docker-browse-files")
+                .outline()
+                .small()
+                .icon(IconName::FolderOpen)
+                .label(t!("Browse container files"))
+                .disabled(state != "running")
+                .on_click(move |_, window, cx| {
+                    window.close_dialog(cx);
+                    open(engine, instance_id.clone(), id.clone(), window, cx)
+                }),
+        );
+        Self::inspection_body(
+            container,
+            image,
+            Some(actions),
+            self.expanded_launch,
+            cx.listener(|this, _, _, cx| {
+                this.expanded_launch = !this.expanded_launch;
+                cx.notify();
+            }),
+            cx,
+        )
+    }
+
+    fn inspection_body(
+        container: &Value,
+        image: &Value,
+        actions: Option<Div>,
+        expanded: bool,
+        toggle: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+        cx: &mut App,
+    ) -> Div {
+        let mut content = v_flex().gap_3().p_3();
         let state = container["state"].as_str().unwrap_or("");
         let raw_name = container["name"].as_str().unwrap_or("");
         let name = raw_name.trim_start_matches('/').to_owned();
@@ -1128,16 +1253,6 @@ impl DockerOverview {
             Some("starting") => Some((t!("Health check starting"), cx.theme().warning)),
             _ => None,
         };
-        let (engine, info) = &self.instances[self.active];
-        let open = self.open_files.clone();
-        let instance_id = info.id.clone();
-        let engine = *engine;
-        let id = self.selected.clone().unwrap_or_default();
-        let log_target = self
-            .rows
-            .iter()
-            .find(|row| row.container.id == id)
-            .and_then(|row| self.target(&row.container));
         content = content.child(
             v_flex()
                 .gap_2()
@@ -1182,20 +1297,7 @@ impl DockerOverview {
                             ))
                         }),
                 )
-                .child(
-                    h_flex().gap_2().child(Self::log_button(log_target)).child(
-                        Button::new("docker-browse-files")
-                            .outline()
-                            .small()
-                            .icon(IconName::FolderOpen)
-                            .label(t!("Browse container files"))
-                            .disabled(state != "running")
-                            .on_click(move |_, window, cx| {
-                                window.close_dialog(cx);
-                                open(engine, instance_id.clone(), id.clone(), window, cx)
-                            }),
-                    ),
-                ),
+                .when_some(actions, |d, actions| d.child(actions)),
         );
         let (policy, explanation) = restart_policy(&container["restart"]);
         let runtime_row = |label, value: String| engine_detail_row(label, div().child(value), cx);
@@ -1240,18 +1342,15 @@ impl DockerOverview {
                                 .small()
                                 .ghost()
                                 .label(t!("Launch configuration"))
-                                .icon(if self.expanded_launch {
+                                .icon(if expanded {
                                     IconName::ChevronDown
                                 } else {
                                     IconName::ChevronRight
                                 })
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.expanded_launch = !this.expanded_launch;
-                                    cx.notify();
-                                })),
+                                .on_click(toggle),
                         ),
                 )
-                .when(self.expanded_launch, |section| {
+                .when(expanded, |section| {
                     let memory = container["memory"].as_u64().filter(|size| *size > 0);
                     let cpus = container["nano_cpu"]
                         .as_u64()
@@ -1717,6 +1816,7 @@ impl DockerOverview {
                 }
                 this.busy = false;
                 this.changing = false;
+                this.access.update(cx, |access, _| access.port_epoch += 1);
                 if let Some(error) = failure {
                     let detail = String::from_utf8_lossy(&output);
                     window.push_notification(

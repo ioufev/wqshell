@@ -2262,6 +2262,38 @@ fn shell_tabs_switch_host_scoped_tool_tabs(cx: &mut TestAppContext) {
         assert!(window.find("network-details").visible());
         window.click("close-network-details", cx);
         window.render_frame(cx);
+        workspace_check.update(cx, |workspace, cx| {
+            workspace.insert_network_output_for_layout_test(&alpha_id, r#"---WQSHELL-SS---
+tcp LISTEN 0 128 127.0.0.1:5000 0.0.0.0:* users:(("docker-proxy",pid=4242,fd=3))
+tcp LISTEN 0 128 0.0.0.0:22 0.0.0.0:* users:(("sshd",pid=42,fd=3))
+---WQSHELL-DOCKER---
+ENGINE current local
+{"id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","name":"/whiteboard","image":"demo:1","state":"running","ports":{"80/tcp":[{"HostIp":"127.0.0.1","HostPort":"5000"}]}}
+"#,cx);
+        });
+        window.render_frame(cx);
+        window.click("network-search", cx);
+        window.input("whiteboard", cx);
+        window.render_frame(cx);
+        assert!(window.find(("network-container",0usize)).visible());
+        assert!(window.try_find("network-row-1-3").is_none());
+        window.double_click("network-row-0-3",cx);
+    }).unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.find("network-docker-card").visible());
+        assert!(window.find(("container-name",0usize)).visible());
+        assert!(window.find("socket-forward").visible());
+        window.click(("container-name", 0usize), cx);
+        window.render_frame(cx);
+        assert!(window.find("docker-inspection").visible());
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("docker-inspection").is_none());
+        assert!(window.find("network-docker-card").visible());
+        window.click("close-network-details",cx);
+        window.render_frame(cx);
         window.click("tool-route-trace", cx);
         window.render_frame(cx);
         assert!(window.find("route-trace-panel").visible());

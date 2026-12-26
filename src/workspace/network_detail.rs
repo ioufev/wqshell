@@ -366,6 +366,7 @@ pub(super) fn open(
     let Some(workspace) = owner.upgrade() else {
         return;
     };
+    workspace.update(cx, |ws, cx| ws.refresh_published(tab, false, cx));
     let search = cx.new(|cx| InputState::new(window, cx).placeholder(t!("Search remote IP")));
     let tables = [
         Rows::table(false, window, cx),
@@ -401,6 +402,7 @@ pub(super) fn open(
                     s.network.request,
                     s.network.loading,
                     s.network_snapshot.sockets.len(),
+                    s.published.revision,
                     s.network.error.clone(),
                 )
             });
@@ -481,14 +483,31 @@ impl Render for Detail {
             .sockets
             .iter()
             .filter(|s| {
-                s.protocol == g.protocol
+                !g.published_only
+                    && s.protocol == g.protocol
                     && s.pid == g.pid
                     && s.process == g.process
                     && socket_port(&s.local) == socket_port(&g.local)
             })
             .collect::<Vec<_>>();
-        let current = group_network_sockets(sockets.iter().copied())
-            .pop()
+        let mut groups = group_network_sockets(sockets.iter().copied());
+        network_docker::attach(&mut groups, &state.published.bindings);
+        let current = groups
+            .into_iter()
+            .find(|row| {
+                if g.published_only {
+                    row.published_only
+                        && row.local == g.local
+                        && row.protocol == g.protocol
+                        && row.bindings.iter().any(|b| {
+                            g.bindings
+                                .iter()
+                                .any(|old| old.id == b.id && old.instance == b.instance)
+                        })
+                } else {
+                    !row.published_only
+                }
+            })
             .unwrap_or_default();
         let summary = self.summary;
         let query = self.search.read(cx).value().trim().to_lowercase();
@@ -500,13 +519,7 @@ impl Render for Detail {
             .filter(|s| !current.listening || matches!(s.state.as_str(), "LISTEN" | "UNCONN"))
             .map(|s| s.local.clone())
             .collect::<BTreeSet<_>>();
-        let targets = current
-            .listeners
-            .iter()
-            .filter_map(|addr| {
-                crate::forward_target::Target::new(&g.process, socket_host(addr), socket_port(addr))
-            })
-            .collect::<Vec<_>>();
+        let targets = current.targets();
         let forward = self.forward.clone();
         let process = self.process.clone().or_else(|| {
             state
@@ -516,7 +529,9 @@ impl Render for Detail {
                 .cloned()
         });
         let process = process.filter(|_| !sockets.is_empty());
-        let who = if g.pid == 0 {
+        let who = if g.published_only {
+            t!("Docker published port").into_owned()
+        } else if g.pid == 0 {
             t!("Process unavailable").into_owned()
         } else {
             format!(
@@ -600,7 +615,7 @@ impl Render for Detail {
                         })),
                 )
             })
-            .when(g.pid == 0 && !root, |d| {
+            .when(g.pid == 0 && !root && !g.published_only, |d| {
                 d.child(
                     Button::new("socket-sudo")
                         .small()
@@ -676,11 +691,23 @@ impl Render for Detail {
                     .disabled(loading)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         let _ = this.owner.update(cx, |ws, cx| {
+                            ws.refresh_published(tab, true, cx);
                             ws.refresh_remote_tool(tab, ToolKind::Network, cx)
                         });
                     })),
             );
         let copy_table = table.clone();
+        let mapping_text = current
+            .bindings
+            .iter()
+            .map(|b| {
+                format!(
+                    "{}\t{}\t{} → {}/{}",
+                    b.name, b.image, b.host, b.inner, b.protocol
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
         let footer = h_flex()
             .items_center()
             .gap_2()
@@ -691,7 +718,15 @@ impl Render for Detail {
                     .outline()
                     .label(t!("Copy details"))
                     .on_click(move |_, _, cx| {
-                        let mut text = format!("{caption}\n{}", labels(summary).join("\t"));
+                        let mut text = caption.clone();
+                        if !mapping_text.is_empty() {
+                            text.push('\n');
+                            text.push_str(&mapping_text);
+                        }
+                        if !copy_table.read(cx).delegate().items.is_empty() {
+                            text.push('\n');
+                            text.push_str(&labels(summary).join("\t"));
+                        }
                         for r in &copy_table.read(cx).delegate().items {
                             text.push('\n');
                             text.push_str(
@@ -766,7 +801,22 @@ impl Render for Detail {
                         ),
                 )
             })
-            .child(stats)
+            .when(!current.bindings.is_empty(), |d| {
+                d.child(
+                    div()
+                        .id("network-docker-card")
+                        .test_support()
+                        .max_h(px(125.))
+                        .overflow_y_scroll()
+                        .child(network_docker::card(
+                            self.owner.clone(),
+                            tab,
+                            &current.bindings,
+                            cx,
+                        )),
+                )
+            })
+            .when(!g.published_only, |d| d.child(stats))
             .when(truncated, |d| {
                 d.child(div().text_color(cx.theme().warning).child(t!(
                     "Partial network snapshot. Totals include displayed sockets only."
@@ -775,11 +825,15 @@ impl Render for Detail {
             .when_some(error, |d, e| {
                 d.child(div().truncate().text_color(cx.theme().danger).child(e))
             })
-            .child(tools)
+            .when(!g.published_only, |d| d.child(tools))
             .child(div().flex_1().min_h_0().child(if empty {
                 div()
                     .p_3()
-                    .child(t!("No matching connections."))
+                    .child(if g.published_only {
+                        t!("Docker published port without a visible listening socket.")
+                    } else {
+                        t!("No matching connections.")
+                    })
                     .into_any_element()
             } else {
                 DataTable::new(&table)
@@ -821,7 +875,7 @@ impl Render for Detail {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_network_snapshot,parse_ss_sockets,rows};
+    use super::{parse_network_snapshot, parse_ss_sockets, rows};
     #[test]
     fn tcp_details_aggregate_and_drill_into_exact_ip() {
         let sockets = parse_ss_sockets(concat!(

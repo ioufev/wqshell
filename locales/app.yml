@@ -5239,3 +5239,15 @@ _version: 2
 "By remote IP":
   en: "By remote IP"
   zh-CN: "按远程 IP 汇总"
+
+"Docker container":
+  en: "Docker container"
+  zh-CN: "Docker 容器"
+
+"Docker published port":
+  en: "Docker published port"
+  zh-CN: "Docker 已发布端口"
+
+"Docker published port without a visible listening socket.":
+  en: "Docker has published this port. No listening socket is visible."
+  zh-CN: "Docker 已发布此端口，当前未检测到对应的监听套接字。"

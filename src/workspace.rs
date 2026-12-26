@@ -7,6 +7,7 @@ mod forwarding;
 mod layout;
 mod network_table;
 mod network_detail;
+pub(crate) mod network_docker;
 
 use crate::visual::ToolbarButton as _;
 use std::{
@@ -654,6 +655,9 @@ struct SocketInfo {
 
 #[derive(Clone, Default, PartialEq)]
 struct NetworkGroup {
+    bindings: Vec<Rc<network_docker::Binding>>,
+    published_only: bool,
+    bound: BTreeSet<String>,
     protocol: String,
     pid: u32,
     process: String,
@@ -708,6 +712,7 @@ struct ToolState {
     network_filter: Option<Entity<InputState>>,
     network_filter_subscription: Option<Subscription>,
     network_snapshot: NetworkSnapshot,
+    published: network_docker::Cache,
     network_root_generation: Option<u64>,
     route_trace: Option<Entity<RouteTraceView>>,
     container_files: Option<Entity<crate::container_files::ContainerFiles>>,
@@ -1780,6 +1785,10 @@ impl Workspace {
         if let Some(tab_id) = tab_id
             && let Some(state) = self.tool_states.get_mut(&tab_id)
         {
+            if let Some((_, published)) = output.split_once("---WQSHELL-DOCKER---\n") {
+                state.published.bindings = network_docker::parse(published, false);
+                state.published.revision += 1;
+            }
             let snapshot = parse_network_snapshot(output);
             state.active = ToolKind::Network;
             state.network_snapshot = snapshot;
@@ -1875,6 +1884,7 @@ impl Workspace {
             state.network = RemoteToolOutput::default();
             state.network_root_generation = None;
             state.network_snapshot = NetworkSnapshot::default();
+            state.published = Default::default();
             state.command = RemoteToolOutput::default();
             state.process_rows.clear();
         }
@@ -1922,7 +1932,7 @@ impl Workspace {
         let refresh = {
             let state = self.tool_states.entry(tab_id).or_default();
             state.active = kind;
-            if matches!(kind, ToolKind::ContainerFiles | ToolKind::Docker)
+            if matches!(kind, ToolKind::ContainerFiles | ToolKind::Docker | ToolKind::Network)
                 && let Some(terminal) = terminal.clone()
             {
                 state.docker_access.get_or_insert_with(|| cx.new(|cx| {
@@ -2007,6 +2017,7 @@ impl Workspace {
                 state.network = RemoteToolOutput::default();
                 state.network_root_generation = None;
                 state.network_snapshot = NetworkSnapshot::default();
+                state.published = Default::default();
                 state.command = RemoteToolOutput::default();
                 state.process_rows.clear();
             }
@@ -2046,6 +2057,9 @@ impl Workspace {
                 ToolKind::Processes | ToolKind::Network | ToolKind::Command
             ) && !kind.output(state).started
         };
+        if kind == ToolKind::Network {
+            self.refresh_published(tab_id, false, cx);
+        }
         if refresh {
             self.refresh_remote_tool(tab_id, kind, cx);
         }
@@ -3063,6 +3077,9 @@ impl Workspace {
                 if matches!(active, ToolKind::Network | ToolKind::Command | ToolKind::Processes)
                     && !(active == ToolKind::Processes && state.process_paused)
                 {
+                    if active == ToolKind::Network {
+                        self.refresh_published(terminal_tab_id, true, cx);
+                    }
                     self.refresh_remote_tool(terminal_tab_id, active, cx);
                 }
                 if activate && !is_reconnect {
@@ -5960,6 +5977,9 @@ impl Workspace {
                             .tool_action(IconName::RefreshCw, !connected || loading)
                             .label(t!("Refresh"))
                             .on_click(cx.listener(move |this, _, _, cx| {
+                                if kind == ToolKind::Network {
+                                    this.refresh_published(tab_id, true, cx);
+                                }
                                 this.refresh_remote_tool(tab_id, kind, cx);
                             })),
                     ),
@@ -6846,19 +6866,37 @@ impl Workspace {
             .as_ref()
             .map(|input| input.read(cx).value().trim().to_lowercase())
             .unwrap_or_default();
-        let sockets = state
-            .network_snapshot.sockets
-            .iter()
-            .filter(|socket| {
-                filter.is_empty()
-                    || socket.protocol.contains(&filter)
-                    || socket.local.to_lowercase().contains(&filter)
-                    || socket.remote.to_lowercase().contains(&filter)
-                    || socket.state.to_lowercase().contains(&filter)
-                    || socket.process.to_lowercase().contains(&filter)
-                    || socket.pid.to_string().contains(&filter)
+        let mut groups = group_network_sockets(&state.network_snapshot.sockets);
+        network_docker::attach(&mut groups, &state.published.bindings);
+        if !filter.is_empty() {
+            let matches = state
+                .network_snapshot
+                .sockets
+                .iter()
+                .filter(|s| {
+                    s.remote.to_lowercase().contains(&filter)
+                        || s.local.to_lowercase().contains(&filter)
+                        || s.state.to_lowercase().contains(&filter)
+                })
+                .map(|s| (&s.protocol, s.pid, &s.process, socket_port(&s.local)))
+                .collect::<std::collections::HashSet<_>>();
+            groups.retain(|g| {
+                g.protocol.contains(&filter)
+                    || g.local.to_lowercase().contains(&filter)
+                    || g.process.to_lowercase().contains(&filter)
+                    || g.pid.to_string().contains(&filter)
+                    || g.bindings
+                        .iter()
+                        .any(|b| b.name.to_lowercase().contains(&filter))
+                    || !g.published_only
+                        && matches.contains(&(
+                            &g.protocol,
+                            g.pid,
+                            &g.process,
+                            socket_port(&g.local),
+                        ))
             });
-        let groups = group_network_sockets(sockets);
+        }
         let content = if let Some(error) = error {
             div()
                 .p_3()
@@ -7720,6 +7758,7 @@ fn group_network_sockets<'a>(
             });
         let listening = matches!(socket.state.as_str(), "LISTEN" | "UNCONN");
         if listening {
+            group.bound.insert(socket.local.clone());
             if socket.state == "LISTEN" && socket.protocol.eq_ignore_ascii_case("tcp") {
                 group.listeners.insert(socket.local.clone());
             }

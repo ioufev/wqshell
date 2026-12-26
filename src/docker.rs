@@ -226,6 +226,7 @@ struct DockerGrant {
 }
 
 pub(crate) struct DockerAccess {
+    pub(crate) port_epoch: u64,
     terminal: Entity<Terminal>,
     grant: Option<DockerGrant>,
     request: u64,
@@ -239,6 +240,7 @@ impl DockerAccess {
         let observer = Self::observe_terminal(&terminal, cx);
         Self {
             terminal,
+            port_epoch: 0,
             grant: None,
             request: 0,
             busy: false,
@@ -274,6 +276,7 @@ impl DockerAccess {
 
     pub(crate) fn clear(&mut self, cx: &mut Context<Self>) {
         self.request = self.request.wrapping_add(1);
+        self.port_epoch += 1;
         self.grant = None;
         self.error = None;
         self.busy = false;
