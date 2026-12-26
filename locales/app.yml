@@ -2827,8 +2827,8 @@ _version: 2
   zh-CN: "健康检查启动中"
 
 "Exit code: {code}":
-  en: "Exit code: {code}"
-  zh-CN: "退出码：{code}"
+  en: "Exit code: %{code}"
+  zh-CN: "退出码：%{code}"
 
 "Browse container files":
   en: "Browse container files"
@@ -5251,3 +5251,19 @@ _version: 2
 "Docker published port without a visible listening socket.":
   en: "Docker has published this port. No listening socket is visible."
   zh-CN: "Docker 已发布此端口，当前未检测到对应的监听套接字。"
+
+"Exit code":
+  en: "Exit code"
+  zh-CN: "退出码"
+
+"Container port":
+  en: "Container port"
+  zh-CN: "容器端口"
+
+"Image information":
+  en: "Image information"
+  zh-CN: "镜像信息"
+
+"{days}d {clock}":
+  en: "%{days}d %{clock}"
+  zh-CN: "%{days}天 %{clock}"

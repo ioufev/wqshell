@@ -289,6 +289,7 @@ pub(super) fn inspect(
     owner: &WeakEntity<Workspace>,
     tab: usize,
     b: &Binding,
+    nested: bool,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -307,7 +308,39 @@ pub(super) fn inspect(
     {
         return;
     }
-    crate::docker_overview::open_mapped_container(access, b, window, cx);
+    let target = if b.elevated {
+        None
+    } else {
+        ws.read(cx)
+            .tabs
+            .iter()
+            .find(|t| t.id == tab)
+            .zip(state.terminal.clone())
+            .map(|(t, terminal)| crate::docker_session::Target {
+                host: t.host.clone(),
+                terminal,
+                engine: b.engine,
+                instance: b.instance.clone(),
+                container: crate::docker::Container {
+                    id: b.id.clone(),
+                    names: b.name.clone(),
+                    image: b.image.clone(),
+                    state: b.state.clone(),
+                    status: String::new(),
+                },
+            })
+    };
+    let files = Workspace::container_files_action(owner.clone(), tab);
+
+    let open = Rc::new(
+        move |engine, instance, container, w: &mut Window, cx: &mut App| {
+            if nested {
+                w.close_dialog(cx);
+            }
+            files(engine, instance, container, w, cx);
+        },
+    );
+    crate::docker_overview::open_mapped_container(access, b, target, open, window, cx);
 }
 pub(super) fn card(
     owner: WeakEntity<Workspace>,
@@ -342,7 +375,7 @@ pub(super) fn card(
                 cx.theme().warning
             };
             let open =
-                move |window: &mut Window, cx: &mut App| inspect(&owner, tab, &b, window, cx);
+                move |window: &mut Window, cx: &mut App| inspect(&owner, tab, &b, true, window, cx);
             let link = open.clone();
             v_flex()
                 .px_3()

@@ -142,7 +142,7 @@ impl TableDelegate for Network {
                                     cx,
                                 );
                             } else {
-                                network_docker::inspect(&owner, tab, &b, w, cx);
+                                network_docker::inspect(&owner, tab, &b, false, w, cx);
                             }
                         }),
                 )

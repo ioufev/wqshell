@@ -69,7 +69,7 @@ pub(crate) fn detail_hero(logo: Div, summary: Div, docker: bool, cx: &App) -> Di
     } else {
         include_bytes!("../assets/detail/server.svg")
     };
-    detail_banner(logo, summary, art, false, cx)
+    detail_banner(logo, summary, art, false, false, cx)
 }
 
 pub(crate) fn process_banner(summary: Div, cx: &App) -> Div {
@@ -78,14 +78,43 @@ pub(crate) fn process_banner(summary: Div, cx: &App) -> Div {
         summary,
         include_bytes!("../assets/detail/process.svg"),
         true,
+        false,
         cx,
     )
 }
 
-fn detail_banner(logo: Div, summary: Div, art: &'static [u8], process: bool, cx: &App) -> Div {
+pub(crate) fn container_banner(summary: Div, cx: &App) -> Div {
+    detail_banner(
+        div().child(
+            Icon::new(IconName::Container)
+                .size(px(40.))
+                .text_color(cx.theme().primary),
+        ),
+        summary,
+        include_bytes!("../assets/detail/container.svg"),
+        false,
+        true,
+        cx,
+    )
+}
+
+fn detail_banner(
+    logo: Div,
+    summary: Div,
+    art: &'static [u8],
+    process: bool,
+    container: bool,
+    cx: &App,
+) -> Div {
     use gpui_kit::{linear_color_stop, linear_gradient};
     let dark = cx.theme().is_dark();
-    let (start, end) = if process {
+    let (start, end) = if container {
+        if dark {
+            (0x263461, 0x104c69)
+        } else {
+            (0xe1e4ff, 0xa9e1fa)
+        }
+    } else if process {
         if dark {
             (0x263e63, 0x504487)
         } else {

@@ -1892,6 +1892,29 @@ impl Workspace {
         cx.notify();
     }
 
+    fn container_files_action(
+        workspace: WeakEntity<Self>,
+        tab_id: usize,
+    ) -> crate::docker_overview::OpenFiles {
+        Rc::new(move |engine, instance, container, window, cx| {
+            let _ = workspace.update(cx, |this, cx| {
+                if !this.tabs.iter().any(|tab| tab.id == tab_id) {
+                    return;
+                }
+                this.activate_tool(tab_id, ToolKind::ContainerFiles, window, cx);
+                if let Some(view) = this
+                    .tool_states
+                    .get(&tab_id)
+                    .and_then(|state| state.container_files.clone())
+                {
+                    view.update(cx, |view, cx| {
+                        view.open_container(engine, instance, container, window, cx)
+                    });
+                }
+            });
+        })
+    }
+
     fn activate_tool(
         &mut self,
         tab_id: usize,
@@ -1971,15 +1994,7 @@ impl Workspace {
                 && let Some(terminal) = terminal.clone()
                 && let Some(access) = state.docker_access.clone()
             {
-                let workspace = cx.entity().downgrade();
-                let open_files = Rc::new(move |engine, instance, container, window: &mut Window, cx: &mut App| {
-                    let _ = workspace.update(cx, |this, cx| {
-                        this.activate_tool(tab_id, ToolKind::ContainerFiles, window, cx);
-                        if let Some(view) = this.tool_states.get(&tab_id).and_then(|state| state.container_files.clone()) {
-                            view.update(cx, |view, cx| view.open_container(engine, instance, container, window, cx));
-                        }
-                    });
-                });
+                let open_files = Self::container_files_action(cx.entity().downgrade(), tab_id);
                 let workspace = cx.entity().downgrade();
                 let reveal = Rc::new(move |path: String, window: &mut Window, cx: &mut App| {
                     let _ = workspace.update(cx, |this, cx| {
