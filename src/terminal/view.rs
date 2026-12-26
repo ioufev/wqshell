@@ -379,9 +379,7 @@ impl TerminalView {
         let (bytes, executed) = encode_history_command(command, run, mode).ok_or_else(|| {
             t!("This command cannot be safely inserted in the current terminal mode.").into_owned()
         })?;
-        self.terminal
-            .update(cx, |terminal, _| terminal.send_input(bytes));
-        *self.pasted_command.get_mut() = None;
+        self.send_paste_bytes(command.to_owned(), bytes, mode, cx);
         self.stop_drag();
         self.selection = None;
         self.selection_toolbar = None;
@@ -421,11 +419,22 @@ impl TerminalView {
     }
 
     fn send_paste(&mut self, command: String, cx: &mut Context<Self>) {
-        let (mode, cursor, history) = {
-            let term = self.terminal.read(cx).term().lock();
-            (*term.mode(), term.renderable_content().cursor.point, term.history_size())
-        };
+        let mode = self.mode(cx);
         let bytes = encode_paste(&command, mode);
+        self.send_paste_bytes(command, bytes, mode, cx);
+    }
+
+    fn send_paste_bytes(
+        &mut self,
+        command: String,
+        bytes: Vec<u8>,
+        mode: TermMode,
+        cx: &mut Context<Self>,
+    ) {
+        let (cursor, history) = {
+            let term = self.terminal.read(cx).term().lock();
+            (term.renderable_content().cursor.point, term.history_size())
+        };
         *self.pasted_command.get_mut() = (mode.contains(TermMode::BRACKETED_PASTE)
             && !mode.contains(TermMode::ALT_SCREEN)
             && !command.is_empty()

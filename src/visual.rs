@@ -14,6 +14,30 @@ use gpui_kit::{
 
 use gpui_kit::prelude::FluentBuilder as _;
 
+pub(crate) const RESIZE_INSET: f32 = 36.;
+
+pub(crate) fn resize_corner(cx: &App) -> Div {
+    let color = cx.theme().muted_foreground;
+    let accent = cx.theme().primary;
+    div()
+        .size(px(18.))
+        .flex_none()
+        .cursor(gpui_kit::CursorStyle::ResizeUpLeftDownRight)
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_color(color)
+        .hover(move |d| d.text_color(accent))
+        .child(Icon::default().data(br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M3 13L13 3M8 13L13 8" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round"/></svg>"# as &'static [u8]).size(px(14.)))
+}
+
+pub(crate) fn root_identity(button: Button, cx: &App) -> Button {
+    button
+        .label("root")
+        .text_color(cx.theme().warning)
+        .bg(cx.theme().warning.opacity(0.12))
+}
+
 pub(crate) fn detail_canvas(cx: &App) -> Hsla {
     rgb(if cx.theme().is_dark() {
         0x191e27

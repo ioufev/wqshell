@@ -412,7 +412,7 @@ fn proxy_directory_and_history_follow_visible_terminal(cx: &mut gpui_kit::TestAp
         assert_eq!(parent.read(cx).directory_query(cx).unwrap().3, original);
         proxy.update(cx, |term, _| {
             term.status = super::super::TerminalStatus::Connected;
-            term.feed(b"\x1b]133;C\x07");
+            term.feed(b"\x1b[?2004h\x1b]133;C\x07");
         });
         assert_eq!(
             parent.read(cx).command_status(cx),
@@ -426,7 +426,29 @@ fn proxy_directory_and_history_follow_visible_terminal(cx: &mut gpui_kit::TestAp
         });
         parent.update(cx, |v, cx| {
             assert!(v.enter_history_command(command, true, window, cx).unwrap());
+            let active = &v.proxy_shell.as_ref().unwrap().view;
+            assert_eq!(
+                active
+                    .read(cx)
+                    .pasted_command
+                    .borrow()
+                    .as_ref()
+                    .unwrap()
+                    .text,
+                command
+            );
             assert!(!v.enter_history_command("pwd", false, window, cx).unwrap());
+            let active = &v.proxy_shell.as_ref().unwrap().view;
+            assert_eq!(
+                active
+                    .read(cx)
+                    .pasted_command
+                    .borrow()
+                    .as_ref()
+                    .unwrap()
+                    .text,
+                "pwd"
+            );
             v.show_batch_output(output, cx);
         });
         window.render_frame(cx);

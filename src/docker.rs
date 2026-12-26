@@ -227,6 +227,7 @@ struct DockerGrant {
 
 pub(crate) struct DockerAccess {
     pub(crate) port_epoch: u64,
+    login_is_root: bool,
     terminal: Entity<Terminal>,
     grant: Option<DockerGrant>,
     request: u64,
@@ -236,11 +237,16 @@ pub(crate) struct DockerAccess {
 }
 
 impl DockerAccess {
-    pub(crate) fn new(terminal: Entity<Terminal>, cx: &mut Context<Self>) -> Self {
+    pub(crate) fn new(
+        terminal: Entity<Terminal>,
+        login_is_root: bool,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let observer = Self::observe_terminal(&terminal, cx);
         Self {
             terminal,
             port_epoch: 0,
+            login_is_root,
             grant: None,
             request: 0,
             busy: false,
@@ -475,6 +481,10 @@ fn docker_sudo_command(command: &str) -> String {
 }
 
 pub(crate) fn sudo_button(access: &Entity<DockerAccess>, pending: bool, cx: &App) -> Button {
+    if access.read(cx).login_is_root {
+        return crate::visual::root_identity(Button::new("docker-sudo-mode").small().ghost(), cx)
+            .disabled(true);
+    }
     let elevated = access.read(cx).elevated();
     let access = access.clone();
     Button::new("docker-sudo-mode")

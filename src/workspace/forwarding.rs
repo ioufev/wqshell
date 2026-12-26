@@ -386,14 +386,11 @@ impl Workspace {
                             .h(height)
                             .children(body)
                             .child(
-                                div()
+                                crate::visual::resize_corner(cx)
                                     .id("forward-resize")
                                     .absolute()
                                     .bottom_0()
                                     .right_0()
-                                    .size(px(16.))
-                                    .cursor(gpui_kit::CursorStyle::ResizeUpLeftDownRight)
-                                    .child(Icon::new(IconName::Grip).xsmall())
                                     .on_drag(ForwardResize, |_, _, _, cx| {
                                         cx.new(|_| gpui_kit::Empty)
                                     }),
@@ -780,8 +777,13 @@ impl Workspace {
                     .child(format!("{} {running}", t!("Running")))
                     .child(format!("{} {stopped}", t!("Stopped")))
                     .child(format!("{} {failed}", t!("Forwarding errors")))
-                    .child(div().flex_1())
-                    .child(t!("Closing this dialog keeps forwarding active.")),
+                    .pr(px(crate::visual::RESIZE_INSET))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(t!("Closing this dialog keeps forwarding active.")),
+                    ),
             )
             .into_any_element()
     }

@@ -11,7 +11,7 @@ use gpui_kit::component::{
     dialog::{DialogButtonProps, DialogFooter},
     h_flex,
     input::{Input, InputEvent, InputState},
-    menu::{DropdownMenu as _, PopupMenuItem},
+    menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem},
     v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -450,6 +450,7 @@ pub(crate) struct DockerOverview {
     host: wqshell_hosts::Host,
     instances: Vec<(Engine, Instance)>,
     active: usize,
+    table_focus: FocusHandle,
     selected: Option<String>,
     rows: Vec<Summary>,
     rows_loaded: bool,
@@ -515,6 +516,7 @@ impl DockerOverview {
             host,
             instances: Vec::new(),
             active: 0,
+            table_focus: cx.focus_handle(),
             selected: None,
             rows: Vec::new(),
             rows_loaded: false,
@@ -1865,6 +1867,39 @@ impl DockerOverview {
         });
         let open_files = self.open_files.clone();
         let [name_width, status_width, image_width, port_width] = self.container_widths;
+        let busy = self.busy;
+        let has_menu = !busy
+            && ((!actions.is_empty() && !self.elevated)
+                || (!published.is_empty() && forward.is_some()));
+        let context_id = id.clone();
+        let right_id = id.clone();
+        let owner = view.clone();
+        let action_menu = move |menu: PopupMenu, _: &mut Window, _: &mut Context<PopupMenu>| {
+            let menu = if let Some(open) = &forward {
+                crate::forward_target::menu(menu, &published, open)
+            } else {
+                menu
+            };
+            if menu_target.is_none() {
+                return menu;
+            }
+            actions.iter().copied().fold(menu, |menu, action| {
+                let target = menu_target.clone();
+                let view = view.clone();
+                menu.item(
+                    PopupMenuItem::new(action.label()).on_click(move |_, window, cx| {
+                        if let Some(target) = target.clone() {
+                            let view = view.clone();
+                            window.defer(cx, move |window, cx| {
+                                let _ = view.update(cx, |this, cx| {
+                                    this.request_lifecycle(action, target, window, cx)
+                                });
+                            });
+                        }
+                    }),
+                )
+            })
+        };
         h_flex()
             .id(SharedString::from(format!("docker-container-{id}")))
             .test_support()
@@ -1878,8 +1913,21 @@ impl DockerOverview {
             .when(self.selected.as_ref() == Some(&id), |row| {
                 row.bg(visual::selected(cx))
             })
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.open_container_details(id.clone(), window, cx)
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, _, window, cx| {
+                    this.table_focus.focus(window, cx);
+                    this.selected = Some(right_id.clone());
+                    cx.notify();
+                }),
+            )
+            .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
+                this.table_focus.focus(window, cx);
+                this.selected = Some(id.clone());
+                if ev.click_count() == 2 {
+                    this.open_container_details(id.clone(), window, cx);
+                }
+                cx.notify();
             }))
             .child(
                 v_flex()
@@ -2017,33 +2065,31 @@ impl DockerOverview {
                             .tool()
                             .label("⋯")
                             .tooltip(t!("More"))
-                            .disabled(self.busy || ((actions.is_empty() || self.elevated) && (published.is_empty() || forward.is_none())))
-                            .dropdown_menu(move |menu, _, _| {
-                                let menu = if let Some(open) = &forward {
-                                    crate::forward_target::menu(menu, &published, open)
-                                } else { menu };
-                                if menu_target.is_none() { return menu; }
-                                actions.iter().copied().fold(menu, |menu, action| {
-                                    let target = menu_target.clone();
-                                    let view = view.clone();
-                                    menu.item(PopupMenuItem::new(action.label()).on_click(
-                                        move |_, window, cx| {
-                                            if let Some(target) = target.clone() {
-                                                let view = view.clone();
-                                                window.defer(cx, move |window, cx| {
-                                                    let _ = view.update(cx, |this, cx| {
-                                                        this.request_lifecycle(
-                                                            action, target, window, cx,
-                                                        )
-                                                    });
-                                                });
-                                            }
-                                        },
-                                    ))
-                                })
-                            }),
+                            .disabled(!has_menu)
+                            .dropdown_menu(action_menu.clone()),
                     ),
             )
+            .context_menu(move |menu, window, cx| {
+                if busy {
+                    return menu;
+                }
+                let owner = owner.clone();
+                let id = context_id.clone();
+                let menu =
+                    menu.item(PopupMenuItem::new(t!("Details")).on_click(move |_, w, cx| {
+                        let id = id.clone();
+                        let owner = owner.clone();
+                        w.defer(cx, move |w, cx| {
+                            let _ =
+                                owner.update(cx, |this, cx| this.open_container_details(id, w, cx));
+                        });
+                    }));
+                if has_menu {
+                    action_menu(menu, window, cx)
+                } else {
+                    menu
+                }
+            })
             .into_any_element()
     }
 
@@ -2687,6 +2733,7 @@ impl Render for DockerOverview {
             .map(Instance::label)
             .unwrap_or_else(|| t!("Docker").into_owned());
         let filter = self.search.read(cx).value().to_lowercase();
+        let mut visible_selection = None;
         let mut rows = if self.show_images {
             self.image_rows(&filter, cx)
         } else {
@@ -2732,6 +2779,9 @@ impl Render for DockerOverview {
                     );
                 }
                 previous_project = Some(&row.project);
+                if self.selected.as_ref() == Some(&row.container.id) {
+                    visible_selection = self.selected.clone();
+                }
                 rows.push(self.summary_row(row, cx));
             }
         }
@@ -2976,6 +3026,18 @@ impl Render for DockerOverview {
             .child(
                 v_flex()
                     .id("docker-table")
+                    .track_focus(&self.table_focus)
+                    .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, window, cx| {
+                        if ev.keystroke.key == "enter"
+                            && ev.keystroke.modifiers == Modifiers::default()
+                            && this.table_focus.is_focused(window)
+                            && !ev.is_held
+                            && let Some(id) = visible_selection.clone()
+                        {
+                            cx.stop_propagation();
+                            this.open_container_details(id, window, cx);
+                        }
+                    }))
                     .test_support()
                     .w_full()
                     .flex_1()
@@ -3278,7 +3340,7 @@ esac
         let handle = cx.open_window(size(px(1000.), px(600.)), |window, cx| {
             let terminal = cx.new(|_| Terminal::new(80, 24));
             let view = cx.new(|cx| {
-                let access = cx.new(|cx| crate::docker::DockerAccess::new(terminal.clone(), cx));
+                let access = cx.new(|cx| crate::docker::DockerAccess::new(terminal.clone(), false, cx));
                 let mut view = DockerOverview::new(terminal, access, wqshell_hosts::Host::new("test", "127.0.0.1", "user"), Rc::new(move |_, instance, container, _, _| {
                     assert_eq!(instance, "test");
                     assert_eq!(container, "container-id");
@@ -3361,6 +3423,15 @@ esac
             window.click("docker-list-containers", cx);
             window.render_frame(cx);
             window.click("docker-container-container-id", cx);
+            window.render_frame(cx);
+            assert_eq!(state.read(cx).selected.as_deref(), Some("container-id"));
+            assert!(window.try_find("docker-inspection").is_none());
+            window.press("enter", cx);
+            window.render_frame(cx);
+            assert!(window.find("docker-inspection").visible());
+            window.close_dialog(cx);
+            window.render_frame(cx);
+            window.double_click("docker-container-container-id", cx);
             state.update(cx, |view, cx| {
                 view.detail = Some((
                     json!({

@@ -1869,7 +1869,7 @@ ln -s missing "/tmp/a 'folder/broken"
         cx.update(gpui_kit::init);
         let handle = cx.open_window(size(px(1100.), px(600.)), |window, cx| {
             let terminal = cx.new(|_| Terminal::new(80, 24));
-            let access = cx.new(|cx| crate::docker::DockerAccess::new(terminal.clone(), cx));
+            let access = cx.new(|cx| crate::docker::DockerAccess::new(terminal.clone(), false, cx));
             let browser = cx.new(|cx| {
                 let mut browser = ContainerFiles::new(
                     terminal,

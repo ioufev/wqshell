@@ -2966,13 +2966,9 @@ impl SftpView {
                     .small()
                     .ghost()
                     .flex_none()
-                    .label(if root || login_is_root {
-                        "root"
-                    } else {
-                        "sudo"
-                    })
-                    .when(root || login_is_root, |button| button.text_color(cx.theme().warning).bg(cx.theme().warning.opacity(0.12)))
-                    .tooltip(if root {
+                    .label("sudo")
+                    .when(root || login_is_root, |button| crate::visual::root_identity(button, cx))
+                    .tooltip(if login_is_root { "root".into() } else if root {
                         t!("Switch back to {user}", user = self.host.username)
                     } else {
                         t!("Switch file window to root")

@@ -711,7 +711,7 @@ impl Render for Detail {
         let footer = h_flex()
             .items_center()
             .gap_2()
-            .pr_4()
+            .pr(px(crate::visual::RESIZE_INSET))
             .child(
                 Button::new("copy-sockets")
                     .small()
@@ -843,14 +843,11 @@ impl Render for Detail {
             }))
             .child(footer)
             .child(
-                div()
+                crate::visual::resize_corner(cx)
                     .id("network-resize")
                     .absolute()
-                    .right_0()
                     .bottom_0()
-                    .size(px(14.))
-                    .cursor(gpui_kit::CursorStyle::ResizeUpLeftDownRight)
-                    .child(Icon::new(IconName::Grip).xsmall())
+                    .right_0()
                     .on_drag(Resize, |_, _, _, cx| cx.new(|_| Empty)),
             )
             .on_drag_move(

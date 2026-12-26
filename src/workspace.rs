@@ -1936,7 +1936,7 @@ impl Workspace {
                 && let Some(terminal) = terminal.clone()
             {
                 state.docker_access.get_or_insert_with(|| cx.new(|cx| {
-                    crate::docker::DockerAccess::new(terminal, cx)
+                    crate::docker::DockerAccess::new(terminal, docker_host.as_ref().is_some_and(|host| host.username == "root"), cx)
                 }));
             }
             if kind == ToolKind::ContainerFiles
@@ -2100,7 +2100,7 @@ impl Workspace {
 
     fn refresh_remote_tool(&mut self, tab_id: usize, kind: ToolKind, cx: &mut Context<Self>) {
         if kind == ToolKind::Network {
-            if self.network_is_root(tab_id, cx) {
+            if self.network_elevated(tab_id, cx) {
                 self.refresh_network_as_root(tab_id, None, cx);
                 return;
             }
@@ -2113,7 +2113,17 @@ impl Workspace {
         self.start_remote_command(tab_id, kind, remote_tool_command(kind), cx);
     }
 
+    fn login_is_root(&self, tab_id: usize) -> bool {
+        self.tabs
+            .iter()
+            .any(|tab| tab.id == tab_id && tab.host.username == "root")
+    }
+
     fn network_is_root(&self, tab_id: usize, cx: &App) -> bool {
+        self.login_is_root(tab_id) || self.network_elevated(tab_id, cx)
+    }
+
+    fn network_elevated(&self, tab_id: usize, cx: &App) -> bool {
         self.tool_states.get(&tab_id).is_some_and(|state| {
             state.terminal.as_ref().is_some_and(|terminal| {
                 let terminal = terminal.read(cx);
@@ -5951,15 +5961,27 @@ impl Workspace {
                         )
                     })
                     .when(kind == ToolKind::Network, |toolbar| {
+                        let direct = self.login_is_root(tab_id);
                         let root = self.network_is_root(tab_id, cx);
                         toolbar.child(
                             Button::new("network-identity")
-                                .small().ghost().label(if root { "root" } else { "sudo" })
-                                .when(root, |button| button.text_color(cx.theme().warning))
-                                .tooltip(if root { t!("Switch network view back to login user") } else { t!("Switch network view to root") })
-                                .disabled(!connected || loading)
+                                .small()
+                                .ghost()
+                                .label("sudo")
+                                .when(root, |button| crate::visual::root_identity(button, cx))
+                                .tooltip(if direct {
+                                    "root".into()
+                                } else if root {
+                                    t!("Switch network view back to login user")
+                                } else {
+                                    t!("Switch network view to root")
+                                })
+                                .disabled(direct || !connected || loading)
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    if this.network_is_root(tab_id, cx) {
+                                    if direct {
+                                        return;
+                                    }
+                                    if this.network_elevated(tab_id, cx) {
                                         if let Some(state) = this.tool_states.get_mut(&tab_id) {
                                             state.network_root_generation = None;
                                             state.network_snapshot = NetworkSnapshot::default();
@@ -8624,6 +8646,35 @@ mod tests {
                 })
                 .expect("the moved session is visible in the new window");
             assert_eq!(moved.read(cx).tabs.len(), 1);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn direct_root_network_view_never_needs_a_sudo_grant(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::{AppContext as _, component::Root, px, size};
+        use wqshell_hosts::{Host, MemorySecretStore, Store};
+        cx.update(gpui_kit::init);
+        cx.open_window(size(px(900.), px(660.)), |window, cx| {
+            let workspace = cx.new(|cx| {
+                let mut ws = super::Workspace::new(
+                    Store::open_in_memory().unwrap(),
+                    std::sync::Arc::new(MemorySecretStore::default()),
+                    window,
+                    cx,
+                );
+                for user in ["root", "deploy"] {
+                    let host = Host::new(user, "localhost", user);
+                    let terminal = cx.new(|_| crate::terminal::Terminal::new(80, 24));
+                    let view =
+                        cx.new(|cx| crate::terminal::TerminalView::new(host.clone(), terminal, cx));
+                    ws.insert_terminal_for_layout_test(host, view, cx);
+                    let tab = ws.tabs.last().unwrap().id;
+                    assert_eq!(ws.network_is_root(tab, cx), user == "root");
+                    assert!(!ws.network_elevated(tab, cx));
+                }
+                ws
+            });
+            Root::new(workspace, window, cx)
         });
     }
 

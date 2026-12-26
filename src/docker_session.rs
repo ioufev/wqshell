@@ -345,11 +345,10 @@ struct LogResize {
     vertical: bool,
 }
 
-fn log_resize_edge(id: &'static str, horizontal: bool, vertical: bool, window: &Window) -> impl IntoElement {
+fn log_resize_edge(id: &'static str, horizontal: bool, vertical: bool, window: &Window, cx: &App) -> impl IntoElement {
     let drag = LogResize { window: window.window_handle(), horizontal, vertical };
-    div().id(id).absolute().right_0().bottom_0()
-        .when(horizontal && vertical, |d| d.size(px(14.)).cursor(CursorStyle::ResizeUpLeftDownRight)
-            .child(gpui_kit::component::Icon::new(IconName::Grip).xsmall()))
+    let edge = if horizontal && vertical { crate::visual::resize_corner(cx) } else { div() };
+    edge.id(id).absolute().right_0().bottom_0()
         .when(horizontal && !vertical, |d| d.w(px(6.)).h_full().cursor(CursorStyle::ResizeLeftRight))
         .when(vertical && !horizontal, |d| d.h(px(6.)).w_full().cursor(CursorStyle::ResizeUpDown))
         .on_drag(drag, |_, _, _, cx| cx.new(|_| Empty))
@@ -878,9 +877,9 @@ impl Render for LogView {
                     }),
             )
             .when(!window.is_maximized() && !window.is_fullscreen(), |view| {
-                view.child(log_resize_edge("log-right", true, false, window))
-                    .child(log_resize_edge("log-bottom", false, true, window))
-                    .child(log_resize_edge("log-corner", true, true, window))
+                view.child(log_resize_edge("log-right", true, false, window, cx))
+                    .child(log_resize_edge("log-bottom", false, true, window, cx))
+                    .child(log_resize_edge("log-corner", true, true, window, cx))
             })
     }
 }
