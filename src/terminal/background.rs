@@ -170,6 +170,16 @@ pub(crate) fn uses_text_outline(background: Hsla) -> bool {
     background.l < 0.5
 }
 
+pub(crate) fn outline_strength(palette: &super::theme::Palette) -> f32 {
+    if *palette == super::theme::Palette::WQSHELL_DARK {
+        0.45
+    } else if uses_text_outline(super::theme::to_hsla(palette.background)) {
+        1.
+    } else {
+        0.
+    }
+}
+
 pub(crate) struct TerminalTextLine {
     text: ShapedLine,
     outline: Option<ShapedLine>,
@@ -182,16 +192,16 @@ impl TerminalTextLine {
         font_size: Pixels,
         runs: &[TextRun],
         cell_width: Option<Pixels>,
-        outline: bool,
+        strength: f32,
     ) -> Self {
         let text_system = window.text_system();
-        let outline = outline.then(|| {
+        let outline = (strength > 0.).then(|| {
             let outline_runs = runs
                 .iter()
                 .map(|run| TextRun {
                     len: run.len,
                     font: run.font.clone(),
-                    color: run.color,
+                    color: Hsla { a: run.color.a * strength, ..run.color },
                     background_color: None,
                     underline: None,
                     strikethrough: None,

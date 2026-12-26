@@ -13,6 +13,7 @@ pub struct CompiledRule {
     color: Rgb,
     dark_color: Rgb,
     light_color: Rgb,
+    night_color: Rgb,
     note: String,
     notify: bool,
 }
@@ -37,9 +38,9 @@ impl HighlightSet {
             let mut compiled = Self::new(&builtins);
             for rule in &mut compiled.rules {
                 // Map presets only. User rules retain their chosen ink on all themes.
-                let ansi = &Palette::WQSHELL_LIGHT.ansi;
+
                 let ink = rule.color;
-                rule.light_color = match (ink.r, ink.g, ink.b) {
+                let preset = |ansi: &[Rgb; 16]| match (ink.r, ink.g, ink.b) {
                     (0xe1, 0x46, 0x46) => ansi[1],
                     (0x22, 0x91, 0x3e) => ansi[2],
                     (0x7b, 0x83, 0x12) => ansi[3],
@@ -48,6 +49,8 @@ impl HighlightSet {
                     (0x5f, 0x74, 0xe8) => ansi[5],
                     _ => ink,
                 };
+                rule.light_color = preset(&Palette::WQSHELL_LIGHT.ansi);
+                rule.night_color = preset(&Palette::WQSHELL_DARK.ansi);
                 rule.dark_color = match rule.color {
                     Rgb {
                         r: 0x18,
@@ -84,6 +87,7 @@ impl HighlightSet {
                         color,
                         dark_color: color,
                         light_color: color,
+                        night_color: color,
                         note: rule.note.clone(),
                         notify: rule.notify,
                     })
@@ -107,6 +111,8 @@ impl HighlightSet {
     ) -> Vec<Vec<Option<Rgb>>> {
         if *palette == Palette::WQSHELL_LIGHT {
             self.paint_rows(lines, |rule| rule.light_color)
+        } else if *palette == Palette::WQSHELL_DARK {
+            self.paint_rows(lines, |rule| rule.night_color)
         } else {
             self.rows_for_background(lines, to_hsla(palette.background).l < 0.5)
         }
@@ -241,6 +247,10 @@ mod tests {
         assert_eq!(paper[0][0], Some(rgb(0x087c87)));
         assert_eq!(paper[0][11], Some(rgb(0x8b5000)));
         assert_eq!(paper[0][20], Some(rgb(0x8250df)));
+        let night = active.rows_for_palette(&lines, &super::Palette::WQSHELL_DARK);
+        assert_eq!(night[0][0], Some(rgb(0x72c1c3)));
+        assert_eq!(night[0][11], Some(rgb(0xebcb8b)));
+        assert_eq!(night[0][20], Some(rgb(0xb39ddb)));
         let dark = active.rows_for_background(&lines, true);
         assert_eq!(dark[0][0], Some(rgb(0x80deef)));
         assert_eq!(dark[0][11], Some(rgb(0xffd18a)));
@@ -252,6 +262,10 @@ mod tests {
             ..HighlightRule::new("192")
         });
         let active = HighlightSet::from_settings(&settings, Language::English);
+        assert_eq!(
+            active.rows_for_palette(&lines, &super::Palette::WQSHELL_DARK)[0][0],
+            Some(rgb(0x1888a3))
+        );
         assert_eq!(
             active.rows_for_palette(&lines, &super::Palette::WQSHELL_LIGHT)[0][0],
             Some(rgb(0x1888a3))

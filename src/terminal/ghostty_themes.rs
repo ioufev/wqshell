@@ -2,10 +2,11 @@
 // Individual themes retain their original licenses and sources.
 use super::{Palette, TerminalGradient, TerminalScheme, TerminalTheme, rgb};
 
-pub const THEME_COUNT: usize = 220;
+pub const THEME_COUNT: usize = 221;
 pub const ALL: [TerminalScheme; THEME_COUNT] = [
     TerminalScheme::new("wqshell"),
     TerminalScheme::WQSHELL_LIGHT,
+    TerminalScheme::WQSHELL_DARK,
     TerminalScheme::new("ghostty"),
     TerminalScheme::new("0x96f"),
     TerminalScheme::new("12-bit-rainbow"),
@@ -265,6 +266,13 @@ pub static THEMES: &[TerminalTheme] = &[
         scheme: TerminalScheme::WQSHELL_LIGHT,
         label: "WqShell Light",
         palette: Palette::WQSHELL_LIGHT,
+        license: "GPL-3.0-only",
+        source: "wqshell",
+    },
+    TerminalTheme {
+        scheme: TerminalScheme::WQSHELL_DARK,
+        label: "WqShell Dark",
+        palette: Palette::WQSHELL_DARK,
         license: "GPL-3.0-only",
         source: "wqshell",
     },

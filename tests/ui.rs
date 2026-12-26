@@ -1504,6 +1504,9 @@ fn terminal_color_settings_search_preview_and_reset(cx: &mut TestAppContext) {
         assert!(window.try_find("terminal-scheme-molokai").is_some());
         assert!(window.try_find("terminal-scheme-nord").is_some());
 
+        window.click("terminal-scheme-wqshell-dark", cx);
+        window.render_frame(cx);
+        assert_eq!(terminal_scheme.get(), TerminalScheme::WQSHELL_DARK);
         window.click("terminal-scheme-wqshell-light", cx);
         window.render_frame(cx);
         assert_eq!(terminal_scheme.get(), TerminalScheme::WQSHELL_LIGHT);

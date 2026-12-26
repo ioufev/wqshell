@@ -1234,7 +1234,7 @@ impl Element for TermElement {
         let content = term.renderable_content();
         let display_offset = content.display_offset;
         let palette = terminal.palette();
-        let text_outline = background::uses_text_outline(to_hsla(palette.background));
+        let text_outline = background::outline_strength(&palette);
 
         let mut grid: Vec<Vec<RenderCell>> = (0..rows)
             .map(|_| {
@@ -1323,8 +1323,7 @@ impl Element for TermElement {
             selection_ranges.push((start, end));
         }
         let selection_tint = palette.selection_tint();
-        let light_paste = (palette == theme::Palette::WQSHELL_LIGHT)
-            .then(|| to_hsla(palette.cursor).opacity(0.09));
+        let paste_tint = palette.paste_tint();
         let mut selection = Vec::new();
         for (start, end) in selection_ranges {
             for row in 0..rows {
@@ -1402,7 +1401,7 @@ impl Element for TermElement {
                 let bg = to_hsla(cell.bg);
                 let cell_bg = if cell.paste_echo {
                     // Tint the actual terminal backdrop, including wallpaper.
-                    Some(light_paste.unwrap_or_else(|| to_hsla(cell.fg).opacity(0.12)))
+                    Some(paste_tint.unwrap_or_else(|| to_hsla(cell.fg).opacity(0.12)))
                 } else {
                     (bg != default_bg).then_some(bg)
                 };

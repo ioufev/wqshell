@@ -191,7 +191,7 @@ impl Render for BackgroundEditor {
         let has_image = self.image.is_some();
         let palette = settings.terminal_scheme.palette();
         let brightness = visuals.brightness;
-        let text_outline = background::uses_text_outline(to_hsla(palette.background));
+        let text_outline = background::outline_strength(&palette);
         let preview_font = settings.terminal_font.clone();
         let preview_size = px(settings.terminal_font_size as f32);
         let preview_row = preview_size * settings.terminal_line_height();

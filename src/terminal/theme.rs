@@ -59,10 +59,36 @@ impl Palette {
         gradient: None,
     };
 
+    pub(crate) const WQSHELL_DARK: Self = Self {
+        foreground: rgb(0xc3cbd6),
+        background: rgb(0x151b24),
+        cursor: rgb(0x82b9f5),
+        ansi: [
+            rgb(0x343e4d), rgb(0xe78284), rgb(0x98c379), rgb(0xddbb78),
+            rgb(0x79a8e8), rgb(0xb39ddb), rgb(0x72c1c3), rgb(0xc3cbd6),
+            rgb(0x79889c), rgb(0xf19a9c), rgb(0xafd895), rgb(0xebcb8b),
+            rgb(0x99c1f1), rgb(0xc9b5ed), rgb(0x91d5d5), rgb(0xe2e8f0),
+        ],
+        gradient: Some(TerminalGradient {
+            top: rgb(0x181f29),
+            bottom: rgb(0x111720),
+        }),
+    };
+
+    pub(crate) fn paste_tint(&self) -> Option<Hsla> {
+        match *self {
+            Self::WQSHELL_LIGHT => Some(to_hsla(self.cursor).opacity(0.09)),
+            Self::WQSHELL_DARK => Some(to_hsla(self.cursor).opacity(0.12)),
+            _ => None,
+        }
+    }
+
     pub(crate) fn selection_tint(&self) -> Hsla {
         // On Light this blends to approximately #cfe2ff over the paper surface.
         if *self == Self::WQSHELL_LIGHT {
             to_hsla(rgb(0x217fff)).opacity(0.20)
+        } else if *self == Self::WQSHELL_DARK {
+            to_hsla(rgb(0x79a8e8)).opacity(0.30)
         } else {
             to_hsla(self.cursor).opacity(0.35)
         }
@@ -269,6 +295,7 @@ impl Default for TerminalScheme {
 impl TerminalScheme {
     pub const WQSHELL: Self = Self::new("wqshell");
     pub const WQSHELL_LIGHT: Self = Self::new("wqshell-light");
+    pub const WQSHELL_DARK: Self = Self::new("wqshell-dark");
 
     pub fn is_dark(self) -> bool {
         to_hsla(self.palette().background).l < 0.5
@@ -326,6 +353,9 @@ impl TerminalScheme {
         let white = rgb(0xffffff);
         if self == Self::WQSHELL {
             return (rgb(0x52758a), white);
+        }
+        if self == Self::WQSHELL_DARK {
+            return (rgb(0x354b64), white);
         }
         let palette = self.palette();
         let edge = palette.gradient.map_or(palette.background, |g| g.top);
@@ -450,6 +480,28 @@ mod tests {
     }
 
     #[test]
+    fn wqshell_dark_is_independent_and_readable() {
+        let scheme = TerminalScheme::WQSHELL_DARK;
+        assert_eq!(TerminalScheme::parse("wqshell-dark"), scheme);
+        assert_eq!(scheme.label(), "WqShell Dark");
+        assert_eq!(&TerminalScheme::ALL[..3], &[TerminalScheme::WQSHELL, TerminalScheme::WQSHELL_LIGHT, scheme]);
+        assert_eq!(scheme.active_tab_colors(), (rgb(0x354b64), rgb(0xffffff)));
+        let palette = scheme.palette();
+        let gradient = palette.gradient.unwrap();
+        for edge in [gradient.top, gradient.bottom] {
+            assert!(palette.foreground.contrast(edge) >= 9.);
+            for ink in &palette.ansi[1..] {
+                assert!(ink.contrast(edge) >= 4.5, "{ink:?}");
+            }
+        }
+        assert!(palette.paste_tint().unwrap().a < palette.selection_tint().a);
+        let outline = crate::terminal::background::outline_strength;
+        assert_eq!(outline(&TerminalScheme::WQSHELL.palette()), 1.);
+        assert_eq!(outline(&TerminalScheme::WQSHELL_LIGHT.palette()), 0.);
+        assert!((0.1..0.9).contains(&outline(&palette)));
+    }
+
+    #[test]
     fn wqshell_light_keeps_text_readable_on_paper() {
         let scheme = TerminalScheme::WQSHELL_LIGHT;
         assert!(!scheme.is_dark());
@@ -501,7 +553,7 @@ mod tests {
 
     #[test]
     fn redistributable_catalog_is_complete_and_attributed() {
-        assert_eq!(TerminalScheme::ALL.len(), 220);
+        assert_eq!(TerminalScheme::ALL.len(), 221);
         assert_eq!(THEMES.len(), TerminalScheme::ALL.len());
         for theme in THEMES {
             assert!(!theme.label.is_empty());
