@@ -6035,7 +6035,7 @@ impl Workspace {
                         .unwrap_or(&process.command)
                         .to_owned();
                     let fields = [
-                        (t!("Start time"), value(2)),
+                        (t!("Start time"), format_process_start(&value(2))),
                         (t!("Running time"), value(3)),
                         (t!("CPU time"), value(4)),
                         (
@@ -7189,6 +7189,12 @@ impl ProcessDetail {
     }
 }
 
+fn format_process_start(raw: &str) -> String {
+    chrono::NaiveDateTime::parse_from_str(raw, "%a %b %e %T %Y")
+        .map(|time| time.format("%Y-%m-%d %H:%M:%S").to_string())
+        .unwrap_or_else(|_| raw.to_owned())
+}
+
 fn process_state_label(state: &str) -> String {
     let label = match state.as_bytes().first() {
         Some(b'R') => t!("Process running"),
@@ -8095,6 +8101,21 @@ mod tests {
         let output = run(&super::process_detail_command(&process));
         assert_eq!(output.status.code(), Some(3));
         assert!(output.stdout.is_empty());
+    }
+
+    #[test]
+    fn process_start_preserves_server_time_and_unknown_formats() {
+        assert_eq!(
+            super::format_process_start("Tue Dec  8 15:06:08 2026"),
+            "2026-12-08 15:06:08"
+        );
+        assert_eq!(
+            super::format_process_start("Sun Dec 13 09:51:19 2026"),
+            "2026-12-13 09:51:19"
+        );
+        for raw in ["—", "2026-12-13 09:51:19", "unknown"] {
+            assert_eq!(super::format_process_start(raw), raw);
+        }
     }
 
     #[test]
