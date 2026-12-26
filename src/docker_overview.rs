@@ -440,7 +440,13 @@ impl Render for ExportDirectory {
 }
 
 type RevealArchive = Rc<dyn Fn(String, &mut Window, &mut App)>;
-pub(crate) type OpenFiles = Rc<dyn Fn(Engine, String, String, &mut Window, &mut App)>;
+#[derive(Clone)]
+pub(crate) enum Destination {
+    Host(String),
+    Container(Option<String>),
+    Network(crate::workspace::network_docker::Binding),
+}
+pub(crate) type OpenFiles = Rc<dyn Fn(Engine, String, String, Destination, &mut Window, &mut App)>;
 
 pub(crate) struct DockerOverview {
     terminal: Entity<Terminal>,
@@ -710,6 +716,9 @@ impl DockerOverview {
                     instance: info.id.clone(),
                     id: id.clone(),
                     open: this.open_files.clone(),
+                    local: info.endpoint.starts_with("unix:///"),
+                    elevated: this.elevated,
+                    forward: this.forward.clone(),
                     target: this
                         .rows
                         .iter()
@@ -831,6 +840,7 @@ pub(crate) fn open_mapped_container(
     binding: &crate::workspace::network_docker::Binding,
     target: Option<Target>,
     open: OpenFiles,
+    forward: crate::forward_target::Open,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -862,6 +872,9 @@ pub(crate) fn open_mapped_container(
     }).detach();
     }
     let actions = InspectionActions {
+        local: true,
+        elevated: binding.elevated,
+        forward: Some(forward),
         engine: binding.engine,
         instance: binding.instance.clone(),
         id: binding.id.clone(),
@@ -878,6 +891,9 @@ pub(crate) fn open_mapped_container(
 
 #[derive(Clone)]
 struct InspectionActions {
+    local: bool,
+    elevated: bool,
+    forward: Option<crate::forward_target::Open>,
     engine: Engine,
     instance: String,
     id: String,
@@ -885,7 +901,121 @@ struct InspectionActions {
     open: OpenFiles,
 }
 
+fn navigation_link(
+    id: (&'static str, usize),
+    value: &str,
+    actions: Option<&InspectionActions>,
+    destination: Option<Destination>,
+    hint: String,
+    cx: &App,
+) -> Stateful<Div> {
+    let color = cx.theme().primary;
+    let navigation = actions.cloned().zip(destination);
+    div()
+        .id(SharedString::from(format!("{}-link-{}", id.0, id.1)))
+        .min_w_0()
+        .child(
+            selectable_detail(
+                SharedString::from(format!("{}-text-{}", id.0, id.1)),
+                value,
+                cx,
+            )
+            .id(id)
+            .test_support(),
+        )
+        .when(!hint.is_empty(), |d| {
+            d.tooltip(move |_, cx| {
+                cx.new(|_| gpui_kit::component::tooltip::Tooltip::new(hint.clone()))
+                    .into()
+            })
+        })
+        .when_some(navigation, |d, (action, dest)| {
+            d.cursor_pointer()
+                .hover(move |style| style.text_color(color).underline())
+                .on_click(move |ev, w, cx| {
+                    if let ClickEvent::Mouse(mouse) = ev {
+                        let delta = mouse.up.position - mouse.down.position;
+                        if delta.x.abs() > px(2.) || delta.y.abs() > px(2.) {
+                            return;
+                        }
+                    }
+                    cx.stop_propagation();
+                    w.close_dialog(cx);
+                    (action.open)(
+                        action.engine,
+                        action.instance.clone(),
+                        action.id.clone(),
+                        dest.clone(),
+                        w,
+                        cx,
+                    );
+                })
+        })
+}
+
+fn mount_path(value: &Value) -> Option<String> {
+    value
+        .as_str()
+        .filter(|path| path.starts_with('/') && !path.contains('\0'))
+        .map(|p| {
+            let clean = p.trim_end_matches('/');
+            if clean.is_empty() {
+                "/".to_owned()
+            } else {
+                clean.to_owned()
+            }
+        })
+}
+
 impl InspectionActions {
+    fn binding(
+        &self,
+        container: &Value,
+        host: &str,
+        inner: &str,
+        protocol: &str,
+    ) -> Option<crate::workspace::network_docker::Binding> {
+        if !self.local
+            || !matches!(protocol, "TCP" | "UDP")
+            || !matches!(
+                container["state"].as_str(),
+                Some("running" | "paused" | "restarting")
+            )
+        {
+            return None;
+        }
+        let (address, port) = host.rsplit_once(':')?;
+        address
+            .trim_matches(['[', ']'])
+            .parse::<std::net::IpAddr>()
+            .ok()?;
+        port.parse::<u16>().ok().filter(|p| *p > 0)?;
+        let mut ips = container["networks"]
+            .as_object()
+            .into_iter()
+            .flat_map(|n| n.values())
+            .filter_map(|net| net["IPAddress"].as_str().filter(|ip| !ip.is_empty()));
+        let ip = ips
+            .next()
+            .filter(|_| ips.next().is_none())
+            .map(str::to_owned);
+        Some(crate::workspace::network_docker::Binding {
+            engine: self.engine,
+            instance: self.instance.clone(),
+            id: self.id.clone(),
+            name: text_value(&container["name"])
+                .trim_start_matches('/')
+                .to_owned(),
+            image: text_value(&container["image_ref"]),
+            state: text_value(&container["state"]),
+            host: host.into(),
+            inner: inner.parse().ok()?,
+            protocol: protocol.to_ascii_lowercase(),
+            ip,
+            elevated: self.elevated,
+        })
+    }
+
     fn buttons(self, running: bool) -> Div {
         let Self {
             engine,
@@ -893,6 +1023,7 @@ impl InspectionActions {
             id,
             target,
             open,
+            ..
         } = self;
         h_flex()
             .gap_2()
@@ -907,7 +1038,14 @@ impl InspectionActions {
                     .disabled(!running)
                     .on_click(move |_, w, cx| {
                         w.close_dialog(cx);
-                        open(engine, instance.clone(), id.clone(), w, cx);
+                        open(
+                            engine,
+                            instance.clone(),
+                            id.clone(),
+                            Destination::Container(None),
+                            w,
+                            cx,
+                        );
                     }),
             )
             .child(
@@ -970,7 +1108,7 @@ fn inspection_dialog(
                 let content = match read(cx) {
                     Some(Some((pair, actions))) => {
                         let (container, image) = pair.as_ref();
-                        if let Some(actions) = actions {
+                        if let Some(actions) = actions.clone() {
                             footer = footer.child(actions.buttons(container["state"] == "running"));
                         }
                         let mut current = layout.read(cx).clone();
@@ -979,6 +1117,7 @@ fn inspection_dialog(
                             container,
                             image,
                             current,
+                            actions,
                             layout.clone(),
                             cx,
                         )
@@ -1341,6 +1480,7 @@ impl DockerOverview {
         container: &Value,
         image: &Value,
         layout: InspectionLayout,
+        actions: Option<InspectionActions>,
         toggles: Entity<InspectionLayout>,
         cx: &mut App,
     ) -> Div {
@@ -1607,15 +1747,53 @@ impl DockerOverview {
             );
             for (index, (host, inner, protocol)) in ports.into_iter().enumerate() {
                 let published = host.is_some();
-                let address = host.unwrap_or_else(|| t!("Internal only").into_owned());
+                let address = host
+                    .clone()
+                    .unwrap_or_else(|| t!("Internal only").into_owned());
+                let binding = host.as_deref().and_then(|addr| {
+                    actions
+                        .as_ref()?
+                        .binding(container, addr, &inner, &protocol)
+                });
+                let shortcut = binding
+                    .as_ref()
+                    .filter(|b| b.protocol == "tcp")
+                    .and_then(|b| {
+                        let (addr, port) = b.host.rsplit_once(':')?;
+                        let target = crate::forward_target::Target::new(
+                            &b.name,
+                            addr.trim_matches(['[', ']']),
+                            port,
+                        )?;
+                        Some((target, actions.as_ref()?.forward.clone()?))
+                    });
+                let hint = if binding.is_some() {
+                    t!("View network details").into_owned()
+                } else {
+                    String::new()
+                };
+                let link = navigation_link(
+                    ("docker-detail-ports", index),
+                    &address,
+                    actions.as_ref(),
+                    binding.map(Destination::Network),
+                    hint,
+                    cx,
+                )
+                .flex_1();
+                let link = if let Some((target, forward)) = shortcut {
+                    link.context_menu(move |menu, _, _| {
+                        crate::forward_target::menu(menu, std::slice::from_ref(&target), &forward)
+                    })
+                    .into_any_element()
+                } else {
+                    link.into_any_element()
+                };
                 network = network.child(
                     h_flex()
                         .gap_2()
                         .items_start()
-                        .child(
-                            selectable_detail(("docker-detail-ports", index), &address, cx)
-                                .flex_1(),
-                        )
+                        .child(link)
                         .child(
                             div()
                                 .w(px(24.))
@@ -1664,6 +1842,44 @@ impl DockerOverview {
                     &mount["Source"]
                 });
                 let destination = text_value(&mount["Destination"]);
+                let path =
+                    mount_path(&mount["Source"]).filter(|_| is_volume || mount["Type"] == "bind");
+                let local = actions.as_ref().is_some_and(|a| a.local);
+                let running = state == "running";
+                let host_value = if is_volume {
+                    path.as_deref().unwrap_or("")
+                } else {
+                    &source
+                };
+                let host_link = navigation_link(
+                    ("docker-detail-mount-source", index),
+                    host_value,
+                    actions.as_ref(),
+                    path.clone().filter(|_| local).map(Destination::Host),
+                    if path.is_none() {
+                        String::new()
+                    } else if local {
+                        t!("Open in host files").into_owned()
+                    } else {
+                        t!("This Docker endpoint is not local to the SSH host.").into_owned()
+                    },
+                    cx,
+                );
+                let container_link = navigation_link(
+                    ("docker-detail-mount-destination", index),
+                    &destination,
+                    actions.as_ref(),
+                    mount_path(&mount["Destination"])
+                        .filter(|_| running)
+                        .map(|path| Destination::Container(Some(path))),
+                    if running {
+                        t!("Open in container files")
+                    } else {
+                        t!("The container is not running. Container files are unavailable.")
+                    }
+                    .into_owned(),
+                    cx,
+                );
                 let mode = if mount["RW"] == true {
                     t!("Read/write")
                 } else {
@@ -1695,11 +1911,14 @@ impl DockerOverview {
                                 .gap_1()
                                 .flex_1()
                                 .min_w_0()
-                                .child(selectable_detail(
-                                    ("docker-detail-mount-source", index),
-                                    &source,
-                                    cx,
-                                ))
+                                .when(is_volume, |d| {
+                                    d.child(selectable_detail(
+                                        ("docker-volume-name", index),
+                                        &source,
+                                        cx,
+                                    ))
+                                })
+                                .when(!is_volume || path.is_some(), |d| d.child(host_link))
                                 .child(
                                     h_flex()
                                         .items_start()
@@ -1707,12 +1926,7 @@ impl DockerOverview {
                                         .text_color(cx.theme().muted_foreground)
                                         .child("↳")
                                         .child(
-                                            selectable_detail(
-                                                ("docker-detail-mount-destination", index),
-                                                &destination,
-                                                cx,
-                                            )
-                                            .flex_1(),
+                                            container_link.flex_1(),
                                         ),
                                 ),
                         )
@@ -2261,6 +2475,7 @@ impl DockerOverview {
                                         *engine,
                                         instance.clone(),
                                         container.clone(),
+                                        Destination::Container(None),
                                         window,
                                         cx,
                                     );
@@ -3567,6 +3782,109 @@ esac
     }
 
     #[gpui_kit::test]
+    fn inspection_links_open_exact_mounts_and_ports(cx: &mut TestAppContext) {
+        use super::{Destination, InspectionActions};
+        use gpui_kit::component::Root;
+        cx.update(gpui_kit::init);
+        let handle = cx.open_window(size(px(1024.), px(900.)), |w, cx| {
+            Root::new(cx.new(|_| Blank), w, cx)
+        });
+        struct Blank;
+        impl Render for Blank {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div()
+            }
+        }
+        let opened = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let received = opened.clone();
+        let mut actions = InspectionActions {
+            engine: Engine::Current,
+            instance: "test".into(),
+            id: "fixture".into(),
+            local: true,
+            elevated: false,
+            target: None,
+            forward: Some(Rc::new(|_, _, _, _| {})),
+            open: Rc::new(move |_, _, _, dest, _, _| received.borrow_mut().push(dest)),
+        };
+        let data = json!({"name":"/example","state":"running",
+            "ports":{"80/tcp":[{"HostIp":"127.0.0.1","HostPort":"8080"}]},
+            "mounts":[{"Type":"bind","Source":"/srv/example.conf","Destination":"/etc/example.conf"},
+                      {"Type":"volume","Name":"db","Source":"/srv/volumes/db/_data","Destination":"/data"}]});
+        assert!(actions.binding(&data, "[::]:1234", "53", "UDP").is_some());
+        actions.local = false;
+        assert!(
+            actions
+                .binding(&data, "127.0.0.1:8080", "80", "TCP")
+                .is_none()
+        );
+        actions.local = true;
+        for (key, i) in [
+            ("docker-detail-mount-source", 0usize),
+            ("docker-detail-mount-destination", 0),
+            ("docker-detail-mount-source", 1),
+            ("docker-detail-ports", 0),
+        ] {
+            let actions = actions.clone();
+            let data = Rc::new((data.clone(), Value::Null));
+            cx.update_window(handle.into(), |_, w, cx| {
+                super::inspection_dialog(w, cx, move |_| {
+                    Some(Some((data.clone(), Some(actions.clone()))))
+                });
+                w.render_frame(cx);
+                if key != "docker-detail-ports" {
+                    w.scroll(
+                        "docker-container-details",
+                        gpui_kit::ScrollDelta::Lines(gpui_kit::point(0., -50.)),
+                        cx,
+                    );
+                    w.render_frame(cx);
+                }
+                assert!(w.find((key, i)).visible());
+                if key == "docker-detail-mount-source" && i == 0 {
+                    let center = w.find((key,i)).bounds().center();
+                    w.drag(center,gpui_kit::point(center.x + px(36.), center.y),cx);
+                    w.render_frame(cx);
+                    assert!(w.find("docker-inspection").visible());
+                    assert!(opened.borrow().is_empty());
+                }
+                w.click((key, i), cx);
+                w.render_frame(cx);
+                assert!(w.try_find("docker-inspection").is_none(), "{key}");
+            })
+            .unwrap();
+        }
+        let draft = Rc::new(std::cell::RefCell::new(None));
+        let result = draft.clone();
+        actions.forward = Some(Rc::new(move |target,http,_,_| {
+            result.replace(Some((target,http)));
+        }));
+        let data = Rc::new((data,Value::Null));
+        cx.update_window(handle.into(),|_,w,cx|{
+            super::inspection_dialog(w,cx,move |_|Some(Some((data.clone(),Some(actions.clone())))));
+            w.render_frame(cx);
+            w.right_click(("docker-detail-ports",0usize),cx);
+        }).unwrap();
+        cx.run_until_parked();
+        cx.update_window(handle.into(),|_,w,cx|{
+            w.render_frame(cx);
+            w.press("down",cx);
+            w.press("enter",cx);
+        }).unwrap();
+        cx.run_until_parked();
+        let (target,http)=draft.take().expect("TCP forwarding action");
+        assert!(!http);
+        assert_eq!((target.name.as_str(),target.host.as_str(),target.port),("example","127.0.0.1",8080));
+        let got = opened.borrow();
+        assert!(matches!(&got[0],Destination::Host(p) if p=="/srv/example.conf"));
+        assert!(matches!(&got[1],Destination::Container(Some(p)) if p=="/etc/example.conf"));
+        assert!(matches!(&got[2],Destination::Host(p) if p=="/srv/volumes/db/_data"));
+        assert!(
+            matches!(&got[3],Destination::Network(b) if b.name=="example" && b.inner==80 && b.host=="127.0.0.1:8080")
+        );
+    }
+
+    #[gpui_kit::test]
     fn docker_lists_resize_and_open_details_in_dialogs(cx: &mut TestAppContext) {
         use gpui_kit::component::WindowExt as _;
         use gpui_kit::point;
@@ -3579,7 +3897,7 @@ esac
             let terminal = cx.new(|_| Terminal::new(80, 24));
             let view = cx.new(|cx| {
                 let access = cx.new(|cx| crate::docker::DockerAccess::new(terminal.clone(), false, cx));
-                let mut view = DockerOverview::new(terminal, access, wqshell_hosts::Host::new("test", "127.0.0.1", "user"), Rc::new(move |_, instance, container, _, _| {
+                let mut view = DockerOverview::new(terminal, access, wqshell_hosts::Host::new("test", "127.0.0.1", "user"), Rc::new(move |_, instance, container,_, _, _| {
                     assert_eq!(instance, "test");
                     assert_eq!(container, "container-id");
                     callback.set(true);

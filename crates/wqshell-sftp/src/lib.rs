@@ -326,6 +326,15 @@ impl Sftp {
             .map_err(|err| anyhow!("cannot resolve {path}: {err}"))
     }
 
+    /// Follow symlinks when deciding whether a path can be browsed.
+    pub async fn is_directory(&self, path: &str) -> anyhow::Result<bool> {
+        let attrs = tokio::time::timeout(Duration::from_secs(30), self.session.metadata(path))
+            .await
+            .map_err(|_| anyhow!("inspecting {path} timed out"))?
+            .with_context(|| format!("cannot inspect {path}"))?;
+        Ok(attrs.is_dir())
+    }
+
     /// List a directory, directories first then names, case-insensitively.
     pub async fn list_dir(&self, path: &str) -> anyhow::Result<Vec<Entry>> {
         let read_dir = tokio::time::timeout(Duration::from_secs(30), self.session.read_dir(path))

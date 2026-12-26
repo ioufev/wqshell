@@ -5267,3 +5267,31 @@ _version: 2
 "{days}d {clock}":
   en: "%{days}d %{clock}"
   zh-CN: "%{days}天 %{clock}"
+
+"Open in host files":
+  en: "Open in host files"
+  zh-CN: "在宿主机文件中打开"
+
+"Open in container files":
+  en: "Open in container files"
+  zh-CN: "在容器文件中打开"
+
+"The container is not running. Container files are unavailable.":
+  en: "The container is not running. Container files are unavailable."
+  zh-CN: "容器未运行，无法浏览容器文件。"
+
+"The mount path is missing or inaccessible.":
+  en: "The mount path is missing or inaccessible."
+  zh-CN: "挂载路径不存在或当前用户无权访问。"
+
+"This Docker endpoint is not local to the SSH host.":
+  en: "This Docker endpoint is not local to the SSH host."
+  zh-CN: "无法确认 Docker 引擎位于当前 SSH 主机，无法打开宿主机路径。"
+
+"View network details":
+  en: "View network details"
+  zh-CN: "查看网络详情"
+
+"Files are busy. Try opening the path again when the operation finishes.":
+  en: "Files are busy. Try opening the path again when the operation finishes."
+  zh-CN: "文件操作尚未完成，请稍后重新打开路径。"

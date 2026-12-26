@@ -333,14 +333,15 @@ pub(super) fn inspect(
     let files = Workspace::container_files_action(owner.clone(), tab);
 
     let open = Rc::new(
-        move |engine, instance, container, w: &mut Window, cx: &mut App| {
+        move |engine, instance, container, destination, w: &mut Window, cx: &mut App| {
             if nested {
                 w.close_dialog(cx);
             }
-            files(engine, instance, container, w, cx);
+            files(engine, instance, container, destination, w, cx);
         },
     );
-    crate::docker_overview::open_mapped_container(access, b, target, open, window, cx);
+    let forward = ws.update(cx, |_, cx| Workspace::forwarding_shortcut(tab, cx));
+    crate::docker_overview::open_mapped_container(access, b, target, open, forward, window, cx);
 }
 pub(super) fn card(
     owner: WeakEntity<Workspace>,

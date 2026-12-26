@@ -477,7 +477,17 @@ impl Render for Detail {
         let Some(state) = ws.tool_states.get(&tab) else {
             return div().child(t!("Disconnected")).into_any_element();
         };
-        let g = &self.group;
+        // The first network snapshot may arrive after a Docker shortcut opened this dialog.
+        let resolved = if self.group.from_container {
+            let mut groups = group_network_sockets(state.network_snapshot.sockets.iter().filter(|s| {
+                s.protocol == self.group.protocol && socket_port(&s.local) == socket_port(&self.group.local)
+            }));
+            network_docker::attach(&mut groups, &self.group.bindings);
+            groups.into_iter().find(|g| !g.bindings.is_empty())
+        } else {
+            None
+        };
+        let g = resolved.as_ref().unwrap_or(&self.group);
         let sockets = state
             .network_snapshot
             .sockets
@@ -491,7 +501,14 @@ impl Render for Detail {
             })
             .collect::<Vec<_>>();
         let mut groups = group_network_sockets(sockets.iter().copied());
-        network_docker::attach(&mut groups, &state.published.bindings);
+        network_docker::attach(
+            &mut groups,
+            if self.group.from_container {
+                &self.group.bindings
+            } else {
+                &state.published.bindings
+            },
+        );
         let current = groups
             .into_iter()
             .find(|row| {

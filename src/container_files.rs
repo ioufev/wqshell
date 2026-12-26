@@ -77,6 +77,23 @@ fn parse_entries(output: &str) -> anyhow::Result<Vec<Entry>> {
     Ok(entries)
 }
 
+fn reveal_ancestors(
+    directories: &mut HashMap<String, Vec<String>>,
+    expanded: &mut HashSet<String>,
+    path: &str,
+) {
+    let mut parent = "/".to_owned();
+    for part in path.split('/').filter(|s| !s.is_empty()) {
+        let siblings = directories.entry(parent.clone()).or_default();
+        if !siblings.iter().any(|name| name == part) {
+            siblings.push(part.to_owned());
+            siblings.sort();
+        }
+        expanded.insert(parent.clone());
+        parent = child_path(&parent, part);
+    }
+}
+
 fn child_path(parent: &str, name: &str) -> String {
     format!("{}/{}", parent.trim_end_matches('/'), name)
 }
@@ -144,6 +161,8 @@ fn docker_exec(engine: Engine, container: &Container, script: &str, args: &[&str
     }
     command
 }
+
+const MOUNT_PATH_KIND: &str = r#"if [ -d "$1" ]; then printf dir; elif [ -e "$1" ] || [ -L "$1" ]; then printf file; else printf missing; fi"#;
 
 // Probe before emitting records so a failed GNU option never leaves a partial
 // listing mixed with the portable one. BusyBox stat does not expand \\0.
@@ -243,7 +262,7 @@ pub(crate) struct ContainerFiles {
     mounts: Vec<Mount>,
     physical_path: Option<String>,
     local_docker: bool,
-    pending_container: Option<(Engine, String, String)>,
+    pending_container: Option<(Engine, String, String, Option<String>)>,
     open_host_directory: Rc<dyn Fn(String, &mut Window, &mut App)>,
     error: Option<String>,
     _input_events: Subscription,
@@ -423,10 +442,15 @@ impl ContainerFiles {
         engine: Engine,
         instance_id: String,
         container_id: String,
+        destination: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if self.elevated && engine != Engine::SystemSocket {
+            window.push_notification(
+                t!("The Docker instance changed. Refresh and try again."),
+                cx,
+            );
             return;
         }
         if self.uploading {
@@ -434,7 +458,7 @@ impl ContainerFiles {
             return;
         }
         if self.busy {
-            self.pending_container = Some((engine, instance_id, container_id));
+            self.pending_container = Some((engine, instance_id, container_id, destination));
             return;
         }
         self.pending_container = None;
@@ -479,7 +503,32 @@ impl ContainerFiles {
                 this.input
                     .update(cx, |input, cx| input.set_value("/", window, cx));
             }
-            this.list(this.path.clone(), window, cx);
+            if let Some(path) = destination {
+                let check = docker_exec(
+                    engine,
+                    this.selected.as_ref().unwrap(),
+                    MOUNT_PATH_KIND,
+                    &[&path],
+                );
+                this.run(check, window, cx, move |this, kind, window, cx| {
+                    match kind.trim() {
+                        "dir" => this.list(path, window, cx),
+                        "file" => {
+                            let parent = path
+                                .rsplit_once('/')
+                                .map(|(d, _)| d)
+                                .filter(|d| !d.is_empty())
+                                .unwrap_or("/")
+                                .to_owned();
+                            this.load_directory_at(parent, true, Some(path), window, cx);
+                        }
+                        _ => anyhow::bail!("{}", t!("The mount path is missing or inaccessible.")),
+                    }
+                    Ok(())
+                });
+            } else {
+                this.list(this.path.clone(), window, cx);
+            }
             Ok(())
         });
     }
@@ -524,8 +573,8 @@ impl ContainerFiles {
                 this.busy = false;
                 this.error = result.and_then(|output| apply(this, output, window, cx))
                     .err().map(|error| error.to_string());
-                if !this.busy && let Some((engine, instance, container)) = this.pending_container.take() {
-                    this.open_container(engine, instance, container, window, cx);
+                if !this.busy && let Some((engine, instance, container, destination)) = this.pending_container.take() {
+                    this.open_container(engine, instance, container, destination, window, cx);
                 }
                 cx.notify();
             });
@@ -622,6 +671,17 @@ impl ContainerFiles {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.load_directory_at(path, navigate, None, window, cx);
+    }
+
+    fn load_directory_at(
+        &mut self,
+        path: String,
+        navigate: bool,
+        select: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(container) = &self.selected else {
             return;
         };
@@ -700,6 +760,25 @@ impl ContainerFiles {
                         this.selected_entry = None;
                     }
                     this.entries = entries;
+                    reveal_ancestors(&mut this.directories, &mut this.expanded, &path);
+                    if let Some(file) = select {
+                        if let Some(index) = this
+                            .entries
+                            .iter()
+                            .position(|e| child_path(&path, &e.name) == file)
+                        {
+                            this.selected_entry = Some(file);
+                            this.scroll.set_offset(point(
+                                px(0.),
+                                px(-28. * index.saturating_sub(2) as f32),
+                            ));
+                        } else {
+                            window.push_notification(
+                                t!("The mount path is missing or inaccessible."),
+                                cx,
+                            );
+                        }
+                    }
                     this.path = path;
                     this.input.update(cx, |input, cx| {
                         input.set_value(this.path.clone(), window, cx)
@@ -1617,6 +1696,19 @@ mod tests {
 
     use super::{Container, ContainerFiles, Entry, FileIconTheme, Terminal, parse_entries};
 
+    #[test]
+    fn mount_navigation_expands_ancestors_and_retains_siblings() {
+        let mut dirs =
+            std::collections::HashMap::from([("/".to_string(), vec!["etc".to_string()])]);
+        let mut expanded = std::collections::HashSet::new();
+        for _ in 0..2 {
+            super::reveal_ancestors(&mut dirs, &mut expanded, "/var/lib/mysql");
+        }
+        assert_eq!(dirs["/"], ["etc", "var"]);
+        assert_eq!(dirs["/var/lib"], ["mysql"]);
+        assert!(expanded.contains("/") && expanded.contains("/var/lib"));
+    }
+
     fn listing() -> Vec<Entry> {
         parse_entries(concat!(
             "f\x00nginx.conf\x00",
@@ -1644,6 +1736,11 @@ ln -s missing "/tmp/a 'folder/broken"
             let run = |path: &str| Command::new("docker")
                 .args(["run", "--rm", "--pull=never", image, "sh", "-c", &script, "sh", path])
                 .output().unwrap();
+            for (path,kind) in [("/etc","dir"),("/etc/hosts","file"),("/no-such-directory","missing")]{
+                let probe=Command::new("docker").args(["run","--rm","--pull=never",image,"sh","-c",super::MOUNT_PATH_KIND,"sh",path]).output().unwrap();
+                assert!(probe.status.success());
+                assert_eq!(probe.stdout, kind.as_bytes());
+            }
             let result = run("/tmp/a 'folder");
             assert!(result.status.success(), "{image}: {}", String::from_utf8_lossy(&result.stderr));
             let rows = parse_entries(std::str::from_utf8(&result.stdout).unwrap()).unwrap();

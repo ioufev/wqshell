@@ -657,6 +657,7 @@ struct SocketInfo {
 struct NetworkGroup {
     bindings: Vec<Rc<network_docker::Binding>>,
     published_only: bool,
+    from_container: bool,
     bound: BTreeSet<String>,
     protocol: String,
     pid: u32,
@@ -721,7 +722,7 @@ struct ToolState {
     tunnels: HashMap<String, TunnelState>,
     reconnect_tunnels: Option<BTreeSet<String>>,
     reconnect_files_path: Option<String>,
-    pending_archive: Option<String>,
+    pending_reveal: Option<String>,
     resume_file_transfer: bool,
 }
 
@@ -1892,27 +1893,72 @@ impl Workspace {
         cx.notify();
     }
 
+    fn reveal_host_path(
+        &mut self,
+        tab: usize,
+        path: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.activate_tool(tab, ToolKind::Files, window, cx);
+        if let Some(index) = self.files_tab_index(tab)
+            && let TabState::Sftp(view) = &self.tabs[index].state
+        {
+            view.update(cx, |view, cx| view.reveal_path(path, cx));
+        } else {
+            self.tool_states.entry(tab).or_default().pending_reveal = Some(path);
+        }
+    }
+
     fn container_files_action(
         workspace: WeakEntity<Self>,
         tab_id: usize,
     ) -> crate::docker_overview::OpenFiles {
-        Rc::new(move |engine, instance, container, window, cx| {
-            let _ = workspace.update(cx, |this, cx| {
-                if !this.tabs.iter().any(|tab| tab.id == tab_id) {
-                    return;
-                }
-                this.activate_tool(tab_id, ToolKind::ContainerFiles, window, cx);
-                if let Some(view) = this
-                    .tool_states
-                    .get(&tab_id)
-                    .and_then(|state| state.container_files.clone())
-                {
-                    view.update(cx, |view, cx| {
-                        view.open_container(engine, instance, container, window, cx)
-                    });
-                }
-            });
-        })
+        use crate::docker_overview::Destination;
+        Rc::new(
+            move |engine, instance, container, destination, window, cx| {
+                let owner = workspace.clone();
+                let _ = workspace.update(cx, |this, cx| {
+                    if !this.tabs.iter().any(|tab| tab.id == tab_id) {
+                        return;
+                    }
+                    match destination {
+                        Destination::Host(path) => this.reveal_host_path(tab_id, path, window, cx),
+                        Destination::Container(path) => {
+                            this.activate_tool(tab_id, ToolKind::ContainerFiles, window, cx);
+                            if let Some(view) = this
+                                .tool_states
+                                .get(&tab_id)
+                                .and_then(|state| state.container_files.clone())
+                            {
+                                view.update(cx, |view, cx| {
+                                    view.open_container(
+                                        engine, instance, container, path, window, cx,
+                                    )
+                                });
+                            }
+                        }
+                        Destination::Network(binding) => {
+                            let forward = Self::forwarding_shortcut(tab_id, cx);
+                            if !this
+                                .tool_states
+                                .get(&tab_id)
+                                .is_some_and(|s| s.network.loading)
+                            {
+                                this.refresh_remote_tool(tab_id, ToolKind::Network, cx);
+                            }
+                            let mut groups = Vec::new();
+                            network_docker::attach(&mut groups, &[Rc::new(binding)]);
+                            let mut group = groups.remove(0);
+                            group.from_container = true;
+                            window.defer(cx, move |window, cx| {
+                                network_detail::open(owner, tab_id, group, forward, window, cx)
+                            });
+                        }
+                    }
+                });
+            },
+        )
     }
 
     fn activate_tool(
@@ -1970,16 +2016,7 @@ impl Workspace {
                 let workspace = cx.entity().downgrade();
                 let open_host_directory = Rc::new(move |path: String, window: &mut Window, cx: &mut App| {
                     let _ = workspace.update(cx, |this, cx| {
-                        this.activate_tool(tab_id, ToolKind::Files, window, cx);
-                        let view = this.files_tab_index(tab_id).and_then(|index| match &this.tabs[index].state {
-                            TabState::Sftp(view) => Some(view.clone()),
-                            _ => None,
-                        });
-                        if let Some(view) = view {
-                            view.update(cx, |view, cx| view.submit_path(path, cx));
-                        } else {
-                            this.tool_states.entry(tab_id).or_default().reconnect_files_path = Some(path);
-                        }
+                        this.reveal_host_path(tab_id, path, window, cx);
                     });
                 });
                 state.container_files = Some(cx.new(|cx| {
@@ -1999,14 +2036,7 @@ impl Workspace {
                 let reveal = Rc::new(move |path: String, window: &mut Window, cx: &mut App| {
                     let _ = workspace.update(cx, |this, cx| {
                         if !this.tabs.iter().any(|tab| tab.id == tab_id) { return; }
-                        this.activate_tool(tab_id, ToolKind::Files, window, cx);
-                        if let Some(index) = this.files_tab_index(tab_id)
-                            && let TabState::Sftp(view) = &this.tabs[index].state
-                        {
-                            view.update(cx, |view, cx| view.reveal_archive(path, cx));
-                        } else {
-                            this.tool_states.entry(tab_id).or_default().pending_archive = Some(path);
-                        }
+                        this.reveal_host_path(tab_id,path,window,cx);
                     });
                 });
                 let forward = Self::forwarding_shortcut(tab_id, cx);
@@ -3138,7 +3168,7 @@ impl Workspace {
                     .get_or_insert_with(|| cx.new(|_| TransferLog::default()))
                     .clone();
                 let previous_path = state.reconnect_files_path.take();
-                let archive = state.pending_archive.take();
+                let reveal = state.pending_reveal.take();
                 let resume = std::mem::take(&mut state.resume_file_transfer);
                 let view = cx.new(|cx| {
                     SftpView::new(
@@ -3160,8 +3190,8 @@ impl Workspace {
                         cx,
                     );
                 });
-                if let Some(path) = archive {
-                    view.update(cx, |view, cx| view.reveal_archive(path, cx));
+                if let Some(path) = reveal {
+                    view.update(cx, |view, cx| view.reveal_path(path, cx));
                 }
                 Self::bind_files_workspace(&view, terminal_id, cx.entity().downgrade(), cx);
                 tab.state = TabState::Sftp(view.clone());

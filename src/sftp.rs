@@ -701,7 +701,7 @@ pub struct SftpView {
     listing_request: u64,
     listing_path: Option<String>,
     deleting: Option<Arc<mutations::Deletion>>,
-    pending_archive: Option<String>,
+    pending_reveal: Option<String>,
     tree_request: u64,
     change_download_directory: Option<ChangeDownloadDirectory>,
     pub(crate) directory_query: Option<DirectoryQuery>,
@@ -762,7 +762,7 @@ impl SftpView {
             listing_request: 0,
             listing_path: None,
             deleting: None,
-            pending_archive: None,
+            pending_reveal: None,
             tree_request: 0,
             change_download_directory: None,
             directory_query: None,
@@ -890,8 +890,8 @@ impl SftpView {
                 self.remote.error = Some(format!("{err:#}"));
             }
         }
-        if let Some(path) = self.pending_archive.take() {
-            self.reveal_archive(path, cx);
+        if let Some(path) = self.pending_reveal.take() {
+            self.reveal_path(path, cx);
         }
         cx.notify();
     }
@@ -1122,14 +1122,56 @@ impl SftpView {
         self.path_input_path = Some(path);
     }
 
-    pub(crate) fn reveal_archive(&mut self, path: String, cx: &mut Context<Self>) {
-        let Some(dir) = parent_path(&path) else { return };
-        self.pending_archive = Some(path);
-        if self.home_path.is_some() || !self.remote.loading {
-            self.remote.loading = true;
-            self.load_remote(dir, cx);
+    pub(crate) fn reveal_path(&mut self, path: String, cx: &mut Context<Self>) {
+        if self.switching_identity
+            || self.deleting.is_some()
+            || self.transfers.read(cx).active.is_some()
+        {
+            self.status = Some(
+                t!("Files are busy. Try opening the path again when the operation finishes.")
+                    .into_owned(),
+            );
             cx.notify();
+            return;
         }
+        // Initial connection owns the view until set_initial_listing completes.
+        if self.home_path.is_none() && self.remote.loading {
+            self.pending_reveal = Some(path);
+            return;
+        }
+        self.pending_reveal = None;
+        self.remote.loading = true;
+        let request = self.next_listing_request();
+        self.listing_path = Some(path.clone());
+        let sftp = self.sftp.clone();
+        let error_path = path.clone();
+        self.spawn(
+            async move {
+                let directory = sftp.is_directory(&path).await?;
+                let dir = if directory {
+                    path.clone()
+                } else {
+                    parent_path(&path).ok_or_else(|| anyhow::anyhow!("Invalid file path"))?
+                };
+                let entries = list_remote(&sftp, &dir).await?;
+                anyhow::ensure!(directory || entries.iter().any(|entry| entry.path == path),
+                    "{}", t!("The mount path is missing or inaccessible."));
+                Ok((dir, entries, (!directory).then_some(path)))
+            },
+            move |this, result, cx| {
+                if this.listing_request != request {
+                    return;
+                }
+                this.listing_path = None;
+                let result = result.map(|(dir, entries, file)| {
+                    this.pending_reveal = file;
+                    (request, dir, entries)
+                });
+                this.set_remote_listing(request, error_path, result, None, cx);
+            },
+            cx,
+        );
+        cx.notify();
     }
 
     pub(crate) fn submit_path(&mut self, path: String, cx: &mut Context<Self>) {
@@ -1284,7 +1326,7 @@ impl SftpView {
                 let tree_path = path.clone();
                 let tree_entries = entries.clone();
                 self.remote.entries = entries;
-                self.remote.selected = self.pending_archive.take().and_then(|archive| {
+                self.remote.selected = self.pending_reveal.take().and_then(|archive| {
                     self.remote.entries.iter().position(|entry| entry.path == archive)
                 });
                 if let Some(index) = self.remote.selected {
@@ -1306,7 +1348,7 @@ impl SftpView {
                     );
                     return;
                 }
-                self.pending_archive = None;
+                self.pending_reveal = None;
                 crate::logging::error(
                     "sftp",
                     format!(
