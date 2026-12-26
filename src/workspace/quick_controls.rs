@@ -56,6 +56,8 @@ impl Workspace {
             )
         };
         let owner = cx.entity().downgrade();
+        let issue = self.quick.sync.as_ref().filter(|_| sync)
+            .and_then(|form| form.read(cx).issue_color(cx));
         Popover::new(id)
             .anchor(Anchor::TopRight)
             .trigger(
@@ -70,26 +72,35 @@ impl Workspace {
                             .is_some_and(|form| form.read(cx).busy()),
                     )
                     .icon(Icon::new(icon).size(px(16.)))
+                    .when_some(issue, |button, color| button.relative().child(
+                        div().absolute().right(px(2.)).top(px(2.)).size(px(6.)).rounded_full().bg(color)))
                     .tooltip(label.clone())
                     .accessibility_label(label.clone()),
             )
             .on_open_change(cx.listener(move |this, open, window, cx| {
                 if sync {
-                    if !this
-                        .quick
-                        .sync
-                        .as_ref()
-                        .is_some_and(|form| form.read(cx).busy())
+                    if let Some(form) = this.quick.sync.clone()
+                        && form.read(cx).retain_quick()
                     {
+                        form.update(cx, |form, cx| form.set_quick_visible(*open, window, cx));
+                    } else {
+                        let owner = cx.entity().downgrade();
+                        let preferences = Rc::new(move |network: bool, window: &mut Window, cx: &mut App| {
+                            let _ = owner.update(cx, |this, cx| {
+                                this.quick.sync = None;
+                                this.quick.watch = None;
+                                let section = if network { settings_dialog::SettingsSection::Network }
+                                    else { settings_dialog::SettingsSection::Sync };
+                                this.open_settings_section(Some(section), window, cx);
+                                cx.notify();
+                            });
+                        });
                         this.quick.sync = if *open {
-                            SyncForm::quick(this.store.clone(), this.secrets.clone(), window, cx)
+                            SyncForm::quick(this.store.clone(), this.secrets.clone(), preferences, window, cx)
                         } else {
                             None
                         };
-                        this.quick.watch = this
-                            .quick
-                            .sync
-                            .as_ref()
+                        this.quick.watch = this.quick.sync.as_ref()
                             .map(|form| cx.observe(form, |_, _, cx| cx.notify()));
                     }
                 } else if *open {

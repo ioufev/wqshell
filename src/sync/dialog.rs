@@ -223,6 +223,10 @@ fn build_form(
             network::Editor::new(&proxy.terminal, window, cx),
         ];
         SyncForm {
+            quick_visible: false,
+            issue_open: false,
+            pending_issue: false,
+            preferences: None,
             network_page: false,
             editors,
             saved_proxy: proxy.clone(),
@@ -268,7 +272,14 @@ fn build_form(
     })
 }
 
+mod issues;
+pub(crate) type OpenPreferences = Rc<dyn Fn(bool, &mut Window, &mut App)>;
+
 pub(crate) struct SyncForm {
+    quick_visible: bool,
+    issue_open: bool,
+    pending_issue: bool,
+    preferences: Option<OpenPreferences>,
     network_page: bool,
     editors: [network::Editor; 2],
     saved_proxy: ProxySettings,
@@ -322,6 +333,7 @@ impl Drop for SyncForm {
 
 impl SyncForm {
     fn clear_conflicts(&mut self) {
+        self.pending_issue = false;
         self.conflicts.clear();
         self.choices.clear();
         self.versions.clear();
@@ -491,6 +503,15 @@ impl SyncForm {
     }
 
     fn submit(&mut self, create: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.running { return; }
+        self.pending_issue = false;
+        self.start_sync(create, window, cx);
+        if !self.running && matches!(self.status, Some((_, true))) {
+            self.present_issue(window, cx);
+        }
+    }
+
+    fn start_sync(&mut self, create: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.running {
             return;
         }
@@ -651,6 +672,10 @@ impl SyncForm {
                 this.token.update(cx, |input, cx| {
                     input.set_value(std::mem::take(&mut *token), window, cx)
                 });
+                if this.issue_open && matches!(&result, Ok(Report { outcome: Outcome::Updated { .. } | Outcome::JoinPreview { .. }, .. })) {
+                    this.issue_open = false;
+                    window.close_dialog(cx);
+                }
                 if matches!(
                     result,
                     Ok(Report {
@@ -664,6 +689,9 @@ impl SyncForm {
                     this.cancel_setup(window, cx);
                 }
                 this.handle_result(result);
+                if matches!(this.status, Some((_, true))) {
+                    this.present_issue(window, cx);
+                }
                 if this.compact && matches!(this.status, Some((_, false))) {
                     this.success_timer = Some(cx.spawn(async move |form, cx| {
                         cx.background_executor().timer(std::time::Duration::from_secs(2)).await;
@@ -741,7 +769,10 @@ impl SyncForm {
                 outcome: Outcome::Conflict(Merge::Clean(_)),
                 ..
             }) => unreachable!(),
-            Err(error) => self.status = Some((error.to_string(), true)),
+            Err(error) => {
+                self.clear_conflicts();
+                self.status = Some((error.to_string(), true));
+            }
         }
     }
 
@@ -786,6 +817,7 @@ impl SyncForm {
         self.restored_location = None;
         self.configuring_storage = false;
         self.saved_password = password;
+        self.pending_issue = false;
         self.editing_connection = false;
         self.setup = None;
         self.join_password_step = false;
@@ -815,10 +847,14 @@ impl Render for SyncSetupDialog {
 }
 
 impl SyncForm {
-    pub(crate) fn quick(store: Store, secrets: Arc<dyn SecretStore>, window: &mut Window, cx: &mut App) -> Option<Entity<Self>> {
+    pub(crate) fn quick(store: Store, secrets: Arc<dyn SecretStore>, preferences: OpenPreferences, window: &mut Window, cx: &mut App) -> Option<Entity<Self>> {
         let form = build_form(super::config::root()?, store, secrets,
             Rc::new(|cx| cx.set_global(super::ConnectionsChanged)), window, cx);
-        form.update(cx, |form, _| form.compact = true);
+        form.update(cx, |form, _| {
+            form.compact = true;
+            form.quick_visible = true;
+            form.preferences = Some(preferences);
+        });
         Some(form)
     }
 
@@ -829,8 +865,6 @@ impl SyncForm {
     pub(crate) fn settings_action(&self, cx: &App) -> Option<(std::borrow::Cow<'static, str>, IconName)> {
         if !self.connected {
             Some((t!("Configure sync"), IconName::Cloud))
-        } else if !self.conflicts.is_empty() {
-            Some((t!("View sync conflicts"), IconName::TriangleAlert))
         } else if self.saved_password.is_none() || (self.provider.requires_credentials()
             && self.token.read(cx).value().trim().is_empty()) {
             Some((t!("Sync settings"), IconName::Settings))
@@ -866,13 +900,15 @@ impl SyncForm {
                     .child(div().font_weight(FontWeight::MEDIUM).child(name))
                     .child(div().text_xs().text_color(theme.muted_foreground).child(detail)))
         );
-        if self.settings_action(cx).is_some() {
+        if self.pending_issue {
+            body = body.child(quick_action("quick-sync-review", cx)
+                .icon(IconName::TriangleAlert)
+                .label(if self.conflicts.is_empty() { t!("Sync failed") } else { t!("View sync conflicts") })
+                .on_click(cx.listener(|this, _, window, cx| this.open_issue(window, cx))));
+        } else if self.settings_action(cx).is_some() {
             if self.connected {
-                let conflict = !self.conflicts.is_empty();
-                body = body.child(div().text_xs()
-                    .text_color(if conflict { theme.warning } else { theme.danger })
-                    .child(if conflict { t!("Resolve conflicts in Sync settings.") }
-                        else { t!("Check credentials in Sync settings.") }));
+                body = body.child(div().text_xs().text_color(theme.danger)
+                    .child(t!("Check credentials in Sync settings.")));
             }
         } else {
             let (label, icon) = match (&self.status, self.running) {
@@ -889,10 +925,6 @@ impl SyncForm {
                     this.submit(false, window, cx);
                 }));
             body = body.child(action);
-            if let Some((error, true)) = &self.status {
-                body = body.child(div().text_xs().text_center().text_color(theme.danger)
-                    .child(error.clone()));
-            }
         }
         body.into_any_element()
     }
@@ -919,6 +951,7 @@ impl Render for SyncForm {
 
 impl SyncForm {
     fn open_setup(&mut self, setup: Option<Setup>, window: &mut Window, cx: &mut Context<Self>) {
+        self.clear_conflicts();
         self.forgetting = None;
         self.setup = setup;
         self.editing_connection = true;
@@ -1051,9 +1084,9 @@ impl SyncForm {
         cx.notify();
     }
 
-    fn sync_button(&self, label: std::borrow::Cow<'static, str>, blocked: bool, cx: &mut Context<Self>) -> Button {
+    fn sync_button(&self, label: std::borrow::Cow<'static, str>, cx: &mut Context<Self>) -> Button {
         Button::new("sync-now").small().primary().label(label)
-            .disabled(blocked || self.running || self.saved_password.is_none()
+            .disabled(self.running || self.saved_password.is_none()
                 || ((self.provider.requires_credentials())
                     && self.token.read(cx).value().trim().is_empty())
                 || self.conflicts.iter().any(|conflict| !self.choices.contains_key(&conflict.path)))
@@ -1189,7 +1222,7 @@ impl SyncForm {
                                     .disabled(self.running || self.editing_connection).on_click(cx.listener(|this, _, window, cx| {
                                         this.open_setup(None, window, cx);
                                     })))
-                                .child(self.sync_button(t!("Sync now"), self.editing_connection, cx)))))
+                            )))
                 })
                 .when(!in_dialog && !self.profiles.is_empty(), |body| {
                     body.child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(t!("Saved storage")))
@@ -1557,10 +1590,10 @@ impl SyncForm {
                         hosts = hosts, groups = groups,
                     )))
                 })
-                .when(self.running && (in_dialog || !self.editing_connection), |body| {
+                .when(self.running && in_dialog, |body| {
                     body.child(div().text_sm().child(t!("Synchronizing…")))
                 })
-                .when_some(self.status.clone().filter(|_| in_dialog || !self.editing_connection), |body, (message, error)| {
+                .when_some(self.status.clone().filter(|_| !self.pending_issue && (in_dialog || !self.editing_connection)), |body, (message, error)| {
                     body.child(
                         div()
                             .text_sm()
@@ -1572,50 +1605,6 @@ impl SyncForm {
                             .child(message),
                     )
                 })
-                .children(self.conflicts.iter().filter(|_| in_dialog || !self.editing_connection).enumerate().map(|(index, conflict)| {
-                    gpui_kit::component::v_flex()
-                        .gap_1()
-                        .text_sm()
-                        .child(conflict_title(conflict))
-                        .children(
-                            [
-                                (Side::Local, t!("Local"), &conflict.local),
-                                (Side::Remote, t!("Remote"), &conflict.remote),
-                            ]
-                            .into_iter()
-                            .enumerate()
-                            .map(|(side_id, (side, label, value))| {
-                                let path = conflict.path.clone();
-                                let selected = self.choices.get(&path) == Some(&side);
-                                gpui_kit::component::h_flex()
-                                    .gap_2()
-                                    .items_start()
-                                    .child(
-                                        Button::new(("sync-choice", index * 2 + side_id))
-                                            .small()
-                                            .map(|button| {
-                                                if selected {
-                                                    button.primary()
-                                                } else {
-                                                    button.outline()
-                                                }
-                                            })
-                                            .label(label)
-                                            .disabled(self.running)
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.choices.insert(path.clone(), side);
-                                                cx.notify();
-                                            })),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .child(conflict_value(value.as_ref())),
-                                    )
-                            }),
-                        )
-                }))
                 .when(in_dialog, |body| {
                     body.child(gpui_kit::component::h_flex().gap_2().justify_end()
                         .border_t_1().border_color(cx.theme().border).pt_3()
@@ -1626,13 +1615,16 @@ impl SyncForm {
                                     window.close_dialog(cx);
                                 }
                             })))
-                        .when(ready, |footer| footer.child(self.sync_button(if self.join_preview.is_some() {
+                        .when(self.pending_issue && !self.conflicts.is_empty() && self.join_preview.is_none(), |footer| footer.child(
+                            Button::new("sync-reopen-conflict").primary().small().label(t!("View sync conflicts"))
+                                .on_click(cx.listener(|this, _, window, cx| this.open_issue(window, cx)))))
+                        .when(ready && (self.conflicts.is_empty() || self.join_preview.is_some()), |footer| footer.child(self.sync_button(if self.join_preview.is_some() {
                             t!("Confirm and sync")
                         } else if joining {
                             t!("Preview merge")
                         } else {
                             t!("Connect and sync")
-                        }, false, cx))))
+                        }, cx))))
                 })
 
         ).into_any_element()
@@ -1646,8 +1638,12 @@ fn conflict_title(conflict: &Conflict) -> String {
         Some("group_id" | "parent_id") => t!("Group"),
         Some("sort_order") => t!("Order"),
         Some("bookmarks") => t!("Directory bookmarks"),
+        Some("http_alias") => t!("HTTP host alias"),
+        Some("notes") => t!("Notes"),
+        Some("icon_override") => t!("Host icon"),
         _ => match conflict.path.get(1).map(String::as_str) {
             Some("groups") => t!("Group"),
+            Some("shared_keys") => t!("Shared key"),
             Some("forwards") => t!("Port forwarding"),
             _ => t!("Host"),
         },
@@ -1797,6 +1793,7 @@ mod tests {
             Root::new(settings,window,cx)
         });
         cx.update_window(handle.into(), |_,window,cx| {
+            assert!(window.try_find("sync-now").is_none());
             for expected in [&dav,&gist] {
                 window.render_frame(cx);
                 window.click(("use-sync-profile",1usize),cx);
@@ -1809,6 +1806,61 @@ mod tests {
             window.click(("cancel-forget-profile",1usize),cx);
             assert_eq!(config::profiles(data.path()).unwrap().len(),2);
             assert!(!data.path().join("device").exists());
+        }).unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn pending_sync_issues_reopen_without_settings(cx: &mut TestAppContext) {
+        use super::{Conflict, Merge, Outcome, Report, Side};
+        cx.update(gpui_kit::init);
+        let data = tempfile::tempdir().unwrap();
+        let mut entity = None;
+        let handle = cx.open_window(size(px(760.),px(660.)), |window,cx| {
+            let form = build_form(data.path().to_owned(), Store::open_in_memory().unwrap(),
+                Arc::new(MemorySecretStore::default()), Rc::new(|_| panic!("unexpected sync")),window,cx);
+            entity = Some(form.clone());
+            let view = cx.new(|_| TestSettings(form));
+            Root::new(view,window,cx)
+        });
+        let form = entity.unwrap();
+        cx.update_window(handle.into(), |_,window,cx| {
+            form.update(cx, |f,cx| {
+                f.compact=true;
+                f.handle_result(Err(anyhow::anyhow!("connection timed out")));
+                f.present_issue(window,cx);
+                assert!(f.retain_quick());
+                assert!(f.issue_color(cx).is_some());
+            });
+            window.render_frame(cx);
+            assert!(window.try_find("sync-issue").is_none());
+            window.click("quick-sync-review",cx);
+            window.render_frame(cx);
+            assert!(window.try_find("sync-copy-error").is_some());
+            window.click("sync-issue-cancel",cx);
+            window.render_frame(cx);
+            form.update(cx, |f,cx| {
+                let items = ["host-a","host-b"].map(|name|Conflict{
+                    path:vec!["remote".into(),"hosts".into(),name.into(),"name".into()],
+                    object_name:Some(name.into()),base:None,
+                    local:Some("new".into()),remote:None,
+                });
+                f.handle_result(Ok(Report{outcome:Outcome::Conflict(Merge::Conflicts(items.into())),versions:Default::default()}));
+                f.present_issue(window,cx);
+            });
+            window.render_frame(cx);
+            window.click("quick-sync-review",cx);
+            window.render_frame(cx);
+            window.click("sync-all-local",cx);
+            window.render_frame(cx);
+            window.click(("sync-choice",1usize),cx);
+            window.render_frame(cx);
+            let choices = &form.read(cx).choices;
+            assert_eq!(choices.len(),2);
+            assert_eq!(choices.values().copied().collect::<Vec<_>>(),vec![Side::Remote,Side::Local]);
+            window.click("sync-issue-cancel",cx);
+            window.render_frame(cx);
+            assert!(window.try_find("sync-issue").is_none());
+            assert_eq!(form.read(cx).choices.len(),2);
         }).unwrap();
     }
 

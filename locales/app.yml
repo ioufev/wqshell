@@ -5295,3 +5295,51 @@ _version: 2
 "Files are busy. Try opening the path again when the operation finishes.":
   en: "Files are busy. Try opening the path again when the operation finishes."
   zh-CN: "文件操作尚未完成，请稍后重新打开路径。"
+
+"Sync failed":
+  en: "Sync failed"
+  zh-CN: "同步失败"
+
+"Sync conflicts":
+  en: "Sync conflicts"
+  zh-CN: "同步冲突"
+
+"Resolved {done} of {total}":
+  en: "Resolved {done} of {total}"
+  zh-CN: "已处理 {done} / {total}"
+
+"Use all local":
+  en: "Use all local"
+  zh-CN: "全部使用本地"
+
+"Use all remote":
+  en: "Use all remote"
+  zh-CN: "全部使用远程"
+
+"Merge and sync":
+  en: "Merge and sync"
+  zh-CN: "合并并同步"
+
+"Could not reach the sync service. Check your network and proxy.":
+  en: "Could not reach the sync service. Check your network and proxy."
+  zh-CN: "无法连接同步服务，请检查网络和代理设置。"
+
+"Check the sync password. The remote file may also be damaged.":
+  en: "Check the sync password. The remote file may also be damaged."
+  zh-CN: "请检查同步密码是否正确，远端文件也可能已损坏。"
+
+"Check the account, authorization and storage permissions.":
+  en: "Check the account, authorization and storage permissions."
+  zh-CN: "请检查账号、授权状态和存储访问权限。"
+
+"HTTP host alias":
+  en: "HTTP host alias"
+  zh-CN: "HTTP 主机别名"
+
+"Notes":
+  en: "Notes"
+  zh-CN: "备注"
+
+"Host icon":
+  en: "Host icon"
+  zh-CN: "主机图标"
