@@ -973,6 +973,16 @@ impl Workspace {
                         HostPanelEvent::Changed => {
                             let other = if source == &this.host_panel { &this.manager_panel } else { &this.host_panel };
                             other.update(cx, |panel,cx| panel.refresh_data(cx));
+                            let panel = this.host_panel.read(cx);
+                            for tab in &mut this.tabs {
+                                if let Some(saved) = panel.saved_host(&tab.host.id) {
+                                    tab.host.icon_override.clone_from(&saved.icon_override);
+                                }
+                            }
+                            this.monitor.update(cx, |monitor, cx| {
+                                monitor.refresh_icon(this.host_panel.read(cx));
+                                cx.notify();
+                            });
                             cx.notify();
                         }
                     },

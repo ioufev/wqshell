@@ -80,6 +80,13 @@ elif command -v sw_vers >/dev/null 2>&1; then
   printf 'os_name=%s %s\n' "$(sw_vers -productName)" "$(sw_vers -productVersion)"
 fi
 if [ "$(uname -s)" = Linux ]; then
+  if [ -f /usr/trim/etc/version ]; then
+    printf 'os_id=fnos\n'
+  elif [ -f /etc.defaults/VERSION ] && [ -f /etc/synoinfo.conf ]; then
+    printf 'os_id=dsm\n'
+  elif [ -f /etc/config/uLinux.conf ] && [ -x /sbin/getcfg ]; then
+    printf 'os_id=qts\n'
+  fi
   for dmi in /sys/class/dmi/id /sys/devices/virtual/dmi/id; do
     if [ -r "$dmi/product_name" ]; then
       printf 'model=%s\n' "$(cat "$dmi/product_name" 2>/dev/null)"
@@ -399,7 +406,24 @@ struct SystemMetrics {
 }
 
 fn distribution_family(id: &str) -> Option<&'static str> {
-    Some(match id {
+    Some(match id.trim().to_ascii_lowercase().as_str() {
+        "openeuler" => "openeuler",
+        "kylin" | "kylinos" => "kylin",
+        "uos" | "uniontech" => "uos",
+        "deepin" => "deepin",
+        "anolis" | "anolisos" => "anolis",
+        "alinux" | "alios" | "alibaba" => "alinux",
+        "tencentos" | "tlinux" => "tencentos",
+        "opencloudos" => "opencloudos",
+        "openkylin" => "openkylin",
+        "euleros" => "euleros",
+        "neokylin" | "neokylinos" => "neokylin",
+        "nfs" | "nfsdesktop" | "nfsserver" => "nfs",
+        "fnos" => "fnos",
+        "dsm" | "synology" => "dsm",
+        "qts" | "qnap" => "qts",
+        "ugos" | "ugospro" => "ugos",
+        "tos" | "terramaster" => "tos",
         "ubuntu" => "ubuntu",
         "ol" => "oracle",
         "amzn" => "amazon",
@@ -418,6 +442,29 @@ fn distribution_family(id: &str) -> Option<&'static str> {
         "raspbian" => "raspbian",
         _ => return None,
     })
+}
+
+fn detected_family(metrics: &SystemMetrics) -> Option<&'static str> {
+    let id = metrics.os_id.as_deref();
+    if metrics.os.split_whitespace().next().is_some_and(|s| s.eq_ignore_ascii_case("linux"))
+        && id.and_then(distribution_family).is_none()
+    {
+        let name = metrics.os_name.as_deref().unwrap_or_default().to_ascii_lowercase();
+        for (prefix, family) in [
+            ("openeuler", "openeuler"), ("kylin linux", "kylin"), ("银河麒麟", "kylin"),
+            ("uniontech", "uos"), ("统信", "uos"), ("deepin", "deepin"),
+            ("anolis", "anolis"), ("alibaba cloud linux", "alinux"), ("tencentos", "tencentos"),
+            ("opencloudos", "opencloudos"), ("openkylin", "openkylin"), ("euleros", "euleros"),
+            ("neokylin", "neokylin"), ("中标麒麟", "neokylin"), ("中科方德", "nfs"),
+            ("fnos", "fnos"), ("synology dsm", "dsm"), ("qnap qts", "qts"),
+            ("ugos", "ugos"), ("terramaster", "tos"),
+        ] {
+            if name.starts_with(prefix) {
+                return Some(family);
+            }
+        }
+    }
+    system_family(&metrics.os, id, metrics.os_id_like.as_deref())
 }
 
 fn system_family(
@@ -557,11 +604,7 @@ impl MonitorPanel {
     }
 
     fn report_metrics_system(&self, metrics: &SystemMetrics, cx: &mut App) {
-        if let Some(family) = system_family(
-            &metrics.os,
-            metrics.os_id.as_deref(),
-            metrics.os_id_like.as_deref(),
-        ) {
+        if let Some(family) = detected_family(metrics) {
             self.report_system(
                 family,
                 metrics.os_name.as_deref().unwrap_or(&metrics.os),
@@ -578,7 +621,7 @@ impl MonitorPanel {
         let arch = metrics.and_then(|m| m.arch.as_deref()).unwrap_or("—");
         let latency = metrics.and_then(|m| m.latency)
             .map_or_else(|| "—".to_owned(), |ms| format!("{ms:.0} ms"));
-        let info = metrics.map(|m| SystemInfo::new(m, &host.address, &rust_i18n::locale()));
+        let info = metrics.map(|m| SystemInfo::new(m, &host.address, &rust_i18n::locale()).with_icon(Some(host)));
         // Compress the gaps first, then the OS label, keeping the other values readable.
         let divider = || h_flex()
             .w(px(25.)).min_w(px(7.)).flex_shrink(1000.).justify_center()
@@ -621,6 +664,14 @@ impl MonitorPanel {
                 .child(Icon::new(IconName::Activity).size(px(13.)).text_color(visual::purple_icon(cx)))
                 .child(latency))
             .into_any_element()
+    }
+
+    pub(crate) fn refresh_icon(&mut self, panel: &crate::host_panel::HostPanel) {
+        if let Some(host) = &mut self.host
+            && let Some(saved) = panel.saved_host(&host.id)
+        {
+            host.icon_override.clone_from(&saved.icon_override);
+        }
     }
 
     pub fn set_host(
@@ -1086,7 +1137,7 @@ impl MonitorPanel {
         let system_info = self
             .metrics
             .as_ref()
-            .map(|metrics| SystemInfo::new(metrics, &address, &rust_i18n::locale()));
+            .map(|metrics| SystemInfo::new(metrics, &address, &rust_i18n::locale()).with_icon(host.as_ref()));
         let show_system_info = system_info.clone();
         v_flex()
             .id("system-monitor")
@@ -2218,6 +2269,15 @@ struct InfoGroup {
 }
 
 impl SystemInfo {
+    fn with_icon(mut self, host: Option<&Host>) -> Self {
+        if let Some((family, _)) = host.and_then(|h| h.icon_override.as_deref())
+            .and_then(crate::system_icons::lookup)
+        {
+            self.family = family;
+        }
+        self
+    }
+
     fn open(self, window: &mut Window, cx: &mut App) {
         let info = self;
         let copy_info = info.copy_text();
@@ -2316,7 +2376,7 @@ impl SystemInfo {
         }
         Self {
             chinese: locale == "zh-CN",
-            family: system_family(&metrics.os, metrics.os_id.as_deref(), metrics.os_id_like.as_deref())
+            family: detected_family(metrics)
                 .unwrap_or("unknown"),
             has_cpu: metrics.cpu_model.is_some(),
             memory_fraction: metrics.memory.and_then(|(used, total)| {
@@ -2662,6 +2722,20 @@ mod tests {
             let expected_text = if dark { 0xf5f5f5 } else { 0x2f333b };
             assert_eq!([cpu_text, memory_text, swap_text], [expected_text; 3]);
         }
+    }
+
+    #[test]
+    fn detects_domestic_and_nas_systems_before_compatible_families() {
+        for &(id, _) in crate::system_icons::SYSTEMS {
+            if matches!(crate::system_icons::category(id), 2 | 3) {
+                assert_eq!(system_family("Linux", Some(&id.to_uppercase()), Some("debian rhel")), Some(id));
+            }
+        }
+        let input = "hostname=nas\nos=Linux 6.18\nos_name=Debian GNU/Linux 12\nos_id=debian\nos_id_like=debian\nos_id=fnos\nuptime=60\nload=0 0 0\n";
+        assert_eq!(detected_family(&parse_metrics(input).unwrap()), Some("fnos"));
+        let input = input.replace("Debian GNU/Linux 12", "Alibaba Cloud Linux 3").replace("os_id=fnos", "os_id=unknown");
+        assert_eq!(detected_family(&parse_metrics(&input).unwrap()), Some("alinux"));
+        assert_eq!(distribution_family("tlinux"), Some("tencentos"));
     }
 
     #[test]

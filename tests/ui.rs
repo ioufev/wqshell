@@ -224,6 +224,7 @@ fn creates_a_host_through_the_dialog(cx: &mut TestAppContext) {
         window.click("host-advanced", cx);
         window.render_frame(cx);
         assert!(window.try_find("host-http-alias").is_some());
+        assert!(window.try_find("host-system-icon").is_some());
         window.click("host-advanced", cx);
         window.render_frame(cx);
 

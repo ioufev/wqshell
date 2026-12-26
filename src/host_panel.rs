@@ -230,6 +230,23 @@ pub(crate) fn system_icon(family: &str, mark: HostMark, size: Pixels, cx: &App) 
         ),
         "oracle" => (include_bytes!("../assets/host-icons/oracle.svg"), Some(0xd83228)),
         "amazon" => (include_bytes!("../assets/host-icons/amazon.svg"), Some(0xdf8200)),
+        "openeuler" => (include_bytes!("../assets/host-icons/openeuler.svg"), Some(0x2367d6)),
+        "kylin" => (include_bytes!("../assets/host-icons/kylin.svg"), Some(0xc84128)),
+        "uos" => (include_bytes!("../assets/host-icons/uos.svg"), Some(0x1564dc)),
+        "deepin" => (include_bytes!("../assets/host-icons/deepin.svg"), Some(0x087ebb)),
+        "anolis" => (include_bytes!("../assets/host-icons/anolis.svg"), Some(0x008e83)),
+        "alinux" => (include_bytes!("../assets/host-icons/alinux.svg"), Some(0xea6200)),
+        "tencentos" => (include_bytes!("../assets/host-icons/tencentos.svg"), Some(0x1678dd)),
+        "opencloudos" => (include_bytes!("../assets/host-icons/opencloudos.svg"), Some(0x4262db)),
+        "openkylin" => (include_bytes!("../assets/host-icons/openkylin.svg"), Some(0xdb5822)),
+        "euleros" => (include_bytes!("../assets/host-icons/euleros.svg"), Some(0xce2233)),
+        "neokylin" => (include_bytes!("../assets/host-icons/neokylin.svg"), Some(0xb93229)),
+        "nfs" => (include_bytes!("../assets/host-icons/nfs.svg"), Some(0x215ba7)),
+        "fnos" => (include_bytes!("../assets/host-icons/fnos.svg"), Some(0x2471ee)),
+        "dsm" => (include_bytes!("../assets/host-icons/dsm.svg"), Some(0x687488)),
+        "qts" => (include_bytes!("../assets/host-icons/qts.svg"), Some(0x167e9b)),
+        "ugos" => (include_bytes!("../assets/host-icons/ugos.svg"), Some(0x008659)),
+        "tos" => (include_bytes!("../assets/host-icons/tos.svg"), Some(0x377bba)),
         "bsd" => (include_bytes!("../assets/host-icons/dragonfly.svg"), Some(0xc33f47)),
         _ => return Icon::new(IconName::Server).size(size).text_color(visual::icon(cx)).into_any_element(),
     };
@@ -372,12 +389,17 @@ impl HostPanel {
     }
 
     pub(crate) fn recent_host_icon(&self, host: &Host, cx: &App) -> AnyElement {
-        self.render_host_icon(host, "recent-os", cx)
+        self.render_host_icon(self.saved_host(&host.id).unwrap_or(host), "recent-os", cx)
+    }
+
+    fn resolved_icon<'a>(&'a self, host: &Host) -> Option<(&'a str, &'a str)> {
+        host.icon_override.as_deref().and_then(crate::system_icons::lookup)
+            .or_else(|| self.host_systems.get(&host.id).map(|(id, name)| (id.as_str(), name.as_str())))
     }
 
     pub(crate) fn detail_icon(&self, host: &Host, cx: &App) -> AnyElement {
         if self.host_icon_style == HostIconStyle::Brand
-            && let Some((family, _)) = self.host_systems.get(&host.id)
+            && let Some((family, _)) = self.resolved_icon(self.saved_host(&host.id).unwrap_or(host))
         {
             let mark = self.host_icons.get(family).copied().unwrap_or_default();
             return system_icon(family, mark, px(32.), cx);
@@ -397,9 +419,7 @@ impl HostPanel {
                 .size(host_mark_size("", interface_size))
                 .text_color(tint)
         };
-        let Some((family, label)) = self
-            .host_systems
-            .get(&host.id)
+        let Some((family, label)) = self.resolved_icon(host)
             .filter(|_| self.host_icon_style != HostIconStyle::Generic)
         else {
             return h_flex()
@@ -412,7 +432,7 @@ impl HostPanel {
         let size = host_mark_size(family, interface_size);
         let mark = self.host_icons.get(family).copied().unwrap_or_default();
         let content = system_icon(family, mark, size, cx);
-        let label = label.clone();
+        let label = label.to_owned();
         h_flex()
             .id(SharedString::from(format!("{prefix}-{}", host.id)))
             .test_support()
@@ -2446,6 +2466,11 @@ mod tests {
                 assert_eq!(icon.bounds().size, size(px(20.), px(20.)));
             }
             panel.update(cx, |panel, cx| {
+                let mut manual = hosts[1].0.clone();
+                manual.icon_override = Some("fnos".into());
+                assert_eq!(panel.resolved_icon(&manual).unwrap().0, "fnos");
+                manual.icon_override = None;
+                assert_eq!(panel.resolved_icon(&manual).unwrap().0, "debian");
                 panel.host_icons.insert("debian".into(), super::HostMark::Circle);
                 cx.notify();
             });

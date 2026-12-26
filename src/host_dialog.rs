@@ -752,6 +752,14 @@ fn open(
         .and_then(|id| jump_candidates.iter().position(|h| &h.id == id))
         .map(|ix| ix + 1)
         .unwrap_or(0);
+    let systems = crate::system_icons::SYSTEMS;
+    let icon_index = existing.as_ref().and_then(|host| host.icon_override.as_deref())
+        .and_then(|key| systems.iter().position(|(id, _)| *id == key)).map_or(0, |i| i + 1);
+    let mut names = vec![t!("Detect automatically").into_owned()];
+    names.extend(systems.iter().map(|(_, name)| name.to_string()));
+    let icon = crate::dialog_input::new_select(window, cx, |window, cx| {
+        SelectState::new(names, Some(IndexPath::new(icon_index)), window, cx).searchable(true)
+    });
     let jump = crate::dialog_input::new_select(window, cx, |window, cx| {
         SelectState::new(jump_items, Some(IndexPath::new(jump_index)), window, cx)
     });
@@ -803,6 +811,7 @@ fn open(
         let auth = auth.clone();
         let group = group.clone();
         let jump = jump.clone();
+        let icon = icon.clone();
         let credential = credential.clone();
         let store = store.clone();
         let secrets = secrets.clone();
@@ -830,6 +839,7 @@ fn open(
         let content_auth = auth.clone();
         let content_group = group.clone();
         let content_jump = jump.clone();
+        let content_icon = icon.clone();
         let content_credential = credential.clone();
         let content_stored_password = stored_password;
         let content_stored_passphrase = stored_passphrase.clone();
@@ -944,7 +954,9 @@ fn open(
                                 window.refresh();
                             }))));
                 if expanded {
-                    form = form.child(field().label(t!("Jump host").into_owned()).col_span(8)
+                    form = form.child(field().label(t!("Host system icon").into_owned()).col_span(8)
+                            .child(Select::new(&content_icon).focus_ring(false).id("host-system-icon")))
+                        .child(field().label(t!("Jump host").into_owned()).col_span(8)
                             .child(Select::new(&content_jump).focus_ring(false).id("host-jump")))
                         .child(field().label(t!("HTTP host alias (optional)").into_owned()).col_span(8)
                             .description(t!("Used for HTTP mappings, e.g. app.dev.localhost").into_owned())
@@ -1071,6 +1083,9 @@ fn open(
                     });
                     host.name = name_value;
                     host.notes = notes.read(cx).value().to_string();
+                    host.icon_override = icon.read(cx).selected_index(cx)
+                        .and_then(|p| p.row.checked_sub(1)).and_then(|i| systems.get(i))
+                        .map(|(id, _)| id.to_string());
                     host.http_alias = (!alias.is_empty()).then_some(alias);
                     host.address = address_value;
                     host.port = port_value;

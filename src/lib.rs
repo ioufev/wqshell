@@ -18,6 +18,7 @@ pub mod group_dialog;
 mod group_task;
 pub mod host_dialog;
 pub mod host_panel;
+mod system_icons;
 pub mod i18n;
 pub mod import_dialog;
 pub mod key_fields;

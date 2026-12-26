@@ -985,33 +985,21 @@ fn open_host_icons(
     cx: &mut App,
 ) {
     use HostMark::*;
-    const SYSTEMS: &[(&str, &str)] = &[
-        ("ubuntu", "Ubuntu"),
-        ("debian", "Debian"),
-        ("centos", "CentOS"),
-        ("rocky", "Rocky Linux"),
-        ("almalinux", "AlmaLinux"),
-        ("rhel", "Red Hat"),
-        ("fedora", "Fedora"),
-        ("arch", "Arch Linux"),
-        ("alpine", "Alpine Linux"),
-        ("suse", "openSUSE"),
-        ("kali", "Kali Linux"),
-        ("oracle", "Oracle Linux"),
-        ("amazon", "Amazon Linux"),
-        ("gentoo", "Gentoo"),
-        ("manjaro", "Manjaro"),
-        ("raspbian", "Raspberry Pi"),
-        ("linux", "Linux"),
-        ("windows", "Windows"),
-        ("macos", "macOS"),
-        ("freebsd", "FreeBSD"),
-        ("openbsd", "OpenBSD"),
-        ("netbsd", "NetBSD"),
-        ("bsd", "DragonFly BSD"),
-    ];
+    use crate::system_icons::{SYSTEMS, category};
+    let search = cx.new(|cx| InputState::new(window, cx).placeholder(t!("Search systems…")));
+    let watch = Rc::new(cx.subscribe(&search, |_, event, cx| {
+        if matches!(event, InputEvent::Change) {
+            cx.refresh_windows();
+        }
+    }));
+    let filter = Rc::new(std::cell::Cell::new(0usize));
     window.open_dialog(cx, move |dialog, window, cx| {
-        let height = (window.viewport_size().height - px(205.)).clamp(px(100.), px(420.));
+        let _keep_subscription = &watch;
+        let search = search.clone();
+        let filter = filter.clone();
+        let active = filter.get();
+        let query = search.read(cx).value().trim().to_lowercase();
+        let height = (window.viewport_size().height - px(272.)).clamp(px(100.), px(420.));
         let reset_state = settings.clone();
         let reset_change = change.clone();
         let state = settings.clone();
@@ -1021,7 +1009,10 @@ fn open_host_icons(
             .title(t!("System icons"))
             .width((window.viewport_size().width - px(40.)).min(px(510.)))
             .content(move |body, _, cx| {
-                let rows = SYSTEMS.iter().map(|&(family, name)| {
+                let rows = SYSTEMS.iter().filter(|&&(family, name)| {
+                    (active == 0 || active == category(family))
+                        && (name.to_lowercase().contains(&query) || family.contains(&query))
+                }).map(|&(family, name)| {
                     let selected = state
                         .borrow()
                         .host_icons
@@ -1106,12 +1097,26 @@ fn open_host_icons(
                 body.child(
                     v_flex()
                         .gap_2()
-                        .child(div().text_sm().text_color(hint).child(t!(
+                        .child(crate::dialog_input::field_input(&search, cx, Input::new(&search)
+                            .id("system-icon-search").small().cleanable(true)
+                            .prefix(Icon::new(IconName::Search).small())))
+                        .child(h_flex().gap_1().children([
+                            t!("All systems"), t!("Common systems"), t!("Chinese systems"),
+                            "NAS".into(), t!("Other systems")
+                        ].into_iter().enumerate().map(|(i, label)| {
+                            let filter = filter.clone();
+                            preference_segment(format!("system-filter-{i}"), i == active, cx)
+                                .small().label(label).on_click(move |_, window, _| {
+                                    filter.set(i);
+                                    window.refresh();
+                                })
+                        })))
+                        .child(div().text_xs().text_color(hint).child(t!(
                             "Choose an icon for each system. Changes apply immediately."
                         )))
                         .child(
                             v_flex()
-                                .id("system-icon-list")
+                                .id(SharedString::from(format!("system-icon-list-{active}")))
                                 .h(height)
                                 .pr_3()
                                 .overflow_y_scrollbar()

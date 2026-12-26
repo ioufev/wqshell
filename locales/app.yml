@@ -4986,3 +4986,31 @@ _version: 2
 "Mapped root UID":
   en: "Mapped root UID"
   zh-CN: "映射根用户 UID"
+
+"All systems":
+  en: "All systems"
+  zh-CN: "全部"
+
+"Common systems":
+  en: "Common systems"
+  zh-CN: "常用"
+
+"Chinese systems":
+  en: "Chinese systems"
+  zh-CN: "国产系统"
+
+"Other systems":
+  en: "Other systems"
+  zh-CN: "其他"
+
+"Detect automatically":
+  en: "Detect automatically"
+  zh-CN: "自动识别"
+
+"Host system icon":
+  en: "Host system icon"
+  zh-CN: "系统图标"
+
+"Search systems…":
+  en: "Search systems…"
+  zh-CN: "搜索操作系统…"
