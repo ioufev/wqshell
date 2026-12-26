@@ -2230,6 +2230,38 @@ fn shell_tabs_switch_host_scoped_tool_tabs(cx: &mut TestAppContext) {
         window.render_frame(cx);
         assert!(window.find("network-name-header").bounds().left() > name.left() + px(24.));
 
+        window.double_click("network-row-0-3", cx);
+    }).unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.find("network-details").visible());
+        window.click("socket-peers", cx);
+        window.render_frame(cx);
+        assert!(window.try_find(("socket-cell", 10usize)).is_none());
+        window.double_click(("socket-cell", 0usize), cx);
+    }).unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.find(("socket-cell", 5usize)).visible());
+        assert!(window.try_find(("socket-cell", 10usize)).is_none());
+        window.click("close-network-details", cx);
+        window.render_frame(cx);
+        window.right_click("network-row-0-3", cx);
+    }).unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.press("down", cx);
+        window.press("enter", cx);
+    }).unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.find("network-details").visible());
+        window.click("close-network-details", cx);
+        window.render_frame(cx);
         window.click("tool-route-trace", cx);
         window.render_frame(cx);
         assert!(window.find("route-trace-panel").visible());

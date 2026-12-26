@@ -5095,3 +5095,147 @@ _version: 2
 "Locate in host list":
   en: "Locate in host list"
   zh-CN: "在主机列表中定位"
+
+"All IPv4 interfaces":
+  en: "All IPv4 interfaces"
+  zh-CN: "所有 IPv4 网卡"
+
+"All IPv6 interfaces":
+  en: "All IPv6 interfaces"
+  zh-CN: "所有 IPv6 网卡"
+
+"All interfaces":
+  en: "All interfaces"
+  zh-CN: "所有网卡"
+
+"Awaiting acknowledgement":
+  en: "Awaiting acknowledgement"
+  zh-CN: "等待确认"
+
+"Close wait":
+  en: "Close wait"
+  zh-CN: "等待关闭"
+
+"Closed":
+  en: "Closed"
+  zh-CN: "已关闭"
+
+"Closing":
+  en: "Closing"
+  zh-CN: "正在关闭"
+
+"Connecting":
+  en: "Connecting"
+  zh-CN: "正在连接"
+
+"Connection list":
+  en: "Connection list"
+  zh-CN: "连接明细"
+
+"Copy details":
+  en: "Copy details"
+  zh-CN: "复制详情"
+
+"Copy local IP":
+  en: "Copy local IP"
+  zh-CN: "复制本地 IP"
+
+"Copy local port":
+  en: "Copy local port"
+  zh-CN: "复制本地端口"
+
+"Copy remote IP":
+  en: "Copy remote IP"
+  zh-CN: "复制远程 IP"
+
+"Copy remote port":
+  en: "Copy remote port"
+  zh-CN: "复制远程端口"
+
+"Established":
+  en: "Established"
+  zh-CN: "已建立"
+
+"Last acknowledgement":
+  en: "Last acknowledgement"
+  zh-CN: "等待最后确认"
+
+"Listening":
+  en: "Listening"
+  zh-CN: "监听中"
+
+"Listening addresses":
+  en: "Listening addresses"
+  zh-CN: "监听地址"
+
+"Local address":
+  en: "Local address"
+  zh-CN: "本地地址"
+
+"Loopback only":
+  en: "Loopback only"
+  zh-CN: "仅本机"
+
+"Network details":
+  en: "Network details"
+  zh-CN: "网络详情"
+
+"No matching connections.":
+  en: "No matching connections."
+  zh-CN: "没有匹配的连接。"
+
+"Process unavailable":
+  en: "Process unavailable"
+  zh-CN: "未获取到进程信息"
+
+"RTT":
+  en: "RTT"
+  zh-CN: "延迟 RTT"
+
+"Recv-Q":
+  en: "Recv-Q"
+  zh-CN: "接收队列"
+
+"Remote IP":
+  en: "Remote IP"
+  zh-CN: "远程 IP"
+
+"Remote address":
+  en: "Remote address"
+  zh-CN: "远程地址"
+
+"Retransmissions":
+  en: "Retransmissions"
+  zh-CN: "重传次数"
+
+"Search remote IP":
+  en: "Search remote IP"
+  zh-CN: "搜索远程 IP"
+
+"Send-Q":
+  en: "Send-Q"
+  zh-CN: "发送队列"
+
+"Specific address":
+  en: "Specific address"
+  zh-CN: "指定地址"
+
+"State":
+  en: "State"
+  zh-CN: "状态"
+
+"Time wait":
+  en: "Time wait"
+  zh-CN: "等待超时"
+
+"Unconnected":
+  en: "Unconnected"
+  zh-CN: "未连接"
+
+"Partial network snapshot. Totals include displayed sockets only.":
+  en: "Partial network snapshot. Totals include displayed sockets only."
+  zh-CN: "连接数据已截断，统计仅包含已采集的记录。"
+
+"By remote IP":
+  en: "By remote IP"
+  zh-CN: "按远程 IP 汇总"

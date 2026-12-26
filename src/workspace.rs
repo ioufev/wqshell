@@ -6,6 +6,7 @@ mod home;
 mod forwarding;
 mod layout;
 mod network_table;
+mod network_detail;
 
 use crate::visual::ToolbarButton as _;
 use std::{
@@ -625,10 +626,22 @@ impl TunnelState {
 #[derive(Clone, Debug, Default)]
 struct NetworkSnapshot {
     sockets: Vec<SocketInfo>,
+    truncated: bool,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default, PartialEq)]
+struct SocketMetrics {
+    recv_q: Option<u64>,
+    send_q: Option<u64>,
+    rtt_us: Option<u64>,
+    retrans: Option<u64>,
+    sent_known: bool,
+    received_known: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 struct SocketInfo {
+    metrics: SocketMetrics,
     protocol: String,
     local: String,
     remote: String,
@@ -639,7 +652,7 @@ struct SocketInfo {
     received: u64,
 }
 
-#[derive(Default, PartialEq)]
+#[derive(Clone, Default, PartialEq)]
 struct NetworkGroup {
     protocol: String,
     pid: u32,
@@ -694,7 +707,7 @@ struct ToolState {
     selected_process: Option<(u32, String)>,
     network_filter: Option<Entity<InputState>>,
     network_filter_subscription: Option<Subscription>,
-    network_rows: Vec<SocketInfo>,
+    network_snapshot: NetworkSnapshot,
     network_root_generation: Option<u64>,
     route_trace: Option<Entity<RouteTraceView>>,
     container_files: Option<Entity<crate::container_files::ContainerFiles>>,
@@ -1769,7 +1782,7 @@ impl Workspace {
         {
             let snapshot = parse_network_snapshot(output);
             state.active = ToolKind::Network;
-            state.network_rows = snapshot.sockets;
+            state.network_snapshot = snapshot;
             state.network.loading = false;
             state.network.error = None;
         }
@@ -1861,7 +1874,7 @@ impl Workspace {
             state.processes = RemoteToolOutput::default();
             state.network = RemoteToolOutput::default();
             state.network_root_generation = None;
-            state.network_rows.clear();
+            state.network_snapshot = NetworkSnapshot::default();
             state.command = RemoteToolOutput::default();
             state.process_rows.clear();
         }
@@ -1993,7 +2006,7 @@ impl Workspace {
                 state.processes = RemoteToolOutput::default();
                 state.network = RemoteToolOutput::default();
                 state.network_root_generation = None;
-                state.network_rows.clear();
+                state.network_snapshot = NetworkSnapshot::default();
                 state.command = RemoteToolOutput::default();
                 state.process_rows.clear();
             }
@@ -2079,7 +2092,7 @@ impl Workspace {
             }
             if let Some(state) = self.tool_states.get_mut(&tab_id) {
                 if state.network_root_generation.take().is_some() {
-                    state.network_rows.clear();
+                    state.network_snapshot = NetworkSnapshot::default();
                 }
             }
         }
@@ -2138,13 +2151,13 @@ impl Workspace {
                     || terminal.read(cx).session_generation() != generation
                 {
                     state.network_root_generation = None;
-                    state.network_rows.clear();
+                    state.network_snapshot = NetworkSnapshot::default();
                     cx.notify();
                     return false;
                 }
                 let prompt = match result {
                     Ok(text) => {
-                        state.network_rows = parse_network_snapshot(&text).sockets;
+                        state.network_snapshot = parse_network_snapshot(&text);
                         state.network_root_generation = Some(generation);
                         state.network.started = true;
                         false
@@ -2348,7 +2361,7 @@ impl Workspace {
                         _ => None,
                     };
                     if let Some(snapshot) = network_snapshot {
-                        state.network_rows = snapshot.sockets;
+                        state.network_snapshot = snapshot;
                     }
                     let output = kind.output_mut(state);
                     output.loading = false;
@@ -4644,7 +4657,7 @@ impl Workspace {
         } else {
             let active_tool = state.active;
             if active_tool == ToolKind::Network && state.network_table.is_none() {
-                state.network_table = Some(network_table::create(Self::forwarding_shortcut(tab_id, cx), window, cx));
+                state.network_table = Some(network_table::create(Self::forwarding_shortcut(tab_id, cx), cx.entity().downgrade(), tab_id, window, cx));
             }
             let split = state
                 .session_split
@@ -5932,7 +5945,7 @@ impl Workspace {
                                     if this.network_is_root(tab_id, cx) {
                                         if let Some(state) = this.tool_states.get_mut(&tab_id) {
                                             state.network_root_generation = None;
-                                            state.network_rows.clear();
+                                            state.network_snapshot = NetworkSnapshot::default();
                                         }
                                         this.refresh_remote_tool(tab_id, ToolKind::Network, cx);
                                     } else {
@@ -6834,7 +6847,7 @@ impl Workspace {
             .map(|input| input.read(cx).value().trim().to_lowercase())
             .unwrap_or_default();
         let sockets = state
-            .network_rows
+            .network_snapshot.sockets
             .iter()
             .filter(|socket| {
                 filter.is_empty()
@@ -6844,8 +6857,7 @@ impl Workspace {
                     || socket.state.to_lowercase().contains(&filter)
                     || socket.process.to_lowercase().contains(&filter)
                     || socket.pid.to_string().contains(&filter)
-            })
-            .collect::<Vec<_>>();
+            });
         let groups = group_network_sockets(sockets);
         let content = if let Some(error) = error {
             div()
@@ -6877,7 +6889,8 @@ impl Workspace {
                 .child(gpui_kit::component::table::DataTable::new(table).small().bordered(false))
                 .into_any_element()
         };
-        div().id("network-table").test_support().flex_1().min_h_0().min_w_0()
+        v_flex().id("network-table").test_support().flex_1().min_h_0().min_w_0()
+            .when(state.network_snapshot.truncated, |d| d.child(div().px_2().text_sm().text_color(cx.theme().warning).child(t!("Partial network snapshot. Totals include displayed sockets only."))))
             .child(content).into_any_element()
     }
 
@@ -7346,10 +7359,9 @@ fn compare_processes(left: &ProcessInfo, right: &ProcessInfo, sort: ProcessSort)
     }
 }
 
-fn remote_tool_command(kind: ToolKind) -> String {
-    match kind {
-        ToolKind::Command => r#"sh -c 'f=$HOME/.bash_history; if test -f "$f" && test -r "$f"; then n=$(wc -c < "$f") || exit 1; if test "$n" -gt 65536; then printf "truncated\n"; else printf "full\n"; fi; tail -c 65536 "$f"; else printf "full\n"; fi'"#.into(),
-        ToolKind::Processes => concat!(r#"export LC_ALL=C
+fn process_snapshot_command(pid: Option<u32>) -> String {
+    let selection=pid.map_or_else(||"if [ -r /proc/self/stat ]; then set -- -eww; else set -- -axww; fi".to_string(), |pid| format!("set -- -ww -p {pid}"));
+    let script = concat!(r#"export LC_ALL=C
 if [ -r /proc/meminfo ]; then
   mem=$(awk '/MemTotal/ { printf "%.0f", $2 * 1024 }' /proc/meminfo 2>/dev/null)
 elif command -v sysctl >/dev/null 2>&1; then
@@ -7363,7 +7375,7 @@ if [ -r /proc/self/stat ]; then
   # the same awk process, including on hosts with thousands of PIDs.
   pagesize=$(getconf PAGESIZE 2>/dev/null || echo 4096)
   if ps -p $$ -o uid=,pcpu=,rss= >/dev/null 2>&1; then
-    ps -eww -o pid=,uid=,pcpu=,rss=,args=
+    ps "$@" -o pid=,uid=,pcpu=,rss=,args=
   else
     # BusyBox ps lacks pcpu. Live CPU samples replace the placeholder.
     ps -o pid,user,rss,args | awk 'NR>1 { sub(/[^ ]+ +[^ ]+ +/, "&0 "); print }'
@@ -7394,7 +7406,7 @@ if [ -r /proc/self/stat ]; then
     END { if (!count) exit 1 }'
 else
   # Keep the original spacing of lstart for PID reuse checks.
-  ps -axww -o pid=,user=,pcpu=,rss=,lstart=,args= | awk '
+  ps "$@" -o pid=,user=,pcpu=,rss=,lstart=,args= | awk '
     $1 ~ /^[0-9]+$/ && NF>=9 {
       pid=$1; user=$2; cpu=$3; rss=$4
       sub(/^[ \t]*/, "")
@@ -7408,18 +7420,24 @@ else
     }
     END { if (!count) exit 1 }'
 fi
-"#)
-        .to_string(),
+"#);
+    format!("{selection}\n{script}")
+}
+
+fn remote_tool_command(kind: ToolKind) -> String {
+    match kind {
+        ToolKind::Command => r#"sh -c 'f=$HOME/.bash_history; if test -f "$f" && test -r "$f"; then n=$(wc -c < "$f") || exit 1; if test "$n" -gt 65536; then printf "truncated\n"; else printf "full\n"; fi; tail -c 65536 "$f"; else printf "full\n"; fi'"#.into(),
+        ToolKind::Processes => process_snapshot_command(None),
         ToolKind::Network => r#"export LC_ALL=C
 m() { printf '%s\n' "---WQSHELL-$1---"; }
 s=''
 if command -v ss >/dev/null 2>&1; then
-  s=$(ss -tunapiH 2>/dev/null || ss -tunapi 2>/dev/null)
+  s=$({ ss -tunapiH 2>/dev/null || ss -tunapi 2>/dev/null; } | head -n 40002)
 fi
 if [ -n "$s" ]; then
   m SS
   if command -v awk >/dev/null 2>&1; then
-    printf '%s\n' "$s" | awk '/^[ \t]/ { o=""; for (i=1; i<=NF; i++) if ($i ~ /^bytes_(acked|received|sent):/) o=o " " $i; print "\t" o; next } { print }'
+    printf '%s\n' "$s" | awk '/^[ \t]/ { o=""; for (i=1; i<=NF; i++) if ($i ~ /^(bytes_(acked|received|sent)|rtt|retrans):/) o=o " " $i; print "\t" o; next } { print }'
   else
     printf '%s\n' "$s"
   fi
@@ -7436,7 +7454,7 @@ elif [ -r /proc/net/tcp ]; then
   done
 elif command -v netstat >/dev/null 2>&1; then
   m NETSTAT
-  { netstat -an -p tcp; netstat -an -p udp; } 2>/dev/null | head -n 1200
+  { netstat -an -p tcp; netstat -an -p udp; } 2>/dev/null | head -n 20002
 fi
 m END
 "#
@@ -7460,9 +7478,7 @@ fn parse_network_snapshot(output: &str) -> NetworkSnapshot {
             sections.entry(section).or_default().push('\n');
         }
     }
-    let mut snapshot = NetworkSnapshot {
-        sockets: Vec::new(),
-    };
+    let mut snapshot = NetworkSnapshot::default();
     if let Some(ss) = sections.get("SS") {
         snapshot.sockets = parse_ss_sockets(ss);
     } else if sections.contains_key("TCP") || sections.contains_key("TCP6") {
@@ -7486,26 +7502,40 @@ fn parse_network_snapshot(output: &str) -> NetworkSnapshot {
     } else if let Some(netstat) = sections.get("NETSTAT") {
         snapshot.sockets = parse_netstat_sockets(netstat);
     }
-    snapshot.sockets.truncate(1200);
+    snapshot.truncated = snapshot.sockets.len() > 20000
+        || sections.get("SS").is_some_and(|s| s.lines().count() >= 40002)
+        || sections.get("NETSTAT").is_some_and(|s| s.lines().count() >= 20002);
+    snapshot.sockets.truncate(20000);
     snapshot
 }
 
 fn parse_ss_sockets(output: &str) -> Vec<SocketInfo> {
     let mut sockets = Vec::new();
     let mut current: Option<SocketInfo> = None;
-    for line in output.lines().take(1500) {
+    for line in output.lines() {
         if line.starts_with([' ', '\t']) {
             if let Some(socket) = &mut current {
                 for field in line.split_whitespace() {
                     let Some((name, value)) = field.split_once(':') else {
                         continue;
                     };
-                    let Ok(value) = value.parse::<u64>() else {
-                        continue;
-                    };
                     match name {
-                        "bytes_received" => socket.received = value,
-                        "bytes_acked" | "bytes_sent" => socket.sent = value.saturating_sub(1),
+                        "rtt" => socket.metrics.rtt_us = value.split('/').next()
+                            .and_then(|ms| ms.parse::<f64>().ok()).filter(|ms| ms.is_finite() && *ms >= 0.)
+                            .map(|ms| (ms * 1000.).round() as u64),
+                        "retrans" => socket.metrics.retrans = value.rsplit('/').next().and_then(|v| v.parse().ok()),
+                        "bytes_received" => if let Ok(n) = value.parse() {
+                            socket.received = n;
+                            socket.metrics.received_known = true;
+                        },
+                        "bytes_sent" => if let Ok(n) = value.parse() {
+                            socket.sent = n;
+                            socket.metrics.sent_known = true;
+                        },
+                        "bytes_acked" if !socket.metrics.sent_known => if let Ok(n) = value.parse::<u64>() {
+                            socket.sent = n.saturating_sub(1);
+                            socket.metrics.sent_known = true;
+                        },
                         _ => {}
                     }
                 }
@@ -7520,6 +7550,7 @@ fn parse_ss_sockets(output: &str) -> Vec<SocketInfo> {
             continue;
         }
         let mut socket = SocketInfo {
+            metrics: SocketMetrics {recv_q: fields[2].parse().ok(), send_q: fields[3].parse().ok(), ..Default::default()},
             protocol: fields[0].into(),
             local: fields[4].into(),
             remote: fields[5].into(),
@@ -7647,6 +7678,11 @@ fn parse_proc_sockets(output: &str, proto: &str) -> Vec<(SocketInfo, u64)> {
             let inode = fields[9].parse::<u64>().ok()?;
             Some((
                 SocketInfo {
+                    metrics: SocketMetrics {
+                        recv_q: fields[4].split_once(':').and_then(|(_,n)| u64::from_str_radix(n,16).ok()),
+                        send_q: fields[4].split_once(':').and_then(|(n,_)| u64::from_str_radix(n,16).ok()),
+                        ..Default::default()
+                    },
                     protocol: proto.into(),
                     local: parse_proc_addr(fields[1])?,
                     remote: parse_proc_addr(fields[2])?,
@@ -7691,7 +7727,7 @@ fn group_network_sockets<'a>(
             group.local = socket.local.clone();
         }
         let remote_host = socket_host(&socket.remote);
-        if !matches!(remote_host, "*" | "0.0.0.0" | "::") {
+        if !listening && !matches!(remote_host, "*" | "0.0.0.0" | "::") {
             group.remote_hosts.insert(remote_host.to_string());
         }
         if !listening {
@@ -7774,6 +7810,7 @@ fn parse_netstat_sockets(output: &str) -> Vec<SocketInfo> {
                 .find_map(|field| field.parse::<u32>().ok())
                 .unwrap_or(0);
             Some(SocketInfo {
+                metrics: SocketMetrics {recv_q: fields[1].parse().ok(), send_q: fields[2].parse().ok(), ..Default::default()},
                 protocol: protocol.into(),
                 local: parse_netstat_addr(fields[3]),
                 remote: parse_netstat_addr(fields[4]),
@@ -8160,6 +8197,7 @@ mod tests {
     fn network_groups_combine_listeners_and_their_connections() {
         let sockets = [
             SocketInfo {
+                metrics: Default::default(),
                 protocol: "tcp".into(),
                 local: "0.0.0.0:22".into(),
                 remote: "0.0.0.0:0".into(),
@@ -8170,6 +8208,7 @@ mod tests {
                 received: 0,
             },
             SocketInfo {
+                metrics: Default::default(),
                 protocol: "tcp".into(),
                 local: "10.0.0.8:22".into(),
                 remote: "10.0.0.20:51500".into(),
@@ -8180,6 +8219,7 @@ mod tests {
                 received: 400,
             },
             SocketInfo {
+                metrics: Default::default(),
                 protocol: "tcp".into(),
                 local: "10.0.0.8:22".into(),
                 remote: "10.0.0.20:51501".into(),

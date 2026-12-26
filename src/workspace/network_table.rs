@@ -6,15 +6,25 @@ const WIDTHS: [f32; 9] = [104., 116., 136., 72., 104., 104., 104., 104., 108.];
 pub(super) struct Network {
     pub rows: Vec<NetworkGroup>,
     forward: crate::forward_target::Open,
+    owner: WeakEntity<Workspace>,
+    tab: usize,
     widths: [f32; 9],
 }
 
-pub(super) fn create(forward: crate::forward_target::Open, window: &mut Window, cx: &mut App) -> Entity<State> {
+pub(super) fn create(
+    forward: crate::forward_target::Open,
+    owner: WeakEntity<Workspace>,
+    tab: usize,
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<State> {
     let table = cx.new(|cx| {
         TableState::new(
             Network {
                 rows: Vec::new(),
                 forward,
+                owner,
+                tab,
                 widths: crate::columns::load("network", WIDTHS),
             },
             window,
@@ -23,12 +33,26 @@ pub(super) fn create(forward: crate::forward_target::Open, window: &mut Window, 
         .col_resizable(true)
         .row_header(false)
     });
-    cx.subscribe(&table, |_, event, _| {
-        if let TableEvent::ColumnWidthsChanged(widths) = event {
-            crate::columns::save("network", widths.iter().map(|w| w.as_f32()).collect());
-        }
-    })
-    .detach();
+    window
+        .subscribe(&table, cx, |table, event, window, cx| {
+            if let TableEvent::DoubleClickedRow(row) = event {
+                let model = table.read(cx).delegate();
+                if let Some(g) = model.rows.get(*row) {
+                    network_detail::open(
+                        model.owner.clone(),
+                        model.tab,
+                        g.clone(),
+                        model.forward.clone(),
+                        window,
+                        cx,
+                    );
+                }
+            }
+            if let TableEvent::ColumnWidthsChanged(widths) = event {
+                crate::columns::save("network", widths.iter().map(|w| w.as_f32()).collect());
+            }
+        })
+        .detach();
     table
 }
 
@@ -106,9 +130,31 @@ impl TableDelegate for Network {
         let Some(g) = self.rows.get(row) else {
             return menu;
         };
-        let targets = g.listeners.iter().filter_map(|addr| {
-            crate::forward_target::Target::new(&g.process, socket_host(addr), socket_port(addr))
-        }).collect::<Vec<_>>();
+        let owner = self.owner.clone();
+        let tab = self.tab;
+        let group = g.clone();
+        let forward = self.forward.clone();
+        menu = menu
+            .item(
+                PopupMenuItem::new(t!("Network details")).on_click(move |_, window, cx| {
+                    network_detail::open(
+                        owner.clone(),
+                        tab,
+                        group.clone(),
+                        forward.clone(),
+                        window,
+                        cx,
+                    );
+                }),
+            )
+            .separator();
+        let targets = g
+            .listeners
+            .iter()
+            .filter_map(|addr| {
+                crate::forward_target::Target::new(&g.process, socket_host(addr), socket_port(addr))
+            })
+            .collect::<Vec<_>>();
         menu = crate::forward_target::menu(menu, &targets, &self.forward);
         for (label, value) in [
             (t!("Copy local address"), g.local.clone()),
