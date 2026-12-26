@@ -1360,7 +1360,7 @@ _version: 2
 
 "Download as Archive":
   en: "Download as Archive"
-  zh-CN: "打包下载"
+  zh-CN: "下载为压缩包"
 
 
 "Background image":
@@ -5012,29 +5012,29 @@ _version: 2
   en: "Search systems…"
   zh-CN: "搜索操作系统…"
 
-"Smart upload (recommended)":
-  en: "Smart upload (recommended)"
-  zh-CN: "智能上传（推荐）"
+"Smart transfer (recommended)":
+  en: "Smart transfer (recommended)"
+  zh-CN: "智能传输（推荐）"
 
-"Direct upload (SFTP)":
-  en: "Direct upload (SFTP)"
-  zh-CN: "直接上传（SFTP）"
+"Direct transfer (SFTP)":
+  en: "Direct transfer (SFTP)"
+  zh-CN: "直接传输（SFTP）"
 
 "Bundle without compression (tar)":
   en: "Bundle without compression (tar)"
   zh-CN: "仅打包（tar）"
 
-"Compress and upload (tar.gz)":
-  en: "Compress and upload (tar.gz)"
-  zh-CN: "压缩上传（tar.gz）"
+"Compressed transfer (tar.gz)":
+  en: "Compressed transfer (tar.gz)"
+  zh-CN: "压缩传输（tar.gz）"
 
-"Folder and batch uploads":
-  en: "Folder and batch uploads"
-  zh-CN: "文件夹和批量上传"
+"Folder transfers":
+  en: "Folder transfers"
+  zh-CN: "文件夹传输方式"
 
-"Smart upload considers file count, size and type. Single files always use SFTP.":
-  en: "Smart upload considers file count, size and type. Single files always use SFTP."
-  zh-CN: "根据文件数量、大小和类型自动选择传输方式。单个文件始终直接上传。"
+"Uploads and downloads share this setting. Smart mode considers count, size and type. Single files always use SFTP.":
+  en: "Uploads and downloads share this setting. Smart mode considers count, size and type. Single files always use SFTP."
+  zh-CN: "上传和下载共用此设置。智能模式根据文件数量、大小和类型选择传输方式，单个文件始终直接传输。"
 
 "Compressing upload…":
   en: "Compressing upload…"
@@ -5043,3 +5043,47 @@ _version: 2
 "{phase} {count} files · {size}":
   en: "%{phase} %{count} files · %{size}"
   zh-CN: "%{phase} %{count} 个文件 · %{size}"
+
+"Cannot download this folder.":
+  en: "Cannot download this folder."
+  zh-CN: "无法下载此目录，请检查目录名称和链接类型。"
+
+"Select download directory":
+  en: "Select download directory"
+  zh-CN: "选择下载目录"
+
+"Merge into existing folder?":
+  en: "Merge into existing folder?"
+  zh-CN: "合并到已有文件夹？"
+
+"Skip existing files":
+  en: "Skip existing files"
+  zh-CN: "跳过同名文件"
+
+"Overwrite existing files":
+  en: "Overwrite existing files"
+  zh-CN: "覆盖同名文件"
+
+"Checking folder…":
+  en: "Checking folder…"
+  zh-CN: "正在分析目录…"
+
+"Streaming compressed folder…":
+  en: "Streaming compressed folder…"
+  zh-CN: "正在压缩并下载…"
+
+"Streaming folder…":
+  en: "Streaming folder…"
+  zh-CN: "正在打包并下载…"
+
+"Checking downloaded archive…":
+  en: "Checking downloaded archive…"
+  zh-CN: "正在校验下载内容…"
+
+"Saving folder…":
+  en: "Saving folder…"
+  zh-CN: "正在保存文件夹…"
+
+"Downloading with SFTP…":
+  en: "Downloading with SFTP…"
+  zh-CN: "正在通过 SFTP 下载…"

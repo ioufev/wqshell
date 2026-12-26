@@ -181,15 +181,21 @@ pub(super) struct Archive {
 }
 
 impl Archive {
-    pub async fn run(
+    #[cfg(test)]
+    async fn run(&mut self, sftp: &Sftp, remote: &str, local: &Path, report: impl FnMut(u64)) -> anyhow::Result<u64> {
+        self.run_inner(sftp, remote, local, None, report).await
+    }
+
+    pub(super) async fn run_inner(
         &mut self,
         sftp: &Sftp,
         remote: &str,
         local: &Path,
+        conflict: Option<super::download::Conflict>,
         mut report: impl FnMut(u64),
     ) -> anyhow::Result<u64> {
         anyhow::ensure!(
-            !local.try_exists()?,
+            conflict.is_some() || !local.try_exists()?,
             super::t!("The download destination already exists.")
         );
         let mut pending = vec![String::new()];
@@ -227,7 +233,7 @@ impl Archive {
             anyhow::ensure!(before == &entries, TransferChanged);
         }
         if self.staging.is_none() {
-            let staging = tempfile::tempdir()?;
+            let staging = tempfile::tempdir_in(local.parent().context("missing download directory")?)?;
             let root = staging.path().join(archive_member(
                 remote.rsplit('/').next().unwrap_or_default(),
             )?);
@@ -265,6 +271,10 @@ impl Archive {
             if !dir {
                 done += size;
             }
+        }
+        if let Some(policy) = conflict {
+            super::download::publish(&root, local, policy).await?;
+            return Ok(done);
         }
         let archive = tempfile::NamedTempFile::new_in(local.parent().unwrap_or(Path::new(".")))?;
         super::pack_directory(&root, archive.path()).await?;

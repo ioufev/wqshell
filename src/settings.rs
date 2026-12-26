@@ -322,7 +322,7 @@ pub enum HostIconStyle {
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum UploadMode {
+pub enum TransferMode {
     #[default]
     Auto,
     Direct,
@@ -342,8 +342,8 @@ pub struct SettingsExtras {
     pub download_directory: PathBuf,
     #[serde(default)]
     pub ask_download_destination: bool,
-    #[serde(default)]
-    pub upload_mode: UploadMode,
+    #[serde(default, alias = "upload_mode")]
+    pub transfer_mode: TransferMode,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub http_forward_port: Option<u16>,
     #[serde(default)]
@@ -409,7 +409,7 @@ pub struct Settings {
     pub terminal_visuals: TerminalVisuals,
     pub download_directory: PathBuf,
     pub ask_download_destination: bool,
-    pub upload_mode: UploadMode,
+    pub transfer_mode: TransferMode,
     pub http_forward_port: u16,
     pub file_icon_theme: crate::file_icons::FileIconTheme,
     pub cursor_style: CursorStyle,
@@ -442,7 +442,7 @@ impl Default for Settings {
             terminal_visuals: TerminalVisuals::default(),
             download_directory: default_download_directory(),
             ask_download_destination: false,
-            upload_mode: UploadMode::Auto,
+            transfer_mode: TransferMode::Auto,
             http_forward_port: wqshell_ssh::DEFAULT_HTTP_FORWARD_PORT,
             file_icon_theme: Default::default(),
             cursor_style: CursorStyle::default(),
@@ -519,7 +519,7 @@ impl Settings {
         settings.terminal_visuals.opacity = settings.terminal_visuals.opacity.min(100);
         settings.terminal_visuals.brightness = settings.terminal_visuals.brightness.clamp(50, 150);
         settings.ask_download_destination = extras.ask_download_destination;
-        settings.upload_mode = extras.upload_mode;
+        settings.transfer_mode = extras.transfer_mode;
         if let Some(port) = extras.http_forward_port.filter(|port| *port != 0) {
             settings.http_forward_port = port;
         }
@@ -622,7 +622,7 @@ impl Settings {
             terminal_visuals: self.terminal_visuals,
             download_directory: self.download_directory,
             ask_download_destination: self.ask_download_destination,
-            upload_mode: self.upload_mode,
+            transfer_mode: self.transfer_mode,
             http_forward_port: Some(self.http_forward_port),
             file_icon_theme: self.file_icon_theme,
             show_forwarding_button: self.show_forwarding_button,
@@ -936,7 +936,7 @@ mod tests {
         let settings = Settings {
             download_directory: "/tmp/wqshell-downloads".into(),
             ask_download_destination: true,
-            upload_mode: UploadMode::Tar,
+            transfer_mode: TransferMode::Tar,
             file_icon_theme: crate::file_icons::FileIconTheme::Monochrome,
             show_host_address: true,
             shell_integration: true,
@@ -967,6 +967,7 @@ mod tests {
             ..Settings::default()
         };
         let serialized = settings.clone().serialize();
+        assert_eq!(Settings::parse(&serialized.replace("transfer_mode", "upload_mode")), settings);
         assert_eq!(Settings::parse(&serialized), settings);
     }
 
@@ -988,7 +989,7 @@ show_host_address = true"#);
     fn legacy_settings_keep_extended_defaults() {
         let settings = Settings::parse("appearance = \"dark\"\n");
         assert!(!settings.ask_download_destination);
-        assert_eq!(settings.upload_mode, UploadMode::Auto);
+        assert_eq!(settings.transfer_mode, TransferMode::Auto);
         assert!(!settings.show_host_address);
         assert!(settings.host_icons.is_empty());
         assert_eq!(settings.host_icon_style, HostIconStyle::Brand);

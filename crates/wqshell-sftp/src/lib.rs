@@ -1,6 +1,7 @@
 //! SFTP file operations over an authenticated SSH connection.
 
 mod resumable;
+mod folder_stream;
 pub use resumable::{SavedProgress, DownloadCheckpoint, TransferChanged, UploadCheckpoint};
 
 use std::path::Path;

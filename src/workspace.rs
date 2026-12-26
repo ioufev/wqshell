@@ -171,7 +171,7 @@ pub struct Workspace {
     terminal_background_image: Option<Arc<RenderImage>>,
     download_directory: std::path::PathBuf,
     ask_download_destination: bool,
-    upload_mode: crate::settings::UploadMode,
+    transfer_mode: crate::settings::TransferMode,
     file_icon_theme: crate::file_icons::FileIconTheme,
     hidden_tool_tabs: BTreeSet<String>,
     cursor_style: CursorStyle,
@@ -1140,7 +1140,7 @@ impl Workspace {
             terminal_visuals: settings.terminal_visuals,
             download_directory,
             ask_download_destination: settings.ask_download_destination,
-            upload_mode: settings.upload_mode,
+            transfer_mode: settings.transfer_mode,
             file_icon_theme: settings.file_icon_theme,
             hidden_tool_tabs,
             cursor_style: settings.cursor_style,
@@ -1181,7 +1181,7 @@ impl Workspace {
             terminal_visuals: self.terminal_visuals.clone(),
             download_directory: self.download_directory.clone(),
             ask_download_destination: self.ask_download_destination,
-            upload_mode: self.upload_mode,
+            transfer_mode: self.transfer_mode,
             http_forward_port: cx.global::<HttpMappingPort>().0,
             file_icon_theme: self.file_icon_theme,
             hidden_tool_tabs: cx.global::<HiddenToolTabs>().0.clone(),
@@ -1417,7 +1417,7 @@ impl Workspace {
             next.download_directory
         };
         self.ask_download_destination = next.ask_download_destination;
-        self.upload_mode = next.upload_mode;
+        self.transfer_mode = next.transfer_mode;
         self.file_icon_theme = next.file_icon_theme;
         for state in self.tool_states.values() {
             if let Some(view) = &state.container_files {
@@ -1444,7 +1444,7 @@ impl Workspace {
                     view.set_file_preferences(
                         self.download_directory.clone(),
                         self.ask_download_destination,
-                        self.upload_mode,
+                        self.transfer_mode,
                         self.file_icon_theme,
                         cx,
                     );
@@ -3100,7 +3100,7 @@ impl Workspace {
                     view.set_file_preferences(
                         self.download_directory.clone(),
                         self.ask_download_destination,
-                        self.upload_mode,
+                        self.transfer_mode,
                         self.file_icon_theme,
                         cx,
                     );

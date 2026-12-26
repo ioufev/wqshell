@@ -3,7 +3,9 @@ mod journal;
 mod mutations;
 mod terminal_drop;
 mod packed_upload;
-use crate::settings::UploadMode;
+mod profile;
+mod download;
+use crate::settings::TransferMode;
 
 use crate::visual::ToolbarButton as _;
 use std::future::Future;
@@ -47,6 +49,7 @@ use wqshell_hosts::{DIRECTORY_BOOKMARK_LIMIT, Host, Store};
 enum TransferSource {
     Download,
     PackedDownload,
+    Folder(download::Conflict),
 }
 
 #[derive(Clone)]
@@ -197,6 +200,17 @@ struct TransferProgress {
     download_path: Option<PathBuf>,
 }
 
+impl TransferProgress {
+    fn phase_label(&self) -> Option<String> {
+        let phase = self.phase.as_ref()?;
+        Some(if self.upload || self.transferred == 0 {
+            phase.clone()
+        } else {
+            format!("{phase}  {}", format_size(self.transferred))
+        })
+    }
+}
+
 #[derive(Clone)]
 struct TransferRecord {
     id: u64,
@@ -224,7 +238,7 @@ struct PendingFileTransfer {
 
 enum FileCheckpoint {
     Folder(directory::Upload),
-    Archive(directory::Archive),
+    Archive(download::Folder),
     Saved(wqshell_sftp::SavedProgress),
     Download(wqshell_sftp::DownloadCheckpoint),
     Upload {
@@ -694,7 +708,7 @@ pub struct SftpView {
     open_folder_in_terminal: Option<OpenFolderInTerminal>,
     download_directory: std::path::PathBuf,
     ask_download_destination: bool,
-    upload_mode: UploadMode,
+    transfer_mode: TransferMode,
     file_icon_theme: crate::file_icons::FileIconTheme,
     upload_drop_hint: Option<(Bounds<Pixels>, String)>,
 }
@@ -755,7 +769,7 @@ impl SftpView {
             open_folder_in_terminal: None,
             download_directory: crate::settings::Settings::default().download_directory,
             ask_download_destination: false,
-            upload_mode: UploadMode::Auto,
+            transfer_mode: TransferMode::Auto,
             file_icon_theme: Default::default(),
             upload_drop_hint: None,
         };
@@ -1692,7 +1706,7 @@ impl SftpView {
                     paths: paths.paths().to_vec(),
                     directory,
                     name: String::new(),
-                    mode: self.upload_mode,
+                    mode: self.transfer_mode,
                 },
                 window.window_handle(),
                 cx,
@@ -1881,7 +1895,7 @@ impl SftpView {
         window: AnyWindowHandle,
         cx: &mut Context<Self>,
     ) {
-        if self.sftp.is_elevated() || plan.mode == UploadMode::Direct {
+        if self.sftp.is_elevated() || plan.mode == TransferMode::Direct {
             let mut queued = false;
             for item in items.iter() {
                 if let Some(transfer) = item.direct_transfer(&plan.directory, overwrite, self.sftp.is_elevated()) {
@@ -1922,7 +1936,7 @@ impl SftpView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        plan.mode = UploadMode::Direct;
+        plan.mode = TransferMode::Direct;
         let view = cx.entity().downgrade();
         window.open_dialog(cx, move |dialog, _, _| {
             let view = view.clone();
@@ -2098,7 +2112,7 @@ impl SftpView {
                                 paths,
                                 directory,
                                 name: String::new(),
-                                mode: this.upload_mode,
+                                mode: this.transfer_mode,
                             },
                             window,
                             cx,
@@ -2119,18 +2133,18 @@ impl SftpView {
         &mut self,
         directory: std::path::PathBuf,
         ask: bool,
-        upload_mode: UploadMode,
+        transfer_mode: TransferMode,
         icon_theme: crate::file_icons::FileIconTheme,
         cx: &mut Context<Self>,
     ) {
         self.download_directory = directory;
         self.ask_download_destination = ask;
-        self.upload_mode = upload_mode;
+        self.transfer_mode = transfer_mode;
         self.file_icon_theme = icon_theme;
         cx.notify();
     }
 
-    pub fn choose_download(&mut self, cx: &mut Context<Self>) {
+    fn choose_download(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(entry) = self
             .remote
             .selected
@@ -2140,7 +2154,7 @@ impl SftpView {
             return;
         };
         if entry.is_dir {
-            self.choose_packed_download(entry, cx);
+            self.choose_folder_download(entry, window, cx);
         } else {
             self.choose_download_entry(entry, cx);
         }
@@ -2163,8 +2177,76 @@ impl SftpView {
         );
     }
 
+    fn choose_folder_download(&mut self, entry: FileEntry, window: &mut Window, cx: &mut Context<Self>) {
+        if !entry.is_dir || entry.is_symlink || self.remote.loading || archive_member(&entry.name).is_err() {
+            self.status = Some(t!("Cannot download this folder.").into_owned());
+            cx.notify();
+            return;
+        }
+        if !self.ask_download_destination {
+            self.confirm_folder_destination(entry, self.download_directory.clone(), window, cx);
+            return;
+        }
+        let receiver = cx.prompt_for_paths(PathPromptOptions {
+            files: false, directories: true, multiple: false,
+            prompt: Some(t!("Select download directory").into()),
+        });
+        let handle = window.window_handle();
+        let identity = self.sftp.clone();
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = receiver.await else { return };
+            let Some(parent) = paths.into_iter().next() else { return };
+            let _ = cx.update_window(handle, |_, window, cx| {
+                let _ = this.update(cx, |this,cx| {
+                    if !this.closed && Arc::ptr_eq(&identity, &this.sftp) {
+                        this.confirm_folder_destination(entry, parent, window, cx);
+                    }
+                });
+            });
+        }).detach();
+    }
+
+    fn confirm_folder_destination(&mut self, entry: FileEntry, parent: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        use download::Conflict;
+        let local = parent.join(&entry.name);
+        if !local.try_exists().unwrap_or(true) {
+            self.begin_transfer_task(entry.name, TransferSource::Folder(Conflict::New), 0, local, entry.path, cx);
+            return;
+        }
+        if !std::fs::symlink_metadata(&local).is_ok_and(|m| m.is_dir()) {
+            window.push_notification(t!("The download destination already exists."), cx);
+            return;
+        }
+        let identity = self.sftp.clone();
+        let view = cx.entity().downgrade();
+        window.open_dialog(cx, move |dialog, _, _| {
+            let path = local.display().to_string();
+            let action = |id: &'static str, policy, label: std::borrow::Cow<'static,str>| {
+                let local = local.clone();
+                let entry = entry.clone();
+                let identity = identity.clone();
+                let view = view.clone();
+                Button::new(id).outline().label(label).on_click(move |_,window,cx| {
+                    window.close_dialog(cx);
+                    let _ = view.update(cx, |this,cx| {
+                        if !this.closed && Arc::ptr_eq(&identity, &this.sftp) {
+                            this.begin_transfer_task(entry.name.clone(), TransferSource::Folder(policy), 0,
+                                local.clone(), entry.path.clone(), cx);
+                        }
+                    });
+                })
+            };
+            dialog.title(t!("Merge into existing folder?"))
+                .content(move |body,_,_| body.child(div().text_sm().child(path.clone())))
+                .footer(DialogFooter::new()
+                    .child(DialogClose::new().child(Button::new("cancel").outline().label(t!("Cancel"))))
+                    .child(action("download-skip", Conflict::Skip, t!("Skip existing files")))
+                    .child(action("download-overwrite", Conflict::Overwrite, t!("Overwrite existing files"))))
+        });
+    }
+
     fn choose_packed_download(&mut self, entry: FileEntry, cx: &mut Context<Self>) {
-        if !entry.is_dir || self.remote.loading {
+        if !entry.is_dir || entry.is_symlink || self.remote.loading {
             return;
         }
         if let Err(error) = archive_member(&entry.name) {
@@ -2237,7 +2319,8 @@ impl SftpView {
                     }
                 }
             }
-            TransferSource::PackedDownload => FileCheckpoint::Archive(Default::default()),
+            TransferSource::PackedDownload => FileCheckpoint::Archive(download::Folder::new(TransferMode::Gzip, None)),
+            TransferSource::Folder(policy) => FileCheckpoint::Archive(download::Folder::new(self.transfer_mode, Some(policy))),
         };
         self.run_resumable_file(
             PendingFileTransfer {
@@ -2394,7 +2477,7 @@ impl SftpView {
                     }
                     FileCheckpoint::Archive(state) => {
                         state
-                            .run(&sftp, &transfer.remote, &transfer.local, report)
+                            .run(&sftp, &transfer.remote, &transfer.local, |event| { let _ = progress.send(event); })
                             .await
                     }
                     FileCheckpoint::Saved(_) => unreachable!(),
@@ -3005,9 +3088,9 @@ impl SftpView {
                             .file_toolbar_icon(cx)
                             .small()
                             .icon(IconName::CloudDownload)
-                            .tooltip(if selected.is_some_and(|e| e.is_dir) { t!("Download as Archive") } else { t!("Download") })
+                            .tooltip(t!("Download"))
                             .disabled(!can_download)
-                            .on_click(cx.listener(|this, _, _, cx| this.choose_download(cx))),
+                            .on_click(cx.listener(|this, _, window, cx| this.choose_download(window, cx))),
                     )
                     .content(render_transfer_popover(
                         self.transfers.clone(),
@@ -3086,7 +3169,17 @@ impl SftpView {
                     let item = folder.clone();
                     let edit = folder.clone();
                     let path = folder.path.clone();
+                    let folder_view = view.clone();
+                    let folder_entry = folder.clone();
                     menu.item(
+                        PopupMenuItem::new(t!("Download"))
+                            .icon(Icon::new(IconName::CloudDownload))
+                            .disabled(blocked)
+                            .on_click(move |_, window, cx| {
+                                folder_view.update(cx, |v, cx| v.choose_folder_download(folder_entry.clone(), window, cx));
+                            }),
+                    )
+                    .item(
                         PopupMenuItem::new(t!("Download as Archive"))
                             .icon(Icon::new(IconName::CloudDownload))
                             .disabled(blocked)
@@ -3309,6 +3402,8 @@ impl SftpView {
                 });
                 let open_view = view.clone();
                 let open_entry = menu_entry.clone();
+                let folder_view = view.clone();
+                let folder_entry = menu_entry.clone();
                 let pack_view = view.clone();
                 let pack_entry = menu_entry.clone();
                 let copy_view = view.clone();
@@ -3338,6 +3433,13 @@ impl SftpView {
                 )
                 .when(menu_entry.is_dir, |menu| {
                     menu.item(
+                        PopupMenuItem::new(t!("Download"))
+                            .icon(Icon::new(IconName::CloudDownload))
+                            .disabled(loading || folder_entry.is_symlink)
+                            .on_click(move |_, window, cx| {
+                                folder_view.update(cx, |v,cx| v.choose_folder_download(folder_entry.clone(), window, cx));
+                            }),
+                    ).item(
                         PopupMenuItem::new(t!("Download as Archive"))
                             .icon(Icon::new(IconName::CloudDownload))
                             .disabled(loading)
@@ -3593,8 +3695,8 @@ impl SftpView {
             Some(transfer) => {
                 let transferred = format_size(transfer.transferred);
                 let total = format_size(transfer.total);
-                if let Some(phase) = &transfer.phase {
-                    phase.clone()
+                if let Some(phase) = transfer.phase_label() {
+                    phase
                 } else if transfer.upload {
                     t!(
                         "Uploading {name} — {transferred} / {total}",
@@ -4028,8 +4130,8 @@ impl TransferLog {
             })
             .map(|this| {
                 if let Some(transfer) = active {
-                    let status = if let Some(phase) = &transfer.phase {
-                        phase.to_owned()
+                    let status = if let Some(phase) = transfer.phase_label() {
+                        phase
                     } else if transfer.upload {
                         t!(
                             "Uploading {name} — {transferred} / {total}",
@@ -4526,7 +4628,7 @@ fn format_transfer_duration(seconds: u64) -> String {
 
 #[derive(Clone)]
 struct DroppedUpload {
-    mode: UploadMode,
+    mode: TransferMode,
     paths: Vec<PathBuf>,
     directory: String,
     name: String,
@@ -4703,6 +4805,18 @@ fn archive_member(name: &str) -> anyhow::Result<&str> {
         valid_remote_name(name) && !name.contains(['\\', ':']),
         "unsupported archive member name: {name:?}"
     );
+    #[cfg(windows)]
+    {
+        let base = name.split('.').next().unwrap_or_default().trim_end().to_ascii_uppercase();
+        anyhow::ensure!(
+            !name.ends_with(['.', ' ']) && !name.contains(['<', '>', '"', '|', '?', '*'])
+                && !name.chars().any(char::is_control)
+                && !matches!(base.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
+                && !["COM", "LPT"].iter().any(|prefix| base.strip_prefix(prefix)
+                    .is_some_and(|suffix| suffix.chars().count() == 1 && suffix.chars().all(char::is_numeric))),
+            "unsupported Windows name: {name:?}"
+        );
+    }
     Ok(name)
 }
 
