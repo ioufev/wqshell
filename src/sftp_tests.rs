@@ -1138,3 +1138,17 @@ fn queue_preserves_order_and_only_retries_failed_files_for_current_identity() {
     log.file_view_elevated = true;
     assert_eq!(log.retryable()[0].name, "root");
 }
+
+#[test]
+fn transfer_list_badge_shows_active_direction_first_and_omits_zero_counts() {
+    for (upload, single, mixed) in [(false, "↓1", "↓1 ↑2"), (true, "↑1", "↑1 ↓2")] {
+        let mut log = TransferLog::default();
+        assert_eq!(log.activity_label(), None);
+        log.begin("file".into(), "host".into(), upload, 100, None);
+        assert_eq!(log.activity_label().as_deref(), Some(single));
+        for _ in 0..2 {
+            log.enqueue("next".into(), !upload, None, Box::new(|_, _| {}));
+        }
+        assert_eq!(log.activity_label().as_deref(), Some(mixed));
+    }
+}

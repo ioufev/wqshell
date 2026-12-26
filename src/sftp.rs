@@ -334,11 +334,21 @@ impl TransferLog {
         true
     }
 
-    fn activity_badge(&self, cx: &App) -> Option<impl IntoElement + use<>> {
+    fn activity_label(&self) -> Option<String> {
         let active = self.active.as_ref()?;
         let uploading =
             self.waiting.iter().filter(|task| task.upload).count() + usize::from(active.upload);
         let downloading = self.waiting.len() + 1 - uploading;
+        Some(match (uploading, downloading) {
+            (0, _) => format!("↓{downloading}"),
+            (_, 0) => format!("↑{uploading}"),
+            _ if active.upload => format!("↑{uploading} ↓{downloading}"),
+            _ => format!("↓{downloading} ↑{uploading}"),
+        })
+    }
+
+    fn activity_badge(&self, cx: &App) -> Option<impl IntoElement + use<>> {
+        let label = self.activity_label()?;
         Some(
             h_flex()
                 .flex_none()
@@ -348,7 +358,7 @@ impl TransferLog {
                 .bg(visual::selected(cx))
                 .text_xs()
                 .text_color(visual::icon(cx))
-                .child(format!("↑{uploading} ↓{downloading}")),
+                .child(label),
         )
     }
 
