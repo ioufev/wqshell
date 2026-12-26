@@ -9,7 +9,7 @@ use std::sync::Arc;
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme, Disableable, Icon, Sizable, WindowExt,
+    ActiveTheme, Icon, Sizable, WindowExt,
     button::Button,
     dialog::DialogButtonProps,
     h_flex,
@@ -2007,6 +2007,8 @@ impl Render for HostPanel {
         let management_store = self.store.clone();
         let management_secrets = Arc::clone(&self.secrets);
         let hosts_active = self.page == PanelPage::Hosts;
+        let can_locate = hosts_active && self.manager.is_none()
+            && self.session_host_id.as_deref().is_some_and(|id| self.saved_host(id).is_some());
         let blank_panel = cx.entity().clone();
 
         let managing = self.manager.is_some();
@@ -2191,12 +2193,11 @@ impl Render for HostPanel {
                             ),
                     ),
                 ))
-                .when(hosts_active && !managing, |row| {
+                .when(can_locate, |row| {
                     row.child(Button::new("locate-current-host").small().tool()
                         .icon(IconName::LocateFixed)
                         .tooltip(t!("Locate current connection"))
                         .accessibility_label(t!("Locate current connection"))
-                        .disabled(self.session_host_id.as_deref().and_then(|id| self.saved_host(id)).is_none())
                         .on_click(cx.listener(|this, _, window, cx| {
                             if let Some(id) = this.session_host_id.clone() {
                                 this.locate_host(&id, window, cx);

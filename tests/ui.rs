@@ -2423,6 +2423,7 @@ fn connect_without_a_secret_shows_an_error_tab(cx: &mut TestAppContext) {
 
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
+        assert!(window.try_find("locate-current-host").is_none());
         window.double_click(row_id.clone(), cx);
     })
     .unwrap();
@@ -2451,6 +2452,7 @@ fn connect_without_a_secret_shows_an_error_tab(cx: &mut TestAppContext) {
 
         window.click("close-failed", cx);
         window.render_frame(cx);
+        assert!(window.try_find("locate-current-host").is_none());
         assert!(window.try_find("tab-bar").is_none(), "the tab closes");
         assert!(
             window.try_find("connection-manager").is_some(),
