@@ -480,15 +480,7 @@ fn blank_file_list_context_menu_offers_current_folder_actions() {
     assert!(blank.contains("PopupMenuItem::new(t!(\"New file\"))"));
     assert!(blank.contains("view.new_file(window, cx)"));
     assert!(blank.contains("view.select_upload_folder(window.window_handle()"));
-    let packed = blank
-        .split_once("PopupMenuItem::new(t!(\"Upload as Archive…\"))")
-        .unwrap()
-        .1
-        .split_once(".separator()")
-        .unwrap()
-        .0;
-    assert!(packed.contains("view.choose_upload_folder("));
-    assert!(packed.contains("window.window_handle()"));
+    assert!(!blank.contains("Upload as Archive"));
     assert!(blank.contains(".item(open_in_terminal_item("));
     assert!(!blank.contains("view.confirm_delete_entry("));
     assert!(blank.contains(".disabled(transferring || loading)"));

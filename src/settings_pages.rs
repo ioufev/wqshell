@@ -436,6 +436,16 @@ pub fn transfer_page(settings: Rc<RefCell<Settings>>, change: Change, cx: &App) 
         }
     };
 
+    use crate::settings::UploadMode;
+    let mode = settings.borrow().upload_mode;
+    let upload_settings = settings.clone();
+    let change_upload = change.clone();
+    let modes = [
+        (UploadMode::Auto, t!("Smart upload (recommended)")),
+        (UploadMode::Direct, t!("Direct upload (SFTP)")),
+        (UploadMode::Tar, t!("Bundle without compression (tar)")),
+        (UploadMode::Gzip, t!("Compress and upload (tar.gz)")),
+    ];
     let icon_settings = settings.clone();
     let change_icons = change.clone();
     v_flex()
@@ -448,6 +458,25 @@ pub fn transfer_page(settings: Rc<RefCell<Settings>>, change: Change, cx: &App) 
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(t!("Transfers")),
         )
+        .child(h_flex().gap_3().child(div().w(px(148.)).flex_none().text_sm()
+            .child(t!("Folder and batch uploads")))
+            .child(Button::new("upload-mode").small().outline().icon(IconName::ChevronDown)
+                .label(modes.iter().find(|(m, _)| *m == mode).unwrap().1.clone())
+                .dropdown_menu(move |menu, _, _| {
+                    modes.iter().fold(menu, |menu, (kind, label)| {
+                        let state = upload_settings.clone();
+                        let apply = change_upload.clone();
+                        let kind = *kind;
+                        menu.item(PopupMenuItem::new(label.clone()).checked(kind == mode)
+                            .on_click(move |_, window, cx| {
+                                let mut next = state.borrow().clone();
+                                next.upload_mode = kind;
+                                apply(next, window, cx);
+                            }))
+                    })
+                })))
+        .child(div().text_xs().text_color(cx.theme().muted_foreground)
+            .child(t!("Smart upload considers file count, size and type. Single files always use SFTP.")))
         .child(
             h_flex()
                 .min_h(px(36.))

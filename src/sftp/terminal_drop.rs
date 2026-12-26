@@ -83,7 +83,7 @@ impl SftpView {
             };
             let view = cx.entity().downgrade();
             let plan = DroppedUpload {
-                sftp_only: paths.len() == 1,
+                mode: this.upload_mode,
                 paths,
                 directory,
                 name,

@@ -1362,9 +1362,6 @@ _version: 2
   en: "Download as Archive"
   zh-CN: "打包下载"
 
-"Upload as Archive…":
-  en: "Upload as Archive…"
-  zh-CN: "打包上传…"
 
 "Background image":
   en: "Background image"
@@ -1515,9 +1512,9 @@ _version: 2
   en: "Please wait for the current operation to finish."
   zh-CN: "请等待当前操作完成。"
 
-"Pack and upload {count} items to {path}":
-  en: "Pack and upload %{count} items to %{path}"
-  zh-CN: "将 %{count} 个项目打包上传到 %{path}"
+"Upload {count} items to {path}":
+  en: "Upload %{count} items to %{path}"
+  zh-CN: "将 %{count} 个项目上传到 %{path}"
 "Conflicting items ({count})":
   en: "Conflicting items ({count})"
   zh-CN: "同名冲突（{count} 项）"
@@ -5014,3 +5011,35 @@ _version: 2
 "Search systems…":
   en: "Search systems…"
   zh-CN: "搜索操作系统…"
+
+"Smart upload (recommended)":
+  en: "Smart upload (recommended)"
+  zh-CN: "智能上传（推荐）"
+
+"Direct upload (SFTP)":
+  en: "Direct upload (SFTP)"
+  zh-CN: "直接上传（SFTP）"
+
+"Bundle without compression (tar)":
+  en: "Bundle without compression (tar)"
+  zh-CN: "仅打包（tar）"
+
+"Compress and upload (tar.gz)":
+  en: "Compress and upload (tar.gz)"
+  zh-CN: "压缩上传（tar.gz）"
+
+"Folder and batch uploads":
+  en: "Folder and batch uploads"
+  zh-CN: "文件夹和批量上传"
+
+"Smart upload considers file count, size and type. Single files always use SFTP.":
+  en: "Smart upload considers file count, size and type. Single files always use SFTP."
+  zh-CN: "根据文件数量、大小和类型自动选择传输方式。单个文件始终直接上传。"
+
+"Compressing upload…":
+  en: "Compressing upload…"
+  zh-CN: "正在压缩…"
+
+"{phase} {count} files · {size}":
+  en: "%{phase} %{count} files · %{size}"
+  zh-CN: "%{phase} %{count} 个文件 · %{size}"

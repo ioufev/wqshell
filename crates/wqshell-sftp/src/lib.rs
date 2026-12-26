@@ -686,6 +686,9 @@ impl Sftp {
                 _ => {}
             }
         }
+        if status == Some(127) {
+            return Err(TarUnavailable.into());
+        }
         anyhow::ensure!(
             status == Some(0),
             "remote tar failed ({status:?}): {}",
@@ -965,13 +968,23 @@ fn display_id(name: Option<&str>, listing_name: Option<&str>, id: Option<u32>) -
         .or_else(|| id.map(|id| id.to_string()))
 }
 
+#[derive(Debug)]
+pub struct TarUnavailable;
+impl std::fmt::Display for TarUnavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Remote tar is unavailable")
+    }
+}
+impl std::error::Error for TarUnavailable {}
+
 fn extract_upload_command(archive: &str, directory: &str) -> String {
     fn quote(path: &str) -> String {
         format!("'{}'", path.replace('\'', "'\\''"))
     }
 
+    let flags = if archive.ends_with(".tar") { "-xof" } else { "-xzof" };
     format!(
-        "unset TAR_OPTIONS; exec tar -xzof {} -C {}",
+        "unset TAR_OPTIONS; command -v tar >/dev/null 2>&1 || exit 127; exec tar {flags} {} -C {}",
         quote(archive),
         quote(directory)
     )
@@ -1214,35 +1227,42 @@ mod tests {
     fn extraction_handles_spaces_quotes_and_empty_directories() -> anyhow::Result<()> {
         let temp = tempfile::tempdir()?;
         let input = temp.path().join("source");
-        let archive = temp.path().join("an 'archive'.tar.gz");
-        let destination = temp.path().join("a 'directory'");
-        std::fs::create_dir_all(input.join("config/empty"))?;
-        std::fs::write(input.join("config/app.yaml"), b"enabled: true")?;
-        std::fs::create_dir(&destination)?;
-        assert!(
-            std::process::Command::new("tar")
-                .arg("-czf")
-                .arg(&archive)
-                .arg("-C")
-                .arg(&input)
-                .arg("config")
-                .status()?
-                .success()
-        );
-        let command =
-            super::extract_upload_command(archive.to_str().unwrap(), destination.to_str().unwrap());
-        assert!(
-            std::process::Command::new("sh")
-                .arg("-c")
-                .arg(command)
-                .status()?
-                .success()
-        );
-        assert_eq!(
-            std::fs::read(destination.join("config/app.yaml"))?,
-            b"enabled: true"
-        );
-        assert!(destination.join("config/empty").is_dir());
+        for (name, flag) in [("an 'archive'.tar.gz", "-czf"), ("plain.tar", "-cf")] {
+            let archive = temp.path().join(name);
+            let destination = temp.path().join(format!("a 'directory' {flag}"));
+            std::fs::create_dir_all(input.join("config/empty"))?;
+            std::fs::write(input.join("config/app.yaml"), b"enabled: true")?;
+            std::fs::create_dir(&destination)?;
+            assert!(
+                std::process::Command::new("tar")
+                    .arg(flag)
+                    .arg(&archive)
+                    .arg("-C")
+                    .arg(&input)
+                    .arg("config")
+                    .status()?
+                    .success()
+            );
+            let command =
+                super::extract_upload_command(archive.to_str().unwrap(), destination.to_str().unwrap());
+            assert!(
+                std::process::Command::new("sh")
+                    .arg("-c")
+                    .arg(command)
+                    .status()?
+                    .success()
+            );
+            assert_eq!(
+                std::fs::read(destination.join("config/app.yaml"))?,
+                b"enabled: true"
+            );
+            assert!(destination.join("config/empty").is_dir());
+        }
+        let command = super::extract_upload_command("missing.tar", ".");
+        let missing = std::process::Command::new("sh")
+            .arg("-c").arg(format!("PATH=/nonexistent; {command}"))
+            .status()?;
+        assert_eq!(missing.code(), Some(127));
         Ok(())
     }
 

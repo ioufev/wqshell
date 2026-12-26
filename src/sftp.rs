@@ -3,6 +3,7 @@ mod journal;
 mod mutations;
 mod terminal_drop;
 mod packed_upload;
+use crate::settings::UploadMode;
 
 use crate::visual::ToolbarButton as _;
 use std::future::Future;
@@ -177,6 +178,7 @@ struct TreeRow {
 }
 
 enum TransferUpdate {
+    UploadSize(u64),
     Bytes(u64),
     Phase(String),
 }
@@ -692,6 +694,7 @@ pub struct SftpView {
     open_folder_in_terminal: Option<OpenFolderInTerminal>,
     download_directory: std::path::PathBuf,
     ask_download_destination: bool,
+    upload_mode: UploadMode,
     file_icon_theme: crate::file_icons::FileIconTheme,
     upload_drop_hint: Option<(Bounds<Pixels>, String)>,
 }
@@ -752,6 +755,7 @@ impl SftpView {
             open_folder_in_terminal: None,
             download_directory: crate::settings::Settings::default().download_directory,
             ask_download_destination: false,
+            upload_mode: UploadMode::Auto,
             file_icon_theme: Default::default(),
             upload_drop_hint: None,
         };
@@ -1688,7 +1692,7 @@ impl SftpView {
                     paths: paths.paths().to_vec(),
                     directory,
                     name: String::new(),
-                    sftp_only: paths.paths().len() == 1,
+                    mode: self.upload_mode,
                 },
                 window.window_handle(),
                 cx,
@@ -1731,6 +1735,7 @@ impl SftpView {
                             .await?,
                         );
                     }
+                    plan.mode = packed_upload::resolve_mode(plan.mode, &items);
                     None
                 } else {
                     sftp.upload_target(&plan.remote_path()).await?
@@ -1870,34 +1875,24 @@ impl SftpView {
 
     fn start_packed_upload(
         &mut self,
-        mut plan: DroppedUpload,
+        plan: DroppedUpload,
         items: Arc<Vec<packed_upload::PackedItem>>,
         overwrite: bool,
         window: AnyWindowHandle,
         cx: &mut Context<Self>,
     ) {
-        plan.sftp_only |= self.sftp.is_elevated();
-        if plan.sftp_only && items.len() == 1 && plan.paths.len() == 1 {
-            let mut entries = Vec::new();
-            items[0].collect(String::new(), overwrite, &mut entries);
-            let Some(state) = directory::Upload::new(entries, Default::default()) else {
+        if self.sftp.is_elevated() || plan.mode == UploadMode::Direct {
+            let mut queued = false;
+            for item in items.iter() {
+                if let Some(transfer) = item.direct_transfer(&plan.directory, overwrite, self.sftp.is_elevated()) {
+                    self.run_resumable_file(transfer, cx);
+                    queued = true;
+                }
+            }
+            if !queued {
                 self.status = Some(t!("No transferable folder entries.").into_owned());
                 cx.notify();
-                return;
-            };
-            self.run_resumable_file(
-                PendingFileTransfer {
-                    job: journal::Journal::new(),
-                    remote: plan.remote_path(),
-                    name: plan.name,
-                    local: plan.paths[0].clone(),
-                    total: state.total(),
-                    upload: true,
-                    elevated: self.sftp.is_elevated(),
-                    checkpoint: Arc::new(tokio::sync::Mutex::new(FileCheckpoint::Folder(state))),
-                },
-                cx,
-            );
+            }
             return;
         }
         let sftp = self.sftp.clone();
@@ -1927,7 +1922,7 @@ impl SftpView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        plan.sftp_only = true;
+        plan.mode = UploadMode::Direct;
         let view = cx.entity().downgrade();
         window.open_dialog(cx, move |dialog, _, _| {
             let view = view.clone();
@@ -2072,15 +2067,23 @@ impl SftpView {
     }
 
     fn select_upload(&mut self, window: AnyWindowHandle, cx: &mut Context<Self>) {
+        self.choose_upload(window, false, cx);
+    }
+
+    fn select_upload_folder(&mut self, window: AnyWindowHandle, cx: &mut Context<Self>) {
+        self.choose_upload(window, true, cx);
+    }
+
+    fn choose_upload(&mut self, window: AnyWindowHandle, folders: bool, cx: &mut Context<Self>) {
         if self.remote.loading || self.remote.path.is_empty() {
             return;
         }
         let directory = self.remote.path.clone();
         let receiver = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some(t!("Select a local file to upload").into()),
+            files: !folders,
+            directories: folders,
+            multiple: true,
+            prompt: Some(if folders { t!("Select a local folder to upload") } else { t!("Select a local file to upload") }.into()),
         });
         cx.spawn(async move |this, cx| {
             let result = receiver
@@ -2089,63 +2092,13 @@ impl SftpView {
                 .and_then(|r| r);
             let _ = this.update(cx, |this, cx| match result {
                 Ok(Some(paths)) => {
-                    if let Some(local) = paths.into_iter().next() {
+                    if !paths.is_empty() {
                         this.check_dropped_upload(
                             DroppedUpload {
-                                paths: vec![local],
+                                paths,
                                 directory,
                                 name: String::new(),
-                                sftp_only: false,
-                            },
-                            window,
-                            cx,
-                        );
-                    }
-                }
-                Ok(None) => {}
-                Err(err) => {
-                    this.status = Some(format!("{err:#}"));
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
-    }
-
-    fn select_upload_folder(&mut self, window: AnyWindowHandle, cx: &mut Context<Self>) {
-        self.choose_upload_folder(window, false, cx);
-    }
-
-    fn choose_upload_folder(
-        &mut self,
-        window: AnyWindowHandle,
-        archive: bool,
-        cx: &mut Context<Self>,
-    ) {
-        if self.remote.loading || self.remote.path.is_empty() {
-            return;
-        }
-        let destination = self.remote.path.clone();
-        let receiver = cx.prompt_for_paths(PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: false,
-            prompt: Some(t!("Select a local folder to upload").into()),
-        });
-        cx.spawn(async move |this, cx| {
-            let result = receiver
-                .await
-                .map_err(|_| anyhow::anyhow!(t!("the operation was cancelled")))
-                .and_then(|r| r);
-            let _ = this.update(cx, |this, cx| match result {
-                Ok(Some(paths)) => {
-                    if let Some(local) = paths.into_iter().next() {
-                        this.check_dropped_upload(
-                            DroppedUpload {
-                                paths: vec![local],
-                                directory: destination,
-                                name: String::new(),
-                                sftp_only: !archive,
+                                mode: this.upload_mode,
                             },
                             window,
                             cx,
@@ -2166,11 +2119,13 @@ impl SftpView {
         &mut self,
         directory: std::path::PathBuf,
         ask: bool,
+        upload_mode: UploadMode,
         icon_theme: crate::file_icons::FileIconTheme,
         cx: &mut Context<Self>,
     ) {
         self.download_directory = directory;
         self.ask_download_destination = ask;
+        self.upload_mode = upload_mode;
         self.file_icon_theme = icon_theme;
         cx.notify();
     }
@@ -2535,6 +2490,14 @@ impl SftpView {
                         transfers.update(cx, |log, cx| {
                             match update {
                                 TransferUpdate::Bytes(bytes) => log.progress(id, bytes),
+                                TransferUpdate::UploadSize(total) => {
+                                    if let Some(active) = log.active.as_mut().filter(|t| t.id == id) {
+                                        active.total = total;
+                                        active.transferred = 0;
+                                        active.phase = None;
+                                        active.started = Instant::now();
+                                    }
+                                }
                                 TransferUpdate::Phase(phase) => {
                                     if let Some(active) =
                                         log.active.as_mut().filter(|active| active.id == id)
@@ -3545,7 +3508,6 @@ impl SftpView {
                             let file_view = view.clone();
                             let upload_view = view.clone();
                             let upload_folder_view = view.clone();
-                            let pack_view = view.clone();
                             let refresh_view = view.clone();
                             let cleanup = view.clone();
                             let copy_view = view.clone();
@@ -3584,20 +3546,6 @@ impl SftpView {
                                     .on_click(move |_, window, cx| {
                                         upload_folder_view
                                             .update(cx, |view, cx| view.select_upload_folder(window.window_handle(), cx));
-                                    }),
-                            )
-                            .item(
-                                PopupMenuItem::new(t!("Upload as Archive…"))
-                                    .icon(Icon::new(IconName::CloudUpload))
-                                    .disabled(loading)
-                                    .on_click(move |_, window, cx| {
-                                        pack_view.update(cx, |view, cx| {
-                                            view.choose_upload_folder(
-                                                window.window_handle(),
-                                                true,
-                                                cx,
-                                            );
-                                        });
                                     }),
                             )
                             .separator()
@@ -4578,7 +4526,7 @@ fn format_transfer_duration(seconds: u64) -> String {
 
 #[derive(Clone)]
 struct DroppedUpload {
-    sftp_only: bool,
+    mode: UploadMode,
     paths: Vec<PathBuf>,
     directory: String,
     name: String,
@@ -4607,7 +4555,7 @@ fn upload_drop_target(
                     let count = drag.drag(cx).paths().len();
                     let hint = if count > 1 {
                         t!(
-                            "Pack and upload {count} items to {path}",
+                            "Upload {count} items to {path}",
                             count = count,
                             path = hover_path.as_str()
                         )
@@ -4674,17 +4622,18 @@ fn dropped_upload_name(paths: &[PathBuf]) -> anyhow::Result<String> {
 }
 
 async fn pack_paths(paths: &[PathBuf], archive: &Path) -> anyhow::Result<()> {
-    pack_paths_with_options(paths, archive, &[]).await
+    pack_paths_with_options(paths, archive, &[], true).await
 }
 
 pub(crate) async fn pack_portable_paths(paths: &[PathBuf], archive: &Path) -> anyhow::Result<()> {
-    pack_paths_with_options(paths, archive, &["--no-xattrs", "--no-acls"]).await
+    pack_paths_with_options(paths, archive, &["--no-xattrs", "--no-acls"], true).await
 }
 
 async fn pack_paths_with_options(
     paths: &[PathBuf],
     archive: &Path,
     options: &[&str],
+    compress: bool,
 ) -> anyhow::Result<()> {
     let archive_dir =
         tokio::fs::canonicalize(archive.parent().context("archive has no parent")?).await?;
@@ -4693,7 +4642,7 @@ async fn pack_paths_with_options(
         .env_remove("TAR_OPTIONS")
         .env("COPYFILE_DISABLE", "1")
         .args(options)
-        .arg("-czf")
+        .arg(if compress { "-czf" } else { "-cf" })
         .arg(archive);
     for path in paths {
         let parent = path.parent().context("upload item has no parent")?;
