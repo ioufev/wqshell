@@ -1322,6 +1322,9 @@ impl Element for TermElement {
         {
             selection_ranges.push((start, end));
         }
+        let selection_tint = palette.selection_tint();
+        let light_paste = (palette == theme::Palette::WQSHELL_LIGHT)
+            .then(|| to_hsla(palette.cursor).opacity(0.09));
         let mut selection = Vec::new();
         for (start, end) in selection_ranges {
             for row in 0..rows {
@@ -1342,7 +1345,7 @@ impl Element for TermElement {
                 if first < last {
                     selection.push(fill(
                         cell_bounds(bounds, first, row, last - first, cell_width, row_height),
-                        to_hsla(palette.cursor).opacity(0.35),
+                        selection_tint,
                     ));
                 }
             }
@@ -1362,7 +1365,7 @@ impl Element for TermElement {
         let highlight_colors = if alt_screen {
             Vec::new()
         } else {
-            highlights.rows_for_background(&logical_lines, text_outline)
+            highlights.rows_for_palette(&logical_lines, &palette)
         };
         let keyword_notification = if alt_screen {
             None
@@ -1399,7 +1402,7 @@ impl Element for TermElement {
                 let bg = to_hsla(cell.bg);
                 let cell_bg = if cell.paste_echo {
                     // Tint the actual terminal backdrop, including wallpaper.
-                    Some(to_hsla(cell.fg).opacity(0.12))
+                    Some(light_paste.unwrap_or_else(|| to_hsla(cell.fg).opacity(0.12)))
                 } else {
                     (bg != default_bg).then_some(bg)
                 };

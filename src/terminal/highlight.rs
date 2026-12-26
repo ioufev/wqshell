@@ -3,6 +3,7 @@ use std::collections::VecDeque;
 use alacritty_terminal::vte::ansi::Rgb;
 use regex::Regex;
 
+use super::theme::{Palette, to_hsla};
 use crate::i18n::Language;
 use crate::settings::{HighlightRule, HighlightSettings, parse_hex_color};
 
@@ -11,6 +12,7 @@ pub struct CompiledRule {
     regex: Regex,
     color: Rgb,
     dark_color: Rgb,
+    light_color: Rgb,
     note: String,
     notify: bool,
 }
@@ -34,6 +36,18 @@ impl HighlightSet {
                 .collect();
             let mut compiled = Self::new(&builtins);
             for rule in &mut compiled.rules {
+                // Map presets only. User rules retain their chosen ink on all themes.
+                let ansi = &Palette::WQSHELL_LIGHT.ansi;
+                let ink = rule.color;
+                rule.light_color = match (ink.r, ink.g, ink.b) {
+                    (0xe1, 0x46, 0x46) => ansi[1],
+                    (0x22, 0x91, 0x3e) => ansi[2],
+                    (0x7b, 0x83, 0x12) => ansi[3],
+                    (0x18, 0x88, 0xa3) => ansi[6],
+                    (0xaf, 0x70, 0x07) => ansi[11],
+                    (0x5f, 0x74, 0xe8) => ansi[5],
+                    _ => ink,
+                };
                 rule.dark_color = match rule.color {
                     Rgb {
                         r: 0x18,
@@ -69,6 +83,7 @@ impl HighlightSet {
                         regex: Regex::new(&rule.pattern).ok()?,
                         color,
                         dark_color: color,
+                        light_color: color,
                         note: rule.note.clone(),
                         notify: rule.notify,
                     })
@@ -85,10 +100,30 @@ impl HighlightSet {
         self.rows_for_background(lines, false)
     }
 
+    pub(crate) fn rows_for_palette(
+        &self,
+        lines: &[String],
+        palette: &Palette,
+    ) -> Vec<Vec<Option<Rgb>>> {
+        if *palette == Palette::WQSHELL_LIGHT {
+            self.paint_rows(lines, |rule| rule.light_color)
+        } else {
+            self.rows_for_background(lines, to_hsla(palette.background).l < 0.5)
+        }
+    }
+
     pub(crate) fn rows_for_background(
         &self,
         lines: &[String],
         dark_background: bool,
+    ) -> Vec<Vec<Option<Rgb>>> {
+        self.paint_rows(lines, |rule| if dark_background { rule.dark_color } else { rule.color })
+    }
+
+    fn paint_rows(
+        &self,
+        lines: &[String],
+        ink: impl Fn(&CompiledRule) -> Rgb,
     ) -> Vec<Vec<Option<Rgb>>> {
         let mut colors: Vec<_> = lines
             .iter()
@@ -99,11 +134,7 @@ impl HighlightSet {
         }
         let text = lines.join("\n");
         for rule in self.rules.iter().rev() {
-            let color = if dark_background {
-                rule.dark_color
-            } else {
-                rule.color
-            };
+            let color = ink(rule);
             for found in rule.regex.find_iter(&text) {
                 paint_range(lines, &mut colors, found.start(), found.end(), color);
             }
@@ -206,6 +237,10 @@ mod tests {
         };
         let lines = ["192.0.2.10 09:12:03 8080".into()];
         let active = HighlightSet::from_settings(&settings, Language::English);
+        let paper = active.rows_for_palette(&lines, &super::Palette::WQSHELL_LIGHT);
+        assert_eq!(paper[0][0], Some(rgb(0x087c87)));
+        assert_eq!(paper[0][11], Some(rgb(0x8b5000)));
+        assert_eq!(paper[0][20], Some(rgb(0x8250df)));
         let dark = active.rows_for_background(&lines, true);
         assert_eq!(dark[0][0], Some(rgb(0x80deef)));
         assert_eq!(dark[0][11], Some(rgb(0xffd18a)));
@@ -217,6 +252,10 @@ mod tests {
             ..HighlightRule::new("192")
         });
         let active = HighlightSet::from_settings(&settings, Language::English);
+        assert_eq!(
+            active.rows_for_palette(&lines, &super::Palette::WQSHELL_LIGHT)[0][0],
+            Some(rgb(0x1888a3))
+        );
         assert_eq!(
             active.rows_for_background(&lines, true)[0][0],
             Some(rgb(0x1888a3))

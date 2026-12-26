@@ -1416,10 +1416,7 @@ fn highlight_preview_output(
     active: &HighlightSet,
 ) -> AnyElement {
     let palette = settings.terminal_scheme.palette();
-    let colors = active.rows_for_background(
-        samples,
-        background::uses_text_outline(to_hsla(palette.background)),
-    );
+    let colors = active.rows_for_palette(samples, &palette);
     v_flex()
         .id(id)
         .test_support()

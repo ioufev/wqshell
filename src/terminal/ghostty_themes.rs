@@ -264,21 +264,7 @@ pub static THEMES: &[TerminalTheme] = &[
     TerminalTheme {
         scheme: TerminalScheme::WQSHELL_LIGHT,
         label: "WqShell Light",
-        palette: Palette {
-            foreground: rgb(0x18334b),
-            background: rgb(0xf3f8fd),
-            cursor: rgb(0x1769aa),
-            ansi: [
-                rgb(0x152b41), rgb(0xb42338), rgb(0x137044), rgb(0x915600),
-                rgb(0x195bb3), rgb(0x843b99), rgb(0x006a78), rgb(0x50647a),
-                rgb(0x576a7e), rgb(0xc72647), rgb(0x00764b), rgb(0xa44a00),
-                rgb(0x125ed2), rgb(0x913bb0), rgb(0x007585), rgb(0x344e65),
-            ],
-            gradient: Some(TerminalGradient {
-                top: rgb(0xfafdff),
-                bottom: rgb(0xe7f1fb),
-            }),
-        },
+        palette: Palette::WQSHELL_LIGHT,
         license: "GPL-3.0-only",
         source: "wqshell",
     },

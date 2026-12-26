@@ -278,10 +278,9 @@ fn log_styles(
     if line.ansi.is_empty() && keywords.is_empty() && matcher.is_none() {
         return Vec::new();
     }
-    let dark = to_hsla(palette.background).l < 0.5;
     let keyword_colors = (!keywords.is_empty()).then(|| {
         keywords
-            .rows_for_background(std::slice::from_ref(&line.text), dark)
+            .rows_for_palette(std::slice::from_ref(&line.text), palette)
             .remove(0)
     });
     let mut ansi = line.ansi.iter().peekable();

@@ -46,6 +46,28 @@ pub struct Palette {
 }
 
 impl Palette {
+    pub(crate) const WQSHELL_LIGHT: Self = Self {
+        foreground: rgb(0x24292f),
+        background: rgb(0xfafbfc),
+        cursor: rgb(0x2563eb),
+        ansi: [
+            rgb(0x24292f), rgb(0xcf222e), rgb(0x117a45), rgb(0x9a6700),
+            rgb(0x0969da), rgb(0x8250df), rgb(0x087c87), rgb(0x656d76),
+            rgb(0x576477), rgb(0xb41137), rgb(0x006c43), rgb(0x8b5000),
+            rgb(0x004fc1), rgb(0x7035be), rgb(0x006b78), rgb(0x394455),
+        ],
+        gradient: None,
+    };
+
+    pub(crate) fn selection_tint(&self) -> Hsla {
+        // On Light this blends to approximately #cfe2ff over the paper surface.
+        if *self == Self::WQSHELL_LIGHT {
+            to_hsla(rgb(0x217fff)).opacity(0.20)
+        } else {
+            to_hsla(self.cursor).opacity(0.35)
+        }
+    }
+
     pub fn indexed_color(&self, index: usize) -> Rgb {
         match index {
             0..=15 => self.ansi[index],
@@ -428,17 +450,19 @@ mod tests {
     }
 
     #[test]
-    fn wqshell_light_keeps_text_readable_across_the_gradient() {
+    fn wqshell_light_keeps_text_readable_on_paper() {
         let scheme = TerminalScheme::WQSHELL_LIGHT;
         assert!(!scheme.is_dark());
         assert!(TerminalScheme::WQSHELL.is_dark());
         let palette = scheme.palette();
-        let gradient = palette.gradient.unwrap();
-        for edge in [gradient.top, gradient.bottom] {
-            assert!(palette.foreground.contrast(edge) >= 7.);
-            for ink in palette.ansi {
-                assert!(ink.contrast(edge) >= 4.5, "{ink:?} on {edge:?}");
-            }
+        assert_eq!(palette.gradient, None);
+        assert_eq!(palette.background, rgb(0xfafbfc));
+        assert!(!crate::terminal::background::uses_text_outline(to_hsla(palette.background)));
+        assert!(palette.foreground.contrast(palette.background) >= 12.);
+        assert!(palette.cursor.contrast(palette.background) >= 4.5);
+        assert_eq!(palette.selection_tint().a, 0.20);
+        for ink in palette.ansi {
+            assert!(ink.contrast(palette.background) >= 4.5, "{ink:?}");
         }
     }
 
@@ -456,6 +480,8 @@ mod tests {
         assert_eq!(&palette.ansi[..4], &tomorrow.ansi[..4]);
         assert_eq!(&palette.ansi[5..7], &tomorrow.ansi[5..7]);
         assert_eq!(palette.background, rgb(0x2d5064));
+        assert_eq!(palette.selection_tint(), to_hsla(palette.cursor).opacity(0.35));
+        assert_eq!(scheme.active_tab_colors(), (rgb(0x52758a), rgb(0xffffff)));
         assert_eq!(
             palette.gradient,
             Some(TerminalGradient {
