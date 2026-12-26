@@ -16,7 +16,7 @@ use super::crypto::MAX_ENVELOPE;
 
 pub(super) const SYNC_FILE: &str = "wqshell-sync.json";
 const SYNC_FORMAT: &str = "wqshell-sync";
-const SYNC_VERSION: u32 = 1;
+const SYNC_VERSION: u32 = 2;
 const MAX_BASE64_PAYLOAD: usize = MAX_ENVELOPE.div_ceil(3) * 4;
 pub(super) const MAX_SYNC_DOCUMENT: usize = MAX_BASE64_PAYLOAD + 4096;
 const BRANCH: &str = "refs/heads/sync";
@@ -53,7 +53,7 @@ impl std::error::Error for ConcurrentPublish {}
 
 pub trait Backend {
     fn fetch(&mut self) -> Result<Vec<Vec<u8>>>;
-    fn publish(&mut self, head: git2::Oid, payload: &[u8]) -> Result<()>;
+    fn publish(&mut self, payload: &[u8]) -> Result<()>;
 }
 
 #[cfg(test)]
@@ -81,7 +81,7 @@ impl Backend for Folder {
         Ok(payload.into_iter().collect())
     }
 
-    fn publish(&mut self, _: git2::Oid, payload: &[u8]) -> Result<()> {
+    fn publish(&mut self, payload: &[u8]) -> Result<()> {
         let path = self.0.join(SYNC_FILE);
         let document = SyncDocument::encode(self.1, payload)?;
         let mut temp = tempfile::NamedTempFile::new_in(&self.0)?;
@@ -155,7 +155,7 @@ impl SyncDocument {
         let document: Self = serde_json::from_slice(bytes).context("invalid wqshell sync JSON")?;
         ensure!(
             document.format == SYNC_FORMAT
-                && document.version == SYNC_VERSION
+                && matches!(document.version, 1 | SYNC_VERSION)
                 && document.encryption == EncryptionMetadata::default(),
             "unsupported wqshell sync format or encryption"
         );
@@ -182,7 +182,7 @@ fn decode_payload(encoded: &str) -> Result<Vec<u8>> {
         .context("invalid sync Base64 payload")?;
     ensure!(
         bytes.len() <= MAX_ENVELOPE,
-        "encrypted sync history is too large"
+        "encrypted sync snapshot is too large"
     );
     Ok(bytes)
 }
@@ -390,6 +390,7 @@ impl Backend for Gist<'_> {
         self.branch = None;
         self.revision = 0;
         let branch = self.with_remote(|mut remote| {
+            let shallow = self.url.starts_with("https://gist.github.com/");
             let mut connection = remote
                 .connect_auth(
                     Direction::Fetch,
@@ -409,6 +410,9 @@ impl Backend for Gist<'_> {
                 "invalid Gist default branch"
             );
             let mut options = FetchOptions::new();
+            if shallow {
+                options.depth(1);
+            }
             options.remote_callbacks(credentials(self.token));
             options.proxy_options(self.proxy.git());
             connection
@@ -431,7 +435,7 @@ impl Backend for Gist<'_> {
         Ok(payload.into_iter().collect())
     }
 
-    fn publish(&mut self, _: git2::Oid, payload: &[u8]) -> Result<()> {
+    fn publish(&mut self, payload: &[u8]) -> Result<()> {
         let branch = self
             .branch
             .as_deref()
@@ -447,7 +451,7 @@ impl Backend for Gist<'_> {
             Some(BRANCH),
             &signature,
             &signature,
-            "Update encrypted wqshell history",
+            "Update encrypted wqshell snapshot",
             &tree,
             &[&parent],
         )?;
@@ -575,7 +579,7 @@ mod gist_document_tests {
         );
 
         for (key, value) in [
-            ("version", serde_json::json!(2)),
+            ("version", serde_json::json!(3)),
             ("revision", serde_json::json!(0)),
             ("payload", serde_json::json!("bad*base64")),
             ("payload", serde_json::Value::Null),

@@ -18,7 +18,7 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use backend::Backend;
 use crypto::Encryption;
-use history::{History, Reconcile};
+use wqshell_hosts::sync::Snapshot;
 use wqshell_hosts::{
     Store,
     sync::{Merge, Side},
@@ -26,33 +26,25 @@ use wqshell_hosts::{
 use zeroize::Zeroizing;
 
 pub use backend::Location;
-#[cfg(test)]
-use history::Entry;
 
 pub struct ConnectionsChanged;
 impl gpui_kit::Global for ConnectionsChanged {}
 
 pub enum Outcome {
-    Updated {
-        #[cfg(test)]
-        entries: Vec<Entry>,
-    },
+    Updated {},
     Conflict(Merge),
     LocalChanged,
-    JoinPreview {
-        hosts: usize,
-        groups: usize,
-    },
+    JoinPreview { hosts: usize, groups: usize },
 }
 
 pub struct Resolution {
-    pub versions: BTreeSet<git2::Oid>,
+    pub versions: BTreeSet<[u8; 32]>,
     pub choices: BTreeMap<Vec<String>, Side>,
 }
 
 pub struct Report {
     pub outcome: Outcome,
-    pub versions: BTreeSet<git2::Oid>,
+    pub versions: BTreeSet<[u8; 32]>,
 }
 
 fn sync_lock(path: &Path) -> Result<fs::File> {
@@ -67,28 +59,6 @@ fn sync_lock(path: &Path) -> Result<fs::File> {
     Ok(lock)
 }
 
-fn open_history(path: &Path, location: Option<&Location>) -> Result<(fs::File, History, String)> {
-    let lock = sync_lock(path)?;
-    let device_path = path.join("device");
-    let device = match fs::read_to_string(&device_path) {
-        Ok(device) => device,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            let device = wqshell_hosts::new_id();
-            let temp = tempfile::NamedTempFile::new_in(path)?;
-            fs::write(temp.path(), &device)?;
-            temp.persist(device_path)?;
-            device
-        }
-        Err(error) => return Err(error.into()),
-    };
-    let repo = match location {
-        Some(location) => config::history_path(path, location)?,
-        None => path.join("history.git"),
-    };
-    let history = History::open(&repo)?;
-    Ok((lock, history, device))
-}
-
 #[cfg(test)]
 pub fn run(
     store: &Store,
@@ -98,7 +68,9 @@ pub fn run(
     mut token: Zeroizing<String>,
     resolution: Option<Resolution>,
 ) -> Result<Report> {
-    run_for_setup(store, path, location, &password, &mut token, None, resolution, None)
+    run_for_setup(
+        store, path, location, &password, &mut token, None, resolution, None,
+    )
 }
 
 // A joining device reviews the merge before publishing or applying it. The
@@ -111,9 +83,9 @@ pub(super) fn run_for_setup(
     stored_token: &mut Zeroizing<String>,
     vault: Option<&dyn wqshell_hosts::SecretStore>,
     resolution: Option<Resolution>,
-    join: Option<&BTreeSet<git2::Oid>>,
+    join: Option<&BTreeSet<[u8; 32]>>,
 ) -> Result<Report> {
-    let (_lock, history, device) = open_history(path, vault.map(|_| location))?;
+    let _lock = sync_lock(path)?;
     let saved_token = vault
         .and_then(|vault| config::secrets(vault, location).ok())
         .map(|(_, token)| token);
@@ -128,20 +100,28 @@ pub(super) fn run_for_setup(
         config::save_credentials(vault, location, password, stored_token)?;
     }
     for credential in store.credentials()? {
-        let wqshell_hosts::CredentialKind::Key { path } = &credential.kind else { continue };
+        let wqshell_hosts::CredentialKind::Key { path } = &credential.kind else {
+            continue;
+        };
         if path.is_empty() || store.credential_sync_key_id(&credential.id)?.is_some() {
             continue;
         }
         let passphrase = Zeroizing::new(vault.and_then(|vault| {
             wqshell_hosts::saved_key_passphrase(
-                vault, path, Some(&wqshell_hosts::credential_passphrase_key(&credential.id)),
-            ).ok().flatten()
+                vault,
+                path,
+                Some(&wqshell_hosts::credential_passphrase_key(&credential.id)),
+            )
+            .ok()
+            .flatten()
         }));
-        if let Ok(key_id) = wqshell_ssh::generated_key::shared_key_id(Path::new(path), passphrase.as_deref()) {
+        if let Ok(key_id) =
+            wqshell_ssh::generated_key::shared_key_id(Path::new(path), passphrase.as_deref())
+        {
             store.register_credential_key_id(&credential, &key_id)?;
         }
     }
-    let (current, local) = capture_pending(store, &history, &device)?;
+
     let mut backend: Box<dyn Backend> = match location {
         #[cfg(test)]
         Location::Folder(path) => Box::new(backend::Folder(path.to_owned(), 0)),
@@ -154,14 +134,24 @@ pub(super) fn run_for_setup(
                 && root.path().starts_with("/dav/")
                 && root.path() != "/dav/"
                 && !config::load(path)?.is_some_and(|saved| match saved.location {
-                    Location::WebDav { address, .. } => cloud::root(&address).is_ok_and(|saved_root| saved_root == root),
+                    Location::WebDav { address, .. } => {
+                        cloud::root(&address).is_ok_and(|saved_root| saved_root == root)
+                    }
                     _ => false,
                 });
             let backend = cloud::Cloud::new(
-                cloud::Service::WebDav { root, username, password: &token },
+                cloud::Service::WebDav {
+                    root,
+                    username,
+                    password: &token,
+                },
                 &proxy,
             )?;
-            Box::new(if create_directory { backend.create_missing_dav_directory() } else { backend })
+            Box::new(if create_directory {
+                backend.create_missing_dav_directory()
+            } else {
+                backend
+            })
         }
         Location::S3 {
             address,
@@ -183,100 +173,154 @@ pub(super) fn run_for_setup(
     };
     let report = synchronize(
         store,
-        &history,
-        &device,
+        &config::history_path(path, location)?,
+        &config::key(location)?,
         &mut *backend,
         password,
         resolution,
-        current,
-        local,
         join,
     )?;
     if matches!(report.outcome, Outcome::Updated { .. }) {
         if let Some(vault) = vault {
-            config::save(path, vault, &config::Saved { location: location.clone() }, password, stored_token)?;
+            config::save(
+                path,
+                vault,
+                &config::Saved {
+                    location: location.clone(),
+                },
+                password,
+                stored_token,
+            )?;
         }
     }
     Ok(report)
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Latest {
+    dataset: String,
+    snapshot: Snapshot,
+}
+const PREFIX: &[u8] = b"WQS2\n";
+
+impl Latest {
+    fn decode(bytes: &[u8]) -> Result<Self> {
+        let value: Self = serde_json::from_slice(
+            bytes
+                .strip_prefix(PREFIX)
+                .context("invalid sync snapshot")?,
+        )?;
+        ensure!(!value.dataset.is_empty(), "missing sync dataset");
+        value.snapshot.validate()?;
+        Ok(value)
+    }
+    fn seal(&self, cipher: &Encryption) -> Result<Vec<u8>> {
+        let mut buf = Zeroizing::new(PREFIX.to_vec());
+        serde_json::to_writer(&mut *buf, self)?;
+        cipher.seal(&buf)
+    }
+}
+
 fn synchronize(
     store: &Store,
-    history: &History,
-    device: &str,
+    legacy_path: &Path,
+    source: &str,
     backend: &mut dyn Backend,
     password: &str,
     resolution: Option<Resolution>,
-    current: wqshell_hosts::sync::Snapshot,
-    local: git2::Oid,
-    join: Option<&BTreeSet<git2::Oid>>,
+    join: Option<&BTreeSet<[u8; 32]>>,
 ) -> Result<Report> {
+    use sha2::{Digest, Sha256};
+    let current = store.sync_snapshot()?;
+    let saved = store.sync_baseline(source)?;
     for attempt in 0..3 {
         let envelopes = backend.fetch()?;
-        if join.is_some() && envelopes.is_empty() {
+        ensure!(envelopes.len() <= 1, "expected one sync snapshot");
+        let raw = envelopes.first();
+        if join.is_some() && raw.is_none() {
             anyhow::bail!(
                 "{}",
                 crate::i18n::t!("No existing sync data was found at this location.")
             );
         }
-        let mut heads = BTreeSet::new();
-        let mut ciphers = BTreeMap::new();
-        for envelope in &envelopes {
-            let salt = envelope
-                .get(8..24)
-                .context("truncated synchronization file")?;
-            if !ciphers.contains_key(salt) {
-                ensure!(
-                    ciphers.len() < 16,
-                    "too many synchronization encryption keys"
-                );
-                ciphers.insert(salt.to_vec(), Encryption::new(password, Some(envelope))?);
+        let cipher = Encryption::new(password, raw.map(Vec::as_slice))?;
+        let mut base = Snapshot::default();
+        let mut rewrite = raw.is_none();
+        let remote = if let Some(raw) = raw {
+            let bytes = cipher.open(raw)?;
+            if bytes.starts_with(PREFIX) {
+                let latest = Latest::decode(&bytes)?;
+                if let Some(old) = &saved {
+                    if old == raw {
+                        base = latest.snapshot.clone();
+                    } else if old.get(8..24) == raw.get(8..24) {
+                        let previous = Latest::decode(&cipher.open(old)?)?;
+                        if previous.dataset == latest.dataset {
+                            base = previous.snapshot;
+                        }
+                    }
+                } else if legacy_path.join("HEAD").is_file()
+                    && let Ok(id) = git2::Oid::from_str(&latest.dataset)
+                {
+                    // A peer has already converted the shared v1 head.
+                    let old = history::History::open(legacy_path)?;
+                    if let Some(ancestor) = old.common_snapshot(id)? {
+                        base = ancestor;
+                    }
+                }
+                latest
+            } else {
+                rewrite = true;
+                let (ancestor, snapshot, id) = history::migrate(legacy_path, &bytes)?;
+                base = ancestor;
+                Latest {
+                    dataset: id.to_string(),
+                    snapshot,
+                }
             }
-            heads.insert(history.unpack(&ciphers[salt].open(envelope)?)?);
-        }
-        let mut versions = heads.clone();
-        versions.insert(local);
-        let empty = BTreeMap::new();
+        } else {
+            Latest {
+                dataset: wqshell_hosts::new_id(),
+                snapshot: Snapshot::default(),
+            }
+        };
+        // Bind user choices to the exact inputs, including which side each came from.
+        let versions = BTreeSet::from([
+            Sha256::new()
+                .chain_update(b"local")
+                .chain_update(serde_json::to_vec(&current)?)
+                .finalize()
+                .into(),
+            Sha256::new()
+                .chain_update(b"base")
+                .chain_update(serde_json::to_vec(&base)?)
+                .finalize()
+                .into(),
+            Sha256::new()
+                .chain_update(b"remote")
+                .chain_update(raw.map_or(&[][..], Vec::as_slice))
+                .finalize()
+                .into(),
+        ]);
         let choices = resolution
             .as_ref()
-            .filter(|resolution| resolution.versions == versions)
-            .map_or(&empty, |resolution| &resolution.choices);
-        let mut head = local;
-        let mut snapshot = current.clone();
-        for remote in &heads {
-            let mut obsolete = false;
-            for candidate in &versions {
-                if history.descends_from(*candidate, *remote)? {
-                    obsolete = true;
-                    break;
-                }
-            }
-            if obsolete {
-                continue;
-            }
-            let remote_id = remote.to_string();
-            let branch_choices = choices
-                .iter()
-                .filter(|(path, _)| path.first() == Some(&remote_id))
-                .map(|(path, side)| (path[1..].to_vec(), *side))
-                .collect();
-            match history.reconcile(head, *remote, device, &branch_choices)? {
-                Reconcile::Ready {
-                    head: merged,
-                    snapshot: next,
-                } => {
-                    head = merged;
-                    snapshot = next;
-                }
-                Reconcile::Conflict(mut conflict) => {
-                    if let Merge::Conflicts(conflicts) = &mut conflict {
-                        let remote_snapshot = history.snapshot(*remote)?;
-                        for conflict in conflicts {
-                            if conflict.object_name.is_none() {
-                                conflict.object_name = object_name(&snapshot, &conflict.path)
-                                    .or_else(|| object_name(&remote_snapshot, &conflict.path));
+            .filter(|r| r.versions == versions)
+            .into_iter()
+            .flat_map(|r| &r.choices)
+            .filter_map(|(path, side)| Some((path.get(1..)?.to_vec(), *side)))
+            .collect();
+        let snapshot =
+            match wqshell_hosts::sync::merge(&base, &current, &remote.snapshot, &choices)? {
+                Merge::Clean(next) => next,
+                mut conflict => {
+                    if let Merge::Conflicts(items) = &mut conflict {
+                        for c in items {
+                            if c.object_name.is_none() {
+                                c.object_name = object_name(&current, &c.path)
+                                    .or_else(|| object_name(&remote.snapshot, &c.path));
                             }
-                            conflict.path.insert(0, remote_id.clone());
+                            c.path.insert(0, "remote".into());
                         }
                     }
                     return Ok(Report {
@@ -284,8 +328,7 @@ fn synchronize(
                         versions,
                     });
                 }
-            }
-        }
+            };
         if join.is_some_and(|confirmed| *confirmed != versions) {
             return Ok(Report {
                 outcome: Outcome::JoinPreview {
@@ -295,37 +338,44 @@ fn synchronize(
                 versions,
             });
         }
-        if !heads.contains(&head) {
-            let new_cipher;
-            let cipher = if let Some(cipher) = ciphers.values().next() {
-                cipher
-            } else {
-                new_cipher = Encryption::new(password, None)?;
-                &new_cipher
-            };
-            let pack = Zeroizing::new(history.pack(head)?);
-            match backend.publish(head, &cipher.seal(&pack)?) {
-                Ok(()) => {}
+        let envelope = if rewrite || snapshot != remote.snapshot {
+            let bytes = Latest {
+                dataset: remote.dataset,
+                snapshot: snapshot.clone(),
+            }
+            .seal(&cipher)?;
+            if store.sync_snapshot()? != current || store.sync_baseline(source)? != saved {
+                return Ok(Report {
+                    outcome: Outcome::LocalChanged,
+                    versions,
+                });
+            }
+            match backend.publish(&bytes) {
+                Ok(()) => bytes,
                 Err(error) if error.is::<backend::ConcurrentPublish>() && attempt < 2 => continue,
                 Err(error) => return Err(error),
             }
-        }
-        if !store.apply_sync_snapshot(&current, &snapshot)? {
-            return Ok(Report {
-                outcome: Outcome::LocalChanged,
-                versions,
-            });
-        }
-        history.set_head(head)?;
+        } else {
+            envelopes
+                .into_iter()
+                .next()
+                .context("missing remote snapshot")?
+        };
+        let applied = store.apply_sync(
+            &current,
+            &snapshot,
+            Some((source, saved.as_deref(), &envelope)),
+        )?;
         return Ok(Report {
-            outcome: Outcome::Updated {
-                #[cfg(test)]
-                entries: history.entries()?,
+            outcome: if applied {
+                Outcome::Updated {}
+            } else {
+                Outcome::LocalChanged
             },
             versions,
         });
     }
-    unreachable!("the last synchronization attempt returns its result")
+    unreachable!()
 }
 
 fn object_name(snapshot: &wqshell_hosts::sync::Snapshot, path: &[String]) -> Option<String> {
@@ -340,44 +390,6 @@ fn object_name(snapshot: &wqshell_hosts::sync::Snapshot, path: &[String]) -> Opt
             Some(format!("{} :{}", host.name, rule.listen_port))
         }
         _ => None,
-    }
-}
-
-#[cfg(test)]
-pub fn entries(path: &Path) -> Result<Vec<Entry>> {
-    let (_lock, history, _) = open_history(path, None)?;
-    history.entries()
-}
-
-#[cfg(test)]
-pub fn restore(store: &Store, path: &Path, id: git2::Oid) -> Result<Vec<Entry>> {
-    let (_lock, history, device) = open_history(path, None)?;
-    let (current, _) = capture_pending(store, &history, &device)?;
-    let restored = history.snapshot(id)?;
-    ensure!(
-        store.apply_sync_snapshot(&current, &restored)?,
-        "configuration changed during restore"
-    );
-    history.capture(&restored, &device, "restore", None)?;
-    history.entries()
-}
-
-fn capture_pending(
-    store: &Store,
-    history: &History,
-    device: &str,
-) -> Result<(wqshell_hosts::sync::Snapshot, git2::Oid)> {
-    store.enable_sync_recording()?;
-    loop {
-        let (snapshot, changes) = store.read_sync_changes()?;
-        if changes.is_empty() {
-            let head = history.capture(&snapshot, device, "save", None)?;
-            return Ok((snapshot, head));
-        }
-        for (id, time, snapshot) in changes {
-            history.capture(&snapshot, device, "save", Some(time))?;
-            store.acknowledge_sync_change(id)?;
-        }
     }
 }
 

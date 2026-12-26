@@ -33,7 +33,7 @@ fn joining_reviews_before_applying_and_rechecks_changed_versions() {
     let location = Location::Folder(storage.path().to_owned());
     let source = Store::open_in_memory().unwrap();
     let target = Store::open_in_memory().unwrap();
-    let review = |versions: &std::collections::BTreeSet<git2::Oid>| {
+    let review = |versions: &std::collections::BTreeSet<[u8; 32]>| {
         super::run_for_setup(
             &target,
             join_state.path(),
@@ -81,7 +81,7 @@ fn joining_reviews_before_applying_and_rechecks_changed_versions() {
 }
 
 #[test]
-fn offline_edits_conflicts_deletions_and_restore_use_shared_git_ancestry() {
+fn offline_edits_conflicts_deletions_use_sqlite_baselines() {
     let shared = tempfile::tempdir().unwrap();
     let state_a = tempfile::tempdir().unwrap();
     let state_b = tempfile::tempdir().unwrap();
@@ -136,19 +136,13 @@ fn offline_edits_conflicts_deletions_and_restore_use_shared_git_ancestry() {
     b.save_host(&remote).unwrap();
     synchronize(&a, state_a.path(), &location, None);
     let report = synchronize(&b, state_b.path(), &location, None);
-    let Outcome::Updated { entries, .. } = report.outcome else {
+    let Outcome::Updated { .. } = report.outcome else {
         panic!("independent edits should merge")
     };
     let merged = b.host(&host.id).unwrap().unwrap();
     assert_eq!(merged.name, local.name);
     assert_eq!(merged.port, remote.port);
-    assert!(entries.iter().any(|entry| entry.revision.action == "merge"));
-    let older = entries.last().unwrap().id;
-    super::restore(&b, state_b.path(), older).unwrap();
-    assert_eq!(
-        super::entries(state_b.path()).unwrap()[0].revision.action,
-        "restore"
-    );
+    assert!(!state_b.path().join("history.git").exists());
 }
 
 #[test]
@@ -193,8 +187,8 @@ fn gist_git_transport_rejects_a_concurrent_publish() {
     let mut two = Gist::test_remote(remote_dir.path());
     assert!(one.fetch().unwrap().is_empty());
     assert!(two.fetch().unwrap().is_empty());
-    one.publish(git2::Oid::zero(), b"first").unwrap();
-    let error = two.publish(git2::Oid::zero(), b"second").unwrap_err();
+    one.publish(b"first").unwrap();
+    let error = two.publish(b"second").unwrap_err();
     assert!(error.is::<super::backend::ConcurrentPublish>(), "{error}");
     assert_eq!(two.fetch().unwrap(), vec![b"first".to_vec()]);
     let commit = repo.head().unwrap().peel_to_commit().unwrap();
@@ -204,13 +198,13 @@ fn gist_git_transport_rejects_a_concurrent_publish() {
     let blob = repo.find_blob(entry.id()).unwrap();
     let document: serde_json::Value = serde_json::from_slice(blob.content()).unwrap();
     assert_eq!(document["format"], "wqshell-sync");
-    assert_eq!(document["version"], 1);
+    assert_eq!(document["version"], 2);
     assert_eq!(document["revision"], 1);
     assert!(document["updated_at"].is_string());
     assert_eq!(document["encryption"]["cipher"], "aes-256-gcm");
     assert_eq!(document["payload"], "Zmlyc3Q=");
 
-    two.publish(git2::Oid::zero(), b"next").unwrap();
+    two.publish(b"next").unwrap();
     assert_eq!(one.fetch().unwrap(), vec![b"next".to_vec()]);
     let commit = repo.head().unwrap().peel_to_commit().unwrap();
     let tree = commit.tree().unwrap();
@@ -224,15 +218,15 @@ fn gist_git_transport_rejects_a_concurrent_publish() {
 fn an_upload_with_a_lost_acknowledgement_is_not_repeated() {
     use super::{
         backend::{Backend, Folder},
-        capture_pending, open_history, synchronize,
+        synchronize,
     };
     struct DisconnectAfterWrite(Folder);
     impl Backend for DisconnectAfterWrite {
         fn fetch(&mut self) -> anyhow::Result<Vec<Vec<u8>>> {
             self.0.fetch()
         }
-        fn publish(&mut self, head: git2::Oid, payload: &[u8]) -> anyhow::Result<()> {
-            self.0.publish(head, payload)?;
+        fn publish(&mut self, payload: &[u8]) -> anyhow::Result<()> {
+            self.0.publish(payload)?;
             anyhow::bail!("connection closed after the upload")
         }
     }
@@ -242,39 +236,33 @@ fn an_upload_with_a_lost_acknowledgement_is_not_repeated() {
     let store = Store::open_in_memory().unwrap();
     let host = Host::new("production", "example.test", "ops");
     store.save_host(&host).unwrap();
-    let (_lock, history, device) = open_history(state.path(), None).unwrap();
-    let (current, local) = capture_pending(&store, &history, &device).unwrap();
     let mut interrupted = DisconnectAfterWrite(Folder(storage.path().to_owned(), 0));
     assert!(
         synchronize(
             &store,
-            &history,
-            &device,
+            state.path(),
+            "test",
             &mut interrupted,
             "test sync password",
             None,
-            current.clone(),
-            local,
             None,
         )
         .is_err()
     );
     let report = synchronize(
         &store,
-        &history,
-        &device,
+        state.path(),
+        "test",
         &mut interrupted,
         "test sync password",
         None,
-        current,
-        local,
         None,
     )
     .unwrap();
-    let Outcome::Updated { entries, .. } = report.outcome else {
+    let Outcome::Updated { .. } = report.outcome else {
         panic!("retry should find its existing upload")
     };
-    assert_eq!(entries.len(), 1);
+    assert!(store.sync_baseline("test").unwrap().is_some());
     assert_eq!(std::fs::read_dir(storage.path()).unwrap().count(), 1);
 }
 
@@ -526,7 +514,7 @@ fn shared_key_catalog_reuses_verified_keys_and_configures_missing_files_once() {
 
 #[test]
 fn switching_sources_keeps_separate_merge_heads_and_resumes_on_manual_sync() {
-    use super::{config, history::History};
+    use super::config;
     let state = tempfile::tempdir().unwrap();
     let root = state.path();
     let a = Location::Folder(root.join("a"));
@@ -541,7 +529,7 @@ fn switching_sources_keeps_separate_merge_heads_and_resumes_on_manual_sync() {
         assert!(matches!(report.outcome, Outcome::Updated { .. }));
     };
     let head = |location: &Location| {
-        History::open(&config::history_path(root, location).unwrap()).unwrap().head().unwrap().unwrap()
+        store.sync_baseline(&config::key(location).unwrap()).unwrap().unwrap()
     };
     let mut host = Host::new("original", "example.test", "ops");
     store.save_host(&host).unwrap();
@@ -558,4 +546,88 @@ fn switching_sources_keeps_separate_merge_heads_and_resumes_on_manual_sync() {
     assert_ne!(head(&a), first);
     assert_eq!(head(&b), second);
     assert_eq!(config::profiles(root).unwrap().len(), 2);
+}
+
+#[test]
+fn legacy_pack_migrates_once_and_offline_deletion_survives_restart() {
+    use super::{
+        backend::{Backend, Folder},
+        config,
+        crypto::Encryption,
+        history::History,
+    };
+    let root = tempfile::tempdir().unwrap();
+    let cloud = tempfile::tempdir().unwrap();
+    let path = root.path().join("hosts.db");
+    let store = Store::open(&path).unwrap();
+    let location = Location::Folder(cloud.path().to_owned());
+    let mut host = Host::new("node-000", "example.test", "ops");
+    store.save_host(&host).unwrap();
+    let old = History::open(&config::history_path(root.path(), &location).unwrap()).unwrap();
+    let id = old
+        .capture(&store.sync_snapshot().unwrap(), "old", "save", None)
+        .unwrap();
+    let cipher = Encryption::new("test sync password", None).unwrap();
+    let mut folder = Folder(cloud.path().to_owned(), 0);
+    folder
+        .publish(&cipher.seal(&old.pack(id).unwrap()).unwrap())
+        .unwrap();
+    let file = cloud.path().join("wqshell-sync.json");
+    let read = || std::fs::read(&file).unwrap();
+    let mut legacy: serde_json::Value = serde_json::from_slice(&read()).unwrap();
+    legacy["version"] = 1.into();
+    std::fs::write(&file, serde_json::to_vec(&legacy).unwrap()).unwrap();
+    synchronize(&store, root.path(), &location, None);
+    let first = read();
+    let key = config::key(&location).unwrap();
+    let saved = store.sync_baseline(&key).unwrap().unwrap();
+    assert_eq!(saved, folder.fetch().unwrap()[0]);
+    assert!(cipher.open(&saved).unwrap().starts_with(super::PREFIX));
+    synchronize(&store, root.path(), &location, None);
+    assert_eq!(first, read());
+    for i in 1..=100 {
+        host.name = format!("node-{i:03}");
+        store.save_host(&host).unwrap();
+    }
+    assert_eq!(store.sync_baseline(&key).unwrap().unwrap(), saved);
+    synchronize(&store, root.path(), &location, None);
+    assert_eq!(first.len(), read().len());
+    assert_eq!(old.head().unwrap(), Some(id));
+    drop(store);
+    let peer = Store::open_in_memory().unwrap();
+    let peer_state = tempfile::tempdir().unwrap();
+    synchronize(&peer, peer_state.path(), &location, None);
+    peer.delete_host(&host.id).unwrap();
+    synchronize(&peer, peer_state.path(), &location, None);
+    let reopened = Store::open(&path).unwrap();
+    synchronize(&reopened, root.path(), &location, None);
+    assert!(reopened.host(&host.id).unwrap().is_none());
+}
+
+#[test]
+fn stale_snapshot_or_baseline_cannot_advance_sync() {
+    let store = Store::open_in_memory().unwrap();
+    let empty = store.sync_snapshot().unwrap();
+    store
+        .save_host(&Host::new("node", "example.test", "ops"))
+        .unwrap();
+    assert!(
+        !store
+            .apply_sync(&empty, &empty, Some(("source", None, b"stale")))
+            .unwrap()
+    );
+    assert!(store.sync_baseline("source").unwrap().is_none());
+    let local = store.sync_snapshot().unwrap();
+    assert!(
+        store
+            .apply_sync(&local, &local, Some(("source", None, b"saved")))
+            .unwrap()
+    );
+    assert!(
+        !store
+            .apply_sync(&local, &empty, Some(("source", None, b"lost")))
+            .unwrap()
+    );
+    assert_eq!(store.sync_snapshot().unwrap(), local);
+    assert_eq!(store.sync_baseline("source").unwrap().unwrap(), b"saved");
 }

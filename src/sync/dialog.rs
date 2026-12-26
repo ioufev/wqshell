@@ -296,7 +296,7 @@ pub(crate) struct SyncForm {
     confirmation: Entity<InputState>,
     setup: Option<Setup>,
     join_password_step: bool,
-    join_preview: Option<(usize, usize, std::collections::BTreeSet<git2::Oid>)>,
+    join_preview: Option<(usize, usize, std::collections::BTreeSet<[u8; 32]>)>,
     last_success: Option<chrono::DateTime<chrono::Local>>,
     saved_password: Option<Zeroizing<String>>,
     editing_connection: bool,
@@ -308,7 +308,7 @@ pub(crate) struct SyncForm {
     running: bool,
     status: Option<(String, bool)>,
     conflicts: Vec<Conflict>,
-    versions: std::collections::BTreeSet<git2::Oid>,
+    versions: std::collections::BTreeSet<[u8; 32]>,
     choices: BTreeMap<Vec<String>, Side>,
 }
 

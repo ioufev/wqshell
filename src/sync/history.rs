@@ -1,9 +1,12 @@
 use std::{collections::BTreeMap, io::Write, path::Path};
 
 use anyhow::{Context, Result, bail, ensure};
-use git2::{Buf, ErrorCode, ObjectType, Oid, Repository, Signature};
-use wqshell_hosts::sync::{self, Merge, Side, Snapshot};
+#[cfg(test)]
+use git2::{Buf, Signature};
+use git2::{ErrorCode, ObjectType, Oid, Repository};
+#[cfg(test)]
 use serde::{Deserialize, Serialize};
+use wqshell_hosts::sync::Snapshot;
 
 const HEAD: &str = "refs/heads/connections";
 const MAX_RECORD: usize = 1024 * 1024;
@@ -11,22 +14,12 @@ pub const MAX_PACK: usize = 16 * 1024 * 1024;
 
 pub struct History(Repository);
 
+#[cfg(test)]
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Revision {
     pub device: String,
     pub number: u64,
     pub action: String,
-}
-
-#[cfg(test)]
-pub struct Entry {
-    pub id: Oid,
-    pub revision: Revision,
-}
-
-pub enum Reconcile {
-    Ready { head: Oid, snapshot: Snapshot },
-    Conflict(Merge),
 }
 
 impl History {
@@ -46,11 +39,14 @@ impl History {
         }
     }
 
+    #[cfg(test)]
     pub fn set_head(&self, head: Oid) -> Result<()> {
-        self.0.reference(HEAD, head, true, "wqshell synchronization")?;
+        self.0
+            .reference(HEAD, head, true, "wqshell synchronization")?;
         Ok(())
     }
 
+    #[cfg(test)]
     pub fn commit(
         &self,
         snapshot: &Snapshot,
@@ -91,7 +87,11 @@ impl History {
             action: action.to_owned(),
         })?;
         let signature = if let Some(seconds) = recorded_at {
-            Signature::new("wqshell", "sync@wqshell.invalid", &git2::Time::new(seconds, 0))?
+            Signature::new(
+                "wqshell",
+                "sync@wqshell.invalid",
+                &git2::Time::new(seconds, 0),
+            )?
         } else {
             Signature::now("wqshell", "sync@wqshell.invalid")?
         };
@@ -105,6 +105,7 @@ impl History {
         )?)
     }
 
+    #[cfg(test)]
     fn records<T: Serialize>(&self, records: &BTreeMap<String, T>) -> Result<Oid> {
         let mut tree = self.0.treebuilder(None)?;
         for (id, value) in records {
@@ -170,6 +171,7 @@ impl History {
         Ok(snapshot)
     }
 
+    #[cfg(test)]
     fn revision(&self, id: Oid) -> Result<Revision> {
         Ok(serde_json::from_slice(
             self.0.find_commit(id)?.message_bytes(),
@@ -177,24 +179,6 @@ impl History {
     }
 
     #[cfg(test)]
-    pub fn entries(&self) -> Result<Vec<Entry>> {
-        let Some(head) = self.head()? else {
-            return Ok(Vec::new());
-        };
-        let mut walk = self.0.revwalk()?;
-        walk.set_sorting(git2::Sort::TOPOLOGICAL | git2::Sort::TIME)?;
-        walk.push(head)?;
-        walk.take(100)
-            .map(|id| {
-                let id = id?;
-                Ok(Entry {
-                    id,
-                    revision: self.revision(id)?,
-                })
-            })
-            .collect()
-    }
-
     pub fn capture(
         &self,
         snapshot: &Snapshot,
@@ -219,48 +203,7 @@ impl History {
         Ok(head)
     }
 
-    pub fn descends_from(&self, child: Oid, ancestor: Oid) -> Result<bool> {
-        Ok(child != ancestor && self.0.graph_descendant_of(child, ancestor)?)
-    }
-
-    pub fn reconcile(
-        &self,
-        local: Oid,
-        remote: Oid,
-        device: &str,
-        resolutions: &BTreeMap<Vec<String>, Side>,
-    ) -> Result<Reconcile> {
-        let base = match self.0.merge_base(local, remote) {
-            Ok(base) if base == local => {
-                return Ok(Reconcile::Ready {
-                    head: remote,
-                    snapshot: self.snapshot(remote)?,
-                });
-            }
-            Ok(base) if base == remote => {
-                return Ok(Reconcile::Ready {
-                    head: local,
-                    snapshot: self.snapshot(local)?,
-                });
-            }
-            Ok(base) => self.snapshot(base)?,
-            Err(error) if error.code() == ErrorCode::NotFound => Snapshot::default(),
-            Err(error) => return Err(error.into()),
-        };
-        match sync::merge(
-            &base,
-            &self.snapshot(local)?,
-            &self.snapshot(remote)?,
-            resolutions,
-        )? {
-            Merge::Clean(snapshot) => {
-                let head = self.commit(&snapshot, &[local, remote], device, "merge", None)?;
-                Ok(Reconcile::Ready { head, snapshot })
-            }
-            conflict => Ok(Reconcile::Conflict(conflict)),
-        }
-    }
-
+    #[cfg(test)]
     pub fn pack(&self, head: Oid) -> Result<Vec<u8>> {
         let mut walk = self.0.revwalk()?;
         walk.push(head)?;
@@ -278,6 +221,20 @@ impl History {
         Ok(result)
     }
 
+    pub fn common_snapshot(&self, id: Oid) -> Result<Option<Snapshot>> {
+        let Some(local) = self.head()? else {
+            return Ok(None);
+        };
+        if !self.0.odb()?.exists(id) {
+            return Ok(None);
+        }
+        match self.0.merge_base(local, id) {
+            Ok(base) => Ok(Some(self.snapshot(base)?)),
+            Err(e) if e.code() == ErrorCode::NotFound => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+
     pub fn unpack(&self, bytes: &[u8]) -> Result<Oid> {
         if bytes.len() < 32 || bytes.len() > MAX_PACK + 20 {
             bail!("invalid configuration history size");
@@ -293,4 +250,28 @@ impl History {
         self.snapshot(head)?;
         Ok(head)
     }
+}
+
+// Decode the old pack in a disposable repository. Never mutate the old local history.
+pub fn migrate(path: &Path, bytes: &[u8]) -> Result<(Snapshot, Snapshot, Oid)> {
+    let dir = tempfile::tempdir()?;
+    let repo = History::open(dir.path())?;
+    let head = repo.unpack(bytes)?;
+    let mut base = Snapshot::default();
+    if path.join("HEAD").is_file() {
+        let old = History::open(path)?;
+        if let Some(local) = old.head()? {
+            repo.0.odb()?.add_disk_alternate(
+                path.join("objects")
+                    .to_str()
+                    .context("invalid history path")?,
+            )?;
+            match repo.0.merge_base(local, head) {
+                Ok(id) => base = repo.snapshot(id)?,
+                Err(e) if e.code() == ErrorCode::NotFound => (),
+                Err(e) => return Err(e.into()),
+            }
+        }
+    }
+    Ok((base, repo.snapshot(head)?, head))
 }

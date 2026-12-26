@@ -383,7 +383,7 @@ impl Backend for Cloud<'_> {
         Ok(payload.into_iter().collect())
     }
 
-    fn publish(&mut self, _: git2::Oid, payload: &[u8]) -> Result<()> {
+    fn publish(&mut self, payload: &[u8]) -> Result<()> {
         ensure!(
             !matches!(self.remote, Remote::Unread),
             "fetch before publishing"
@@ -736,7 +736,7 @@ mod tests {
             )
             .unwrap();
             assert_eq!(cloud.fetch().unwrap(), vec![b"windows".to_vec()]);
-            let result = cloud.publish(git2::Oid::zero(), b"mac");
+            let result = cloud.publish(b"mac");
             if changed {
                 assert!(result.unwrap_err().is::<ConcurrentPublish>());
             } else {
@@ -867,11 +867,11 @@ mod tests {
                 cloud = cloud.create_missing_dav_directory();
             }
             assert!(cloud.fetch().unwrap().is_empty());
-            cloud.publish(git2::Oid::zero(), b"new ciphertext").unwrap();
+            cloud.publish(b"new ciphertext").unwrap();
             assert_eq!(cloud.fetch().unwrap(), vec![b"new ciphertext".to_vec()]);
             assert!(
                 cloud
-                    .publish(git2::Oid::zero(), b"next")
+                    .publish(b"next")
                     .unwrap_err()
                     .is::<ConcurrentPublish>()
             );

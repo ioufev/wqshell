@@ -152,7 +152,7 @@ pub fn history_path(root: &Path, location: &Location) -> Result<PathBuf> {
     })
 }
 
-fn key(location: &Location) -> Result<String> {
+pub(super) fn key(location: &Location) -> Result<String> {
     use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
     Ok(format!(
         "sync/{}",

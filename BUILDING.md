@@ -160,6 +160,6 @@ WQSHELL_GOOGLE_CLIENT_ID = "你的 Google Desktop OAuth Client ID"
 - **WebDAV**：新配置默认推荐坚果云，预填服务器地址，使用账号邮箱和第三方应用密码。其他 WebDAV 服务可填写已存在的 HTTPS 文件夹和对应凭据。 [生成坚果云应用密码](https://help.jianguoyun.com/?p=2064)
 - **S3**：输入路径式 HTTPS 地址，例如 `https://s3.example.com/my-bucket/wqshell/`，然后填写区域和密钥。同步凭据需要该前缀的列出、获取和写入权限。
 
-GitHub Gist、WebDAV（含坚果云）、S3 和 Google Drive 统一使用 `wqshell-sync.json`。版本号、更新时间和加密参数可见，`payload` 为经过 Base64 编码的密文。旧版设备文件不会被读取或删除。升级时，请先用保有完整本地配置的设备创建同步，再让其他设备加入。
+GitHub Gist、WebDAV（含坚果云）、S3 和 Google Drive 统一使用 `wqshell-sync.json`。版本号、更新时间和加密参数可见，`payload` 为经过 Base64 编码的密文。请先升级所有设备。首次成功同步会将旧版单文件中的 Git 历史转换为版本 2 的最新快照。旧客户端无法读取新版文件。无共同基线时会合并两端记录，无法自动判断缺失项是否曾被删除。
 
-wqshell 在本地 Git 裸仓库中保存配置历史，上传前使用 Argon2id 派生密钥并用 AES-256-GCM 加密 Git 数据。同步历史的恢复动作会生成新版本。首次引入同步后，Windows 原生编译还需要 Perl 和 NASM，以便构建静态链接的 OpenSSL。
+wqshell 使用 Argon2id 派生密钥并用 AES-256-GCM 加密快照。每个来源的最新同步基线与本地配置在同一 SQLite 事务中更新。合并结果与远端快照一致时无需上传。旧版本地 Git 仓库和云服务自身的文件版本不会被清除。首次引入同步后，Windows 原生编译还需要 Perl 和 NASM，以便构建静态链接的 OpenSSL。

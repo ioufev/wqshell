@@ -3,7 +3,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result};
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 
 use crate::model::{
     AuthMethod, ConnectionBackup, Credential, CredentialKind, DirectoryBookmark, ForwardDirection,
@@ -189,11 +189,10 @@ impl Store {
             migration.commit()?;
         }
         conn.execute_batch(
-            "CREATE TABLE IF NOT EXISTS sync_recording (enabled INTEGER NOT NULL);
-             CREATE TABLE IF NOT EXISTS sync_pending (
-                 id INTEGER PRIMARY KEY AUTOINCREMENT,
-                 recorded_at INTEGER NOT NULL,
-                 snapshot TEXT NOT NULL
+            "DROP TABLE IF EXISTS sync_pending;
+             DROP TABLE IF EXISTS sync_recording;
+             CREATE TABLE IF NOT EXISTS sync_baselines (
+                 source TEXT PRIMARY KEY, envelope BLOB NOT NULL
              );
              CREATE TABLE IF NOT EXISTS credential_order (
                  credential_id TEXT PRIMARY KEY REFERENCES credentials(id) ON DELETE CASCADE,
@@ -305,76 +304,15 @@ impl Store {
         self.conn.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    pub fn enable_sync_recording(&self) -> Result<()> {
-        let mut conn = self.conn();
-        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let enabled: bool =
-            tx.query_row("SELECT EXISTS(SELECT 1 FROM sync_recording)", [], |row| {
-                row.get(0)
-            })?;
-        if !enabled {
-            tx.execute("INSERT INTO sync_recording VALUES (1)", [])?;
-            Self::record_sync_change(&tx)?;
-        }
-        tx.commit()?;
-        Ok(())
-    }
-
-    pub fn read_sync_changes(
-        &self,
-    ) -> Result<(
-        crate::sync::Snapshot,
-        Vec<(i64, i64, crate::sync::Snapshot)>,
-    )> {
-        let mut conn = self.conn();
-        let tx = conn.transaction()?;
-        let mut stmt =
-            tx.prepare("SELECT id, recorded_at, snapshot FROM sync_pending ORDER BY id LIMIT 128")?;
-        let rows = stmt.query_map([], |row| {
-            Ok((
-                row.get::<_, i64>(0)?,
-                row.get::<_, i64>(1)?,
-                row.get::<_, String>(2)?,
-            ))
-        })?;
-        let changes = rows
-            .map(|row| {
-                let (id, time, snapshot) = row?;
-                Ok((id, time, serde_json::from_str(&snapshot)?))
-            })
-            .collect::<Result<_>>()?;
-        let snapshot = Self::read_sync_snapshot(&tx)?;
-        drop(stmt);
-        tx.commit()?;
-        Ok((snapshot, changes))
-    }
-
-    pub fn acknowledge_sync_change(&self, id: i64) -> Result<()> {
-        self.conn()
-            .execute("DELETE FROM sync_pending WHERE id=?1", [id])?;
-        Ok(())
-    }
-
-    fn record_sync_change(conn: &Connection) -> Result<()> {
-        let enabled: bool =
-            conn.query_row("SELECT EXISTS(SELECT 1 FROM sync_recording)", [], |row| {
-                row.get(0)
-            })?;
-        if enabled {
-            let snapshot = serde_json::to_string(&Self::read_sync_snapshot(conn)?)?;
-            conn.execute(
-                "INSERT INTO sync_pending(recorded_at,snapshot) VALUES (unixepoch(),?1)",
-                [snapshot],
-            )?;
-        }
-        Ok(())
+    pub fn sync_baseline(&self, source: &str) -> Result<Option<Vec<u8>>> {
+        Ok(self.conn().query_row("SELECT envelope FROM sync_baselines WHERE source=?1",
+            [source], |row| row.get(0)).optional()?)
     }
 
     fn syncable_change<T>(&self, edit: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let result = edit(&tx)?;
-        Self::record_sync_change(&tx)?;
         tx.commit()?;
         Ok(result)
     }
@@ -606,7 +544,6 @@ impl Store {
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         Self::write_host(&tx, host)?;
-        Self::record_sync_change(&tx)?;
         tx.commit()?;
         Ok(())
     }
@@ -683,7 +620,6 @@ impl Store {
             rule.host_id = host.id.clone();
             Self::write_forward_rule(&tx, &rule)?;
         }
-        Self::record_sync_change(&tx)?;
         tx.commit()?;
         Ok(host)
     }
@@ -833,15 +769,37 @@ impl Store {
         expected: &crate::sync::Snapshot,
         next: &crate::sync::Snapshot,
     ) -> Result<bool> {
+        self.apply_sync(expected, next, None)
+    }
+
+    // Update the encrypted common ancestor and local records in one transaction.
+    pub fn apply_sync(
+        &self,
+        expected: &crate::sync::Snapshot,
+        next: &crate::sync::Snapshot,
+        baseline: Option<(&str, Option<&[u8]>, &[u8])>,
+    ) -> Result<bool> {
         next.validate()?;
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let pending: bool =
-            tx.query_row("SELECT EXISTS(SELECT 1 FROM sync_pending)", [], |row| {
-                row.get(0)
-            })?;
-        if pending || Self::read_sync_snapshot(&tx)? != *expected {
+        if Self::read_sync_snapshot(&tx)? != *expected {
             return Ok(false);
+        }
+        if let Some((source, previous, envelope)) = baseline {
+            let saved: Option<Vec<u8>> = tx.query_row(
+                "SELECT envelope FROM sync_baselines WHERE source=?1",
+                [source], |row| row.get(0),
+            ).optional()?;
+            if saved.as_deref() != previous {
+                return Ok(false);
+            }
+            if previous != Some(envelope) {
+                tx.execute(
+                    "INSERT INTO sync_baselines(source,envelope) VALUES (?1,?2)
+                     ON CONFLICT(source) DO UPDATE SET envelope=excluded.envelope",
+                    rusqlite::params![source, envelope],
+                )?;
+            }
         }
         let old_hosts = Self::read_hosts(&tx)?;
         let bindings: HashMap<_, _> = old_hosts
@@ -1225,7 +1183,6 @@ impl Store {
                 .context("bookmark references a missing host")?;
             Self::write_directory_bookmark(&tx, host_id, &bookmark.path)?;
         }
-        Self::record_sync_change(&tx)?;
         tx.commit()?;
         Ok(backup.hosts.len())
     }
@@ -1653,7 +1610,6 @@ impl Store {
             [id],
         )?;
         tx.execute("DELETE FROM credentials WHERE id = ?1", [id])?;
-        Self::record_sync_change(&tx)?;
         Self::bind_available_shared_keys(&tx)?;
         tx.commit()?;
         Ok(())
