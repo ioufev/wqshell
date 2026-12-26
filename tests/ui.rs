@@ -2244,7 +2244,7 @@ fn shell_tabs_switch_host_scoped_tool_tabs(cx: &mut TestAppContext) {
             workspace.insert_process_output_for_layout_test(
                 &alpha_id,
                 &format!(
-                    "20 root 3.5 2048 java -jar app.jar\n10 deploy 12.0 4096 python worker.py {}\n",
+                    "20\troot:0\t3.5\t2048\t1\tjava -jar app.jar\n10\tdeploy:100000:0:100000\t12.0\t4096\t2\tpython worker.py {}\n",
                     "--long-argument=value ".repeat(100)
                 ),
                 cx,
@@ -2314,6 +2314,14 @@ fn shell_tabs_switch_host_scoped_tool_tabs(cx: &mut TestAppContext) {
         window.render_frame(cx);
         assert!(window.try_find("process-details").is_some());
         assert!(window.try_find("copy-process-detail-command").is_some());
+        assert!(window.try_find("copy-process-detail-pid").is_some());
+        assert!(window.try_find("process-uid-map").is_none());
+        window.press("escape", cx);
+        window.render_frame(cx);
+        window.double_click("process-row-10", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("process-uid-map").is_some());
+        assert!(window.find("process-command-scroll").bounds().size.height <= px(124.));
         window.press("escape", cx);
         window.render_frame(cx);
         assert!(window.try_find("process-details").is_none());

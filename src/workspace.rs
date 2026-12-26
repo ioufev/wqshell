@@ -6010,14 +6010,15 @@ impl Workspace {
             .detach();
         }
         let expanded = cx.new(|_| false);
-        window.open_dialog(cx, move |dialog, window, _| {
+        window.open_dialog(cx, move |dialog, window, cx| {
             let process = process.clone();
             let details = details.clone();
             let expanded = expanded.clone();
             let width = (window.viewport_size().width - px(56.)).clamp(px(0.), px(700.));
-            let height = (window.viewport_size().height - px(150.)).clamp(px(100.), px(500.));
+            let height = (window.viewport_size().height - px(150.)).clamp(px(100.), px(670.));
             dialog
-                .title(process.name().to_owned())
+                .title(t!("Process details"))
+                .bg(visual::detail_canvas(cx))
                 .width(width)
                 .content(move |body, _, cx| {
                     let lookup = details.read(cx);
@@ -6033,23 +6034,10 @@ impl Workspace {
                         .filter(|command| !command.is_empty())
                         .unwrap_or(&process.command)
                         .to_owned();
-                    let memory = if process.memory_percent > 0. {
-                        format!(
-                            "{} ({:.1}%)",
-                            format_bytes(process.memory),
-                            process.memory_percent
-                        )
-                    } else {
-                        format_bytes(process.memory)
-                    };
-                    let mut fields = vec![
-                        (t!("Parent process"), value(0)),
-                        (t!("Status"), process_state_label(&value(1))),
+                    let fields = [
                         (t!("Start time"), value(2)),
                         (t!("Running time"), value(3)),
-                        (t!("CPU"), if process.cpu.is_finite() { format!("{:.1}%", process.cpu) } else { "—".into() }),
                         (t!("CPU time"), value(4)),
-                        (t!("Resident memory"), memory),
                         (
                             t!("Virtual memory"),
                             value(5)
@@ -6058,17 +6046,21 @@ impl Workspace {
                                 .map(|kib| format_bytes(kib.saturating_mul(1024)))
                                 .unwrap_or_else(|| "—".into()),
                         ),
-                        (t!("Threads"), value(6)),
+                        (t!("Parent process"), value(0)),
                     ];
-                    if let Some(uid) = process.uids.effective {
-                        let label = if process.uids.namespace.is_some() { t!("Host UID") } else { "UID".into() };
-                        fields.push((label, uid.to_string()));
-                    }
-                    if let Some(uid) = process.uids.namespace {
-                        fields.push((t!("Namespace UID"), uid.to_string()));
-                    }
-                    if let Some(uid) = process.uids.mapped_root {
-                        fields.push((t!("Mapped root UID"), uid.to_string()));
+                    let mut identity = vec![];
+                    let mapped = process.uids.namespace.is_some() || process.uids.mapped_root.is_some();
+                    if mapped {
+                        identity.push((t!("User"), process.user.clone()));
+                        for (label, uid) in [
+                            (t!("Host UID"), process.uids.effective),
+                            (t!("Namespace UID"), process.uids.namespace),
+                            (t!("Mapped root UID"), process.uids.mapped_root),
+                        ] {
+                            if let Some(uid) = uid {
+                                identity.push((label, uid.to_string()));
+                            }
+                        }
                     }
                     let more = [
                         (t!("Terminal"), value(7)),
@@ -6077,36 +6069,178 @@ impl Workspace {
                         (t!("Direct children"), value(10)),
                         (t!("All descendants"), value(11)),
                     ];
-                    let grid = |fields: &[(std::borrow::Cow<'static, str>, String)]| {
-                        v_flex().children(fields.chunks(if width >= px(560.) { 2 } else { 1 }).map(
-                            |fields| {
-                                h_flex().items_start().gap_5().children(fields.iter().map(
-                                    |(label, value)| {
-                                        h_flex()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .gap_2()
-                                            .py_1()
-                                            .text_sm()
-                                            .items_start()
-                                            .border_b_1()
-                                            .border_color(visual::subtle_divider(cx))
-                                            .child(
-                                                div()
-                                                    .flex_none()
-                                                    .w(px(106.))
-                                                    .text_color(cx.theme().muted_foreground)
-                                                    .child(label.clone()),
-                                            )
-                                            .child(div().min_w_0().child(value.clone()))
-                                    },
-                                ))
-                            },
-                        ))
-                    };
+                    let grid =
+                        |group: &'static str, fields: &[(std::borrow::Cow<'static, str>, String)]| {
+                            v_flex().children(fields.chunks(if width >= px(560.) { 2 } else { 1 }).map(
+                                |fields| {
+                                    h_flex().items_start().gap_5().children(fields.iter().map(
+                                        |(label, value)| {
+                                            h_flex()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .gap_2()
+                                                .py_1()
+                                                .text_sm()
+                                                .items_start()
+                                                .child(
+                                                    div()
+                                                        .flex_none()
+                                                        .w(px(106.))
+                                                        .text_color(cx.theme().muted_foreground)
+                                                        .child(label.clone()),
+                                                )
+                                                .child(crate::dialog_input::selectable_text(
+                                                    ElementId::Name(
+                                                        format!("process-{group}-{label}").into(),
+                                                    ),
+                                                    value,
+                                                ))
+                                        },
+                                    ))
+                                },
+                            ))
+                        };
                     let show_more = *expanded.read(cx);
                     let toggle = expanded.clone();
                     let pid = process.pid;
+                    let dark = cx.theme().is_dark();
+                    let tint = |light, night| Hsla::from(rgb(if dark { night } else { light }));
+                    let blue = tint(0x2453af, 0x93c5fd);
+                    let mut subtitle = format!("{} · PID {pid}", process.user);
+                    if !mapped && let Some(uid) = process.uids.effective {
+                        subtitle.push_str(&format!(" · UID {uid}"));
+                    }
+                    let summary = v_flex()
+                        .gap_1()
+                        .child(
+                            h_flex()
+                                .gap_2()
+                                .flex_wrap()
+                                .child(
+                                    crate::dialog_input::selectable_text(
+                                        "process-name",
+                                        &process.name(),
+                                    )
+                                    .text_size(px(20.))
+                                    .font_weight(FontWeight::SEMIBOLD),
+                                )
+                                .when_some(detail.and_then(|d| d.field(1)), |row, state| {
+                                    let color = match state.as_bytes().first() {
+                                        Some(b'R') => tint(0x006643, 0x80f2bf),
+                                        Some(b'S') => blue,
+                                        Some(b'D') => tint(0x924000, 0xffcc80),
+                                        Some(b'Z') => tint(0xb01935, 0xffa5ae),
+                                        _ => tint(0x41485a, 0xe1e5ee),
+                                    };
+                                    row.child(
+                                        div()
+                                            .rounded_full()
+                                            .px_2()
+                                            .py_0p5()
+                                            .text_xs()
+                                            .text_color(color)
+                                            .bg(color.opacity(0.11))
+                                            .child(process_state_label(state)),
+                                    )
+                                }),
+                        )
+                        .child(
+                            h_flex()
+                                .gap_1()
+                                .flex_wrap()
+                                .text_sm()
+                                .child(crate::dialog_input::selectable_text(
+                                    "process-identity",
+                                    &subtitle,
+                                ))
+                                .child(
+                                    Button::new("copy-process-detail-pid")
+                                        .small()
+                                        .tool_action(IconName::Copy, false)
+                                        .tooltip(t!("Copy PID"))
+                                        .on_click(move |_, _, cx| {
+                                            cx.write_to_clipboard(ClipboardItem::new_string(
+                                                pid.to_string(),
+                                            ))
+                                        }),
+                                ),
+                        );
+                    let metric = |id: &'static str,
+                                  label: std::borrow::Cow<'static, str>,
+                                  text: String,
+                                  color: Hsla,
+                                  percent: Option<f64>| {
+                        visual::detail_section(cx)
+                            .when(width >= px(480.), |tile| tile.flex_1())
+                            .min_w_0()
+                            .gap_1()
+                            .px_3()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(label),
+                            )
+                            .child(
+                                crate::dialog_input::selectable_text(id, &text)
+                                    .text_size(px(if width < px(600.) { 16. } else { 20. }))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(color),
+                            )
+                            .when_some(percent.filter(|p| p.is_finite()), |tile, p| {
+                                tile.child(
+                                    div()
+                                        .h(px(3.))
+                                        .rounded_full()
+                                        .bg(color.opacity(0.12))
+                                        .child(
+                                            div()
+                                                .h_full()
+                                                .rounded_full()
+                                                .bg(color)
+                                                .w(relative((p / 100.).clamp(0., 1.) as f32)),
+                                        ),
+                                )
+                            })
+                    };
+                    let cpu = process.cpu;
+                    let mem = process.memory_percent;
+                    let mut memory = format_bytes(process.memory);
+                    if mem > 0. {
+                        memory.push_str(&format!(" ({mem:.1}%)"));
+                    }
+                    let metrics = h_flex()
+                        .items_stretch()
+                        .gap_2()
+                        .when(width < px(480.), |row| row.flex_col())
+                        .child(metric(
+                            "process-cpu",
+                            t!("CPU"),
+                            if cpu.is_finite() {
+                                format!("{cpu:.1}%")
+                            } else {
+                                "—".into()
+                            },
+                            blue,
+                            Some(cpu as f64),
+                        ))
+                        .child(
+                            metric(
+                                "process-rss",
+                                t!("Resident memory"),
+                                memory,
+                                tint(0x6941bb, 0xc4a5ff),
+                                Some(mem as f64),
+                            )
+                            .when(width >= px(480.), |tile| tile.flex_basis(relative(0.25))),
+                        )
+                        .child(metric(
+                            "process-threads",
+                            t!("Threads"),
+                            value(6),
+                            tint(0x007669, 0x69e5cf),
+                            None,
+                        ));
                     body.child(
                         div()
                             .id("process-details")
@@ -6116,25 +6250,8 @@ impl Workspace {
                             .child(
                                 v_flex()
                                     .gap_2()
-                                    .child(
-                                        h_flex()
-                                            .gap_2()
-                                            .text_sm()
-                                            .text_color(cx.theme().muted_foreground)
-                                            .child(format!("PID {pid} · {}", process.user))
-                                            .when_some(
-                                                detail.and_then(|detail| detail.field(1)),
-                                                |row, state| {
-                                                    row.child(
-                                                        div()
-                                                            .rounded_md()
-                                                            .px_2()
-                                                            .bg(visual::canvas(cx))
-                                                            .child(process_state_label(state)),
-                                                    )
-                                                },
-                                            ),
-                                    )
+                                    .child(visual::process_banner(summary, cx))
+                                    .child(metrics)
                                     .when(lookup.is_none(), |body| {
                                         body.child(
                                             div()
@@ -6151,7 +6268,64 @@ impl Workspace {
                                                 .child(t!("Process detail unavailable")),
                                         )
                                     })
-                                    .child(grid(&fields))
+                                    .child(
+                                        visual::detail_section(cx)
+                                            .child(visual::detail_heading(
+                                                IconName::Activity,
+                                                t!("Runtime"),
+                                                cx,
+                                            ))
+                                            .child(grid("runtime", &fields)),
+                                    )
+                                    .when(mapped, |body| {
+                                        body.child(
+                                            visual::detail_section(cx)
+                                                .id("process-uid-map")
+                                                .test_support()
+                                                .child(visual::detail_heading(IconName::Cpu, "UID", cx))
+                                                .child(grid("uid", &identity)),
+                                        )
+                                    })
+                                    .child(
+                                        visual::detail_section(cx)
+                                            .gap_1()
+                                            .child(
+                                                h_flex()
+                                                    .justify_between()
+                                                    .child(div().text_sm().child(t!("Full command")))
+                                                    .child(
+                                                        Button::new("copy-process-detail-command")
+                                                            .small()
+                                                            .tool_action(IconName::Copy, false)
+                                                            .label(t!("Copy command"))
+                                                            .on_click({
+                                                                let command = command.clone();
+                                                                move |_, _, cx| {
+                                                                    cx.write_to_clipboard(
+                                                                        ClipboardItem::new_string(
+                                                                            command.clone(),
+                                                                        ),
+                                                                    )
+                                                                }
+                                                            }),
+                                                    ),
+                                            )
+                                            .child(
+                                                div()
+                                                    .id("process-command-scroll")
+                                                    .test_support()
+                                                    .max_h(px(124.))
+                                                    .overflow_y_scroll()
+                                                    .rounded_md()
+                                                    .p_2()
+                                                    .bg(visual::detail_canvas(cx))
+                                                    .child(crate::dialog_input::selectable_detail(
+                                                        "process-detail-command",
+                                                        &command,
+                                                        cx,
+                                                    )),
+                                            ),
+                                    )
                                     .child(
                                         h_flex().child(
                                             Button::new("process-more-details")
@@ -6172,46 +6346,11 @@ impl Workspace {
                                                 }),
                                         ),
                                     )
-                                    .when(show_more, |body| body.child(grid(&more)))
-                                    .child(
-                                        h_flex()
-                                            .justify_between()
-                                            .child(div().text_sm().child(t!("Full command")))
-                                            .child(
-                                                Button::new("copy-process-detail-command")
-                                                    .small()
-                                                    .tool_action(IconName::Copy, false)
-                                                    .label(t!("Copy command"))
-                                                    .on_click({
-                                                        let command = command.clone();
-                                                        move |_, _, cx| {
-                                                            cx.write_to_clipboard(
-                                                                ClipboardItem::new_string(
-                                                                    command.clone(),
-                                                                ),
-                                                            )
-                                                        }
-                                                    }),
-                                            ),
-                                    )
-                                    .child(crate::dialog_input::selectable_detail(
-                                        "process-detail-command",
-                                        &command,
-                                        cx,
-                                    ))
-                                    .child(
-                                        h_flex().child(
-                                            Button::new("copy-process-detail-pid")
-                                                .small()
-                                                .tool_action(IconName::Copy, false)
-                                                .label(t!("Copy PID"))
-                                                .on_click(move |_, _, cx| {
-                                                    cx.write_to_clipboard(
-                                                        ClipboardItem::new_string(pid.to_string()),
-                                                    )
-                                                }),
-                                        ),
-                                    ),
+                                    .when(show_more, |body| {
+                                        body.child(
+                                            visual::detail_section(cx).child(grid("more", &more)),
+                                        )
+                                    }),
                             ),
                     )
                 })

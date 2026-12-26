@@ -40,17 +40,37 @@ pub(crate) fn detail_section(cx: &App) -> Div {
 }
 
 pub(crate) fn detail_hero(logo: Div, summary: Div, docker: bool, cx: &App) -> Div {
-    use gpui_kit::{linear_color_stop, linear_gradient};
-    let dark = cx.theme().is_dark();
-    let (start, end) = if dark {
-        (0x2c4265, 0x146063)
-    } else {
-        (0xdceaff, 0x9be9ed)
-    };
     let art: &[u8] = if docker {
         include_bytes!("../assets/detail/containers.svg")
     } else {
         include_bytes!("../assets/detail/server.svg")
+    };
+    detail_banner(logo, summary, art, false, cx)
+}
+
+pub(crate) fn process_banner(summary: Div, cx: &App) -> Div {
+    detail_banner(
+        div(),
+        summary,
+        include_bytes!("../assets/detail/process.svg"),
+        true,
+        cx,
+    )
+}
+
+fn detail_banner(logo: Div, summary: Div, art: &'static [u8], process: bool, cx: &App) -> Div {
+    use gpui_kit::{linear_color_stop, linear_gradient};
+    let dark = cx.theme().is_dark();
+    let (start, end) = if process {
+        if dark {
+            (0x263e63, 0x504487)
+        } else {
+            (0xdceaff, 0xb6b4fa)
+        }
+    } else if dark {
+        (0x2c4265, 0x146063)
+    } else {
+        (0xdceaff, 0x9be9ed)
     };
     h_flex()
         .flex_none()
@@ -64,7 +84,7 @@ pub(crate) fn detail_hero(logo: Div, summary: Div, docker: bool, cx: &App) -> Di
             linear_color_stop(Hsla::from(rgb(start)), 0.),
             linear_color_stop(Hsla::from(rgb(end)), 1.),
         ))
-        .child(logo.flex_none())
+        .when(!process, |row| row.child(logo.flex_none()))
         .child(summary.flex_1().min_w_0())
         .child(div().w(px(76.)).min_w_0().overflow_hidden().child(
             Icon::default().data(art).size(px(76.)).text_color(
