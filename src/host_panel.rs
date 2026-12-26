@@ -9,7 +9,7 @@ use std::sync::Arc;
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme, Icon, Sizable, WindowExt,
+    ActiveTheme, Disableable, Icon, Sizable, WindowExt,
     button::Button,
     dialog::DialogButtonProps,
     h_flex,
@@ -300,6 +300,9 @@ pub struct HostPanel {
     tree_focus: FocusHandle,
     hover_group: Option<(String, Task<()>)>,
     session_host_id: Option<String>,
+    host_scroll: ScrollHandle,
+    reveal: Option<String>,
+    flash: Option<(String, f32, Task<()>)>,
     search: Entity<InputState>,
     _subscriptions: Vec<Subscription>,
 }
@@ -348,6 +351,9 @@ impl HostPanel {
             tree_focus: cx.focus_handle(),
             hover_group: None,
             session_host_id: None,
+            host_scroll: ScrollHandle::new(),
+            reveal: None,
+            flash: None,
             search,
             _subscriptions: subscriptions,
         }
@@ -358,6 +364,55 @@ impl HostPanel {
             self.session_host_id = host_id.map(str::to_owned);
             cx.notify();
         }
+    }
+
+    pub(crate) fn locate_host(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(host) = self.saved_host(id) else {
+            return;
+        };
+        let mut parent = host.group_id.clone();
+        for _ in 0..self.groups.len() {
+            let Some(group) = parent.take() else { break };
+            parent = self
+                .groups
+                .iter()
+                .find(|g| g.id == group)
+                .and_then(|g| g.parent_id.clone());
+            self.expanded.insert(group);
+        }
+        if self.page != PanelPage::Hosts || !self.search.read(cx).value().is_empty() {
+            self.select_page(PanelPage::Hosts, window, cx);
+        }
+        // InputEvent::Change clears old selections after resetting the search.
+        let id = id.to_owned();
+        let panel = cx.entity().downgrade();
+        cx.defer(move |cx| {
+            let _ = panel.update(cx, move |this, cx| {
+                this.selected = HashSet::from([id.clone()]);
+                this.anchor = Some(id.clone());
+                this.reveal = Some(id.clone());
+                let task = cx.spawn(async move |panel, cx| {
+                    for step in (0..16).rev() {
+                        cx.background_executor()
+                            .timer(std::time::Duration::from_millis(50))
+                            .await;
+                        if panel
+                            .update(cx, |this, cx| {
+                                if let Some((_, intensity, _)) = &mut this.flash {
+                                    *intensity = step as f32 / 16.;
+                                }
+                                cx.notify();
+                            })
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                });
+                this.flash = Some((id, 1., task));
+                cx.notify();
+            });
+        });
     }
 
     pub(crate) fn remember_system(
@@ -1031,6 +1086,26 @@ impl HostPanel {
             .rounded_md()
             .cursor_pointer()
             .when(selected, |this| this.bg(visual::selected(cx)))
+            .when_some(self.flash.as_ref().filter(|(id, k, _)| selected && id == &host.id && *k > 0.), |row, (_, k, _)| {
+                row.bg(visual::selected(cx).blend(cx.theme().primary.opacity(0.18 * *k)))
+            })
+            .when(self.reveal.as_ref() == Some(&host.id), |row| {
+                let panel = cx.entity().downgrade();
+                let id = host.id.clone();
+                row.relative().child(canvas(move |bounds, window, cx| {
+                    window.defer(cx, move |_, cx| {
+                        let _ = panel.update(cx, |this, cx| {
+                            if this.reveal.as_ref() != Some(&id) { return; }
+                            this.reveal = None;
+                            let scroll = &this.host_scroll;
+                            let delta = scroll.bounds().center().y - bounds.center().y;
+                            let y = (scroll.offset().y + delta).max(-scroll.max_offset().y).min(px(0.));
+                            scroll.set_offset(point(px(0.), y));
+                            cx.notify();
+                        });
+                    });
+                }, |_, _, _, _| {}).absolute().inset_0())
+            })
             .hover(|this| this.bg(visual::hover(cx)))
             .when(self.manager.is_some() && !self.grid_mode(), |row|row.h(px(34.)).pl_0())
             .when(self.grid_mode(), |r| r.min_w_0().h(px(68.)).px_3()
@@ -2100,7 +2175,8 @@ impl Render for HostPanel {
             .when(managing, |p| p.p_4().bg(visual::surface(cx)))
             .child(toolbar)
             .child(
-                div().when(managing, |r| r.max_w(px(380.))).child(
+                h_flex().items_center().gap_1().when(managing, |r| r.max_w(px(380.)))
+                .child(div().flex_1().min_w_0().child(
                     crate::dialog_input::field_input(
                         &self.search,
                         cx,
@@ -2114,7 +2190,19 @@ impl Render for HostPanel {
                                     .text_color(visual::icon(cx)),
                             ),
                     ),
-                ),
+                ))
+                .when(hosts_active && !managing, |row| {
+                    row.child(Button::new("locate-current-host").small().tool()
+                        .icon(IconName::LocateFixed)
+                        .tooltip(t!("Locate current connection"))
+                        .accessibility_label(t!("Locate current connection"))
+                        .disabled(self.session_host_id.as_deref().and_then(|id| self.saved_host(id)).is_none())
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            if let Some(id) = this.session_host_id.clone() {
+                                this.locate_host(&id, window, cx);
+                            }
+                        })))
+                }),
             )
             .when(hosts_active && self.selected.len() > 1, |body| {
                 body.child(
@@ -2235,6 +2323,7 @@ impl Render for HostPanel {
                                     })
                                     .flex_1()
                                     .min_h_0()
+                                    .when(hosts_active && !managing, |tree| tree.track_scroll(&self.host_scroll))
                                     .overflow_y_scroll()
                                     .child(if hosts_active {
                                         v_flex()

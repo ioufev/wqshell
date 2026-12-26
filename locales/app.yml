@@ -5087,3 +5087,11 @@ _version: 2
 "Downloading with SFTP…":
   en: "Downloading with SFTP…"
   zh-CN: "正在通过 SFTP 下载…"
+
+"Locate current connection":
+  en: "Locate current connection"
+  zh-CN: "定位当前连接"
+
+"Locate in host list":
+  en: "Locate in host list"
+  zh-CN: "在主机列表中定位"

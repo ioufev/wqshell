@@ -3858,6 +3858,8 @@ impl Workspace {
         let has_following = self.tabs[index + 1..]
             .iter()
             .any(|item| item.kind == TabKind::Terminal);
+        let locate = workspace.clone();
+        let host_id = tab.host.id.clone();
         let reconnect = workspace.clone();
         let move_session = workspace.clone();
         let new_session = workspace.clone();
@@ -3934,6 +3936,26 @@ impl Workspace {
                         if let Some(index) = this.terminal_index_by_id(tab_id) {
                             this.open_terminal(this.tabs[index].host.clone(), cx);
                         }
+                    });
+                }),
+        )
+        .item(
+            PopupMenuItem::new(t!("Locate in host list"))
+                .icon(Icon::new(IconName::LocateFixed))
+                .disabled(self.host_panel.read(cx).saved_host(&host_id).is_none())
+                .on_click(move |_, window, cx| {
+                    let _ = locate.update(cx, |this, cx| {
+                        this.terminal_fullscreen = false;
+                        if this.sidebar_layout.sidebar_hidden || this.sidebar_layout.hosts_hidden {
+                            this.sidebar_layout.sidebar_hidden = false;
+                            this.sidebar_layout.hosts_hidden = false;
+                            this.save_sidebar_layout(window, cx);
+                        }
+                        this.host_panel.update(cx, |panel, cx| {
+                            panel.sidebar_layout = this.sidebar_layout;
+                            panel.locate_host(&host_id, window, cx);
+                        });
+                        cx.notify();
                     });
                 }),
         )

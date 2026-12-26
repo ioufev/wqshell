@@ -2439,6 +2439,16 @@ fn connect_without_a_secret_shows_an_error_tab(cx: &mut TestAppContext) {
         assert!(window.try_find("connection-diagnostics").is_some());
         assert!(window.try_find("connecting").is_none());
 
+        window.click("host-search", cx);
+        window.input("no-such-host", cx);
+        window.render_frame(cx);
+        assert!(window.try_find(row_id.clone()).is_none());
+        window.click("locate-current-host", cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert!(window.try_find(row_id.clone()).is_some());
+        assert!(window.try_find("connection-error").is_some());
+
         window.click("close-failed", cx);
         window.render_frame(cx);
         assert!(window.try_find("tab-bar").is_none(), "the tab closes");
@@ -4752,4 +4762,71 @@ fn manager_offers_import_and_export_cards(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(cx.did_prompt_for_paths());
     cx.simulate_path_prompt_response(|_| None);
+}
+
+#[gpui_kit::test]
+fn locate_current_connection_scrolls_long_host_list(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let store = Store::open_in_memory().unwrap();
+    let mut row = String::new();
+    for n in 0..51 {
+        let host = Host::new(&format!("server-{n:02}"), "10.0.0.5", "deploy");
+        store.save_host(&host).unwrap();
+        if n == 25 {
+            row = format!("host-{}", host.id);
+        }
+    }
+    let handle = cx.open_window(size(px(960.), px(640.)), |window, cx| {
+        let view =
+            cx.new(|cx| Workspace::new(store, Arc::new(MemorySecretStore::default()), window, cx));
+        Root::new(view, window, cx)
+    });
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("host-search", cx);
+        window.input("server-25", cx);
+        window.render_frame(cx);
+        window.double_click(row.clone(), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("locate-current-host", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
+        for _ in 0..4 {
+            window.render_frame(cx);
+        }
+        let center = window.find("host-tree").bounds().center().y;
+        let y = window.find(row.clone()).bounds().center().y;
+        assert!((y - center).abs() < px(3.), "{y:?} vs {center:?}");
+    })
+    .unwrap();
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.click("connection-sidebar-toggle", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("host-search").is_none());
+        window.right_click("tab-0", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        for _ in 0..3 {
+            window.press("down", cx);
+        }
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("host-search").is_some());
+        assert!(window.try_find(row.clone()).is_some());
+    })
+    .unwrap();
 }
