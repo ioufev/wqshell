@@ -1403,7 +1403,7 @@ impl Render for ContainerFiles {
             .unwrap_or_else(|| t!("Choose a container").into_owned());
         let mut toolbar = h_flex()
             .h(px(36.))
-            .px_2()
+            .pr_2().pl(px(visual::TOOL_CONTENT_LEFT))
             .flex_none()
             .gap_2()
             .bg(visual::chrome(cx))
@@ -1491,10 +1491,10 @@ impl Render for ContainerFiles {
             .min_h_0()
             .child(toolbar);
         if self.elevated {
-            view = view.child(div().px_2().py_1().text_xs().child(t!("System Docker · sudo inspection")));
+            view = view.child(div().pr_2().pl(px(visual::TOOL_CONTENT_LEFT)).py_1().text_xs().child(t!("System Docker · sudo inspection")));
         }
         if !self.elevated && let Some(hint) = self.system_access.and_then(SystemAccess::group_hint) {
-            view = view.child(div().px_2().py_1().text_xs().child(hint));
+            view = view.child(div().pr_2().pl(px(visual::TOOL_CONTENT_LEFT)).py_1().text_xs().child(hint));
         }
         if self.busy {
             view = view.child(div().text_sm().child(if self.uploading {
@@ -1520,7 +1520,7 @@ impl Render for ContainerFiles {
                     .h(px(44.))
                     .flex_none()
                     .gap_1()
-                    .px_2()
+                    .pr_2().pl(px(visual::TOOL_CONTENT_LEFT))
                     .bg(visual::chrome(cx))
                     .border_b_1()
                     .border_color(visual::subtle_divider(cx))
@@ -1585,7 +1585,7 @@ impl Render for ContainerFiles {
                     _ => t!("Mounted path"),
                 };
                 let mut banner = h_flex()
-                    .px_2()
+                    .pr_2().pl(px(visual::TOOL_CONTENT_LEFT))
                     .gap_2()
                     .text_sm()
                     .child(detail)

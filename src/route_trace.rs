@@ -610,7 +610,7 @@ impl Render for RouteTraceView {
             .test_support()
             .size_full()
             .min_h_0()
-            .p_3()
+            .p_3().pl(px(crate::visual::TOOL_CONTENT_LEFT))
             .gap_3()
             .child(h_flex().gap_2().items_center()
                 .child(div().flex_1().min_w_0().text_sm().child(t!("This computer → {address}", address = self.address)))

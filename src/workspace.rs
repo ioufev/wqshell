@@ -5467,7 +5467,7 @@ impl Workspace {
             .test_support()
             .items_center()
             .gap_2()
-            .px_3()
+            .pr_3().pl(px(visual::TOOL_CONTENT_LEFT))
             .py_2()
             .border_b_1()
             .border_color(visual::divider(cx))
@@ -5658,7 +5658,7 @@ impl Workspace {
                     .flex_none()
                     .items_center()
                     .gap_2()
-                    .px_3()
+                    .pr_3().pl(px(visual::TOOL_CONTENT_LEFT))
                     .bg(visual::chrome(cx))
                     .border_b_1()
                     .border_color(visual::divider(cx))
@@ -5746,7 +5746,7 @@ impl Workspace {
             .max_w(px(720.))
             .h_full()
             .min_h_0()
-            .px_3()
+            .pr_3().pl(px(visual::TOOL_CONTENT_LEFT))
             .py_2()
             .gap_2()
             .child(
@@ -5797,7 +5797,7 @@ impl Workspace {
                     .when(commands.is_empty() && !loading, |list| {
                         list.child(
                             div()
-                                .px_2()
+                                .pr_2()
                                 .py_1()
                                 .text_sm()
                                 .text_color(cx.theme().muted_foreground)
@@ -5815,7 +5815,7 @@ impl Workspace {
                             .id(("command-history-row", index))
                             .test_support()
                             .h(px(30.))
-                            .px_2()
+                            .pr_2()
                             .gap_2()
                             .items_center()
                             .border_b_1()
@@ -5938,7 +5938,7 @@ impl Workspace {
                     .flex_none()
                     .items_center()
                     .gap_2()
-                    .px_2()
+                    .pr_2().pl(px(visual::TOOL_CONTENT_LEFT))
                     .bg(visual::chrome(cx))
                     .border_b_1()
                     .border_color(visual::divider(cx))
@@ -6559,14 +6559,14 @@ impl Workspace {
         });
         let content = if let Some(error) = error {
             div()
-                .p_3()
+                .p_3().pl(px(visual::TOOL_CONTENT_LEFT))
                 .text_xs()
                 .text_color(cx.theme().danger)
                 .child(error)
                 .into_any_element()
         } else if rows.is_empty() {
             div()
-                .p_3()
+                .p_3().pl(px(visual::TOOL_CONTENT_LEFT))
                 .text_xs()
                 .text_color(cx.theme().muted_foreground)
                 .child(if loading {
@@ -6587,7 +6587,7 @@ impl Workspace {
                         .items_end()
                         .pb_1()
                         .gap_3()
-                        .px_2()
+                        .pr_2().pl(px(visual::TOOL_CONTENT_LEFT))
                         .border_b_1()
                         .border_color(visual::divider(cx))
                         .bg(visual::canvas(cx))
@@ -6711,7 +6711,7 @@ impl Workspace {
                                 .flex_none()
                                 .items_center()
                                 .gap_3()
-                                .px_2()
+                                .pr_2().pl(px(visual::TOOL_CONTENT_LEFT))
                                 .text_sm()
                                 .border_b_1()
                                 .border_color(visual::subtle_divider(cx).opacity(0.55))
@@ -6966,14 +6966,14 @@ impl Workspace {
         }
         let content = if let Some(error) = error {
             div()
-                .p_3()
+                .p_3().pl(px(visual::TOOL_CONTENT_LEFT))
                 .text_xs()
                 .text_color(cx.theme().danger)
                 .child(error)
                 .into_any_element()
         } else if groups.is_empty() {
             div()
-                .p_3()
+                .p_3().pl(px(visual::TOOL_CONTENT_LEFT))
                 .text_xs()
                 .text_color(cx.theme().muted_foreground)
                 .child(if loading {
@@ -6995,7 +6995,7 @@ impl Workspace {
                 .into_any_element()
         };
         v_flex().id("network-table").test_support().flex_1().min_h_0().min_w_0()
-            .when(state.network_snapshot.truncated, |d| d.child(div().px_2().text_sm().text_color(cx.theme().warning).child(t!("Partial network snapshot. Totals include displayed sockets only."))))
+            .when(state.network_snapshot.truncated, |d| d.child(div().pr_2().pl(px(visual::TOOL_CONTENT_LEFT)).text_sm().text_color(cx.theme().warning).child(t!("Partial network snapshot. Totals include displayed sockets only."))))
             .child(content).into_any_element()
     }
 

@@ -4168,7 +4168,7 @@ impl TransferLog {
                         .flex_none()
                         .items_center()
                         .gap_2()
-                        .px_3()
+                        .px_3().pl(px(visual::TOOL_CONTENT_LEFT))
                         .bg(visual::chrome(cx))
                         .border_b_1()
                         .border_color(visual::divider(cx))
@@ -4199,7 +4199,7 @@ impl TransferLog {
                     };
                     this.child(
                         v_flex()
-                            .p_3()
+                            .p_3().when(!compact, |row| row.pl(px(visual::TOOL_CONTENT_LEFT)))
                             .gap_2()
                             .border_b_1()
                             .border_color(visual::subtle_divider(cx))
@@ -4293,7 +4293,7 @@ impl TransferLog {
             .when(!self.retryable().is_empty(), |list| {
                 let view = self.file_view.clone();
                 list.child(
-                    h_flex().px_3().py_1().child(
+                    h_flex().px_3().when(!compact, |row| row.pl(px(visual::TOOL_CONTENT_LEFT))).py_1().child(
                         Button::new("retry-failed-transfers")
                             .outline()
                             .small()
@@ -4323,7 +4323,7 @@ impl TransferLog {
                         let cancel = resume_log.clone();
                         h_flex()
                             .flex_none()
-                            .px_3()
+                            .px_3().when(!compact, |row| row.pl(px(visual::TOOL_CONTENT_LEFT)))
                             .py_1()
                             .gap_2()
                             .text_xs()
@@ -4366,7 +4366,7 @@ impl TransferLog {
                                 div().flex_none().child(
                                     h_flex()
                                         .gap_2()
-                                        .px_3()
+                                        .px_3().when(!compact, |row| row.pl(px(visual::TOOL_CONTENT_LEFT)))
                                         .py_1()
                                         .child(div().text_xs().child(if failed {
                                             t!("Failed")
@@ -4507,7 +4507,7 @@ impl TransferLog {
                                 .test_support()
                                 .items_center()
                                 .gap_2()
-                                .px_3()
+                                .px_3().when(!compact, |row| row.pl(px(visual::TOOL_CONTENT_LEFT)))
                                 .py_1()
                                 .border_b_1()
                                 .border_color(visual::subtle_divider(cx))

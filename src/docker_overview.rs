@@ -2383,7 +2383,7 @@ impl DockerOverview {
                 v_flex()
                     .w(px(name_width))
                     .flex_none()
-                    .px_2()
+                    .pr_2().pl(px(visual::TOOL_CONTENT_LEFT))
                     .min_w_0()
                     .text_sm()
                     .child(div().truncate().child(container.names.clone()))
@@ -2614,6 +2614,7 @@ impl DockerOverview {
                                     .flex_1()
                                     .min_w_0()
                                     .px_2()
+                                    .when(index == 0, |cell| cell.pl(px(visual::TOOL_CONTENT_LEFT)))
                                     .truncate()
                                     .text_xs()
                                     .font_weight(FontWeight::SEMIBOLD)
@@ -3024,7 +3025,7 @@ impl DockerOverview {
                     .items_center()
                     .border_b_1()
                     .border_color(visual::subtle_divider(cx))
-                    .child(Self::table_cell(repository, row.repository.clone()))
+                    .child(Self::table_cell(repository, row.repository.clone()).pl(px(visual::TOOL_CONTENT_LEFT)))
                     .child(Self::table_cell(tag, row.tag.clone()))
                     .child(Self::table_cell(id, short_id.to_owned()))
                     .child(Self::table_cell(digest, row.digest.clone()))
@@ -3246,7 +3247,7 @@ impl Render for DockerOverview {
             };
             rows.push(
                 div()
-                    .p_3()
+                    .p_3().pl(px(visual::TOOL_CONTENT_LEFT))
                     .text_sm()
                     .text_color(cx.theme().muted_foreground)
                     .child(message)
@@ -3267,7 +3268,7 @@ impl Render for DockerOverview {
             .overflow_hidden()
             .child(
                 h_flex()
-                    .px_2()
+                    .pr_2().pl(px(visual::TOOL_CONTENT_LEFT))
                     .gap_2()
                     .h(px(40.))
                     .flex_none()
@@ -3354,7 +3355,7 @@ impl Render for DockerOverview {
                     ),
             )
             .when_some(self.export.clone(), |view, (dest, work)| {
-                view.child(h_flex().px_2().py_1().gap_2()
+                view.child(h_flex().pr_2().pl(px(visual::TOOL_CONTENT_LEFT)).py_1().gap_2()
                     .child(div().flex_1().min_w_0().truncate()
                         .child(format!("{} · {dest}", t!("Export image"))))
                     .child(Button::new("docker-stop-export").small()
@@ -3364,7 +3365,7 @@ impl Render for DockerOverview {
             .when(self.changing, |view| {
                 view.child(
                     div()
-                        .px_2()
+                        .pr_2().pl(px(visual::TOOL_CONTENT_LEFT))
                         .py_1()
                         .text_xs()
                         .text_color(cx.theme().muted_foreground)
@@ -3372,15 +3373,15 @@ impl Render for DockerOverview {
                 )
             })
             .when(self.elevated, |view| {
-                view.child(div().px_2().py_1().text_xs().child(t!("System Docker · sudo inspection")))
+                view.child(div().pr_2().pl(px(visual::TOOL_CONTENT_LEFT)).py_1().text_xs().child(t!("System Docker · sudo inspection")))
             })
             .when_some(self.system_access.and_then(SystemAccess::group_hint).filter(|_| !self.elevated), |view, hint| {
-                view.child(div().px_2().py_1().text_xs().child(hint))
+                view.child(div().pr_2().pl(px(visual::TOOL_CONTENT_LEFT)).py_1().text_xs().child(hint))
             })
             .when_some(self.access.read(cx).error.clone().or_else(|| self.error.clone()), |view, error| {
                 view.child(
                     div()
-                        .px_2()
+                        .pr_2().pl(px(visual::TOOL_CONTENT_LEFT))
                         .py_1()
                         .text_sm()
                         .text_color(cx.theme().danger)
@@ -3389,7 +3390,7 @@ impl Render for DockerOverview {
             })
             .child(
                 h_flex()
-                    .p_2()
+                    .p_2().pl(px(visual::TOOL_CONTENT_LEFT))
                     .gap_1()
                     .flex_none()
                     .child(

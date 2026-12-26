@@ -2221,6 +2221,10 @@ fn shell_tabs_switch_host_scoped_tool_tabs(cx: &mut TestAppContext) {
         assert!(window.try_find("network-row-0-0").is_some());
         assert!(window.try_find("network-table-header").is_some());
         let pid = window.find("network-pid-header").bounds();
+        let table = window.find("network-table").bounds();
+        assert_eq!(pid.left() - table.left(), px(16.));
+        assert_eq!(window.find("network-row-0-0").bounds().left(), pid.left());
+        assert_eq!(window.find("network-search").bounds().left(), pid.left());
         let name = window.find("network-name-header").bounds();
         assert_eq!(name.left() - pid.left(), px(104.));
         assert_eq!(window.find("network-protocol-header").bounds().size.width,
@@ -2346,6 +2350,8 @@ ENGINE current local
         assert_eq!(window.find("process-sort-cpu").bounds().size.width, px(72.));
         let table = window.find("process-table").bounds();
         let command = window.find(("process-command", 10u32)).bounds();
+        assert_eq!(command.left() - table.left(), px(16.));
+        assert_eq!(window.find("process-row-10").bounds().left(), table.left());
         assert!(command.right() <= table.right());
         let cpu = window.find("process-sort-cpu").bounds();
         let memory = window.find("process-sort-memory").bounds();

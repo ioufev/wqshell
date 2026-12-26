@@ -14,6 +14,9 @@ use gpui_kit::{
 
 use gpui_kit::prelude::FluentBuilder as _;
 
+/// Leading content edge for toolbars and first columns in the lower tool panel.
+pub(crate) const TOOL_CONTENT_LEFT: f32 = 16.;
+
 pub(crate) const RESIZE_INSET: f32 = 36.;
 
 pub(crate) fn resize_corner(cx: &App) -> Div {

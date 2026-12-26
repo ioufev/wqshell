@@ -2,7 +2,8 @@ use super::*;
 use gpui_kit::component::table::{Column, TableDelegate, TableEvent, TableState};
 
 pub(super) type State = TableState<Network>;
-const WIDTHS: [f32; 9] = [104., 116., 136., 72., 104., 104., 104., 104., 108.];
+// Keep the PID text width when replacing the small table’s 6px inset.
+const WIDTHS: [f32; 9] = [104. + visual::TOOL_CONTENT_LEFT - 6., 116., 136., 72., 104., 104., 104., 104., 108.];
 pub(super) struct Network {
     pub rows: Vec<NetworkGroup>,
     forward: crate::forward_target::Open,
@@ -68,6 +69,11 @@ impl TableDelegate for Network {
             .width(px(self.widths[col]))
             .min_width(px(60.))
             .movable(false)
+            .when(col == 0, |column| {
+                let mut padding = gpui_kit::component::Size::Small.table_cell_padding();
+                padding.left = px(visual::TOOL_CONTENT_LEFT);
+                column.paddings(padding)
+            })
     }
     fn render_th(
         &mut self,
