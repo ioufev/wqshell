@@ -44,7 +44,7 @@ export default {
               link: "/en/guide/import",
             },
             {
-              text: "Local and cloud data",
+              text: "Privacy",
               link: "/en/guide/privacy",
             },
           ],
@@ -227,7 +227,7 @@ export default {
       ],
     },
     footer: {
-      message: "WqShell \u00b7 SSH client for macOS and Windows",
+      message: "WqShell \u00b7 SSH client for macOS and Windows · <a href=\"/wqshell/en/guide/privacy.html\">Privacy</a>",
     },
   },
 };

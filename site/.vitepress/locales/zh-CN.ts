@@ -17,7 +17,7 @@ export default {
             ["下载与安装", "install"],
             ["第一次 SSH 连接", "connect"],
             ["从其他客户端迁移", "import"],
-            ["隐私与数据", "privacy"],
+            ["隐私说明", "privacy"],
           ],
         },
         {
@@ -121,6 +121,6 @@ export default {
     darkModeSwitchLabel: "切换外观",
     lightModeSwitchTitle: "使用浅色",
     darkModeSwitchTitle: "使用深色",
-    footer: { message: "WqShell · macOS 与 Windows 上的 SSH 客户端" },
+    footer: { message: "WqShell · macOS 与 Windows 上的 SSH 客户端 · <a href=\"/wqshell/guide/privacy.html\">隐私说明</a>" },
   },
 };

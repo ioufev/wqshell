@@ -1,17 +1,33 @@
-# Local and cloud data
+# Privacy
 
-Saved hosts live in a local SQLite database. Protect the account and the device that hold the database and credential vault.
+This notice covers WqShell 0.1.0 for desktop and its website.
 
-## Network access
+SSH connections do not require a WqShell account. Hosts and connection settings are stored locally. WqShell sends an encrypted connection snapshot to a storage provider only when you configure and run cloud sync.
 
-Opening a connection contacts the configured host and any jump host. Monitoring and Docker tools run commands on that server. The desktop app checks GitHub for releases daily by default. You can turn this off in **Settings → About**. Update checks do not send your host list, passwords or private keys.
+## Data on this computer
 
-GitHub Pages serves the website. The download page checks GitHub for releases. These services can see request times and IP addresses.
+- **Hosts and sessions.** Hostnames, addresses, usernames, groups, forwarding rules, recent connections and command history can identify internal systems. Protect the operating system account that holds these records.
+- **Credentials.** Saved passwords go into a local encrypted vault. Private keys remain at the paths you choose. SSH host keys use `~/.ssh/known_hosts`, which other SSH clients may share.
+- **Files and logs.** Downloads, editor backups and logs may contain sensitive data. Review command arguments, addresses, paths and tokens before sharing screenshots, logs or configuration files.
 
-## Sync and credentials
+## Network requests
 
-Manual sync encrypts the configuration on this device. A provider can still see file metadata. Keep your sync password somewhere safe.
+| Action | Destination and data |
+| --- | --- |
+| Server access | Your configured hosts, jump hosts or proxies. SSH sessions carry authentication exchanges and commands. Monitoring, file and Docker tools query the server as needed. |
+| Updates | The desktop app checks GitHub daily by default. For an eligible release it requests a manifest and signature. Package downloads require confirmation. Checks do not send your host list, SSH passwords or private keys. Disable daily checks in **Settings → About**. |
+| Website and downloads | GitHub Pages serves this site. The download page queries GitHub Releases. Providers can see network metadata such as your IP address and request time. |
 
-SSH passwords, private key files and local authentication bindings stay on the device. Review command output, addresses and paths before sharing screenshots or logs.
+## Cloud sync
 
-[Sync connections](./sync.md)
+[Manual sync](./sync.md) encrypts connection settings, including hosts and groups, locally before writing to GitHub Gist, Google Drive, WebDAV or S3. The file `wqshell-sync.json` contains encrypted content, format information and encryption parameters. Providers may also see file size, modification time and account information.
+
+SSH passwords, private key files and local authentication bindings stay on the original device. Keep the sync password separately. Joining on another computer requires that password and access to the same storage location.
+
+## Disconnecting and removing data
+
+1. Disconnect this device in **Settings → Sync**. Forget the saved configuration if you no longer need it on this computer.
+2. Delete the remote snapshot or revoke access at the provider after checking that other devices no longer need it. The provider may retain previous versions under its own policies.
+3. Clearing recent connections only clears the recent list. Before handing over a computer, review saved hosts, keys, downloads, logs and backups. Avoid clearing the SSH directory shared by other clients.
+
+Read the [security reporting instructions](https://github.com/ioufev/wqshell/blob/main/SECURITY.md) before reporting an issue. Keep passwords, keys, authorization codes and unredacted logs out of public reports.

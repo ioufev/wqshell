@@ -6,9 +6,9 @@
 
 [English](../../README.md) · **简体中文**
 
-**一款用 Rust 和 GPUI 构建的 SSH 客户端，支持 macOS 和 Windows。**
+**在一个窗口里连接服务器、管理文件、查看 Docker 容器。**
 
-[下载](https://ioufev.github.io/wqshell/download.html) · [官网](https://ioufev.github.io/wqshell/) · [使用指南](https://ioufev.github.io/wqshell/guide/) · [更新日志](https://ioufev.github.io/wqshell/changelog.html)
+[下载](https://ioufev.github.io/wqshell/download.html) · [官网](https://ioufev.github.io/wqshell/) · [使用指南](https://ioufev.github.io/wqshell/guide/) · [更新日志](https://ioufev.github.io/wqshell/changelog.html) · [隐私说明](../../site/guide/privacy.md)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../../site/public/screenshots/zh-dark.png">
@@ -38,7 +38,7 @@
 | --- | --- |
 | [![网络端口](../../site/public/screenshots/zh-network.png)](../../site/public/screenshots/zh-network.png) | [![容器](../../site/public/screenshots/zh-docker.png)](../../site/public/screenshots/zh-docker.png) |
 
-支持 Apple Silicon、Intel Mac 和 Windows x64。
+使用 Rust 和 GPUI 开发，支持 Apple Silicon、Intel Mac 和 Windows x64。
 
 ---
 

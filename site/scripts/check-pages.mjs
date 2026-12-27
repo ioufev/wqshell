@@ -72,6 +72,16 @@ for (const page of pages) {
 for (const target of targets) {
   assert(statSync(join(dist, target)).isFile(), "Missing site file: " + target);
 }
+for (const [prefix, title] of [["", "隐私说明"], ["en/", "Privacy"]]) {
+  const privacy = prefix + "guide/privacy.html";
+  const html = readFileSync(join(dist, privacy), "utf8");
+  assert(html.includes(title) && html.includes("wqshell-sync.json") &&
+    html.includes("known_hosts") && html.includes("GitHub Releases"),
+    "Incomplete privacy notice: " + privacy);
+  const home = readFileSync(join(dist, prefix, "index.html"), "utf8");
+  assert(home.includes('href="' + base + privacy + '"'), "Missing privacy link: " + prefix);
+}
+
 console.log(
   "Pages check passed:",
   pages.length,

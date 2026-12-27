@@ -6,9 +6,9 @@
 
 **English** · [简体中文](docs/readme/README.zh-CN.md)
 
-**An SSH client for macOS and Windows, built with Rust and GPUI.**
+**SSH, remote files and Docker in one window for macOS and Windows.**
 
-[Download](https://ioufev.github.io/wqshell/en/download.html) · [Website](https://ioufev.github.io/wqshell/en/) · [Guides](https://ioufev.github.io/wqshell/en/guide/) · [Release notes](https://ioufev.github.io/wqshell/en/changelog.html)
+[Download](https://ioufev.github.io/wqshell/en/download.html) · [Website](https://ioufev.github.io/wqshell/en/) · [Guides](https://ioufev.github.io/wqshell/en/guide/) · [Release notes](https://ioufev.github.io/wqshell/en/changelog.html) · [Privacy](site/en/guide/privacy.md)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="site/public/screenshots/en-dark.png">
@@ -38,7 +38,7 @@
 | --- | --- |
 | [![Network ports](site/public/screenshots/en-network.png)](site/public/screenshots/en-network.png) | [![Docker](site/public/screenshots/en-docker.png)](site/public/screenshots/en-docker.png) |
 
-Available for Apple Silicon, Intel Macs and Windows x64.
+Built with Rust and GPUI for Apple Silicon, Intel Macs and Windows x64.
 
 ---
 
