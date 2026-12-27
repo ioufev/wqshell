@@ -1,0 +1,165 @@
+name: WqShell packages
+run-name: Packages · ${{ github.ref_name }} · ${{ github.event_name }}
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+    branches: [main]
+    paths:
+      - '.github/workflows/release.yml'
+      - 'scripts/package-*'
+      - 'scripts/release*.py'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: packages-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      channel: ${{ steps.version.outputs.channel }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: python3 scripts/release_test.py
+      - id: version
+        env:
+          WQSHELL_GITHUB_CLIENT_ID: ${{ vars.WQSHELL_GITHUB_CLIENT_ID }}
+          WQSHELL_GOOGLE_CLIENT_ID: ${{ vars.WQSHELL_GOOGLE_CLIENT_ID }}
+        run: python3 scripts/release.py check
+      - run: cargo fmt --all -- --check
+
+  tests:
+    needs: check
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: cargo-tests-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - run: cargo test --workspace --locked
+        env:
+          CARGO_PROFILE_TEST_DEBUG: 0
+          CARGO_INCREMENTAL: 0
+
+  package:
+    needs: check
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            platform: macos-arm64
+            target: aarch64-apple-darwin
+          - os: macos-15
+            platform: macos-x86_64
+            target: x86_64-apple-darwin
+          - os: windows-2022
+            platform: windows-x64
+            target: x86_64-pc-windows-msvc
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Install Rust target
+        shell: bash
+        run: |
+          rustup target add "${{ matrix.target }}"
+          rustc --version
+      - uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: release-${{ matrix.target }}-${{ hashFiles('Cargo.lock') }}
+      - name: Prepare Windows toolchain
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          if (!(Get-Command nasm -ErrorAction SilentlyContinue)) {
+            choco install nasm -y --no-progress
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            "$env:ProgramFiles\NASM" >> $env:GITHUB_PATH
+          }
+          Get-Command perl, cmake
+      - name: Build native package
+        env:
+          WQSHELL_GITHUB_CLIENT_ID: ${{ vars.WQSHELL_GITHUB_CLIENT_ID }}
+          WQSHELL_GOOGLE_CLIENT_ID: ${{ vars.WQSHELL_GOOGLE_CLIENT_ID }}
+          WQSHELL_GOOGLE_DESKTOP_CLIENT_SECRET: ${{ secrets.WQSHELL_GOOGLE_DESKTOP_CLIENT_SECRET }}
+          PLATFORM: ${{ matrix.platform }}
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            pwsh -NoProfile -File scripts/package-windows.ps1
+          else
+            bash scripts/package-macos.sh "${PLATFORM#macos-}"
+          fi
+      - uses: actions/upload-artifact@v7
+        with:
+          name: wqshell-${{ matrix.platform }}
+          path: dist/wqshell-${{ matrix.platform }}.zip
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  verify:
+    needs: [tests, package]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: wqshell-*
+          merge-multiple: true
+          path: dist
+      - run: python3 scripts/release.py verify
+      - uses: actions/upload-artifact@v7
+        with:
+          name: verified-packages
+          path: dist/
+          compression-level: 0
+          retention-days: 7
+
+  publish:
+    needs: [check, verify]
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && needs.check.outputs.channel != 'test'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: verified-packages
+          path: dist
+      - name: Publish verified assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+          CHANNEL: ${{ needs.check.outputs.channel }}
+        run: |
+          (cd dist && sha256sum -c SHA256SUMS)
+          test "$(gh api "repos/$GH_REPO/commits/$TAG" --jq .sha)" = "$GITHUB_SHA"
+          flags=()
+          if [[ "$CHANNEL" == preview ]]; then flags+=(--prerelease --latest=false); fi
+          gh release create "$TAG" dist/*.zip dist/SHA256SUMS --verify-tag --draft \
+            --title "WqShell $TAG" --generate-notes "${flags[@]}" \
+            --notes 'macOS 使用临时签名，未经 Apple 公证。Windows 程序未签名。请使用 SHA256SUMS 核对下载文件。'
+          gh release edit "$TAG" --draft=false "${flags[@]}"

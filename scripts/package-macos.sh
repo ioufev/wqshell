@@ -67,8 +67,8 @@ cp "$ROOT/assets/icon.icns" "$APP/Contents/Resources/icon.icns"
 cp "$PLIST" "$APP/Contents/Info.plist"
 
 /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $BUNDLE_ID" "$APP/Contents/Info.plist"
-/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" "$APP/Contents/Info.plist"
-/usr/libexec/PlistBuddy -c "Set :CFBundleVersion $VERSION" "$APP/Contents/Info.plist"
+/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${VERSION%%-*}" "$APP/Contents/Info.plist"
+/usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${VERSION%%-*}" "$APP/Contents/Info.plist"
 plutil -lint "$APP/Contents/Info.plist"
 
 codesign --force --sign - --identifier "$BUNDLE_ID" "$APP/Contents/MacOS/wqshell"
