@@ -197,7 +197,7 @@ npm run dev
 
 ## GitHub Actions 打包与发布
 
-工作流 [WqShell packages](.github/workflows/release.yml) 适用于三个桌面 ZIP。使用仓库中的 Cargo.lock。Windows 在 windows-2022 上运行 PowerShell 7 脚本 `scripts/package-windows.ps1`，macOS 在 Apple Silicon 上分别编译 arm64 和 x86_64。Intel 包经过架构校验，仍需在 Intel Mac 上试运行。
+工作流 [WqShell packages](.github/workflows/release.yml) 适用于三个桌面 ZIP。使用仓库中的 Cargo.lock。Windows 在 windows-2022 上运行 PowerShell 7 脚本 `scripts/package-windows.ps1`，macOS 在 Intel 构建机上分别编译 arm64 和 x86_64。两个包均经过架构校验，发布前应分别在对应硬件上试运行。
 
 ### 试打包
 
