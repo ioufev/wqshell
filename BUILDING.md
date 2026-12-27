@@ -194,3 +194,28 @@ npm run dev
 ### 文档语言
 
 简体中文是根语言。中文导航和侧栏维护在 `site/.vitepress/locales/zh-CN.ts`。英文内容就绪时，添加 `site/en/` 及 `en.ts`，在 `config.mts` 的 locales 中注册 en，导航和侧栏链接使用 /en/ 前缀。其他语言沿用相同约定。桌面端翻译单独维护在 `locales/app.yml`，文档中的按钮名称应与对应语言的客户端一致。
+
+## GitHub Actions 打包与发布
+
+工作流 [WqShell packages](.github/workflows/release.yml) 适用于三个桌面 ZIP。使用仓库中的 Cargo.lock。Windows 在 windows-2022 上运行 PowerShell 7 脚本 `scripts/package-windows.ps1`，macOS 在 Apple Silicon 上分别编译 arm64 和 x86_64。Intel 包经过架构校验，仍需在 Intel Mac 上试运行。
+
+### 试打包
+
+在 Actions → WqShell packages → Run workflow 选择 main。手动运行（包括选择标签时）均不会创建 Release。向 main 推送工作流或匹配的打包脚本更改也会触发试打包。其他普通提交不会触发发布。
+
+工作区测试与三个打包任务并行。全部通过后，verify 检查 ZIP 完整性、目录布局、二进制架构并计算 SHA256SUMS。从运行页面的 Artifacts 下载 verified-packages，保留 7 天。单独的平台构建产物可能在其他任务完成前可用。
+
+### 发布前配置
+
+在 Settings → Secrets and variables → Actions → Variables 中添加两个仓库变量 `WQSHELL_GITHUB_CLIENT_ID` 和 `WQSHELL_GOOGLE_CLIENT_ID`。仓库不包含本机 .cargo/config.toml。试打包缺少 ID 时给出警告，标签发布缺少 ID 时中止。
+
+若 Google 桌面 OAuth 客户端要求额外交换参数，可以在 Actions Secrets 设置 `WQSHELL_GOOGLE_DESKTOP_CLIENT_SECRET`。编译进客户端的值可被提取，请勿使用服务端密钥。无需设置 Git 私钥或个人令牌。构建和测试只读仓库，发布任务用临时 GITHUB_TOKEN 写入 Releases。
+
+### 发布流程
+
+1. 核对要发布的提交来自已审查的 main。同步更新 Cargo.toml 中的 package.version 和 Cargo.lock 中的对应版本，提交后先试打包。检查应用启动、OAuth、许可声明及各平台安装流程。
+2. 仅在确认要对外发布时，推送与版本完全匹配的单个 Git 标签。标签 v0.1.0-beta.1 对应包版本 0.1.0-beta.1，标记为预览版。也支持 alpha.N 和 rc.N，N 从 1 开始。标签 v0.1.0 对应包版本 0.1.0，会发布正式版。
+3. 工作流核对标签指向和归档校验值，创建草稿并上传三个 ZIP 和 SHA256SUMS，自动生成变更说明，随后公开。若发布中途失败，检查 Actions 日志和同名草稿。重试前核对草稿中的文件，流程不会主动覆盖已发布版本。
+4. 在官网下载页检查版本和校验文件。网站从 GitHub Releases API 查询最近 100 条发布记录，按正式版和预览版分开展示。只有预览版时默认展示预览版。接口异常时保留 GitHub Releases 链接。
+
+macOS 包使用临时签名，未公证。预览版 Info.plist 使用纯数字版本，完整预览标记见 Git 标签和 Cargo 包版本。Windows 当前提供未签名的便携程序。
