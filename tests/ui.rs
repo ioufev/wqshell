@@ -24,9 +24,15 @@ use wqshell_hosts::{
     host_key_passphrase_key, host_password_key, key_passphrase_key,
 };
 
-// Translations are shared by all GPUI test contexts in this process.
-// Keep language switches out of other locale-sensitive layout checks.
-static LOCALE_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
+// Locale is process-wide. Even tests that only click controls depend on
+// stable translated widths between rendering a frame and hit testing it.
+fn init_ui_test(cx: &mut TestAppContext) -> std::sync::MutexGuard<'static, ()> {
+    static UI: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let guard = UI.lock().unwrap_or_else(|e| e.into_inner());
+    cx.update(gpui_kit::init);
+    cx.update(|_| Language::SimplifiedChinese.apply());
+    guard
+}
 
 struct TerminalLayoutHarness {
     view: Entity<TerminalView>,
@@ -182,7 +188,7 @@ impl Render for SettingsHarness {
 
 #[gpui_kit::test]
 fn creates_a_host_through_the_dialog(cx: &mut TestAppContext) {
-    cx.update(gpui_kit::init);
+    let _ui = init_ui_test(cx);
     let store = Store::open_in_memory().unwrap();
     let secrets = Arc::new(MemorySecretStore::default());
     let store_check = store.clone();
@@ -345,7 +351,7 @@ fn creates_a_host_through_the_dialog(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn host_context_menu_has_no_browse_files_item(cx: &mut TestAppContext) {
-    cx.update(gpui_kit::init);
+    let _ui = init_ui_test(cx);
     let store = Store::open_in_memory().unwrap();
     let secrets = Arc::new(MemorySecretStore::default());
     let host = Host::new("web-1", "10.0.0.5", "deploy");
@@ -391,7 +397,7 @@ fn host_context_menu_has_no_browse_files_item(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn host_dialog_saves_a_private_key_passphrase(cx: &mut TestAppContext) {
-    cx.update(gpui_kit::init);
+    let _ui = init_ui_test(cx);
     let store = Store::open_in_memory().unwrap();
     let secrets = Arc::new(MemorySecretStore::default());
     let store_check = store.clone();
@@ -506,7 +512,7 @@ fn host_dialog_saves_a_private_key_passphrase(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn dragging_hosts_and_groups_changes_their_saved_order(cx: &mut TestAppContext) {
-    cx.update(gpui_kit::init);
+    let _ui = init_ui_test(cx);
     let store = Store::open_in_memory().unwrap();
     let first_group = store.create_group("A", None).unwrap();
     let second_group = store.create_group("B", None).unwrap();
@@ -586,7 +592,7 @@ fn dragging_hosts_and_groups_changes_their_saved_order(cx: &mut TestAppContext) 
 
 #[gpui_kit::test]
 fn creates_a_group_through_the_dialog(cx: &mut TestAppContext) {
-    cx.update(gpui_kit::init);
+    let _ui = init_ui_test(cx);
     let store = Store::open_in_memory().unwrap();
     let secrets = Arc::new(MemorySecretStore::default());
     let store_check = store.clone();
@@ -655,7 +661,7 @@ fn creates_a_group_through_the_dialog(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn folder_context_creates_a_host_in_that_group(cx: &mut TestAppContext) {
-    cx.update(gpui_kit::init);
+    let _ui = init_ui_test(cx);
     let store = Store::open_in_memory().unwrap();
     let parent = store.create_group("Production", None).unwrap();
     let group = store.create_group("Web", Some(&parent.id)).unwrap();
@@ -707,7 +713,7 @@ fn folder_context_creates_a_host_in_that_group(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn host_context_can_move_a_host_to_the_top_level(cx: &mut TestAppContext) {
-    cx.update(gpui_kit::init);
+    let _ui = init_ui_test(cx);
     let store = Store::open_in_memory().unwrap();
     let parent = store.create_group("Production", None).unwrap();
     let group = store.create_group("Web", Some(&parent.id)).unwrap();
@@ -768,7 +774,7 @@ fn host_context_can_move_a_host_to_the_top_level(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn host_row_context_menu_keeps_host_actions(cx: &mut TestAppContext) {
-    cx.update(gpui_kit::init);
+    let _ui = init_ui_test(cx);
     let store = Store::open_in_memory().unwrap();
     let secrets = Arc::new(MemorySecretStore::default());
     let host = Host::new("web-1", "192.0.2.1", "deploy");
@@ -811,7 +817,7 @@ fn host_row_context_menu_keeps_host_actions(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn terminal_clipboard_shortcuts_select_and_copy(cx: &mut TestAppContext) {
-    cx.update(gpui_kit::init);
+    let _ui = init_ui_test(cx);
     let host = Host::new("web-1", "127.0.0.1", "deploy");
     let terminal = cx.new(|_| Terminal::new(40, 10));
     terminal.update(cx, |terminal, _| {
@@ -875,7 +881,7 @@ fn terminal_clipboard_shortcuts_select_and_copy(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn terminal_view_fills_the_remaining_tab_space(cx: &mut TestAppContext) {
-    cx.update(gpui_kit::init);
+    let _ui = init_ui_test(cx);
     let host = Host::new("web-1", "127.0.0.1", "deploy");
 
     let terminal = cx.new(|_| Terminal::new(40, 10));
@@ -921,8 +927,7 @@ fn terminal_view_fills_the_remaining_tab_space(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn connected_workspace_has_monitoring_connections_and_split_tools(cx: &mut TestAppContext) {
-    let _locale = LOCALE_TEST.lock().unwrap_or_else(|e| e.into_inner());
-    cx.update(gpui_kit::init);
+    let _ui = init_ui_test(cx);
     let host = Host::new("web-1", "203.0.113.10", "deploy");
     let store = Store::open_in_memory().unwrap();
     store.save_host(&host).unwrap();
@@ -1271,7 +1276,7 @@ fn connected_workspace_has_monitoring_connections_and_split_tools(cx: &mut TestA
 
 #[gpui_kit::test]
 fn settings_offer_system_light_and_dark_appearance(cx: &mut TestAppContext) {
-    cx.update(gpui_kit::init);
+    let _ui = init_ui_test(cx);
     let store = Store::open_in_memory().unwrap();
     let secrets = Arc::new(MemorySecretStore::default());
     let mut workspace_check = None;
@@ -1423,7 +1428,7 @@ fn settings_offer_system_light_and_dark_appearance(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn application_theme_provides_component_and_semantic_colors_in_both_modes(cx: &mut TestAppContext) {
-    cx.update(gpui_kit::init);
+    let _ui = init_ui_test(cx);
     let handle = cx.open_window(size(px(800.), px(600.)), |window, cx| {
         let store = Store::open_in_memory().unwrap();
         let secrets = Arc::new(MemorySecretStore::default());
@@ -1462,9 +1467,7 @@ fn application_theme_provides_component_and_semantic_colors_in_both_modes(cx: &m
 
 #[gpui_kit::test]
 fn settings_switch_interface_language_immediately(cx: &mut TestAppContext) {
-    let _locale = LOCALE_TEST.lock().unwrap_or_else(|e| e.into_inner());
-    cx.update(gpui_kit::init);
-    cx.update(|_| Language::SimplifiedChinese.apply());
+    let _ui = init_ui_test(cx);
     let language = Rc::new(Cell::new(Language::System));
     let appearance = Rc::new(Cell::new(Appearance::System));
     let terminal_scheme = Rc::new(Cell::new(TerminalScheme::WQSHELL));
@@ -1557,7 +1560,7 @@ fn settings_switch_interface_language_immediately(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn terminal_color_settings_search_preview_and_reset(cx: &mut TestAppContext) {
-    cx.update(gpui_kit::init);
+    let _ui = init_ui_test(cx);
     let language = Rc::new(Cell::new(Language::System));
     let appearance = Rc::new(Cell::new(Appearance::System));
     let terminal_scheme = Rc::new(Cell::new(TerminalScheme::WQSHELL));
@@ -1635,9 +1638,7 @@ fn terminal_color_settings_search_preview_and_reset(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn terminal_font_settings_apply_and_clamp_immediately(cx: &mut TestAppContext) {
-    let _locale = LOCALE_TEST.lock().unwrap_or_else(|e| e.into_inner());
-    cx.update(gpui_kit::init);
-    cx.update(|_| Language::SimplifiedChinese.apply());
+    let _ui = init_ui_test(cx);
     let language = Rc::new(Cell::new(Language::System));
     let appearance = Rc::new(Cell::new(Appearance::System));
     let terminal_scheme = Rc::new(Cell::new(TerminalScheme::WQSHELL));
@@ -1827,7 +1828,7 @@ fn terminal_font_settings_apply_and_clamp_immediately(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn terminal_font_changes_refresh_open_and_new_sessions(cx: &mut TestAppContext) {
-    cx.update(gpui_kit::init);
+    let _ui = init_ui_test(cx);
     let family = cx.update(|cx| {
         wqshell::settings::resolve_terminal_font(&Settings::default().terminal_font, cx)
     });
@@ -1889,7 +1890,7 @@ fn terminal_font_changes_refresh_open_and_new_sessions(cx: &mut TestAppContext) 
 
 #[gpui_kit::test]
 fn workspace_starts_with_saved_appearance_and_terminal_scheme(cx: &mut TestAppContext) {
-    cx.update(gpui_kit::init);
+    let _ui = init_ui_test(cx);
     let settings = Settings {
         language: Language::System,
         appearance: Appearance::Dark,
@@ -1929,8 +1930,7 @@ fn workspace_starts_with_saved_appearance_and_terminal_scheme(cx: &mut TestAppCo
 
 #[gpui_kit::test]
 fn settings_scroll_and_fit_at_the_minimum_window_size(cx: &mut TestAppContext) {
-    let _locale = LOCALE_TEST.lock().unwrap_or_else(|e| e.into_inner());
-    cx.update(gpui_kit::init);
+    let _ui = init_ui_test(cx);
     let store = Store::open_in_memory().unwrap();
     let secrets = Arc::new(MemorySecretStore::default());
     let handle = cx.open_window(size(px(720.), px(480.)), |window, cx| {
@@ -2046,7 +2046,7 @@ fn settings_scroll_and_fit_at_the_minimum_window_size(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn terminal_scheme_changes_refresh_every_open_terminal(cx: &mut TestAppContext) {
-    cx.update(gpui_kit::init);
+    let _ui = init_ui_test(cx);
     let alpha = Host::new("alpha", "127.0.0.1", "deploy");
     let beta = Host::new("beta", "127.0.0.2", "deploy");
     let alpha_terminal = cx.new(|_| Terminal::new(80, 24));
@@ -2104,7 +2104,7 @@ fn terminal_scheme_changes_refresh_every_open_terminal(cx: &mut TestAppContext) 
 
 #[gpui_kit::test]
 fn same_host_sessions_keep_tool_tabs_independent(cx: &mut TestAppContext) {
-    cx.update(gpui_kit::init);
+    let _ui = init_ui_test(cx);
     let host = Host::new("web-1", "127.0.0.1", "deploy");
     let first_terminal = cx.new(|_| Terminal::new(80, 24));
     let second_terminal = cx.new(|_| Terminal::new(80, 24));
@@ -2187,7 +2187,7 @@ fn same_host_sessions_keep_tool_tabs_independent(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn shell_tabs_switch_host_scoped_tool_tabs(cx: &mut TestAppContext) {
-    cx.update(gpui_kit::init);
+    let _ui = init_ui_test(cx);
     let mut alpha = Host::new("alpha", "127.0.0.1", "deploy");
     alpha.http_alias = Some("dev".into());
     let beta = Host::new(
@@ -2652,7 +2652,7 @@ ENGINE current local
 
 #[gpui_kit::test]
 fn connect_without_a_secret_shows_an_error_tab(cx: &mut TestAppContext) {
-    cx.update(gpui_kit::init);
+    let _ui = init_ui_test(cx);
     let store = Store::open_in_memory().unwrap();
     let secrets = Arc::new(MemorySecretStore::default());
     let host = Host::new("web-1", "10.0.0.5", "deploy");
@@ -2707,7 +2707,7 @@ fn connect_without_a_secret_shows_an_error_tab(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn repeated_double_click_opens_independent_session_tabs(cx: &mut TestAppContext) {
-    cx.update(gpui_kit::init);
+    let _ui = init_ui_test(cx);
     // The SSH runtime outlives the tab; its shutdown wakes a GPUI task from a
     // tokio thread, which the deterministic scheduler only permits with parking.
     cx.executor().allow_parking();
@@ -2763,7 +2763,7 @@ fn repeated_double_click_opens_independent_session_tabs(cx: &mut TestAppContext)
 
 #[gpui_kit::test]
 fn forwarding_manager_opens_from_settings_without_shortcut(cx: &mut TestAppContext) {
-    cx.update(gpui_kit::init);
+    let _ui = init_ui_test(cx);
     let handle = cx.open_window(size(px(960.), px(680.)), |window, cx| {
         let view = cx.new(|cx| {
             Workspace::new_with_settings(
@@ -2805,7 +2805,7 @@ fn forwarding_manager_opens_from_settings_without_shortcut(cx: &mut TestAppConte
 
 #[gpui_kit::test]
 fn forwarding_overview_groups_saved_rules_and_filters_hosts(cx: &mut TestAppContext) {
-    cx.update(gpui_kit::init);
+    let _ui = init_ui_test(cx);
     let store = Store::open_in_memory().unwrap();
     let parent = store.create_group("Cloud", None).unwrap();
     let child = store.create_group("Dev", Some(&parent.id)).unwrap();
@@ -2946,7 +2946,7 @@ fn forwarding_overview_groups_saved_rules_and_filters_hosts(cx: &mut TestAppCont
 
 #[gpui_kit::test]
 fn forward_rules_are_managed_through_the_dialog(cx: &mut TestAppContext) {
-    cx.update(gpui_kit::init);
+    let _ui = init_ui_test(cx);
     let store = Store::open_in_memory().unwrap();
     let secrets = Arc::new(MemorySecretStore::default());
     let host = Host::new("web-1", "10.0.0.5", "deploy");
@@ -3035,7 +3035,7 @@ fn forward_rules_are_managed_through_the_dialog(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn connect_through_a_jump_without_a_secret_fails_immediately(cx: &mut TestAppContext) {
-    cx.update(gpui_kit::init);
+    let _ui = init_ui_test(cx);
     let store = Store::open_in_memory().unwrap();
     let secrets = Arc::new(MemorySecretStore::default());
     let jump = Host::new("bastion", "192.0.2.10", "ops");
@@ -3072,7 +3072,7 @@ fn connect_through_a_jump_without_a_secret_fails_immediately(cx: &mut TestAppCon
 
 #[gpui_kit::test]
 fn a_jump_host_cycle_fails_the_tab(cx: &mut TestAppContext) {
-    cx.update(gpui_kit::init);
+    let _ui = init_ui_test(cx);
     let store = Store::open_in_memory().unwrap();
     let secrets = Arc::new(MemorySecretStore::default());
     let mut a = Host::new("a", "192.0.2.1", "u");
@@ -3110,7 +3110,7 @@ fn a_jump_host_cycle_fails_the_tab(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn sftp_without_a_secret_shows_an_error_tab(cx: &mut TestAppContext) {
-    cx.update(gpui_kit::init);
+    let _ui = init_ui_test(cx);
     let store = Store::open_in_memory().unwrap();
     let secrets = Arc::new(MemorySecretStore::default());
     let host = Host::new("web-1", "10.0.0.5", "deploy");
@@ -3147,7 +3147,7 @@ fn sftp_without_a_secret_shows_an_error_tab(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn sftp_with_a_password_starts_a_connecting_tab(cx: &mut TestAppContext) {
-    cx.update(gpui_kit::init);
+    let _ui = init_ui_test(cx);
     // The SSH runtime outlives the tab; its shutdown wakes a GPUI task from a
     // tokio thread, which the deterministic scheduler only permits with parking.
     cx.executor().allow_parking();
@@ -3190,7 +3190,7 @@ fn sftp_with_a_password_starts_a_connecting_tab(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn host_and_credential_tabs_manage_saved_credentials(cx: &mut TestAppContext) {
-    cx.update(gpui_kit::init);
+    let _ui = init_ui_test(cx);
     let store = Store::open_in_memory().unwrap();
     let credential = Credential {
         id: "cred-tab-test".into(),
@@ -3376,7 +3376,7 @@ fn host_and_credential_tabs_manage_saved_credentials(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn credentials_are_managed_through_the_dialog(cx: &mut TestAppContext) {
-    cx.update(gpui_kit::init);
+    let _ui = init_ui_test(cx);
     let store = Store::open_in_memory().unwrap();
     let secrets = Arc::new(MemorySecretStore::default());
     let store_check = store.clone();
@@ -3524,7 +3524,7 @@ fn credentials_are_managed_through_the_dialog(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn key_credentials_store_passphrases_and_warn_about_usage(cx: &mut TestAppContext) {
-    cx.update(gpui_kit::init);
+    let _ui = init_ui_test(cx);
     let dir = tempfile::tempdir().unwrap();
     let key = wqshell_ssh::generated_key::GeneratedKey::generate().unwrap();
     let first = dir.path().join("beta_key");
@@ -3736,7 +3736,7 @@ fn key_credentials_store_passphrases_and_warn_about_usage(cx: &mut TestAppContex
 
 #[gpui_kit::test]
 fn new_host_can_select_a_saved_key_from_login_methods(cx: &mut TestAppContext) {
-    cx.update(gpui_kit::init);
+    let _ui = init_ui_test(cx);
     let store = Store::open_in_memory().unwrap();
     let secrets = Arc::new(MemorySecretStore::default());
     let key = Credential {
@@ -3789,7 +3789,7 @@ fn new_host_can_select_a_saved_key_from_login_methods(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn host_can_reference_a_shared_credential(cx: &mut TestAppContext) {
-    cx.update(gpui_kit::init);
+    let _ui = init_ui_test(cx);
     let store = Store::open_in_memory().unwrap();
     let secrets = Arc::new(MemorySecretStore::default());
     let credential = Credential {
@@ -3882,7 +3882,7 @@ fn host_can_reference_a_shared_credential(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn ssh_config_imports_hosts_with_jumps_and_dedup(cx: &mut TestAppContext) {
-    cx.update(gpui_kit::init);
+    let _ui = init_ui_test(cx);
     let store = Store::open_in_memory().unwrap();
     let secrets = Arc::new(MemorySecretStore::default());
     let existing = Host::new("old-db", "db.internal", "");
@@ -3999,7 +3999,7 @@ fn ssh_config_imports_hosts_with_jumps_and_dedup(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn import_missing_config_shows_a_notification(cx: &mut TestAppContext) {
-    cx.update(gpui_kit::init);
+    let _ui = init_ui_test(cx);
     let store = Store::open_in_memory().unwrap();
     let secrets = Arc::new(MemorySecretStore::default());
     let dir = tempfile::tempdir().unwrap();
@@ -4028,7 +4028,7 @@ fn import_missing_config_shows_a_notification(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn search_filters_hosts_by_name_address_and_user(cx: &mut TestAppContext) {
-    cx.update(gpui_kit::init);
+    let _ui = init_ui_test(cx);
     let store = Store::open_in_memory().unwrap();
     let secrets = Arc::new(MemorySecretStore::default());
     let group = store.create_group("Production", None).unwrap();
@@ -4095,8 +4095,7 @@ fn search_filters_hosts_by_name_address_and_user(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn extended_settings_pages_apply_and_persist_changes(cx: &mut TestAppContext) {
-    let _locale = LOCALE_TEST.lock().unwrap_or_else(|e| e.into_inner());
-    cx.update(gpui_kit::init);
+    let _ui = init_ui_test(cx);
     cx.update(|_| Language::English.apply());
     let settings = Rc::new(RefCell::new(Settings {
         highlights: wqshell::settings::HighlightSettings {
@@ -4499,7 +4498,7 @@ fn extended_settings_pages_apply_and_persist_changes(cx: &mut TestAppContext) {
 #[cfg(target_os = "macos")]
 #[gpui_kit::test]
 fn macos_settings_menu_works_unfocused_with_tabs_attached_to_terminal(cx: &mut TestAppContext) {
-    cx.update(gpui_kit::init);
+    let _ui = init_ui_test(cx);
     let host = Host::new("Preview", "127.0.0.1", "dev");
     let terminal = cx.new(|_| Terminal::new(80, 24));
     let view = cx.new(|cx| TerminalView::new(host.clone(), terminal, cx));
@@ -4563,7 +4562,7 @@ fn macos_settings_menu_works_unfocused_with_tabs_attached_to_terminal(cx: &mut T
 
 #[gpui_kit::test]
 fn group_menu_connects_nested_hosts_without_duplicate_tabs(cx: &mut TestAppContext) {
-    cx.update(gpui_kit::init);
+    let _ui = init_ui_test(cx);
     let store = Store::open_in_memory().unwrap();
     let group = store.create_group("Production", None).unwrap();
     let nested = store.create_group("Nested", Some(&group.id)).unwrap();
@@ -4613,7 +4612,7 @@ fn group_menu_connects_nested_hosts_without_duplicate_tabs(cx: &mut TestAppConte
 
 #[gpui_kit::test]
 fn group_menu_opens_script_and_upload_without_terminal_tabs(cx: &mut TestAppContext) {
-    cx.update(gpui_kit::init);
+    let _ui = init_ui_test(cx);
     let store = Store::open_in_memory().unwrap();
     let group = store.create_group("Production", None).unwrap();
     let mut host = Host::new("Web", "127.0.0.1", "dev");
@@ -4780,7 +4779,7 @@ fn group_menu_opens_script_and_upload_without_terminal_tabs(cx: &mut TestAppCont
 
 #[gpui_kit::test]
 fn terminal_tabs_wrap_to_three_rows_and_reveal_overflow_selection(cx: &mut TestAppContext) {
-    cx.update(gpui_kit::init);
+    let _ui = init_ui_test(cx);
     let handle = cx.open_window(size(px(720.), px(720.)), |window, cx| {
         let workspace = cx.new(|cx| {
             let mut workspace = Workspace::new(
@@ -4848,7 +4847,7 @@ fn terminal_tabs_wrap_to_three_rows_and_reveal_overflow_selection(cx: &mut TestA
 
 #[gpui_kit::test]
 fn terminal_context_menu_confirms_closing_following_sessions(cx: &mut TestAppContext) {
-    cx.update(gpui_kit::init);
+    let _ui = init_ui_test(cx);
     let handle = cx.open_window(size(px(960.), px(720.)), |window, cx| {
         let workspace = cx.new(|cx| {
             let mut workspace = Workspace::new(
@@ -4898,7 +4897,7 @@ fn terminal_context_menu_confirms_closing_following_sessions(cx: &mut TestAppCon
 
 #[gpui_kit::test]
 fn connection_manager_returns_after_deselecting_a_host(cx: &mut TestAppContext) {
-    cx.update(gpui_kit::init);
+    let _ui = init_ui_test(cx);
     let store = Store::open_in_memory().unwrap();
     let host = Host::new("web", "example.com", "ops");
     store.save_host(&host).unwrap();
@@ -4945,7 +4944,7 @@ fn connection_manager_returns_after_deselecting_a_host(cx: &mut TestAppContext) 
 
 #[gpui_kit::test]
 fn manager_filters_linked_hosts_and_returns_home(cx: &mut TestAppContext) {
-    cx.update(gpui_kit::init);
+    let _ui = init_ui_test(cx);
     let store = Store::open_in_memory().unwrap();
     let key = Credential {
         id: "deploy".into(),
@@ -4999,7 +4998,7 @@ fn manager_filters_linked_hosts_and_returns_home(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn terminal_find_escape_and_multiline_preview(cx: &mut TestAppContext) {
-    cx.update(gpui_kit::init);
+    let _ui = init_ui_test(cx);
     let terminal = cx.new(|_| Terminal::new(80, 24));
     terminal.update(cx, |term, _| term.feed(b"first error\r\nsecond ERROR"));
     let handle = cx.open_window(size(px(960.), px(640.)), |window, cx| {
@@ -5056,7 +5055,6 @@ fn terminal_find_escape_and_multiline_preview(cx: &mut TestAppContext) {
 #[cfg(unix)]
 #[gpui_kit::test]
 fn host_key_manager_removes_only_confirmed_alias(cx: &mut TestAppContext) {
-    let _locale = LOCALE_TEST.lock().unwrap_or_else(|e| e.into_inner());
     // Isolate known_hosts and the home directory from concurrent settings tests.
     let Ok(home) = std::env::var("WQSHELL_HOST_KEY_TEST_HOME") else {
         let dir = tempfile::tempdir().unwrap();
@@ -5080,7 +5078,7 @@ fn host_key_manager_removes_only_confirmed_alias(cx: &mut TestAppContext) {
     let key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEB";
     let initial = format!("alpha,[beta]:2202 {key}\n");
     std::fs::write(&path, &initial).unwrap();
-    cx.update(gpui_kit::init);
+    let _ui = init_ui_test(cx);
     cx.update(|_| Language::English.apply());
     let settings = Rc::new(RefCell::new(Settings {
         highlights: wqshell::settings::HighlightSettings {
@@ -5153,7 +5151,7 @@ fn host_key_manager_removes_only_confirmed_alias(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn manager_offers_import_and_export_cards(cx: &mut TestAppContext) {
-    cx.update(gpui_kit::init);
+    let _ui = init_ui_test(cx);
     let store = Store::open_in_memory().unwrap();
     store
         .save_host(&Host::new("web", "example.test", "ops"))
@@ -5196,7 +5194,7 @@ fn manager_offers_import_and_export_cards(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn locate_current_connection_scrolls_long_host_list(cx: &mut TestAppContext) {
-    cx.update(gpui_kit::init);
+    let _ui = init_ui_test(cx);
     let store = Store::open_in_memory().unwrap();
     let mut row = String::new();
     for n in 0..51 {

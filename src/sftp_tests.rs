@@ -557,10 +557,17 @@ fn editor_binds_save_and_guards_dirty_close_operations() {
     assert!(
         on_ok.find("window.close_dialog(cx);").unwrap() < on_ok.find("this.start_reload").unwrap()
     );
-    assert!(
-        source.contains(
-            ".write_checked_edit(&operation_path, &transfer_text, &stamp, encoding, crlf, Some(&original))"
-        )
+    let arguments = source
+        .split_once(".write_checked_edit(")
+        .unwrap()
+        .1
+        .split_once(".await")
+        .unwrap()
+        .0;
+    let compact = arguments.split_whitespace().collect::<String>();
+    assert_eq!(
+        compact.strip_suffix(')').unwrap().trim_end_matches(','),
+        "&operation_path,&transfer_text,&stamp,encoding,crlf,Some(&original)"
     );
     assert!(source.contains("this.saved_text = text;"));
     assert!(source.contains("this.stamp = Some(stamp);"));
