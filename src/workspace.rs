@@ -1721,7 +1721,7 @@ impl Workspace {
         )
     }
 
-    #[cfg(debug_assertions)]
+    #[cfg(any(test, debug_assertions))]
     #[doc(hidden)]
     pub fn insert_terminal_for_layout_test(
         &mut self,

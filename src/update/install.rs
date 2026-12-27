@@ -309,11 +309,12 @@ pub fn handle_helper() -> bool {
     true
 }
 
-#[cfg(all(test, target_os = "macos"))]
+#[cfg(all(test, any(target_os = "macos", windows)))]
 mod tests {
     use super::*;
     use ring::rand::SystemRandom;
     use ring::signature::{Ed25519KeyPair, KeyPair};
+    #[cfg(target_os = "macos")]
     #[test]
     fn interrupted_replacement_leaves_a_launchable_target() -> Result<()> {
         let parent = tempfile::tempdir()?;
@@ -350,22 +351,24 @@ mod tests {
             .tempdir_in(sandbox.path())?;
         let dir = stage.path();
         ensure!(valid(dir.file_name().unwrap().to_str().unwrap()));
-        fs::create_dir(&target)?;
-        fs::write(target.join("version"), VERSION)?;
-        let fixture = sandbox.path().join("fixture.app");
-        let exe = binary(&fixture);
-        fs::create_dir_all(exe.parent().unwrap())?;
-        fs::create_dir_all(fixture.join("Contents/Resources"))?;
-        fs::write(fixture.join("Contents/Resources/icon.icns"), b"test")?;
-        fs::write(
+        #[cfg(target_os = "macos")]
+        let bytes = {
+            fs::create_dir(&target)?;
+            fs::write(target.join("version"), VERSION)?;
+            let fixture = sandbox.path().join("fixture.app");
+            let exe = binary(&fixture);
+            fs::create_dir_all(exe.parent().unwrap())?;
+            fs::create_dir_all(fixture.join("Contents/Resources"))?;
+            fs::write(fixture.join("Contents/Resources/icon.icns"), b"test")?;
+            fs::write(
             fixture.join("Contents/Info.plist"),
             r#"<?xml version="1.0"?><plist version="1.0"><dict><key>CFBundleExecutable</key><string>wqshell</string><key>CFBundleIdentifier</key><string>local.wqshell.fixture</string><key>CFBundleVersion</key><string>NEXT</string></dict></plist>"#.replace("NEXT",&next),
         )?;
-        let c = sandbox.path().join("fixture.c");
-        fs::write(
-            &c,
-            if runs {
-                r#"#include <stdio.h>
+            let c = sandbox.path().join("fixture.c");
+            fs::write(
+                &c,
+                if runs {
+                    r#"#include <stdio.h>
 #include <stdlib.h>
 #include <unistd.h>
 #include <libgen.h>
@@ -374,40 +377,75 @@ int main(int argc,char **argv){
  snprintf(path,sizeof path,"%s/../../../%s/ready",dirname(argv[0]),getenv("WQSHELL_UPDATE_READY"));
  FILE *f=fopen(path,"w");if(!f)return 2;fputs("NEXT",f);fclose(f);sleep(1);return 0;
 }"#
-            } else {
-                "int main(){return 1;}"
-            }
-            .replace("NEXT", &next),
-        )?;
-        ensure!(
-            Command::new("cc")
-                .arg(c)
-                .arg("-o")
-                .arg(&exe)
-                .status()?
-                .success()
-        );
-        ensure!(
-            Command::new("codesign")
-                .args(["--force", "--sign", "-"])
-                .arg(&fixture)
-                .status()?
-                .success()
-        );
-        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
-        for f in [
-            "MacOS/wqshell",
-            "Info.plist",
-            "Resources/icon.icns",
-            "_CodeSignature/CodeResources",
-        ] {
-            zip.start_file(
-                format!("wqshell.app/Contents/{f}"),
-                zip::write::SimpleFileOptions::default(),
+                } else {
+                    "int main(){return 1;}"
+                }
+                .replace("NEXT", &next),
             )?;
-            zip.write_all(&fs::read(fixture.join("Contents").join(f))?)?;
-        }
-        let bytes = zip.finish()?.into_inner();
+            ensure!(
+                Command::new("cc")
+                    .arg(c)
+                    .arg("-o")
+                    .arg(&exe)
+                    .status()?
+                    .success()
+            );
+            ensure!(
+                Command::new("codesign")
+                    .args(["--force", "--sign", "-"])
+                    .arg(&fixture)
+                    .status()?
+                    .success()
+            );
+            let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+            for f in [
+                "MacOS/wqshell",
+                "Info.plist",
+                "Resources/icon.icns",
+                "_CodeSignature/CodeResources",
+            ] {
+                zip.start_file(
+                    format!("wqshell.app/Contents/{f}"),
+                    zip::write::SimpleFileOptions::default(),
+                )?;
+                zip.write_all(&fs::read(fixture.join("Contents").join(f))?)?;
+            }
+            zip.finish()?.into_inner()
+        };
+        #[cfg(windows)]
+        let bytes = {
+            // Run an isolated native fixture instead of replacing the installed client.
+            fs::write(&target, VERSION)?;
+            let source = sandbox.path().join("fixture.rs");
+            let exe = sandbox.path().join("fixture.exe");
+            let fixture = r#"fn main() {
+                let exe=std::env::current_exe().unwrap();
+                let stage=exe.parent().unwrap().join(std::env::var_os("WQSHELL_UPDATE_READY").unwrap());
+                std::fs::write(stage.join("ready"),"NEXT").unwrap();
+                std::thread::sleep(std::time::Duration::from_secs(1));
+            }"#;
+            fs::write(
+                &source,
+                if runs {
+                    fixture.replace("NEXT", &next)
+                } else {
+                    "fn main(){std::process::exit(1)}".into()
+                },
+            )?;
+            ensure!(
+                Command::new("rustc")
+                    .arg(source)
+                    .arg("-o")
+                    .arg(&exe)
+                    .status()?
+                    .success()
+            );
+            let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+            zip.start_file(TARGET, zip::write::SimpleFileOptions::default())?;
+            zip.write_all(&fs::read(exe)?)?;
+            zip.finish()?.into_inner()
+        };
+
         let mut hash = Sha256::new();
         hash.update(&bytes);
         let key = Ed25519KeyPair::from_pkcs8(
@@ -462,10 +500,19 @@ int main(int argc,char **argv){
         if runs {
             result?;
             assert_eq!(fs::read_to_string(dir.join("ready"))?, next);
+            #[cfg(target_os = "macos")]
             assert_eq!(fs::read_to_string(dir.join("previous/version"))?, VERSION);
+            #[cfg(windows)]
+            {
+                assert_eq!(fs::read_to_string(dir.join("previous"))?, VERSION);
+                retry(|| fs::remove_file(&target))?;
+            }
         } else {
             assert!(result.unwrap_err().to_string().contains("Startup failed"));
-            assert_eq!(fs::read_to_string(target.join("version"))?, VERSION)
+            #[cfg(target_os = "macos")]
+            assert_eq!(fs::read_to_string(target.join("version"))?, VERSION);
+            #[cfg(windows)]
+            assert_eq!(fs::read_to_string(&target)?, VERSION);
         }
         Ok(())
     }

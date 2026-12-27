@@ -2,7 +2,7 @@
 import { ref, computed, onMounted } from "vue";
 import { useData, withBase } from "vitepress";
 import { Download, Monitor, Laptop } from "@lucide/vue";
-import { api, releases, platforms, packageInfo } from "./releases.mjs";
+import { api, releases, platforms, newest } from "./releases.mjs";
 
 const { lang } = useData();
 const en = computed(() => lang.value === "en");
@@ -23,6 +23,7 @@ const files = computed(() =>
 );
 
 async function load() {
+  stable.value = beta.value = null;
   status.value = "loading";
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 9000);
@@ -32,8 +33,8 @@ async function load() {
     });
     if (!response.ok) throw new Error("Releases unavailable");
     const list = await response.json();
-    stable.value = list.map((r) => packageInfo(r, false)).find(Boolean);
-    beta.value = list.map((r) => packageInfo(r, true)).find(Boolean);
+    stable.value = newest(list, false);
+    beta.value = newest(list, true);
     preview.value = !stable.value && !!beta.value;
     status.value = "ready";
   } catch {

@@ -101,13 +101,11 @@ fn run(cx: &mut App, manual: bool) {
     }
     let beta = s.prefs.beta;
     s.checking = true;
+    // A previous offer must not survive a failed or pending recheck.
+    s.remote = None;
     s.msg.clear();
     s.failed = false;
-    if manual {
-        s.prefs.skip.clear()
-    }
-    s.prefs.last = now();
-    save(s);
+
     let task = cx.background_executor().spawn(async move { check(beta) });
     cx.spawn(async move |cx| {
         let result = task.await;
@@ -116,6 +114,11 @@ fn run(cx: &mut App, manual: bool) {
             s.checking = false;
             match result {
                 Ok(r) => {
+                    if manual {
+                        s.prefs.skip.clear();
+                    }
+                    s.prefs.last = now();
+                    save(s);
                     s.remote = r;
                     if s.remote.is_none() {
                         s.msg = t!("Up to date").into_owned()
