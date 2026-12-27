@@ -5,12 +5,13 @@ import { resolve } from "node:path";
 const base = "/wqshell/";
 const repo = "https://github.com/ioufev/wqshell";
 import zh from "./locales/zh-CN.ts";
+import en from "./locales/en.ts";
 export default defineConfig({
   base,
   title: "WqShell",
   description: "用 SSH 连接 Linux 服务器，管理远程文件、进程和 Docker 容器。",
-  head: [["link", { rel: "icon", href: base + "logo.svg" }]],
-  locales: { root: zh },
+  head: [["link", { rel: "icon", href: base + "icon.png" }]],
+  locales: { root: zh, en },
   themeConfig: {
     search: {
       provider: "local" as const,
@@ -22,21 +23,25 @@ export default defineConfig({
           },
           searchOptions: { combineWith: "AND" },
         },
-        translations: {
-          button: { buttonText: "搜索文档", buttonAriaLabel: "搜索文档" },
-          modal: {
-            noResultsText: "未找到相关内容",
-            resetButtonTitle: "清空",
-            footer: {
-              selectText: "选择",
-              navigateText: "切换",
-              closeText: "关闭",
+        locales: {
+          root: {
+            translations: {
+              button: { buttonText: "搜索文档", buttonAriaLabel: "搜索文档" },
+              modal: {
+                noResultsText: "未找到相关内容",
+                resetButtonTitle: "清空",
+                footer: {
+                  selectText: "选择",
+                  navigateText: "切换",
+                  closeText: "关闭",
+                },
+              },
             },
           },
         },
       },
     },
-    logo: "/logo.svg",
+    logo: "/icon.png",
     socialLinks: [{ icon: "github", link: repo }],
   },
   vite: {
@@ -50,7 +55,7 @@ export default defineConfig({
         apply: "serve",
         configureServer(server) {
           server.middlewares.use((req, res, next) => {
-            if (req.url === "/favicon.ico") req.url = base + "logo.svg";
+            if (req.url === "/favicon.ico") req.url = base + "icon.png";
             next();
           });
           for (const platform of [

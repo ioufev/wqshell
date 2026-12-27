@@ -217,7 +217,7 @@ macOS 在 Intel 构建机上分别编译 arm64 和 x86_64，Windows 在 windows-
 
 ### 本地更新包与双语日志
 
-以根目录 `Cargo.toml` 的包版本为准。在 `changelog/<版本>/` 下维护 `zh-CN.md` 和 `en.md`，两份都需要。应用构建时按版本倒序内置日志。发布前将两份 Markdown 分别引入 `site/changelog.md` 和 `site/changelog-en.md`，在 site 目录运行 `npm run check`。
+以根目录 `Cargo.toml` 的包版本为准。在 `changelog/<版本>/` 下维护 `zh-CN.md` 和 `en.md`，两份都需要。应用构建时按版本倒序内置日志。发布前将两份 Markdown 分别引入 `site/changelog.md` 和 `site/en/changelog.md`，在 site 目录运行 `npm run check`。
 
 维护者在 macOS 上执行 `bash scripts/package-all.sh`。脚本使用本机的 `~/.wqshell-signing/update.key` 或环境变量 `WQSHELL_UPDATE_KEY` 指定的文件。密钥为 32 字节 Ed25519 私钥，权限设为 600。请加密离线备份。仓库中仅保存 `assets/update.pub`。更换公钥前必须规划旧客户端的信任迁移。普通开发者可单独运行各平台的打包脚本和 `python3 scripts/release.py verify`，无需私钥。
 

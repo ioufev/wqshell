@@ -1,273 +1,324 @@
 <script setup>
-import { ref } from "vue";
-import { withBase } from "vitepress";
-import {
-  ArrowRight,
-  Download,
-  Terminal,
-  FolderOpen,
-  Activity,
-  Box,
-  Cloud,
-  Network,
-  ChevronDown,
-  Server,
-  Folder,
-  File,
-  Plus,
-  Settings,
-  Search,
-  ArrowUp,
-  RefreshCw,
-  Upload,
-  ChevronRight,
-  SlidersHorizontal,
-  Copy,
-  Monitor,
-} from "@lucide/vue";
-const tools = [
+import { computed, onMounted, ref } from "vue";
+import { useData, withBase } from "vitepress";
+import { ArrowRight, Download } from "@lucide/vue";
+const { lang, isDark } = useData();
+const en = computed(() => lang.value === "en");
+const t = (cn, english) => (en.value ? english : cn);
+const local = (path) => withBase(t("/", "/en/") + path + ".html");
+const shot = (name) =>
+  withBase("/screenshots/" + t("zh", "en") + "-" + name + ".png");
+const platform = ref("");
+onMounted(() => {
+  if (/Windows/.test(navigator.userAgent)) platform.value = "Windows";
+  else if (/Macintosh/.test(navigator.userAgent)) platform.value = "macOS";
+});
+const scenes = computed(() => [
   [
-    FolderOpen,
-    "文件",
-    "在终端进入此目录",
-    "浏览远程目录、拖入文件，或让当前终端切换到同一路径。",
-    "guide/files",
-    ["名称", "大小", "类型", "修改时间", "权限"],
-    [
-      ["config", "—", "文件夹", "10:24", "drwxr-xr-x"],
-      ["public", "—", "文件夹", "10:18", "drwxr-xr-x"],
-      ["compose.yaml", "1.8 KiB", "文件", "09:56", "-rw-r--r--"],
-      ["nginx.conf", "2.4 KiB", "文件", "09:32", "-rw-r--r--"],
-    ],
+    "files",
+    t("远程文件", "Files"),
+    t("在文件和命令之间切换", "Open a folder in the terminal"),
+    t(
+      "在目录树里找到项目，一键进入对应的终端目录。拖入整个文件夹上传，改配置前先看差异。",
+      "Find a project in the tree and open its directory in the shell. Drag in a folder to upload it or review changes before saving a remote file.",
+    ),
+    "files",
   ],
   [
-    Activity,
-    "进程",
-    "找出占用资源的进程",
-    "按 CPU 或内存排序，双击进程查看用户、父进程和完整命令。",
-    "guide/processes",
-    ["名称", "PID", "用户", "CPU", "内存"],
-    [
-      ["postgres", "2418", "postgres", "6.4%", "416 MiB"],
-      ["node", "1458", "deploy", "3.1%", "208 MiB"],
-      ["nginx", "980", "www-data", "1.2%", "32 MiB"],
-      ["sshd", "721", "root", "0.1%", "10 MiB"],
-    ],
+    "split",
+    t("终端分屏", "Split view"),
+    t("一边部署，一边看日志", "Watch logs while you deploy"),
+    t(
+      "把两个会话左右并排。切换当前终端，左侧监控和下方工具一起跟随。",
+      "Keep two sessions side by side. The monitor and tools follow the active terminal.",
+    ),
+    "terminal",
   ],
   [
-    Network,
-    "网络",
-    "从端口找到对应服务",
-    "查看监听地址、连接数与容器映射，从端口创建转发规则。",
-    "guide/network",
-    ["监听地址", "端口", "名称", "协议", "连接数"],
-    [
-      ["0.0.0.0", "443", "nginx", "TCP", "18"],
-      ["127.0.0.1", "3000", "web", "TCP", "6"],
-      ["127.0.0.1", "5432", "postgres", "TCP", "4"],
-      ["0.0.0.0", "22", "sshd", "TCP", "1"],
-    ],
+    isDark.value ? "dark" : "light",
+    t("系统监控", "Processes"),
+    t("找出谁在占用内存", "Find what’s using memory"),
+    t(
+      "在侧栏查看负载，按内存排序进程。打开详情，核对启动时间、父进程和完整命令。",
+      "Check load in the sidebar, sort by memory and inspect the start time, parent and command line of a process.",
+    ),
+    "processes",
   ],
   [
-    Box,
-    "容器",
-    "在同一台主机上查看容器",
-    "查看日志、进入容器，或从挂载路径跳到宿主机文件。",
-    "guide/docker",
-    ["名称", "状态", "镜像", "端口", "操作"],
-    [
-      ["web", "运行中", "node:22", "3000", "详情"],
-      ["proxy", "运行中", "nginx:alpine", "443", "详情"],
-      ["db", "运行中", "postgres:16", "5432", "详情"],
-      ["cache", "已停止", "redis:7", "6379", "详情"],
-    ],
+    "network",
+    t("网络端口", "Network"),
+    t("从监听端口找到服务", "Trace a port to a service"),
+    t(
+      "搜索端口，检查连接和对应进程。需要访问内网服务时，直接创建 SSH 转发。",
+      "Search for a port, inspect its connections and create an SSH tunnel to a private service.",
+    ),
+    "network",
   ],
-];
-const current = ref(0);
-const features = [
-  [Terminal, "终端分屏", "并排打开两个会话，对照日志和命令输出。", "terminal"],
   [
-    FolderOpen,
-    "智能传输",
-    "拖入文件或目录，按内容选择直接传输或打包。",
-    "transfer",
+    "docker",
+    "Docker",
+    t("从容器找到配置文件", "Follow a mount to its files"),
+    t(
+      "查看容器日志和端口映射。从挂载详情进入宿主机目录，或打开容器里的文件。",
+      "Inspect logs and published ports. Follow either side of a mount to browse files on the host or inside the container.",
+    ),
+    "docker",
   ],
-  [Server, "主机与密钥", "按分组整理主机，让多台服务器共用一份凭据。", "keys"],
-];
+]);
+const choice = ref(null);
+const active = computed(() => choice.value ?? (isDark.value ? 2 : 0));
+const current = computed(() => scenes.value[active.value]);
 </script>
+
 <template>
   <main class="landing">
-    <section class="hero">
-      <svg
-        class="waves"
-        viewBox="0 0 1440 580"
-        preserveAspectRatio="none"
-        aria-hidden="true"
-      >
-        <defs>
-          <linearGradient id="wave">
-            <stop stop-color="#9964ff" />
-            <stop offset=".42" stop-color="#b8bdff" stop-opacity="0" />
-            <stop offset=".58" stop-color="#86c1ff" stop-opacity="0" />
-            <stop offset="1" stop-color="#528aff" />
-          </linearGradient>
-        </defs>
-        <path
-          v-for="i in 32"
-          :key="i"
-          :d="
-            'M-50 ' +
-            (115 + i * 6) +
-            ' C170 ' +
-            (95 + i * 13) +
-            ' 260 ' +
-            (520 - i * 5) +
-            ' 690 357 S1200 ' +
-            (140 + i * 11) +
-            ' 1500 ' +
-            (60 + i * 7)
-          "
-          fill="none"
-          stroke="url(#wave)"
-          stroke-width=".9"
-        />
-      </svg>
-      <div class="intro">
-        <h1>一个窗口，管理你的 <span>Linux 服务器</span></h1>
-        <p>
-          SSH 终端、远程文件与系统监控，一目了然。<br />从连接主机到管理容器，始终留在当前会话。
-        </p>
-        <div class="actions">
-          <a :href="withBase('/download.html')"><Download />下载 WqShell</a
-          ><a :href="withBase('/guide/')">快速开始 <ArrowRight /></a>
-        </div>
-        <small>支持 macOS 和 Windows</small>
-      </div>
-      <div class="mock" aria-label="WqShell 界面示例，点击下方工具切换视图">
-        <div class="bar">
-          <div class="lights"><i></i><i></i><i></i><span>WqShell</span></div>
-          <div class="active"><b />生产环境 · Web　 ×</div>
-          <span class="extra"><b />数据库　 ×</span><Plus />
-          <div class="spacer" />
-          <Cloud /><SlidersHorizontal />
-        </div>
-        <div class="screen">
-          <aside>
-            <div class="ip">
-              IP <code>192.0.2.18</code>
-              <div class="spacer" />
-              <Copy /><Monitor />
-            </div>
-            <div class="stats">
-              Ubuntu 24.04 LTS　│　x86_64<br />运行时间　 32 天 6 小时<br />平均负载　
-              0.24, 0.18, 0.21
-              <div v-for="(v, i) in [18, 42, 3]" :key="v">
-                <span>{{ ["CPU", "内存", "交换"][i] }}</span
-                ><em
-                  :style="{
-                    background:
-                      'linear-gradient(to right, ' +
-                      ['#b3cfff', '#ffd194', '#bbdcd3'][i] +
-                      ' ' +
-                      v +
-                      '%, #eef1f6 ' +
-                      v +
-                      '%)',
-                  }"
-                  >{{ v }}%</em
-                >
-              </div>
-            </div>
-            <div class="tree">
-              <Server />主机
-              <div class="spacer" />
-              <Settings /><Plus />
-            </div>
-            <div class="filter"><Search />搜索主机</div>
-            <div class="tree"><ChevronDown /><Folder />云服务器</div>
-            <div class="host"><b />生产环境 · Web</div>
-            <div class="tree sub"><Server />数据库</div>
-            <div class="tree sub"><Server />测试环境</div>
-          </aside>
-          <div class="work">
-            <div class="term">
-              <div>
-                <strong>deploy@web</strong>:<u>~/app</u>$ docker compose ps
-              </div>
-              <pre>NAME      IMAGE           STATUS         PORTS
-web       node:22         <i>Up 3 days</i>      127.0.0.1:3000-&gt;3000/tcp
-proxy     nginx:alpine    <i>Up 3 days</i>      0.0.0.0:443-&gt;443/tcp
-db        postgres:16     <i>Up 8 days</i>      127.0.0.1:5432-&gt;5432/tcp</pre>
-              <div>
-                <strong>deploy@web</strong>:<u>~/app</u>$ curl -s
-                http://localhost:3000/health
-              </div>
-              <div>
-                { <i>"status"</i>: <i>"ok"</i>, <i>"uptime"</i>: <u>259200</u> }
-              </div>
-              <div>
-                <strong>deploy@web</strong>:<u>~/app</u>$
-                <span class="cursor" />
-              </div>
-            </div>
-            <div class="tabs">
-              <button
-                v-for="(tool, i) in tools"
-                :key="i"
-                @click="current = i"
-                :aria-pressed="current === i"
-              >
-                <component :is="tool[0]" />{{ tool[1] }}
-              </button>
-            </div>
-            <div v-if="!current" class="path">
-              <span>/home/deploy/app</span
-              ><ArrowUp /><RefreshCw /><Terminal /><Upload /><Download />
-            </div>
-            <div v-else class="path">
-              <Search />搜索{{ tools[current][1] }}
-              <div class="spacer" />
-              <RefreshCw />
-            </div>
-            <div
-              class="row"
-              v-for="(row, i) in [tools[current][5], ...tools[current][6]]"
-              :key="i"
-            >
-              <span v-for="(cell, j) in row" :key="j"
-                ><component
-                  v-if="!current && !j && i"
-                  :is="i < 3 ? Folder : File"
-                />{{ cell }}</span
-              >
-            </div>
-          </div>
-        </div>
-      </div>
-      <p class="caption" aria-live="polite">
-        界面示例 · {{ tools[current][3] }}
-        <a :href="withBase('/' + tools[current][4] + '.html')">查看指南 →</a>
+    <section class="intro">
+      <img :src="withBase('/icon.png')" width="78" height="78" alt="" />
+      <h1>WqShell</h1>
+      <h2>
+        {{
+          t(
+            "一个窗口，管理你的 Linux 服务器",
+            "Your Linux servers in one window",
+          )
+        }}
+      </h2>
+      <p>
+        {{
+          t(
+            "SSH 终端、远程文件、系统监控和 Docker，随当前连接一起切换。",
+            "SSH, SFTP, system metrics and Docker follow your active session.",
+          )
+        }}
       </p>
+      <div class="links">
+        <a class="primary" :href="local('download')"
+          ><Download :size="17" />{{ t("下载", "Download") }}
+          {{ platform || "WqShell" }}</a
+        >
+        <a :href="local('changelog')"
+          >{{ t("更新日志", "Release notes") }} <ArrowRight :size="16"
+        /></a>
+      </div>
+      <small>macOS · Apple Silicon / Intel　 Windows · x64</small>
+    </section>
+    <section class="showcase">
+      <div
+        class="modes"
+        role="group"
+        :aria-label="t('界面预览', 'Workspace preview')"
+      >
+        <button
+          v-for="(item, i) in scenes"
+          :key="item[4]"
+          :aria-pressed="active === i"
+          @click="choice = i"
+        >
+          {{ item[1] }}
+        </button>
+      </div>
+      <a :href="shot(current[0])" target="_blank" rel="noopener">
+        <img
+          class="screen"
+          :src="shot(current[0])"
+          :alt="'WqShell · ' + current[1]"
+          width="1280"
+          height="820"
+          fetchpriority="high"
+        />
+      </a>
+      <small>{{
+        t(
+          "macOS 实机截图，使用演示数据 · 点击查看原图",
+          "Captured on macOS with sample data · Open full size",
+        )
+      }}</small>
+      <div aria-live="polite" class="caption">
+        <h2>{{ current[2] }}</h2>
+        <p>{{ current[3] }}</p>
+        <a :href="local('guide/' + current[4])"
+          >{{ t("查看用法", "Learn how") }} <ArrowRight :size="16"
+        /></a>
+      </div>
     </section>
     <section class="more">
-      <h2>从连接到日常维护</h2>
-      <div class="cards">
-        <a
-          v-for="[icon, title, desc, url] in features"
-          :key="url"
-          :href="withBase('/guide/' + url + '.html')"
-          ><component :is="icon" />
-          <h3>{{ title }} <ChevronRight /></h3>
-          <p>{{ desc }}</p></a
-        >
-      </div>
-      <div class="migration">
-        <div>
-          <h2>带上已有的主机连接</h2>
-          <p>支持 FinalShell、Xshell、SecureCRT、MobaXterm 和 OpenSSH。</p>
-        </div>
-        <a :href="withBase('/guide/import.html')">查看迁移指南 <ArrowRight /></a>
-      </div>
+      <a
+        v-for="[slug, title, body] in [
+          [
+            'import',
+            t('迁移连接', 'Bring your hosts'),
+            t(
+              '导入 FinalShell、Xshell 或 OpenSSH 配置。',
+              'Import FinalShell, Xshell or OpenSSH connections.',
+            ),
+          ],
+          [
+            'http',
+            t('访问内部网站', 'Reach private apps'),
+            t(
+              '为远程 Web 服务设置好记的本地域名。',
+              'Open remote web services through local names.',
+            ),
+          ],
+          [
+            'sync',
+            t('换台电脑继续', 'Sync across devices'),
+            t(
+              '手动同步加密的主机和分组，合并前先预览。',
+              'Preview and merge encrypted hosts and groups on demand.',
+            ),
+          ],
+        ]"
+        :key="slug"
+        :href="local('guide/' + slug)"
+      >
+        <strong>{{ title }} <ArrowRight :size="16" /></strong>{{ body }}
+      </a>
     </section>
   </main>
 </template>
+
+<style scoped>
+.landing {
+  text-align: center;
+  padding: clamp(30px, 5vw, 74px) 20px 72px;
+  background:
+    radial-gradient(ellipse 62% 35% at 45% 28%, #9776ff1c, transparent),
+    radial-gradient(ellipse 55% 27% at 80% 36%, #3caeff20, transparent);
+}
+.intro img {
+  margin: auto;
+}
+h1 {
+  font-size: clamp(44px, 6vw, 78px);
+  line-height: 1.12;
+  font-weight: 780;
+  letter-spacing: -0.055em;
+  background: linear-gradient(110deg, #7945e4, #356ae7 65%, #17858e);
+  background-clip: text;
+  color: transparent;
+  display: inline-block;
+  margin: 10px auto 16px;
+}
+.dark h1 {
+  background-image: linear-gradient(110deg, #bf9bff, #80baff 65%, #7ee7d6);
+}
+h2 {
+  font-size: clamp(23px, 3vw, 36px);
+  font-weight: 650;
+  letter-spacing: -0.03em;
+  line-height: 1.3;
+  text-wrap: balance;
+}
+p {
+  font-size: 17px;
+  max-width: 620px;
+  margin: 12px auto 20px;
+  color: var(--vp-c-text-2);
+  line-height: 1.7;
+  text-wrap: balance;
+}
+.links,
+.modes,
+.links a,
+.caption a,
+strong {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.links a {
+  padding: 10px 18px;
+  font-weight: 600;
+  border-radius: 12px;
+  font-size: 15px;
+}
+.primary {
+  color: white;
+  background: #5342d9;
+  box-shadow: 0 5px 20px #6149ee32;
+}
+.primary:hover {
+  background: #4433be;
+}
+small {
+  display: block;
+  font-size: 13px;
+  margin-top: 12px;
+  color: var(--vp-c-text-2);
+}
+.showcase,
+.more {
+  max-width: 1100px;
+  margin: 36px auto 0;
+}
+.modes {
+  gap: 4px;
+  margin-bottom: 18px;
+}
+button {
+  padding: 6px 14px;
+  font-size: 14px;
+  border-radius: 20px;
+  color: var(--vp-c-text-2);
+}
+button[aria-pressed="true"],
+button:hover,
+.links a:not(.primary):hover {
+  color: var(--vp-c-brand-1);
+  background: var(--vp-c-brand-soft);
+}
+.screen {
+  width: 100%;
+  height: auto;
+  border-radius: 12px;
+  box-shadow:
+    0 24px 70px #19296b24,
+    0 0 0 1px var(--vp-c-divider);
+  cursor: zoom-in;
+}
+.caption {
+  padding: 36px 0 12px;
+}
+.caption a,
+.more a:hover strong {
+  color: var(--vp-c-brand-1);
+}
+.more {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(250px, 100%), 1fr));
+  text-align: left;
+  gap: 30px;
+}
+.more a {
+  border-top: 1px solid var(--vp-c-divider);
+  padding-top: 20px;
+  color: var(--vp-c-text-2);
+}
+strong {
+  justify-content: space-between;
+  color: var(--vp-c-text-1);
+  font-size: 19px;
+  margin-bottom: 10px;
+}
+@media (max-width: 600px) {
+  button {
+    font-size: 13px;
+    padding: 4px 7px;
+  }
+  .intro img {
+    width: 58px;
+  }
+  .screen {
+    border-radius: 5px;
+  }
+  .links a {
+    padding: 9px 11px;
+  }
+  p {
+    font-size: 15px;
+  }
+}
+</style>

@@ -7,16 +7,50 @@ const base = "/wqshell/";
 const origin = "https://ioufev.github.io";
 const files = readdirSync(dist, { recursive: true });
 const pages = files.filter((file) => file.endsWith(".html"));
-for (const page of ["index.html", "download.html", "changelog.html", "changelog-en.html", "guide/index.html", "404.html"]) {
+for (const page of [
+  "index.html",
+  "download.html",
+  "changelog.html",
+  "changelog-en.html",
+  "guide/index.html",
+  "404.html",
+]) {
   assert(pages.includes(page), "Missing page: " + page);
 }
 
-const version = readFileSync(resolve("../Cargo.toml"), "utf8").match(/^version = "([^"]+)"/m)[1];
-for (const [page, lang] of [["changelog", "zh-CN"], ["changelog-en", "en"]]) {
+for (const page of pages
+  .filter((p) => p.startsWith("guide/"))
+  .concat(["index.html", "download.html", "changelog.html"])) {
+  const english = "en/" + page;
+  assert(pages.includes(english), "Missing translation: " + english);
+  assert(
+    readFileSync(join(dist, english), "utf8").includes('lang="en"'),
+    english,
+  );
+}
+for (const lang of ["zh", "en"]) {
+  for (const name of ["light", "dark", "network", "split", "files", "docker"]) {
+    const shot = join(dist, "screenshots", lang + "-" + name + ".png");
+    assert(statSync(shot).size > 10000, shot);
+  }
+}
+const version = readFileSync(resolve("../Cargo.toml"), "utf8").match(
+  /^version = "([^"]+)"/m,
+)[1];
+for (const [page, lang] of [
+  ["changelog", "zh-CN"],
+  ["en/changelog", "en"],
+]) {
   const html = readFileSync(join(dist, page + ".html"), "utf8");
-  const notes = readFileSync(resolve("../changelog", version, lang + ".md"), "utf8");
+  const notes = readFileSync(
+    resolve("../changelog", version, lang + ".md"),
+    "utf8",
+  );
   assert(html.includes("WqShell " + version), "Missing version in " + page);
-  assert(html.includes(notes.split("\n")[0].replace(/^#+ /, "")), "Missing release notes in " + page);
+  assert(
+    html.includes(notes.split("\n")[0].replace(/^#+ /, "")),
+    "Missing release notes in " + page,
+  );
 }
 
 const downloads = readFileSync(join(dist, "download.html"), "utf8");
@@ -30,10 +64,18 @@ for (const page of pages) {
     if (url.origin !== origin) continue;
     const path = decodeURIComponent(url.pathname);
     assert(path.startsWith(base), page + " links outside Pages base: " + href);
-    targets.add(path.slice(base.length) + (path.endsWith("/") ? "index.html" : ""));
+    targets.add(
+      path.slice(base.length) + (path.endsWith("/") ? "index.html" : ""),
+    );
   }
 }
 for (const target of targets) {
   assert(statSync(join(dist, target)).isFile(), "Missing site file: " + target);
 }
-console.log("Pages check passed:", pages.length, "pages,", targets.size, "local targets");
+console.log(
+  "Pages check passed:",
+  pages.length,
+  "pages,",
+  targets.size,
+  "local targets",
+);

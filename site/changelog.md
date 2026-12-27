@@ -1,6 +1,6 @@
 # 更新日志
 
-简体中文 · [English](./changelog-en.md)
+简体中文 · [English](./en/changelog.md)
 
 # WqShell 0.1.0
 
