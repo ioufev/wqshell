@@ -203,7 +203,7 @@ npm run dev
 
 在 Actions → WqShell packages → Run workflow 选择 main。手动运行（包括选择标签时）均不会创建 Release。向 main 推送工作流或匹配的打包脚本更改也会触发试打包。其他普通提交不会触发发布。
 
-工作区测试与三个打包任务并行。全部通过后，verify 检查 ZIP 完整性、目录布局、二进制架构并计算 SHA256SUMS。从运行页面的 Artifacts 下载 verified-packages，保留 7 天。单独的平台构建产物可能在其他任务完成前可用。
+工作区测试与三个打包任务并行。三个包构建成功后，verify 检查 ZIP 完整性、目录布局、二进制架构并计算 SHA256SUMS。发布前必须同时通过工作区测试和归档检查。从运行页面的 Artifacts 下载 verified-packages，保留 7 天。单独的平台构建产物可能在其他任务完成前可用。
 
 ### 发布前配置
 
