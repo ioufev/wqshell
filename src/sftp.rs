@@ -2307,22 +2307,6 @@ impl SftpView {
         cx.notify();
     }
 
-    fn choose_download(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(entry) = self
-            .remote
-            .selected
-            .and_then(|index| self.remote.entries.get(index))
-            .cloned()
-        else {
-            return;
-        };
-        if entry.is_dir {
-            self.choose_folder_download(entry, window, cx);
-        } else {
-            self.choose_download_entry(entry, cx);
-        }
-    }
-
     fn choose_download_entry(&mut self, entry: FileEntry, cx: &mut Context<Self>) {
         if entry.is_dir {
             self.status =
@@ -3163,12 +3147,6 @@ impl SftpView {
         let transferring = self.deleting.is_some() || self.transfers.read(cx).active.is_some();
         let idle = !self.closed && !self.remote.loading && self.remote.error.is_none();
         let can_upload = idle && self.deleting.is_none() && !self.remote.path.is_empty();
-        let selected = self
-            .remote
-            .selected
-            .and_then(|index| self.remote.entries.get(index));
-        let can_download = idle && self.deleting.is_none() && selected.is_some();
-
         h_flex()
             .w_full()
             .items_center()
@@ -3309,15 +3287,6 @@ impl SftpView {
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.select_upload_folder(window.window_handle(), cx)
                             })),
-                    )
-                    .child(
-                        Button::new("sftp-download")
-                            .file_toolbar_icon(cx)
-                            .small()
-                            .icon(IconName::CloudDownload)
-                            .tooltip(t!("Download"))
-                            .disabled(!can_download)
-                            .on_click(cx.listener(|this, _, window, cx| this.choose_download(window, cx))),
                     )
                     .content(render_transfer_popover(
                         self.transfers.clone(),
@@ -4263,7 +4232,13 @@ fn render_transfer_popover(
     cx: &App,
 ) -> Popover {
     let log = transfers.read(cx);
-    let button = Button::new("sftp-download-list").file_toolbar_icon(cx);
+    let button = Button::new("sftp-download-list")
+        .file_toolbar_icon(cx)
+        .small()
+        .p_0()
+        .w(px(24.))
+        .h(px(24.))
+        .flex_none();
     let button = if let Some(active) = &log.active {
         let percent = transfer_percent(active);
         let progress = if active.total > 0 {
@@ -4282,6 +4257,7 @@ fn render_transfer_popover(
             .child(
                 gpui_kit::component::progress::ProgressCircle::new("transfer-ring")
                     .with_size(px(24.))
+                    .flex_none()
                     .value(percent)
                     .loading(active.total == 0)
                     .color(cx.theme().primary)

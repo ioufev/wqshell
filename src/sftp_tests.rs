@@ -302,7 +302,6 @@ fn toolbar_starts_with_path_and_inline_bookmarks_before_navigation() {
         "sftp-locate-terminal",
         "sftp-upload",
         "sftp-upload-folder",
-        "sftp-download",
     ];
     let positions: Vec<_> = actions
         .iter()
@@ -324,7 +323,6 @@ fn toolbar_starts_with_path_and_inline_bookmarks_before_navigation() {
         "IconName::ArrowUp",
         "IconName::RefreshCw",
         "IconName::CloudUpload",
-        "IconName::CloudDownload",
     ] {
         assert!(
             toolbar.contains(icon),
@@ -339,8 +337,15 @@ fn toolbar_starts_with_path_and_inline_bookmarks_before_navigation() {
         .unwrap()
         .0;
     assert!(popover.contains("IconName::List"));
+    assert!(source.contains("PopupMenuItem::new(t!(\"Download\"))"));
     assert!(!toolbar[positions[0]..].contains(".xsmall()"));
-    for removed in ["sftp-rename", "sftp-delete", "sftp-home", "sftp-new-folder"] {
+    for removed in [
+        "sftp-rename",
+        "sftp-delete",
+        "sftp-home",
+        "sftp-new-folder",
+        "sftp-download",
+    ] {
         assert!(!source.contains(&format!("Button::new(\"{removed}\")")));
     }
     assert!(source.contains("PopupMenuItem::new(t!(\"New folder\"))"));
