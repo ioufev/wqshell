@@ -1,5 +1,6 @@
 use super::*;
 use crate::workspace::Workspace;
+use gpui_kit::component::Disableable;
 use gpui_kit::component::{
     Sizable, WindowExt,
     button::{Button, ButtonVariants as _},
@@ -13,9 +14,7 @@ use std::sync::Arc;
 fn zh() -> bool {
     rust_i18n::locale().starts_with("zh")
 }
-fn tr(a: &'static str, b: &'static str) -> &'static str {
-    if zh() { a } else { b }
-}
+use crate::i18n::t;
 #[derive(Default, serde::Serialize, Deserialize)]
 #[serde(default)]
 struct Prefs {
@@ -64,11 +63,9 @@ pub fn init(owner: WeakEntity<Workspace>, cx: &mut App) {
         progress: None,
         ready: None,
         msg: if failed {
-            tr(
-                "安装失败，已返回原版本。请手动下载。",
-                "Installation failed. Previous version restored. Download manually.",
-            )
-            .into()
+            t!("Installation failed. Previous version restored. Download manually.")
+                .into_owned()
+                .into()
         } else {
             String::new()
         },
@@ -121,10 +118,10 @@ fn run(cx: &mut App, manual: bool) {
                 Ok(r) => {
                     s.remote = r;
                     if s.remote.is_none() {
-                        s.msg = tr("已是最新版本", "Up to date").into()
+                        s.msg = t!("Up to date").into_owned()
                     }
                 }
-                Err(e) => s.msg = format!("{} · {e}", tr("检查失败", "Check failed")),
+                Err(e) => s.msg = format!("{} · {e}", t!("Check failed").into_owned()),
             }
             cx.refresh_windows();
         })
@@ -163,7 +160,7 @@ fn begin(cx: &mut App) {
                 Err(e) => {
                     s.msg = format!(
                         "{} · {e}",
-                        tr("下载或校验失败", "Download or verification failed")
+                        t!("Download or verification failed").into_owned()
                     )
                 }
             }
@@ -196,7 +193,7 @@ fn restart(cx: &mut App) {
         .upgrade()
         .is_none_or(|o| o.read(cx).update_blocked(cx))
     {
-        cx.global_mut::<State>().msg=tr("请先保存编辑，关闭所有会话和其他窗口，完成传输并停止转发。","Save edits, close sessions and other windows, finish transfers and stop forwarding first.").into();
+        cx.global_mut::<State>().msg=t!("Save edits, close sessions and other windows, finish transfers and stop forwarding first.").into_owned();
     } else if let Some(dir) = &s.ready {
         match install::start(dir.path()) {
             Ok(()) => {
@@ -209,7 +206,7 @@ fn restart(cx: &mut App) {
     }
     cx.refresh_windows()
 }
-fn action(id: &'static str, label: &'static str, f: fn(&mut App)) -> Button {
+fn action(id: &'static str, label: String, f: fn(&mut App)) -> Button {
     Button::new(id)
         .small()
         .outline()
@@ -219,14 +216,76 @@ fn action(id: &'static str, label: &'static str, f: fn(&mut App)) -> Button {
             cx.refresh_windows()
         })
 }
+pub(crate) fn preferences(cx: &App) -> impl IntoElement + use<> {
+    use gpui_kit::component::{ActiveTheme, switch::Switch};
+    let Some(s) = cx.try_global::<State>() else {
+        return div().into_any_element();
+    };
+    let mut panel = v_flex()
+        .w_full()
+        .rounded_lg()
+        .bg(cx.theme().muted)
+        .p_3()
+        .gap_2()
+        .text_sm()
+        .child(
+            h_flex()
+                .items_center()
+                .justify_between()
+                .child(t!("Check daily for updates"))
+                .child(
+                    Switch::new("update-daily")
+                        .small()
+                        .checked(!s.prefs.disabled)
+                        .on_click(|on, _, cx| {
+                            let s = cx.global_mut::<State>();
+                            s.prefs.disabled = !*on;
+                            save(s);
+                            cx.refresh_windows()
+                        }),
+                ),
+        )
+        .child(
+            h_flex()
+                .items_center()
+                .justify_between()
+                .child(t!("Include prereleases"))
+                .child(
+                    Switch::new("update-preview")
+                        .small()
+                        .checked(s.prefs.beta)
+                        .disabled(s.checking || s.progress.is_some() || s.ready.is_some())
+                        .on_click(|on, _, cx| {
+                            let s = cx.global_mut::<State>();
+                            s.prefs.beta = *on;
+                            s.remote = None;
+                            s.prefs.skip.clear();
+                            s.msg.clear();
+                            s.prefs.last = 0;
+                            save(s);
+                            cx.refresh_windows()
+                        }),
+                ),
+        );
+    if s.checking {
+        panel = panel.child(t!("Checking for updates…"))
+    } else if let Some(r) = &s.remote
+        && r.version != s.prefs.skip
+    {
+        panel = panel.child(format!("{}  {}", t!("New version available"), r.version))
+    } else if !s.msg.is_empty() {
+        panel = panel.child(s.msg.clone())
+    }
+    panel.into_any_element()
+}
 pub(crate) fn buttons() -> impl IntoElement {
     h_flex()
         .gap_2()
         .child(
             Button::new("updates")
                 .small()
-                .outline()
-                .label(tr("检查更新", "Check for updates"))
+                .primary()
+                .label(t!("Check for updates").into_owned())
                 .on_click(|_, w, cx| {
                     run(cx, true);
                     open(w, cx, false)
@@ -236,7 +295,7 @@ pub(crate) fn buttons() -> impl IntoElement {
             Button::new("notes")
                 .small()
                 .outline()
-                .label(tr("更新日志", "Release notes"))
+                .label(t!("Release notes").into_owned())
                 .on_click(|_, w, cx| open(w, cx, true)),
         )
 }
@@ -244,16 +303,16 @@ pub(crate) fn shortcut() -> Button {
     Button::new("new-version")
         .small()
         .primary()
-        .label(tr("查看软件更新", "View software update"))
+        .label(t!("View software update").into_owned())
         .on_click(|_, w, cx| open(w, cx, false))
 }
 fn open(w: &mut Window, cx: &mut App, history: bool) {
     cx.global_mut::<State>().chinese = zh();
     w.open_dialog(cx, move |d, _, _| {
         d.title(if history {
-            tr("更新日志", "Release notes")
+            t!("Release notes").into_owned()
         } else {
-            tr("软件更新", "Software update")
+            t!("Software update").into_owned()
         })
         .width(px(490.))
         .content(move |body, _, cx| body.child(panel(cx, history)))
@@ -267,46 +326,13 @@ fn panel(cx: &App, history: bool) -> impl IntoElement {
         .text_sm()
         .child(format!("WqShell {VERSION}"));
     if !history {
-        b = b.child(
-            h_flex()
-                .gap_2()
-                .child(action(
-                    "auto",
-                    if s.prefs.disabled {
-                        tr("每日检查 · 关", "Daily checks · Off")
-                    } else {
-                        tr("每日检查 · 开", "Daily checks · On")
-                    },
-                    |cx| {
-                        let s = cx.global_mut::<State>();
-                        s.prefs.disabled = !s.prefs.disabled;
-                        save(s)
-                    },
-                ))
-                .when(!busy, |b| {
-                    b.child(action(
-                        "beta",
-                        if s.prefs.beta {
-                            tr("含预发布版", "Include previews")
-                        } else {
-                            tr("仅正式版", "Stable only")
-                        },
-                        |cx| {
-                            let s = cx.global_mut::<State>();
-                            s.prefs.beta = !s.prefs.beta;
-                            s.remote = None;
-                            run(cx, true)
-                        },
-                    ))
-                    .child(action(
-                        "check",
-                        tr("重新检查", "Check again"),
-                        |cx| run(cx, true),
-                    ))
-                }),
-        );
+        if !busy {
+            b = b.child(action("check", t!("Check again").into_owned(), |cx| {
+                run(cx, true)
+            }));
+        }
         if s.checking {
-            b = b.child(tr("正在检查…", "Checking…"))
+            b = b.child(t!("Checking…").into_owned())
         }
         if !s.msg.is_empty() {
             b = b.child(s.msg.clone())
@@ -339,7 +365,7 @@ fn panel(cx: &App, history: bool) -> impl IntoElement {
                     })
                     .child(action(
                         "lang",
-                        if s.chinese { "English" } else { "简体中文" },
+                        if s.chinese { "English" } else { "简体中文" }.to_owned(),
                         |cx| {
                             let s = cx.global_mut::<State>();
                             s.chinese = !s.chinese
@@ -373,26 +399,22 @@ fn panel(cx: &App, history: bool) -> impl IntoElement {
                             "{}%",
                             100 * p.bytes.load(Ordering::Relaxed) / r.asset.size
                         ))
-                        .child(action(
-                            "cancel",
-                            tr("取消下载", "Cancel download"),
-                            |cx| {
-                                let s = cx.global_mut::<State>();
-                                if let Some(p) = s.progress.take() {
-                                    p.cancel.store(true, Ordering::Relaxed);
-                                    s.msg = tr("下载已取消", "Download cancelled").into()
-                                }
-                            },
-                        )),
+                        .child(action("cancel", t!("Cancel download").into_owned(), |cx| {
+                            let s = cx.global_mut::<State>();
+                            if let Some(p) = s.progress.take() {
+                                p.cancel.store(true, Ordering::Relaxed);
+                                s.msg = t!("Download cancelled").into_owned()
+                            }
+                        })),
                 );
             } else if s.ready.is_some() {
                 b = b
-                    .child(tr(
-                        "校验通过。重启将退出当前应用并安装更新。",
-                        "Verified. Restarting will quit the app and install the update.",
-                    ))
                     .child(
-                        action("restart", tr("重启并安装", "Restart and install"), restart)
+                        t!("Verified. Restarting will quit the app and install the update.")
+                            .into_owned(),
+                    )
+                    .child(
+                        action("restart", t!("Restart and install").into_owned(), restart)
                             .primary(),
                     );
             } else {
@@ -400,14 +422,14 @@ fn panel(cx: &App, history: bool) -> impl IntoElement {
                     h_flex()
                         .gap_2()
                         .child(
-                            action("download", tr("下载更新", "Download update"), begin).primary(),
+                            action("download", t!("Download update").into_owned(), begin).primary(),
                         )
-                        .child(action("skip", tr("跳过此版本", "Skip version"), |cx| {
+                        .child(action("skip", t!("Skip version").into_owned(), |cx| {
                             let s = cx.global_mut::<State>();
                             if let Some(r) = s.remote.take() {
                                 s.prefs.skip = r.version;
                                 save(s);
-                                s.msg = tr("已跳过此版本", "Version skipped").into()
+                                s.msg = t!("Version skipped").into_owned()
                             }
                         })),
                 );
@@ -415,7 +437,7 @@ fn panel(cx: &App, history: bool) -> impl IntoElement {
         }
         b = b.child(action(
             "manual",
-            tr("前往 GitHub 手动下载", "Download on GitHub"),
+            t!("Download on GitHub").into_owned(),
             |cx| cx.open_url(RELEASES),
         ));
     }

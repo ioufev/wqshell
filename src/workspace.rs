@@ -2,7 +2,7 @@ mod quick_controls;
 mod recovery;
 use crate::terminal::view::ReconnectAction;
 mod forwarding;
-mod home;
+pub(crate) mod home;
 mod layout;
 mod network_detail;
 pub(crate) mod network_docker;

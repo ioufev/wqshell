@@ -1,6 +1,6 @@
 use super::*;
 
-fn home_wordmark(dark: bool) -> StyledText {
+pub(crate) fn home_wordmark(dark: bool) -> StyledText {
     let colors = if dark {
         [
             0xbc9aff, 0xae9fff, 0xa0a5ff, 0x92aaff, 0x84afff, 0x76b4ff, 0x68b9ff,

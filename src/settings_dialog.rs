@@ -11,7 +11,6 @@ use gpui_kit::component::{
     button::{Button, ButtonGroup, ButtonVariants as _},
     h_flex,
     input::{Input, InputEvent, InputState},
-    link::Link,
     select::{Select, SelectEvent, SelectItem, SelectState},
     switch::Switch,
     v_flex,
@@ -634,16 +633,7 @@ fn build_settings(
                                     .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(t!("Connection sync")))
                                     .children(sync.as_ref().map(|page| page(false, window, cx)))
                                     .into_any_element(),
-                                SettingsSection::About => v_flex()
-                                    .gap_3()
-                                    .child(
-                                        div()
-                                            .text_lg()
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .child(t!("About")),
-                                    )
-                                    .child(about_content())
-                                    .into_any_element(),
+                                SettingsSection::About => about_content(cx).into_any_element(),
                                 SettingsSection::TerminalFont => font_page(
                                     font_select.clone(),
                                     chinese_font_select.clone(),
@@ -1337,7 +1327,7 @@ pub(crate) fn open_about(window: &mut Window, cx: &mut App) {
         dialog
             .title(t!("About wqshell"))
             .width(width)
-            .content(|body, _, _| body.child(about_content()))
+            .content(|body, _, cx| body.child(about_content(cx)))
     });
 }
 
@@ -1356,64 +1346,114 @@ pub(crate) fn app_icon() -> std::sync::Arc<RenderImage> {
     icon.clone()
 }
 
-fn about_content() -> impl IntoElement {
-    let label = t!("Open-source software");
-    let phrase = t!("Powered by {software}");
-    let (before, after) = phrase.split_once("{software}").unwrap_or(("", ""));
+fn about_content(cx: &App) -> impl IntoElement + use<> {
+    let dark = cx.theme().is_dark();
+    let muted = cx.theme().muted_foreground;
+    let arch = match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("macos", "aarch64") => "macOS · Apple Silicon".to_owned(),
+        ("macos", _) => "macOS · Intel".to_owned(),
+        ("windows", "x86_64") => "Windows · x64".to_owned(),
+        (os, arch) => format!("{os} · {arch}"),
+    };
+    let link = |id: &'static str, label: SharedString, path: &'static str| {
+        Button::new(id)
+            .small()
+            .ghost()
+            .label(label)
+            .on_click(move |_, _, cx| {
+                let prefix = if rust_i18n::locale().starts_with("zh") {
+                    ""
+                } else {
+                    "en/"
+                };
+                cx.open_url(&format!("https://ioufev.github.io/wqshell/{prefix}{path}"))
+            })
+    };
     v_flex()
         .id("wqshell-about-content")
         .test_support()
+        .items_center()
         .gap_3()
+        .w_full()
         .child(
-            h_flex()
+            v_flex()
+                .w_full()
                 .items_center()
-                .gap_3()
+                .gap_1()
+                .py_3()
+                .rounded_xl()
+                .bg(linear_gradient(
+                    155.,
+                    linear_color_stop(Hsla::from(rgb(if dark { 0x28253f } else { 0xf3eeff })), 0.),
+                    linear_color_stop(Hsla::from(rgb(if dark { 0x192b3b } else { 0xeaf5ff })), 1.),
+                ))
                 .child(
                     div()
                         .id("wqshell-about-icon")
                         .test_support()
-                        .size(px(56.))
-                        .flex_none()
+                        .size(px(82.))
                         .child(img(app_icon()).size_full().object_fit(ObjectFit::Contain)),
                 )
                 .child(
-                    v_flex()
-                        .gap_1()
-                        .child(
-                            div()
-                                .text_lg()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child("WqShell"),
-                        )
-                        .child(div().text_sm().child(format!(
-                            "{} {}",
-                            t!("Version"),
-                            env!("CARGO_PKG_VERSION")
-                        ))),
-                ),
+                    div()
+                        .text_size(px(29.))
+                        .font_weight(FontWeight::BOLD)
+                        .child(crate::workspace::home::home_wordmark(dark)),
+                )
+                .child(div().text_sm().text_color(muted).child(format!(
+                    "{}   ·   {}",
+                    env!("CARGO_PKG_VERSION"),
+                    arch
+                )))
+                .child(div().mt_2().child(crate::update::ui::buttons())),
         )
-        .child(crate::update::ui::buttons())
+        .child(crate::update::ui::preferences(cx))
         .child(
             h_flex()
-                .text_sm()
-                .child(before.to_owned())
+                .items_center()
+                .justify_center()
+                .flex_wrap()
+                .gap_1()
+                .child(link("website", t!("Website").into(), ""))
                 .child(
-                    div().id("open-about-projects").test_support().child(
-                        Link::new("about-projects-link")
-                            .child(label)
-                            .on_click(|_, window, cx| open_about_projects(window, cx)),
-                    ),
+                    Button::new("repository")
+                        .small()
+                        .ghost()
+                        .label("GitHub")
+                        .on_click(|_, _, cx| cx.open_url("https://github.com/ioufev/wqshell")),
                 )
-                .child(after.to_owned()),
+                .child(link("docs", t!("Documentation").into(), "guide/"))
+                .child(link("privacy", t!("Privacy").into(), "guide/privacy.html")),
         )
         .child(
-            h_flex().child(
-                Button::new("open-source-licenses")
-                    .outline()
-                    .small()
-                    .label(t!("Open-source licenses"))
-                    .on_click(|_, window, cx| open_source_licenses(window, cx)),
-            ),
+            h_flex()
+                .items_center()
+                .justify_center()
+                .flex_wrap()
+                .gap_1()
+                .text_color(muted)
+                .child(
+                    div().id("open-about-projects").test_support().child(
+                        Button::new("projects-link")
+                            .small()
+                            .ghost()
+                            .label(t!("Open-source software"))
+                            .on_click(|_, w, cx| open_about_projects(w, cx)),
+                    ),
+                )
+                .child(
+                    Button::new("open-source-licenses")
+                        .small()
+                        .ghost()
+                        .label(t!("Open-source licenses"))
+                        .on_click(|_, w, cx| open_source_licenses(w, cx)),
+                ),
+        )
+        .child(
+            div()
+                .text_xs()
+                .text_color(muted)
+                .child("Rust + GPUI   ·   © 2026 WqShell Contributors"),
         )
 }
 
