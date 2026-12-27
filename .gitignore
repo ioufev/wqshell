@@ -9,3 +9,20 @@
 /site/node_modules/
 /site/.vitepress/cache/
 /site/.vitepress/dist/
+
+# Local credentials, key material and private application state
+*.pem
+*.p12
+*.pfx
+*.key
+id_rsa
+id_ecdsa
+id_ed25519
+.env
+.env.*
+!.env.example
+*.sqlite
+*.sqlite3
+*.sqlite-wal
+*.sqlite-shm
+wqshell-sync.json

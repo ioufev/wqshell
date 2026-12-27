@@ -24,6 +24,10 @@ use wqshell_hosts::{
     host_key_passphrase_key, host_password_key, key_passphrase_key,
 };
 
+// Translations are shared by all GPUI test contexts in this process.
+// Keep language switches out of other locale-sensitive layout checks.
+static LOCALE_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 struct TerminalLayoutHarness {
     view: Entity<TerminalView>,
 }
@@ -858,6 +862,7 @@ fn terminal_view_fills_the_remaining_tab_space(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn connected_workspace_has_monitoring_connections_and_split_tools(cx: &mut TestAppContext) {
+    let _locale = LOCALE_TEST.lock().unwrap_or_else(|e| e.into_inner());
     cx.update(gpui_kit::init);
     let host = Host::new("web-1", "203.0.113.10", "deploy");
     let store = Store::open_in_memory().unwrap();
@@ -1372,6 +1377,7 @@ fn application_theme_provides_component_and_semantic_colors_in_both_modes(cx: &m
 
 #[gpui_kit::test]
 fn settings_switch_interface_language_immediately(cx: &mut TestAppContext) {
+    let _locale = LOCALE_TEST.lock().unwrap_or_else(|e| e.into_inner());
     cx.update(gpui_kit::init);
     cx.update(|_| Language::SimplifiedChinese.apply());
     let language = Rc::new(Cell::new(Language::System));
@@ -1540,7 +1546,9 @@ fn terminal_color_settings_search_preview_and_reset(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn terminal_font_settings_apply_and_clamp_immediately(cx: &mut TestAppContext) {
+    let _locale = LOCALE_TEST.lock().unwrap_or_else(|e| e.into_inner());
     cx.update(gpui_kit::init);
+    cx.update(|_| Language::SimplifiedChinese.apply());
     let language = Rc::new(Cell::new(Language::System));
     let appearance = Rc::new(Cell::new(Appearance::System));
     let terminal_scheme = Rc::new(Cell::new(TerminalScheme::WQSHELL));
@@ -1804,6 +1812,7 @@ fn workspace_starts_with_saved_appearance_and_terminal_scheme(cx: &mut TestAppCo
 
 #[gpui_kit::test]
 fn settings_scroll_and_fit_at_the_minimum_window_size(cx: &mut TestAppContext) {
+    let _locale = LOCALE_TEST.lock().unwrap_or_else(|e| e.into_inner());
     cx.update(gpui_kit::init);
     let store = Store::open_in_memory().unwrap();
     let secrets = Arc::new(MemorySecretStore::default());
@@ -3811,6 +3820,7 @@ fn search_filters_hosts_by_name_address_and_user(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn extended_settings_pages_apply_and_persist_changes(cx: &mut TestAppContext) {
+    let _locale = LOCALE_TEST.lock().unwrap_or_else(|e| e.into_inner());
     cx.update(gpui_kit::init);
     cx.update(|_| Language::English.apply());
     let settings = Rc::new(RefCell::new(Settings {
@@ -4721,6 +4731,7 @@ fn terminal_find_escape_and_multiline_preview(cx: &mut TestAppContext) {
 #[cfg(unix)]
 #[gpui_kit::test]
 fn host_key_manager_removes_only_confirmed_alias(cx: &mut TestAppContext) {
+    let _locale = LOCALE_TEST.lock().unwrap_or_else(|e| e.into_inner());
     // Isolate known_hosts and the home directory from concurrent settings tests.
     let Ok(home) = std::env::var("WQSHELL_HOST_KEY_TEST_HOME") else {
         let dir = tempfile::tempdir().unwrap();

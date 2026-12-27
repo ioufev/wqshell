@@ -1483,6 +1483,13 @@ async fn pump<H: client::Handler<Error = anyhow::Error> + 'static>(
     }).await;
 }
 
+// Abort only schedules cancellation. Wait for the listener to drop before
+// acknowledging stop so the same port can be reused immediately.
+async fn stop_listener(task: JoinHandle<()>) {
+    task.abort();
+    let _ = task.await;
+}
+
 async fn release_listeners<H: client::Handler<Error = anyhow::Error> + 'static>(
     handle: &Handle<H>,
     forwards: &ForwardTargets,
@@ -1493,7 +1500,7 @@ async fn release_listeners<H: client::Handler<Error = anyhow::Error> + 'static>(
     let mut remote = Vec::new();
     for (_, forward) in forward_tasks.drain() {
         match forward {
-            RunningForward::Local(task) => task.abort(),
+            RunningForward::Local(task) => stop_listener(task).await,
             RunningForward::Http(registration) => drop(registration),
             RunningForward::Remote { host, port } => remote.push((host, port)),
         }
@@ -1640,7 +1647,7 @@ async fn stop_forward<H: client::Handler<Error = anyhow::Error> + 'static>(
             Ok(())
         }
         RunningForward::Local(task) => {
-            task.abort();
+            stop_listener(task).await;
             Ok(())
         }
         RunningForward::Remote { host, port } => {
