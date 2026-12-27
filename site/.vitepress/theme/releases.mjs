@@ -75,3 +75,21 @@ export function newest(list, preview) {
   }
   return best;
 }
+
+// Only a validated version comes from the website index. Hosts stay fixed.
+export const cnb = "https://cnb.cool/ioufev/wqshell/-/releases";
+export function indexedRelease(index) {
+  const tag = index?.stable;
+  const key = versionKey(tag, false);
+  if (!key) return null;
+  const base = "/download/" + tag + "/";
+  return {
+    tag, key,
+    files: platforms.map(([os, arch, id]) => {
+      const path = base + "wqshell-" + id + ".zip";
+      return { os, arch, url: releases + path, cnb: cnb + path };
+    }),
+    sums: cnb + base + "SHA256SUMS",
+    notes: cnb + "/tag/" + tag,
+  };
+}

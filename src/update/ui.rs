@@ -20,6 +20,7 @@ use crate::i18n::t;
 struct Prefs {
     disabled: bool,
     beta: bool,
+    source: Source,
     last: u64,
     skip: String,
 }
@@ -100,13 +101,16 @@ fn run(cx: &mut App, manual: bool) {
         return;
     }
     let beta = s.prefs.beta;
+    let source = s.prefs.source;
     s.checking = true;
     // A previous offer must not survive a failed or pending recheck.
     s.remote = None;
     s.msg.clear();
     s.failed = false;
 
-    let task = cx.background_executor().spawn(async move { check(beta) });
+    let task = cx
+        .background_executor()
+        .spawn(async move { check(beta, source) });
     cx.spawn(async move |cx| {
         let result = task.await;
         cx.update(|cx| {
@@ -252,24 +256,74 @@ pub(crate) fn preferences(cx: &App) -> impl IntoElement + use<> {
             h_flex()
                 .items_center()
                 .justify_between()
-                .child(t!("Include prereleases"))
+                .child(if zh() {
+                    "更新来源"
+                } else {
+                    "Update source"
+                })
                 .child(
-                    Switch::new("update-preview")
-                        .small()
-                        .checked(s.prefs.beta)
-                        .disabled(s.checking || s.progress.is_some() || s.ready.is_some())
-                        .on_click(|on, _, cx| {
-                            let s = cx.global_mut::<State>();
-                            s.prefs.beta = *on;
-                            s.remote = None;
-                            s.prefs.skip.clear();
-                            s.msg.clear();
-                            s.prefs.last = 0;
-                            save(s);
-                            cx.refresh_windows()
+                    h_flex().gap_1().children(
+                        [
+                            (Source::Auto, if zh() { "自动" } else { "Auto" }),
+                            (Source::Cnb, if zh() { "CNB 国内" } else { "CNB" }),
+                            (Source::Github, "GitHub"),
+                        ]
+                        .into_iter()
+                        .map(|(source, label)| {
+                            Button::new(label)
+                                .small()
+                                .label(label)
+                                .when(source == s.prefs.source, |b| b.primary())
+                                .disabled(s.checking || s.progress.is_some() || s.ready.is_some())
+                                .on_click(move |_, _, cx| {
+                                    let s = cx.global_mut::<State>();
+                                    if s.prefs.source == source {
+                                        return;
+                                    }
+                                    s.prefs.source = source;
+                                    s.remote = None;
+                                    s.msg.clear();
+                                    s.prefs.skip.clear();
+                                    s.prefs.last = 0;
+                                    s.failed = false;
+                                    save(s);
+                                    cx.refresh_windows();
+                                })
                         }),
+                    ),
                 ),
-        );
+        )
+        .when(s.prefs.source == Source::Cnb, |panel| {
+            panel.child(if zh() {
+                "CNB 仅提供正式版"
+            } else {
+                "CNB provides stable releases only"
+            })
+        })
+        .when(s.prefs.source != Source::Cnb, |panel| {
+            panel.child(
+                h_flex()
+                    .items_center()
+                    .justify_between()
+                    .child(t!("Include prereleases"))
+                    .child(
+                        Switch::new("update-preview")
+                            .small()
+                            .checked(s.prefs.beta)
+                            .disabled(s.checking || s.progress.is_some() || s.ready.is_some())
+                            .on_click(|on, _, cx| {
+                                let s = cx.global_mut::<State>();
+                                s.prefs.beta = *on;
+                                s.remote = None;
+                                s.prefs.skip.clear();
+                                s.msg.clear();
+                                s.prefs.last = 0;
+                                save(s);
+                                cx.refresh_windows()
+                            }),
+                    ),
+            )
+        });
     if s.checking {
         panel = panel.child(t!("Checking for updates…"))
     } else if let Some(r) = &s.remote
@@ -438,11 +492,40 @@ fn panel(cx: &App, history: bool) -> impl IntoElement {
                 );
             }
         }
-        b = b.child(action(
-            "manual",
-            t!("Download on GitHub").into_owned(),
-            |cx| cx.open_url(RELEASES),
-        ));
+        if s.prefs.source != Source::Github {
+            b = b.child(action(
+                "manual-cnb",
+                if zh() {
+                    "从 CNB 下载".into()
+                } else {
+                    "Download on CNB".into()
+                },
+                |cx| cx.open_url(CNB),
+            ));
+        }
+        if s.prefs.source != Source::Cnb {
+            b = b.child(action(
+                "manual",
+                t!("Download on GitHub").into_owned(),
+                |cx| cx.open_url(RELEASES),
+            ));
+        }
     }
     b
+}
+
+#[cfg(test)]
+mod settings_tests {
+    use super::{Prefs, Source};
+    #[test]
+    fn old_preferences_default_to_auto() {
+        let mut prefs: Prefs =
+            serde_json::from_str(r#"{"disabled":true,"beta":true,"last":50,"skip":"0.1.1"}"#)
+                .unwrap();
+        assert_eq!(prefs.source, Source::Auto);
+        assert!(prefs.disabled && prefs.beta);
+        prefs.source = Source::Cnb;
+        let stored: Prefs = serde_json::from_slice(&serde_json::to_vec(&prefs).unwrap()).unwrap();
+        assert_eq!(stored.source, Source::Cnb);
+    }
 }

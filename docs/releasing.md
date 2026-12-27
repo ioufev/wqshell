@@ -1,0 +1,29 @@
+# 本地发布正式版
+
+在 macOS 上使用本地签名密钥，保持 GitHub 与 CNB 的安装包、清单和签名逐字节相同。预览版沿用 GitHub 流程。
+
+## 本地准备
+
+1. 修改根包版本和 Cargo.lock，添加 changelog 下同名版本目录的 zh-CN.md 与 en.md，并在官网两个 changelog.md 中引用。
+2. 在项目根目录运行以下命令。第二条只读取本地文件，验证签名、架构、版本、两种语言的日志和校验值。两条命令都不会发布。
+
+~~~sh
+bash scripts/package-all.sh
+python3 scripts/publish.py
+~~~
+
+## 取得发布授权后
+
+先将对应源码提交推送到 GitHub main。CNB 是独立的下载仓库，版本标签使用该仓库的 main 分支。准备好 GitHub CLI 登录或 GH_TOKEN，以及 CNB_TOKEN 或 CNB_TOKEN_FILE。后者指向包含 Token: 行的本地凭据文件。不要把凭据提交到仓库。CNB 需要个人访问令牌及对应仓库的代码和发布权限。
+
+按顺序单独执行，每步完成后检查结果。
+
+| 命令 | 作用 |
+|---|---|
+| python3 scripts/publish.py stage | 创建两个草稿、上传六个附件并核对远端摘要。此步骤会向外部发送文件，可能创建标签。 |
+| python3 scripts/publish.py publish | 重新检查两份草稿的版本、日志和附件，随后依次设为最新正式版。 |
+| python3 scripts/publish.py verify | 匿名回下载两个来源的全部附件并验证 latest 地址。全部一致后仅更新本地 site/public/downloads.json。 |
+
+草稿 ID 保存于 dist。中断后保留该目录，重跑同一步可跳过已上传附件。两个站点无法原子发布，若只有一站成功，修复原因后重跑 publish。若丢失草稿 ID，先在对应平台核实草稿和标签，避免重复创建。
+
+最后运行 cd site && npm run check，确认下载索引指向已公开且完成验证的版本，再提交索引并推送官网。发布脚本不会推送 Git 分支。

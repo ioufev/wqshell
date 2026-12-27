@@ -89,3 +89,11 @@ console.log(
   targets.size,
   "local targets",
 );
+
+const index = JSON.parse(readFileSync(join(dist, "downloads.json"), "utf8"));
+assert(/^v\d+\.\d+\.\d+$/.test(index.stable));
+for (const prefix of ["", "en/"]) {
+  const html = readFileSync(join(dist, prefix, "download.html"), "utf8");
+  assert(html.includes("https://cnb.cool/ioufev/wqshell/-/releases"));
+  assert(html.includes("https://github.com/ioufev/wqshell/releases"));
+}

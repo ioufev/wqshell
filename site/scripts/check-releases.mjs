@@ -67,3 +67,10 @@ assert.equal(
   "v1.0.0-beta.10",
 );
 assert.equal(choose(["v1.0.0-rc.1", "v1.0.0-beta.10"], true), "v1.0.0-rc.1");
+
+import { indexedRelease } from "../.vitepress/theme/releases.mjs";
+assert.equal(indexedRelease({stable:"../x"}),null);
+assert.equal(indexedRelease({stable:"v1.2.3-beta.1"}),null);
+const mirror = indexedRelease({stable:"v1.2.3"});
+assert.deepEqual(mirror.files.map(f=>f.url),packageInfo(stable,false).files.map(f=>f.url));
+for(const file of mirror.files) assert.ok(file.cnb.startsWith("https://cnb.cool/ioufev/wqshell/-/releases/download/v1.2.3/"));

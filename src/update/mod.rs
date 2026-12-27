@@ -68,6 +68,8 @@ struct Manifest {
 }
 #[derive(Clone)]
 struct Release {
+    source: Source,
+    fallback: bool,
     version: String,
     zh: String,
     en: String,
@@ -76,22 +78,28 @@ struct Release {
     sig: Vec<u8>,
 }
 fn verify(raw: Vec<u8>, sig: Vec<u8>, key: &[u8]) -> Result<Release> {
-    UnparsedPublicKey::new(&ED25519, key)
-        .verify(&raw, &sig)
-        .map_err(|_| anyhow::anyhow!("Invalid update signature"))?;
-    let mut m: Manifest = serde_json::from_slice(&raw)?;
+    let m = verified_manifest(raw, sig, key)?;
     ensure!(
         Version::parse(&m.version)?
             .cmp_precedence(&Version::parse(VERSION)?)
             .is_gt(),
         "Not a newer version"
     );
+    Ok(m)
+}
+fn verified_manifest(raw: Vec<u8>, sig: Vec<u8>, key: &[u8]) -> Result<Release> {
+    UnparsedPublicKey::new(&ED25519, key)
+        .verify(&raw, &sig)
+        .map_err(|_| anyhow::anyhow!("Invalid update signature"))?;
+    let mut m: Manifest = serde_json::from_slice(&raw)?;
     let asset = m
         .platforms
         .remove(platform())
         .context("Unsupported platform")?;
     ensure!((1..=LIMIT).contains(&asset.size));
     Ok(Release {
+        source: Source::Github,
+        fallback: false,
         version: m.version,
         asset,
         zh: m.notes.remove("zh-CN").context("Missing Chinese notes")?,
@@ -167,7 +175,130 @@ fn newest(tags: &[Tag], previews: bool, current: &Version) -> Option<Version> {
         .max()
 }
 
-fn check(beta: bool) -> Result<Option<Release>> {
+const CNB: &str = "https://cnb.cool/ioufev/wqshell/-/releases";
+
+#[derive(Default, Debug, Copy, Clone, PartialEq, Eq, serde::Serialize, Deserialize)]
+enum Source {
+    #[default]
+    Auto,
+    Github,
+    Cnb,
+}
+impl Source {
+    fn order(self) -> &'static [Self] {
+        match self {
+            Self::Auto => &[Self::Github, Self::Cnb],
+            Self::Github => &[Self::Github],
+            Self::Cnb => &[Self::Cnb],
+        }
+    }
+    fn url(self, version: &str, name: &str) -> String {
+        let base = match self {
+            Self::Github => RELEASES,
+            Self::Cnb => CNB,
+            Self::Auto => unreachable!(),
+        };
+        format!("{base}/download/v{version}/{name}")
+    }
+}
+
+fn check_cnb() -> Result<Option<Release>> {
+    let a = agent(15)?;
+    let url = format!("{CNB}/latest/download/latest.json");
+    let raw = get(&a, &url, 2097152)?;
+    let sig = get(&a, &format!("{url}.sig"), 64)?;
+    let r = verified_manifest(raw, sig, KEY)?;
+    let v = Version::parse(&r.version)?;
+    ensure!(
+        v.pre.is_empty() && v.build.is_empty(),
+        "Expected stable CNB release"
+    );
+    Ok(v.cmp_precedence(&Version::parse(VERSION)?)
+        .is_gt()
+        .then_some(r))
+}
+
+// Results arrive in completion order. Keep the first verified copy on a tie.
+fn select(
+    results: impl IntoIterator<Item = (Source, Result<Option<Release>>)>,
+    auto: bool,
+) -> Result<Option<Release>> {
+    let mut best: Option<(Version, Release)> = None;
+    let mut valid = false;
+    let mut errors = Vec::new();
+    for (source, result) in results {
+        match result {
+            Ok(Some(mut r)) => {
+                let v = Version::parse(&r.version)?;
+                if best
+                    .as_ref()
+                    .is_none_or(|(prev, _)| v.cmp_precedence(prev).is_gt())
+                {
+                    r.source = source;
+                    r.fallback = auto && v.pre.is_empty();
+                    best = Some((v, r));
+                }
+                valid = true;
+            }
+            Ok(None) => valid = true,
+            Err(e) => errors.push(format!("{source:?}: {e}")),
+        }
+    }
+    ensure!(valid, "{}", errors.join(" · "));
+    Ok(best.map(|(_, r)| r))
+}
+fn check(beta: bool, source: Source) -> Result<Option<Release>> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    for &provider in source.order() {
+        let tx = tx.clone();
+        std::thread::spawn(move || {
+            let result = match provider {
+                Source::Github => check_github(beta),
+                Source::Cnb => check_cnb(),
+                Source::Auto => unreachable!(),
+            };
+            let _ = tx.send((provider, result));
+        });
+    }
+    drop(tx);
+    let deadline = std::time::Instant::now() + Duration::from_secs(35);
+    let mut results = Vec::new();
+    while results.len() < source.order().len() {
+        match rx.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())) {
+            Ok(item) => results.push(item),
+            Err(_) => {
+                if results.is_empty() {
+                    anyhow::bail!("Update check timed out")
+                }
+                break;
+            }
+        }
+    }
+    select(results, source == Source::Auto)
+}
+
+fn retry<T>(
+    first: Source,
+    fallback: bool,
+    p: &Progress,
+    mut attempt: impl FnMut(Source) -> Result<T>,
+) -> Result<T> {
+    ensure!(!p.cancel.load(Ordering::Relaxed), "Cancelled");
+    match attempt(first) {
+        Err(e) if fallback && !p.cancel.load(Ordering::Relaxed) => {
+            p.bytes.store(0, Ordering::Relaxed);
+            let other = if first == Source::Github {
+                Source::Cnb
+            } else {
+                Source::Github
+            };
+            attempt(other).with_context(|| format!("{first:?}: {e}; {other:?} download failed"))
+        }
+        result => result,
+    }
+}
+
+fn check_github(beta: bool) -> Result<Option<Release>> {
     let a = agent(30)?;
     let tags: Vec<Tag> = serde_json::from_slice(&get(
         &a,
@@ -215,16 +346,14 @@ fn stream(mut input: impl Read, mut out: impl Write, asset: &Asset, p: &Progress
 }
 fn download(r: &Release, p: &Progress) -> Result<tempfile::TempDir> {
     let dir = install::stage()?;
-    let url = format!(
-        "{RELEASES}/download/v{}/wqshell-{}.zip",
-        r.version,
-        platform()
-    );
-    let mut res = agent(900)?.get(&url).call()?;
-    ensure!(!p.cancel.load(Ordering::Relaxed), "Cancelled");
-    let mut f = std::fs::File::create(dir.path().join("update.zip"))?;
-    stream(res.body_mut().as_reader(), &mut f, &r.asset, p)?;
-    f.sync_all()?;
+    retry(r.source, r.fallback, p, |source| {
+        let url = source.url(&r.version, &format!("wqshell-{}.zip", platform()));
+        let mut res = agent(900)?.get(&url).call()?;
+        ensure!(!p.cancel.load(Ordering::Relaxed), "Cancelled");
+        let mut f = std::fs::File::create(dir.path().join("update.zip"))?;
+        stream(res.body_mut().as_reader(), &mut f, &r.asset, p)?;
+        Ok(f.sync_all()?)
+    })?;
     std::fs::write(dir.path().join("latest.json"), &r.raw)?;
     std::fs::write(dir.path().join("latest.json.sig"), &r.sig)?;
     Ok(dir)
@@ -301,4 +430,97 @@ mod selection_tests {
         );
         assert!(newest(&tags, true, &Version::new(1, 0, 0)).is_none());
     }
+}
+
+#[cfg(test)]
+mod mirror_tests {
+    use super::*;
+    #[test]
+    fn sources_and_retries() {
+        assert_eq!(Source::default().order(), &[Source::Github, Source::Cnb]);
+        for s in [Source::Github, Source::Cnb] {
+            assert_eq!(s.order(), &[s]);
+        }
+        assert_eq!(
+            Source::Cnb.url("0.1.2", "latest.json"),
+            "https://cnb.cool/ioufev/wqshell/-/releases/download/v0.1.2/latest.json"
+        );
+        let p = Progress::default();
+        let mut attempts = vec![];
+        let result = retry(Source::Cnb, true, &p, |s| {
+            attempts.push(s);
+            ensure!(s == Source::Github);
+            Ok(42)
+        })
+        .unwrap();
+        assert_eq!(result, 42);
+        assert_eq!(attempts, [Source::Cnb, Source::Github]);
+        assert!(
+            retry(Source::Cnb, false, &p, |s| {
+                ensure!(s == Source::Github);
+                Ok(())
+            })
+            .is_err()
+        );
+        p.cancel.store(true, Ordering::Relaxed);
+        assert!(retry(Source::Github, true, &p, |_| Ok(())).is_err());
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn parallel_selection_uses_version_then_arrival_order() {
+    use Source::*;
+    let candidate = |source, v: &str| {
+        (
+            source,
+            Ok(Some(Release {
+                source,
+                fallback: false,
+                version: v.into(),
+                zh: String::new(),
+                en: String::new(),
+                asset: Asset {
+                    size: 10,
+                    sha256: String::new(),
+                },
+                raw: vec![],
+                sig: vec![],
+            })),
+        )
+    };
+    let pick = |a, b| select([a, b], true).unwrap().unwrap();
+    let r = pick(candidate(Cnb, "1.2.0"), candidate(Github, "1.2.0"));
+    assert_eq!(r.source, Cnb);
+    assert!(r.fallback);
+    assert_eq!(
+        pick(candidate(Cnb, "1.2.0"), candidate(Github, "1.10.0")).source,
+        Github
+    );
+    assert!(!pick(candidate(Github, "2.0.0-rc.1"), candidate(Cnb, "1.2.0")).fallback);
+    assert_eq!(
+        pick(
+            (Github, Err(anyhow::anyhow!("offline"))),
+            candidate(Cnb, "1.2.0")
+        )
+        .source,
+        Cnb
+    );
+    assert!(select([(Github, Err(anyhow::anyhow!("offline")))], false).is_err());
+}
+
+#[test]
+#[ignore = "contacts the two public release services"]
+fn check_public_mirrors() -> Result<()> {
+    for source in [Source::Cnb, Source::Github, Source::Auto] {
+        let result = check(false, source)?;
+        if let Some(r) = result {
+            ensure!(
+                Version::parse(&r.version)?
+                    .cmp_precedence(&Version::parse(VERSION)?)
+                    .is_gt()
+            );
+        }
+    }
+    Ok(())
 }
