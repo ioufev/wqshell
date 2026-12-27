@@ -1,25 +1,45 @@
+import hashlib
+from pathlib import Path
+import struct
+from tempfile import TemporaryDirectory
 import unittest
-from release import channel
+from zipfile import ZipFile
+
+from release import verify
 
 
-class ReleaseTests(unittest.TestCase):
-    def test_non_release_runs(self):
-        for event, ref in [("push", "refs/heads/main"),
-                           ("workflow_dispatch", "refs/tags/v1.0.0"),
-                           ("workflow_dispatch", "refs/heads/main")]:
-            self.assertEqual(channel(event, ref, "1.0.0"), "test")
+class ArchiveTests(unittest.TestCase):
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dist = Path(tmp.name)
+        for arch, cpu in (("arm64", 0x100000C), ("x86_64", 0x1000007)):
+            with ZipFile(self.dist / f"wqshell-macos-{arch}.zip", "w") as z:
+                z.writestr("wqshell.app/Contents/Info.plist", b"plist")
+                z.writestr("wqshell.app/Contents/MacOS/wqshell", struct.pack("<II", 0xFEEDFACF, cpu))
+        self.windows = self.dist / "wqshell-windows-x64.zip"
+        with ZipFile(self.windows, "w") as z:
+            z.writestr("wqshell.exe", b"MZ" + bytes(58) + struct.pack("<I", 64) + b"PE\0\0\x64\x86")
 
-    def test_publish(self):
-        self.assertEqual(channel("push", "refs/tags/v1.0.0", "1.0.0"), "stable")
-        for suffix in ("alpha.1", "beta.2", "rc.1"):
-            version = "1.0.0-" + suffix
-            self.assertEqual(channel("push", "refs/tags/v" + version, version), "preview")
+    def test_checksums(self):
+        verify(self.dist)
+        rows = (self.dist / "SHA256SUMS").read_text().splitlines()
+        self.assertEqual(len(rows), 3)
+        for row in rows:
+            digest, name = row.split("  ")
+            self.assertEqual(digest, hashlib.sha256((self.dist / name).read_bytes()).hexdigest())
 
-    def test_invalid(self):
-        for tag, version in [("v1.0.1", "1.0.0"), ("v1.0.0", "1.0.0-rc.1"),
-                             ("v1.0.0-test", "1.0.0-test")]:
-            with self.assertRaises(ValueError):
-                channel("push", "refs/tags/" + tag, version)
+    def test_extra_files(self):
+        with ZipFile(self.windows, "a") as z:
+            z.writestr("extra", "extra")
+        with self.assertRaisesRegex(ValueError, "single Windows executable"):
+            verify(self.dist)
+
+    def test_wrong_architecture(self):
+        intel = self.dist / "wqshell-macos-x86_64.zip"
+        intel.write_bytes((self.dist / "wqshell-macos-arm64.zip").read_bytes())
+        with self.assertRaisesRegex(ValueError, "architecture"):
+            verify(self.dist)
 
 
 if __name__ == "__main__":
