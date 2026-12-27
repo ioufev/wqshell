@@ -163,3 +163,19 @@ WQSHELL_GOOGLE_CLIENT_ID = "你的 Google Desktop OAuth Client ID"
 GitHub Gist、WebDAV（含坚果云）、S3 和 Google Drive 统一使用 `wqshell-sync.json`。版本号、更新时间和加密参数可见，`payload` 为经过 Base64 编码的密文。请先升级所有设备。首次成功同步会将旧版单文件中的 Git 历史转换为版本 2 的最新快照。旧客户端无法读取新版文件。无共同基线时会合并两端记录，无法自动判断缺失项是否曾被删除。
 
 wqshell 使用 Argon2id 派生密钥并用 AES-256-GCM 加密快照。每个来源的最新同步基线与本地配置在同一 SQLite 事务中更新。合并结果与远端快照一致时无需上传。旧版本地 Git 仓库和云服务自身的文件版本不会被清除。首次引入同步后，Windows 原生编译还需要 Perl 和 NASM，以便构建静态链接的 OpenSSL。
+
+## 官网与使用文档
+
+网站使用独立的 Node.js 工具链（建议 Node 22.18 以上），不参与 Rust 客户端打包。在仓库根目录运行以下命令。
+
+```sh
+cd site
+npm ci
+npm run dev
+```
+
+打开 [本地预览](http://127.0.0.1:5173/wqshell/)。开发服务器仅为下载页提供仓库根目录 `dist/` 下约定的三种 ZIP，需要提前打包。执行 `npm run build` 生成 `site/.vitepress/dist/`，正式站只链接 GitHub Releases。
+
+在 GitHub 的 Settings → Pages 中选择 GitHub Actions。工作流支持手动发布，也会在 main 分支的网站文件变更时部署。发布前请确认仓库可见性、发行版与站点路径。
+
+简体中文是根语言。中文导航和侧栏维护在 `site/.vitepress/locales/zh-CN.ts`。英文内容就绪时，添加 `site/en/` 及 `en.ts`，在 `config.mts` 的 locales 中注册 en，导航和侧栏链接使用 /en/ 前缀。其他语言沿用相同约定。桌面端翻译单独维护在 `locales/app.yml`，文档中的按钮名称应与对应语言的客户端一致。

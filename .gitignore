@@ -5,3 +5,7 @@
 
 # Local OAuth client IDs for release builds
 /.cargo/config.toml
+
+/site/node_modules/
+/site/.vitepress/cache/
+/site/.vitepress/dist/
