@@ -1,4 +1,6 @@
-# wqshell
+# WqShell
+
+[中文指南](site/guide/index.md) · [常见问题](site/guide/faq.md) · [故障排查](site/guide/troubleshooting.md) · [构建说明](BUILDING.md) · [安全反馈](SECURITY.md)
 
 **原生 SSH 客户端 / Native SSH Client**
 
@@ -123,7 +125,7 @@ terminal_scheme = "wqshell"
 
 双击远程文本文件，或在右键菜单选择 **编辑**，可打开内置编辑器。编辑器支持最大 5 MiB 的 UTF-8 文本，保留原文件的 UTF-8 BOM 和统一的 CRLF 换行。保存前会比较远程文件的大小和修改时间，检测到变化时提示重新加载。
 
-文件夹右键的 **打包下载** 将远程文件夹保存为本地 `.tar.gz`，并遵循下载目录设置。在列表空白处选择 **打包上传** 可将本地文件夹压缩成 `.tar.gz`，上传到当前远程目录。压缩在本机完成，打包下载需要本地临时空间；遇到远程符号链接或特殊文件会停止并提示。
+默认智能传输会按文件和目录情况选择传输方式。通过工具栏或拖拽上传文件夹，在「传输」标签查看任务进度。详细步骤见[上传与下载](site/guide/transfer.md)。
 
 终端下方的工具区包含文件、传输、端口转发、进程、网络、路由追踪、历史命令、容器和容器文件。各会话独立保留当前工具页和文件浏览路径。历史命令页可搜索远端 Shell 的命令历史，并在当前终端重复执行。
 
@@ -229,10 +231,11 @@ tests/                  GPUI 与纯逻辑集成测试
 ## 测试 / Tests
 
 ```bash
-cargo test --locked --workspace -- --test-threads=1
+cargo fmt --all -- --check
+cargo test --locked --workspace
 ```
 
-自动测试覆盖加密存储、密文篡改检测、密钥文件丢失、SSH 配置解析、跳板循环、转发规则、终端逻辑和主要 GPUI 交互。界面测试串行运行，避免并行修改应用语言。可单独运行密码库测试：
+自动测试覆盖加密存储、密文篡改检测、密钥文件丢失、SSH 配置解析、跳板循环、转发规则、终端逻辑和主要 GPUI 交互。涉及全局语言切换的界面测试会互斥运行。可单独运行密码库测试：
 
 ```bash
 cargo test -p wqshell-hosts secrets::tests
