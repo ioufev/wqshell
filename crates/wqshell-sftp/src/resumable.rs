@@ -74,6 +74,14 @@ impl SavedProgress {
         }
     }
 
+    /// Discard never needs to reopen the file for writing.
+    pub fn discard_download(&self, local: &Path) -> anyhow::Result<()> {
+        let Partial::Download(path, ..) = &self.0 else {
+            return Err(TransferChanged.into());
+        };
+        remove_partial(path, local)
+    }
+
     pub fn download(&self, local: &Path) -> anyhow::Result<DownloadCheckpoint> {
         let Partial::Download(path, source, target) = &self.0 else {
             return Err(TransferChanged.into());
@@ -165,6 +173,32 @@ impl Drop for RemoteStage {
     }
 }
 
+fn remove_partial(path: &Path, local: &Path) -> anyhow::Result<()> {
+    let name = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or_default();
+    anyhow::ensure!(
+        path.parent() == local.parent()
+            && path != local
+            && name
+                .strip_prefix(".wqshell-")
+                .and_then(|n| n.strip_suffix(".part"))
+                .is_some_and(|n| !n.is_empty() && n.bytes().all(|c| c.is_ascii_alphanumeric())),
+        TransferChanged
+    );
+    let result = path.symlink_metadata().and_then(|meta| {
+        if !meta.is_file() {
+            return Err(std::io::Error::other("Invalid download temporary file"));
+        }
+        std::fs::remove_file(path)
+    });
+    match result {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        other => Ok(other?),
+    }
+}
+
 impl DownloadCheckpoint {
     /// Capture the destination before queueing, including the absence of a file.
     pub fn for_destination(path: &Path) -> anyhow::Result<Self> {
@@ -185,6 +219,15 @@ impl DownloadCheckpoint {
             return Err(TransferChanged.into());
         }
         Ok(target)
+    }
+
+    pub fn discard_download(&mut self, local: &Path) -> anyhow::Result<()> {
+        if let Some((temp, ..)) = &mut self.partial {
+            temp.disable_cleanup(true);
+            remove_partial(temp.path(), local)?;
+            self.partial = None;
+        }
+        Ok(())
     }
 
     pub fn discard(&mut self) {
@@ -505,6 +548,18 @@ fn restored_download_must_be_a_regular_sibling_stage() {
         None,
     ));
     assert!(saved.download(&dest).is_ok());
+    assert!(saved.discard_download(&path).is_err());
+    assert!(
+        saved
+            .discard_download(&dir.path().join("other/final"))
+            .is_err()
+    );
+    std::fs::write(&dest, b"keep").unwrap();
+    saved.discard_download(&dest).unwrap();
+    assert!(!path.exists());
+    saved.discard_download(&dest).unwrap();
+    assert_eq!(std::fs::read(&dest).unwrap(), b"keep");
+    std::fs::write(&path, b"temp").unwrap();
     assert!(path.exists());
     assert!(saved.download(&path).is_err());
     assert!(saved.download(&dir.path().join("other/final")).is_err());
@@ -513,5 +568,6 @@ fn restored_download_must_be_a_regular_sibling_stage() {
         std::fs::remove_file(&path).unwrap();
         std::os::unix::fs::symlink(&dest, &path).unwrap();
         assert!(saved.download(&dest).is_err());
+        assert!(saved.discard_download(&dest).is_err());
     }
 }

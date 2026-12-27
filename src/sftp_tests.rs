@@ -297,10 +297,9 @@ fn toolbar_starts_with_path_and_inline_bookmarks_before_navigation() {
         .0;
     let actions = [
         "sftp-up",
-        "sftp-home",
         "sftp-refresh",
         "sftp-open-terminal",
-        "sftp-new-folder",
+        "sftp-locate-terminal",
         "sftp-upload",
         "sftp-upload-folder",
         "sftp-download",
@@ -324,9 +323,7 @@ fn toolbar_starts_with_path_and_inline_bookmarks_before_navigation() {
     for icon in [
         "IconName::ArrowUp",
         "IconName::RefreshCw",
-        "IconName::House",
         "IconName::CloudUpload",
-        "IconName::FolderPlus",
         "IconName::CloudDownload",
     ] {
         assert!(
@@ -343,7 +340,7 @@ fn toolbar_starts_with_path_and_inline_bookmarks_before_navigation() {
         .0;
     assert!(popover.contains("IconName::List"));
     assert!(!toolbar[positions[0]..].contains(".xsmall()"));
-    for removed in ["sftp-rename", "sftp-delete"] {
+    for removed in ["sftp-rename", "sftp-delete", "sftp-home", "sftp-new-folder"] {
         assert!(!source.contains(&format!("Button::new(\"{removed}\")")));
     }
     assert!(source.contains("PopupMenuItem::new(t!(\"New folder\"))"));
@@ -1183,4 +1180,46 @@ fn transfer_list_badge_shows_active_direction_first_and_omits_zero_counts() {
         }
         assert_eq!(log.activity_label().as_deref(), Some(mixed));
     }
+}
+
+#[test]
+fn path_shortcuts_preserve_literal_names() {
+    for (input, expected) in [
+        ("~", "/home/me"),
+        ("~/test dir", "/home/me/test dir"),
+        ("..", "/var"),
+        ("~other", "~other"),
+        ("/a/..b", "/a/..b"),
+    ] {
+        assert_eq!(
+            super::resolve_input_path(input, "/var/tmp", Some("/home/me")),
+            expected
+        );
+    }
+    assert_eq!(super::resolve_input_path("..", "/", None), "/");
+}
+
+#[gpui_kit::test]
+fn discard_offline_download_preserves_other_jobs(cx: &mut gpui_kit::TestAppContext) {
+    use gpui_kit::*;
+    let log = cx.new(|_| TransferLog::default());
+    log.update(cx, |log, cx| {
+        let first = queue_file("missing");
+        let job = first.job.clone();
+        log.remember(first);
+        log.remember(queue_file("keep"));
+        log.failed.push(job.clone());
+        log.cancel_job(&job, cx);
+    });
+    cx.run_until_parked();
+    log.update(cx, |log, _| {
+        assert!(log.cleaning.is_empty() && log.cleanup_errors.is_empty() && log.failed.is_empty());
+        assert_eq!(log.pending_files.len(), 1);
+        assert_eq!(log.pending_files[0].name, "keep");
+        let job = log.pending_files[0].job.clone();
+        log.cleanup_failed(&job, "test-error".into());
+        assert!(log.cleanup_errors[0].1.contains("test-error"));
+        log.discard(&job);
+        assert!(log.cleanup_errors.is_empty() && log.pending_files.is_empty());
+    });
 }

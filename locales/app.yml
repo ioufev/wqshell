@@ -4919,8 +4919,8 @@ _version: 2
   zh-CN: "请重新连接文件服务后再放弃传输。"
 
 "Cleanup failed. Retry Discard progress. {error}":
-  en: "Cleanup failed. Retry Discard progress. {error}"
-  zh-CN: "清理失败，请重试“放弃进度”。{error}"
+  en: "Cleanup failed. Retry Discard progress. %{error}"
+  zh-CN: "清理失败，请重试“丢弃进度”。%{error}"
 
 "Cannot verify temporary files using the login account.":
   en: "Cannot verify temporary files using the login account."
@@ -5447,3 +5447,7 @@ _version: 2
 "Download on GitHub":
   en: "Download on GitHub"
   zh-CN: "前往 GitHub 手动下载"
+
+"Remove record only":
+  en: "Remove record only"
+  zh-CN: "仅移除记录"

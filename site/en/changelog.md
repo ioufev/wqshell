@@ -2,6 +2,10 @@
 
 [简体中文](../changelog.md) · English
 
+# WqShell 0.1.1
+
+<!--@include: ../../changelog/0.1.1/en.md-->
+
 # WqShell 0.1.0
 
 <!--@include: ../../changelog/0.1.0/en.md-->

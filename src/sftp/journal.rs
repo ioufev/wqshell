@@ -87,13 +87,23 @@ impl Journal {
         Ok(())
     }
 
+    #[cfg(test)]
     pub(super) fn clear(&self) {
+        let _ = self.try_clear();
+    }
+    pub(super) fn try_clear(&self) -> std::io::Result<()> {
         let mut closed = self.closed.lock().unwrap();
         *closed = true;
         if let Some(path) = &self.path {
-            let _ = std::fs::remove_file(path);
-            let _ = std::fs::remove_file(path.with_extension("plan"));
+            for file in [path.clone(), path.with_extension("plan")] {
+                if let Err(error) = std::fs::remove_file(file)
+                    && error.kind() != std::io::ErrorKind::NotFound
+                {
+                    return Err(error);
+                }
+            }
         }
+        Ok(())
     }
 }
 impl PendingFileTransfer {
