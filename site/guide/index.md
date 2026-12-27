@@ -26,3 +26,36 @@ WqShell 是 macOS 和 Windows 上的 SSH 客户端。连接 Linux 服务器后�
 - [对照两台服务器的日志](./terminal.md)
 - [上传整个文件夹](./transfer.md)
 - [找回编辑前的配置](./edit.md)
+
+## 运维与同步
+
+### 系统监控
+
+- [系统信息与资源监控](./monitor.md)
+- [进程管理](./processes.md)
+- [网络连接与端口详情](./network.md)
+- [路由追踪](./trace.md)
+
+### Docker
+
+- [容器与镜像](./docker.md)
+- [查看日志与进入容器](./docker-logs.md)
+- [容器文件](./docker-files.md)
+- [Compose 项目](./compose.md)
+- [Docker 上下文、Rootless 与 sudo](./docker-access.md)
+
+### 端口转发
+
+- [端口转发管理](./forwarding.md)
+- [本地与远程 TCP 转发](./tcp.md)
+- [HTTP 映射](./http.md)
+- [动态转发与 SOCKS5](./socks.md)
+
+### 云同步
+
+- [云同步](./sync.md)
+- [GitHub Gist 同步](./gist.md)
+- [坚果云与 WebDAV 同步](./webdav.md)
+- [Google Drive 同步](./drive.md)
+- [S3 兼容存储同步](./s3.md)
+- [同步冲突与失败处理](./sync-errors.md)

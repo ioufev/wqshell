@@ -45,7 +45,7 @@ const tools = [
     "进程",
     "找出占用资源的进程",
     "按 CPU 或内存排序，双击进程查看用户、父进程和完整命令。",
-    "guide/",
+    "guide/processes",
     ["名称", "PID", "用户", "CPU", "内存"],
     [
       ["postgres", "2418", "postgres", "6.4%", "416 MiB"],
@@ -59,7 +59,7 @@ const tools = [
     "网络",
     "从端口找到对应服务",
     "查看监听地址、连接数与容器映射，从端口创建转发规则。",
-    "guide/",
+    "guide/network",
     ["监听地址", "端口", "名称", "协议", "连接数"],
     [
       ["0.0.0.0", "443", "nginx", "TCP", "18"],
@@ -73,7 +73,7 @@ const tools = [
     "容器",
     "在同一台主机上查看容器",
     "查看日志、进入容器，或从挂载路径跳到宿主机文件。",
-    "guide/",
+    "guide/docker",
     ["名称", "状态", "镜像", "端口", "操作"],
     [
       ["web", "运行中", "node:22", "3000", "详情"],
@@ -246,6 +246,7 @@ db        postgres:16     <i>Up 8 days</i>      127.0.0.1:5432-&gt;5432/tcp</pre
       </div>
       <p class="caption" aria-live="polite">
         界面示例 · {{ tools[current][3] }}
+        <a :href="withBase('/' + tools[current][4] + '.html')">查看指南 →</a>
       </p>
     </section>
     <section class="more">

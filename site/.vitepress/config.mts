@@ -4,7 +4,7 @@ import { resolve } from "node:path";
 
 const base = "/wqshell/";
 const repo = "https://github.com/ioufev/wqshell";
-import zh from "./locales/zh-CN";
+import zh from "./locales/zh-CN.ts";
 export default defineConfig({
   base,
   title: "WqShell",

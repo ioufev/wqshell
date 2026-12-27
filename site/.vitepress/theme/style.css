@@ -339,6 +339,13 @@
   font-weight: 600;
   background: #fafbfe;
 }
+.caption a {
+  color: var(--vp-c-brand-1);
+  white-space: nowrap;
+}
+.caption a:hover {
+  text-decoration: underline;
+}
 .caption {
   font-size: 14px;
   color: var(--vp-c-text-2);

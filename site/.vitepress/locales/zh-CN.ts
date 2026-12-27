@@ -40,6 +40,49 @@ export default {
             ["远程编辑与备份", "edit"],
           ],
         },
+        {
+          text: "系统监控",
+          collapsed: true,
+          items: [
+            ["系统信息与资源监控", "monitor"],
+            ["进程管理", "processes"],
+            ["网络连接与端口详情", "network"],
+            ["路由追踪", "trace"],
+          ],
+        },
+        {
+          text: "Docker",
+          collapsed: true,
+          items: [
+            ["容器与镜像", "docker"],
+            ["查看日志与进入容器", "docker-logs"],
+            ["容器文件", "docker-files"],
+            ["Compose 项目", "compose"],
+            ["Docker 上下文、Rootless 与 sudo", "docker-access"],
+          ],
+        },
+        {
+          text: "端口转发",
+          collapsed: true,
+          items: [
+            ["端口转发管理", "forwarding"],
+            ["本地与远程 TCP 转发", "tcp"],
+            ["HTTP 映射", "http"],
+            ["动态转发与 SOCKS5", "socks"],
+          ],
+        },
+        {
+          text: "云同步",
+          collapsed: true,
+          items: [
+            ["云同步", "sync"],
+            ["GitHub Gist 同步", "gist"],
+            ["坚果云与 WebDAV 同步", "webdav"],
+            ["Google Drive 同步", "drive"],
+            ["S3 兼容存储同步", "s3"],
+            ["同步冲突与失败处理", "sync-errors"],
+          ],
+        },
       ].map((group) => ({
         ...group,
         items: group.items.map(([text, path]) => ({
