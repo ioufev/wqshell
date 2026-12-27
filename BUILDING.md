@@ -5,8 +5,8 @@
 | 平台 | Rust 目标 | 当前验证范围 | 发布产物 |
 | --- | --- | --- | --- |
 | macOS Apple Silicon | `aarch64-apple-darwin` | 发布构建、打包和签名已验证 | `dist/wqshell-macos-arm64.zip` |
-| macOS Intel | `x86_64-apple-darwin` | 引入同步依赖前已验证交叉构建、打包和签名，当前版本和 Intel 实机待验证 | `dist/wqshell-macos-x86_64.zip` |
-| Windows x64 | `x86_64-pc-windows-msvc` | 引入同步依赖前已验证交叉编译及 ZIP 完整性，当前版本和 Windows 实机待验证 | `wqshell.exe`，可制成 ZIP |
+| macOS Intel | `x86_64-apple-darwin` | 已验证交叉构建、打包和临时签名，Intel 实机待验证 | `dist/wqshell-macos-x86_64.zip` |
+| Windows x64 | `x86_64-pc-windows-msvc` | 已验证交叉编译及 ZIP 完整性，Windows 实机升级待验证 | `wqshell.exe`，可制成 ZIP |
 | Linux ARM64 | `aarch64-unknown-linux-gnu` | 引入同步依赖前在 Debian 13 ARM64 容器中通过 `cargo check`，当前版本和桌面运行待验证 | ELF 可执行文件，可制成 `.tar.gz` |
 | Linux x64 | `x86_64-unknown-linux-gnu` | 依赖解析通过，原生编译和运行待验证 | ELF 可执行文件，可制成 `.tar.gz` |
 
@@ -227,4 +227,13 @@ macOS 在 Intel 构建机上分别编译 arm64 和 x86_64，Windows 在 windows-
 - 附件包括三个原名 ZIP、`SHA256SUMS`、`latest.json` 和原始 64 字节签名 `latest.json.sig`。不要手工改写清单或重新压缩。如果尚未备齐文件，保持草稿。
 - 客户端从最近 30 条公开发布中选择符合通道的最新版本。检查签名后按当前架构下载对应 ZIP。签名只适用于应用更新流程，macOS 公证与 Windows 代码签名需另行办理。
 
-在 macOS 执行 `cargo test --locked --lib update::install::tests`。测试使用临时密钥、回环 HTTP 服务和临时签名的最小应用，覆盖校验、应用替换、启动确认与回滚，不读写已安装的 WqShell。更新失败时可在安装目录下的 `.wqshell-update-*/error.log` 查看安装错误。若自动恢复失败，请退出程序并检查该目录中的 `previous` 备份。
+在 macOS 执行 `cargo test --locked --lib update::install::tests`。测试使用临时密钥、回环 HTTP 服务和临时签名的最小应用，覆盖校验、应用替换、启动确认与回滚，不读写已安装的 WqShell。更新失败时可在安装目录下的 `.wqshell-update-*/error.log` 查看安装错误。若自动恢复失败，请退出程序并检查该目录中的 `previous` 备份。macOS 在同一文件系统原子交换应用包，Windows 在保留旧程序副本后替换目标。若安装中断，成功启动新版本后会核对签名和版本，再清理相应的临时目录。
+
+### 0.1.0 发布前复查
+
+在 macOS 安装 Xcode 命令行工具、Perl、Make 和 Rust 工具链。两个 Mac 目标均使用 Cargo.lock 中的 openssl-src 源码，在 target 下按架构构建静态库，使用固定安装前缀。脚本不会把库安装到系统目录。首次执行需要较长时间。Windows 交叉编译沿用 cargo-xwin。
+
+1. 执行 `cargo test --locked --workspace --no-fail-fast`、`cargo clippy --locked --workspace --all-targets` 和 `python3 scripts/release_test.py`，检查 SSH 私钥、Gist 代理、更新回滚和混装拒绝测试。
+2. 使用 `cargo audit` 检查依赖，使用 `gitleaks git . --log-opts=HEAD --redact` 扫描当前分支历史。先核对未维护依赖及其来源，再决定是否替换。不要将包含匹配原文的报告提交到仓库。
+3. 在 site 目录运行 `npm run check`。仓库根目录执行 `bash scripts/package-all.sh`。打包检查会拒绝版本、公钥、架构不一致的程序，检查本机路径和额外文件，并在签名前重新解压验证两个 macOS 应用。
+4. 实机检查 Windows 文件占用、取消下载和重启回滚，检查 Intel Mac 启动与 SSH 登录。若任何步骤失败，先停止分发，修正后重新打包并核对签名。

@@ -173,9 +173,10 @@ mod tests {
             let addr = listener.local_addr()?;
             let server = tokio::spawn(async move {
                 let (connection, _) = listener.accept().await.unwrap();
-                let config = Arc::new(server::Config {
-                    keys: vec![key],
-                    ..Default::default()
+                let config = Arc::new({
+                    let mut config = server::Config::default();
+                    config.keys = vec![key];
+                    config
                 });
                 let _ = server::run_stream(config, connection, Echo)
                     .await

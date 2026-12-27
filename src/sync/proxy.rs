@@ -266,7 +266,7 @@ impl Settings {
         Ok(endpoint)
     }
 
-    pub fn git(&self) -> git2::ProxyOptions<'_> {
+    pub fn git(&self) -> Result<git2::ProxyOptions<'_>> {
         let mut options = git2::ProxyOptions::new();
         match self.mode {
             Mode::Auto => {
@@ -274,10 +274,10 @@ impl Settings {
             }
             Mode::Direct => {}
             Mode::Manual => {
-                options.url(self.address.trim());
+                options.url(self.address.trim())?;
             }
         }
-        options
+        Ok(options)
     }
 
     pub fn test(&self, location: Option<&Location>, token: &str) -> Result<()> {

@@ -3,6 +3,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
+source "$ROOT/scripts/release-env.sh"
 export PATH="$HOME/.cargo/bin:$PATH"
 
 if [[ "$(uname -s)" != "Darwin" ]]; then
@@ -45,6 +46,8 @@ STAGING="$(mktemp -d "$DIST_DIR/.wqshell-app.XXXXXX")"
 APP="$STAGING/wqshell.app"
 trap 'rm -rf "$STAGING"' EXIT
 
+TLS_DIR="$(bash scripts/build-macos-tls.sh "$TARGET" "$MIN_MACOS")"
+export OPENSSL_NO_VENDOR=1 OPENSSL_STATIC=1 OPENSSL_LIB_DIR="$TLS_DIR" OPENSSL_INCLUDE_DIR="$TLS_DIR/include"
 MACOSX_DEPLOYMENT_TARGET="$MIN_MACOS" cargo build \
     --manifest-path "$ROOT/Cargo.toml" --target-dir "$TARGET_DIR" \
     --target "$TARGET" --release --locked --bin wqshell
@@ -75,7 +78,7 @@ codesign --force --sign - --identifier "$BUNDLE_ID" "$APP/Contents/MacOS/wqshell
 codesign --force --sign - --identifier "$BUNDLE_ID" "$APP"
 codesign --verify --deep --strict "$APP"
 
-ditto -c -k --keepParent "$APP" "$STAGING/$PACKAGE.zip"
+ditto -c -k --norsrc --noextattr --noqtn --keepParent "$APP" "$STAGING/$PACKAGE.zip"
 
 mkdir -p "$OUTPUT_DIR"
 rm -rf "$OUTPUT_DIR/wqshell.app"

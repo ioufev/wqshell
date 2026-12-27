@@ -91,25 +91,71 @@ pub(super) fn start(dir: &Path) -> Result<()> {
     std::mem::forget(child.stdin.take().unwrap());
     Ok(())
 }
-fn swap(dir: &Path, target: &Path, launch: impl FnOnce(&Path) -> Result<()>) -> Result<()> {
-    let previous = dir.join("previous");
-    ensure!(!previous.exists());
-    for i in 0..100 {
-        match fs::rename(target, &previous) {
-            Ok(()) => break,
-            Err(e) if i == 99 => return Err(e.into()),
-            Err(_) => sleep(Duration::from_millis(100)),
+fn retry(mut operation: impl FnMut() -> std::io::Result<()>) -> std::io::Result<()> {
+    for _ in 0..99 {
+        match operation() {
+            Ok(()) => return Ok(()),
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::ResourceBusy
+                ) || matches!(e.raw_os_error(), Some(32 | 33)) =>
+            {
+                sleep(Duration::from_millis(100))
+            }
+            Err(e) => return Err(e),
         }
     }
-    let next = dir.join(TARGET);
-    if let Err(e) = fs::rename(&next, target) {
-        fs::rename(previous, target)?;
-        return Err(e.into());
+    operation()
+}
+
+// Exchange two complete bundles on the same filesystem. Neither path goes missing.
+#[cfg(target_os = "macos")]
+fn exchange(a: &Path, b: &Path) -> Result<()> {
+    use std::{ffi::CString, os::unix::ffi::OsStrExt};
+    let a = CString::new(a.as_os_str().as_bytes())?;
+    let b = CString::new(b.as_os_str().as_bytes())?;
+    retry(|| {
+        // SAFETY: both NUL-terminated strings live for the entire system call.
+        if unsafe { libc::renamex_np(a.as_ptr(), b.as_ptr(), libc::RENAME_SWAP) } == 0 {
+            Ok(())
+        } else {
+            Err(std::io::Error::last_os_error())
+        }
+    })?;
+    Ok(())
+}
+#[derive(Debug)]
+struct RestoreFailed;
+impl std::fmt::Display for RestoreFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Restore failed, backup retained")
     }
-    if let Err(e) = launch(&binary(target)) {
-        fs::rename(target, next)?;
-        fs::rename(previous, target)?;
-        return Err(e);
+}
+fn swap(dir: &Path, target: &Path, launch: impl FnOnce(&Path) -> Result<()>) -> Result<()> {
+    let previous = dir.join("previous");
+    let next = dir.join(TARGET);
+    ensure!(!previous.try_exists()?);
+    #[cfg(target_os = "macos")]
+    {
+        fs::rename(&next, &previous)?;
+        exchange(&previous, target)?;
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        // Keep the installed executable in place until its complete replacement is ready.
+        let mut backup = fs::File::create_new(&previous)?;
+        std::io::copy(&mut fs::File::open(target)?, &mut backup)?;
+        backup.sync_all()?;
+        drop(backup);
+        retry(|| fs::rename(&next, target))?;
+    }
+    if let Err(err) = launch(&binary(target)) {
+        #[cfg(target_os = "macos")]
+        exchange(&previous, target).context(RestoreFailed)?;
+        #[cfg(not(target_os = "macos"))]
+        retry(|| fs::rename(&previous, target)).context(RestoreFailed)?;
+        return Err(err);
     }
     Ok(())
 }
@@ -120,6 +166,12 @@ fn apply(dir: &Path, target: &Path, key: &[u8]) -> Result<()> {
         key,
     )?;
     extract(dir, &r.asset)?;
+    // The startup marker is written before replacement. A power loss leaves
+    // either a complete original or a complete new executable at the target.
+    let mut marker = fs::File::create_new(dir.join("pending"))?;
+    marker.write_all(r.version.as_bytes())?;
+    marker.sync_all()?;
+    drop(marker);
     swap(dir, target, |exe| {
         let mut child = Command::new(exe)
             .env(READY, dir.file_name().unwrap())
@@ -142,7 +194,65 @@ fn valid(name: &str) -> bool {
     name.strip_prefix(".wqshell-update-")
         .is_some_and(|s| s.len() == 6 && s.bytes().all(|b| b.is_ascii_alphanumeric()))
 }
+fn cleanup(dir: &Path) {
+    for name in [
+        "previous",
+        "ready",
+        "latest.json",
+        "latest.json.sig",
+        "update.zip",
+        TARGET,
+        "pending",
+        HELPER,
+    ] {
+        let p = dir.join(name);
+        if p.is_dir() {
+            let _ = fs::remove_dir_all(p);
+        } else {
+            let _ = fs::remove_file(p);
+        }
+    }
+    let _ = fs::remove_dir(dir);
+}
+fn recover(parent: &Path) {
+    let Ok(entries) = fs::read_dir(parent) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if !valid(&entry.file_name().to_string_lossy())
+            || !entry.file_type().is_ok_and(|t| t.is_dir())
+        {
+            continue;
+        }
+        let dir = entry.path();
+        // Only a successful launch of the intended, signed version can finish cleanup.
+        if fs::read_to_string(dir.join("pending")).as_deref().ok() != Some(VERSION)
+            || dir.join("error.log").exists()
+        {
+            continue;
+        }
+        let (Ok(raw), Ok(sig)) = (
+            fs::read(dir.join("latest.json")),
+            fs::read(dir.join("latest.json.sig")),
+        ) else {
+            continue;
+        };
+        if UnparsedPublicKey::new(&ED25519, KEY)
+            .verify(&raw, &sig)
+            .is_ok()
+            && serde_json::from_slice::<Manifest>(&raw).is_ok_and(|m| m.version == VERSION)
+        {
+            cleanup(&dir);
+        }
+    }
+}
 pub fn acknowledge() {
+    if std::env::var_os(READY).is_none()
+        && let Ok(parent) = base()
+    {
+        std::thread::spawn(move || recover(&parent));
+    }
+
     if let Ok(name) = std::env::var(READY)
         && valid(&name)
         && let Ok(parent) = base()
@@ -177,30 +287,24 @@ pub fn handle_helper() -> bool {
         return true;
     }
     if let Err(e) = apply(dir, &target, KEY) {
-        let _ = fs::write(dir.join("error.log"), e.to_string());
+        let _ = fs::write(dir.join("error.log"), format!("{e:#}"));
+        // Keep diagnostic information and any recovery backup, discard the ZIP.
+        let _ = fs::remove_file(dir.join("update.zip"));
+        if e.downcast_ref::<RestoreFailed>().is_none() && dir.join("pending").is_file() {
+            for item in ["previous", TARGET] {
+                let p = dir.join(item);
+                if p.is_dir() {
+                    let _ = fs::remove_dir_all(p);
+                } else {
+                    let _ = fs::remove_file(p);
+                }
+            }
+        }
         let _ = Command::new(binary(&target))
             .env("WQSHELL_UPDATE_FAILED", "1")
             .spawn();
     } else {
-        for name in [
-            "previous",
-            "ready",
-            "latest.json",
-            "latest.json.sig",
-            "update.zip",
-        ] {
-            let p = dir.join(name);
-            if p.is_dir() {
-                let _ = fs::remove_dir_all(p);
-            } else {
-                let _ = fs::remove_file(p);
-            }
-        }
-        #[cfg(unix)]
-        {
-            let _ = fs::remove_file(exe.clone());
-            let _ = fs::remove_dir(dir);
-        }
+        cleanup(dir);
     }
     true
 }
@@ -210,6 +314,32 @@ mod tests {
     use super::*;
     use ring::rand::SystemRandom;
     use ring::signature::{Ed25519KeyPair, KeyPair};
+    #[test]
+    fn interrupted_replacement_leaves_a_launchable_target() -> Result<()> {
+        let parent = tempfile::tempdir()?;
+        let stage = tempfile::Builder::new()
+            .prefix(".wqshell-update-")
+            .tempdir_in(parent.path())?;
+        let target = parent.path().join(TARGET);
+        fs::create_dir(&target)?;
+        fs::write(target.join("version"), "old")?;
+        assert!(swap(stage.path(), &target, |_| unreachable!()).is_err());
+        assert_eq!(fs::read(target.join("version"))?, b"old");
+        let next = stage.path().join(TARGET);
+        fs::create_dir(&next)?;
+        fs::write(next.join("version"), "new")?;
+        swap(stage.path(), &target, |_| {
+            assert_eq!(fs::read(target.join("version"))?, b"new");
+            assert_eq!(fs::read(stage.path().join("previous/version"))?, b"old");
+            Ok(())
+        })?;
+        // A stale marker alone cannot authorize removal of a backup.
+        fs::write(stage.path().join("pending"), VERSION)?;
+        recover(parent.path());
+        assert!(stage.path().join("previous/version").is_file());
+        Ok(())
+    }
+
     fn mock(runs: bool) -> Result<()> {
         let current = Version::parse(VERSION)?;
         let next = format!("{}.{}.{}", current.major, current.minor, current.patch + 1);

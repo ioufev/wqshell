@@ -27,7 +27,7 @@ pub use transport::{ForwardLease, Transport, connect_forwarding};
 mod proxy_test;
 pub use host_key::{HostKeyChallenge, KnownHosts, KnownKey};
 use russh::keys::{PrivateKeyWithHashAlg, load_secret_key};
-use russh::{ChannelMsg, Disconnect, Preferred};
+use russh::{ChannelMsg, Disconnect};
 use tokio::io::copy_bidirectional;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, oneshot};
@@ -700,13 +700,11 @@ pub fn is_transient_connection_error(error: &anyhow::Error) -> bool {
 }
 
 fn client_config() -> Arc<client::Config> {
-    Arc::new(client::Config {
-        keepalive_interval: Some(Duration::from_secs(30)),
-        keepalive_max: 3,
-        nodelay: true,
-        preferred: Preferred::default(),
-        ..Default::default()
-    })
+    let mut cfg = client::Config::default();
+    cfg.keepalive_interval = Some(Duration::from_secs(30));
+    cfg.keepalive_max = 3;
+    cfg.nodelay = true;
+    Arc::new(cfg)
 }
 
 async fn connect_inner(

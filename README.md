@@ -1,10 +1,10 @@
 # WqShell
 
-[中文指南](site/guide/index.md) · [常见问题](site/guide/faq.md) · [故障排查](site/guide/troubleshooting.md) · [构建说明](BUILDING.md) · [安全反馈](SECURITY.md)
+[中文指南](site/guide/index.md) · [常见问题](site/guide/faq.md) · [故障排查](site/guide/troubleshooting.md) · [构建说明](BUILDING.md) · [安全反馈](SECURITY.md) · [隐私说明](site/guide/privacy.md)
 
 **原生 SSH 客户端 / Native SSH Client**
 
-wqshell 是使用 Rust 和 GPUI 构建的桌面 SSH 客户端，目前处于开发预览。它把终端、远程文件、主机监控和容器管理放在同一个 SSH 工作区。
+WqShell 是使用 Rust 和 GPUI 构建的桌面 SSH 客户端。它把终端、远程文件、主机监控和容器管理放在同一个 SSH 工作区。
 
 ## 功能 / Features
 
@@ -245,7 +245,7 @@ cargo test -p wqshell-hosts secrets::tests
 
 ## 当前状态 / Status
 
-当前面向开发预览和自用。意外断线后会尝试重连，也可以按 Enter 手动重连。Apple Silicon macOS 包使用临时签名，尚未公证。其他平台以及各云同步服务的当前验证状态见 [BUILDING.md](BUILDING.md)。
+意外断线后会尝试重连，也可以按 Enter 手动重连。macOS 两种架构的应用均使用临时签名，尚未公证。Windows x64 为未签名便携程序。其他平台以及各云同步服务的当前验证状态见 [BUILDING.md](BUILDING.md)。
 
 ### UDP 会话漫游 / UDP Session Roaming
 

@@ -252,7 +252,7 @@ impl<'a> Gist<'a> {
                 .connect_auth(
                     Direction::Fetch,
                     Some(credentials(self.token)),
-                    Some(self.proxy.git()),
+                    Some(self.proxy.git()?),
                 )
                 .map_err(|error| {
                     gist_transport_error(
@@ -399,7 +399,7 @@ impl Backend for Gist<'_> {
                 .connect_auth(
                     Direction::Fetch,
                     Some(credentials(self.token)),
-                    Some(self.proxy.git()),
+                    Some(self.proxy.git()?),
                 )
                 .map_err(|error| {
                     gist_transport_error(
@@ -418,7 +418,7 @@ impl Backend for Gist<'_> {
                 options.depth(1);
             }
             options.remote_callbacks(credentials(self.token));
-            options.proxy_options(self.proxy.git());
+            options.proxy_options(self.proxy.git()?);
             connection
                 .remote()
                 .fetch(&[format!("+{branch}:{BRANCH}")], Some(&mut options), None)
@@ -476,7 +476,7 @@ impl Backend for Gist<'_> {
         });
         let mut options = PushOptions::new();
         options.remote_callbacks(callbacks);
-        options.proxy_options(self.proxy.git());
+        options.proxy_options(self.proxy.git()?);
         let push = self.with_remote(|mut remote| {
             Ok(remote.push(&[format!("{BRANCH}:{branch}")], Some(&mut options)))
         })?;

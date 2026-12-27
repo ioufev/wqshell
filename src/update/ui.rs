@@ -82,11 +82,7 @@ pub fn init(owner: WeakEntity<Workspace>, cx: &mut App) {
         loop {
             cx.update(|cx| {
                 let s = cx.global::<State>();
-                if !s.failed
-                    && !s.prefs.disabled
-                    && now().saturating_sub(s.prefs.last) >= 86400
-                    && s.remote.is_none()
-                {
+                if !s.failed && !s.prefs.disabled && now().saturating_sub(s.prefs.last) >= 86400 {
                     run(cx, false)
                 }
             });
@@ -145,27 +141,30 @@ fn begin(cx: &mut App) {
     let p = Arc::new(Progress::default());
     s.progress = Some(p.clone());
     s.msg.clear();
+    let worker = p.clone();
     let task = cx
         .background_executor()
-        .spawn(async move { download(&r, &p) });
+        .spawn(async move { download(&r, &worker) });
     cx.spawn(async move |cx| {
         let result = task.await;
         cx.update(|cx| {
             let s = cx.global_mut::<State>();
-            if s.progress
-                .take()
-                .is_some_and(|p| p.cancel.load(Ordering::Relaxed))
+            // A cancelled worker can finish after a replacement download starts.
+            if !s
+                .progress
+                .as_ref()
+                .is_some_and(|active| Arc::ptr_eq(active, &p))
             {
-                s.msg = tr("下载已取消", "Download cancelled").into()
-            } else {
-                match result {
-                    Ok(dir) => s.ready = Some(dir),
-                    Err(e) => {
-                        s.msg = format!(
-                            "{} · {e}",
-                            tr("下载或校验失败", "Download or verification failed")
-                        )
-                    }
+                return;
+            }
+            s.progress = None;
+            match result {
+                Ok(dir) => s.ready = Some(dir),
+                Err(e) => {
+                    s.msg = format!(
+                        "{} · {e}",
+                        tr("下载或校验失败", "Download or verification failed")
+                    )
                 }
             }
             cx.refresh_windows()
@@ -378,8 +377,10 @@ fn panel(cx: &App, history: bool) -> impl IntoElement {
                             "cancel",
                             tr("取消下载", "Cancel download"),
                             |cx| {
-                                if let Some(p) = &cx.global::<State>().progress {
-                                    p.cancel.store(true, Ordering::Relaxed)
+                                let s = cx.global_mut::<State>();
+                                if let Some(p) = s.progress.take() {
+                                    p.cancel.store(true, Ordering::Relaxed);
+                                    s.msg = tr("下载已取消", "Download cancelled").into()
                                 }
                             },
                         )),

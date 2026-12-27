@@ -11,7 +11,7 @@ anyhow = "1"
 bytes = "1"
 getrandom = "0.4"
 zeroize = "1"
-russh = { version = "0.63", default-features = false, features = ["flate2", "ring", "rsa"] }
+russh = { version = "0.67", default-features = false, features = ["flate2", "ring", "rsa", "key-encryption", "key-ecdsa", "cipher-aes-ctr", "cipher-aes-gcm", "cipher-aes-cbc", "kex-dh", "kex-ecdh", "kex-mlkem", "kex-mlkem-nistp"] }
 tokio = { version = "1", features = ["rt", "net", "sync", "time", "macros", "fs"] }
 
 tempfile = "3"

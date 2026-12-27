@@ -460,7 +460,7 @@ fn show_preview(
                             .disabled(visible.is_empty())
                             .on_click(move |_, window, cx| {
                                 select.update(cx, |state, cx| {
-                                    for &i in &visible {state.checked[i]=!all;}
+                                    for &i in &visible {state.checked[i] = !all;}
                                     cx.notify();
                                 });
                                 window.refresh();

@@ -178,9 +178,10 @@ mod tests {
         let address = listener.local_addr().unwrap();
         let server_task = tokio::spawn(async move {
             let (stream, _) = listener.accept().await.unwrap();
-            let config = server::Config {
-                keys: vec![private],
-                ..Default::default()
+            let config = {
+                let mut config = server::Config::default();
+                config.keys = vec![private];
+                config
             };
             if let Ok(session) = server::run_stream(Arc::new(config), stream, TestServer).await {
                 let _ = session.await;

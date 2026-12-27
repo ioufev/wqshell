@@ -142,8 +142,8 @@ impl History {
                     "invalid configuration entry"
                 );
                 let id = entry
-                    .name()
-                    .and_then(|name| name.strip_suffix(".json"))
+                    .name()?
+                    .strip_suffix(".json")
                     .context("invalid configuration object name")?;
                 let blob = self.0.find_blob(entry.id())?;
                 ensure!(

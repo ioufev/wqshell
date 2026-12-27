@@ -3,6 +3,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
+source "$ROOT/scripts/release-env.sh"
 export PATH="$HOME/.cargo/bin:$PATH"
 
 TARGET=x86_64-pc-windows-msvc

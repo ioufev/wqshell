@@ -17,6 +17,7 @@ export default {
             ["下载与安装", "install"],
             ["第一次 SSH 连接", "connect"],
             ["从其他客户端迁移", "import"],
+            ["隐私与数据", "privacy"],
           ],
         },
         {

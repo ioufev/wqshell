@@ -189,9 +189,10 @@ async fn check() -> anyhow::Result<()> {
     let server = tokio::spawn(async move {
         // Forwarding-only authentication must not open an interactive shell.
         let (connection, _) = listener.accept().await.unwrap();
-        let config = Arc::new(server::Config {
-            keys: vec![key.clone()],
-            ..Default::default()
+        let config = Arc::new({
+            let mut config = server::Config::default();
+            config.keys = vec![key.clone()];
+            config
         });
         let _ = server::run_stream(config, connection, Server::default())
             .await
@@ -199,9 +200,10 @@ async fn check() -> anyhow::Result<()> {
             .await;
         let (stream, _) = listener.accept().await.unwrap();
         drop(listener);
-        let cfg = Arc::new(server::Config {
-            keys: vec![key],
-            ..Default::default()
+        let cfg = Arc::new({
+            let mut config = server::Config::default();
+            config.keys = vec![key];
+            config
         });
         let _ = server::run_stream(cfg, stream, Server::default())
             .await

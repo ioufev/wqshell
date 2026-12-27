@@ -83,9 +83,10 @@ async fn proxy_verifies_loopback_before_registration_and_revokes_streams() -> an
         let addr = listener.local_addr()?;
         let server = tokio::spawn(async move {
             let (stream, _) = listener.accept().await.unwrap();
-            let config = Arc::new(server::Config {
-                keys: vec![key],
-                ..Default::default()
+            let config = Arc::new({
+                let mut config = server::Config::default();
+                config.keys = vec![key];
+                config
             });
             let _ = server::run_stream(
                 config,
@@ -186,9 +187,10 @@ async fn saturated_output_keeps_input_live_and_delivers_tail() -> anyhow::Result
         let (notify, input) = oneshot::channel();
         let server = tokio::spawn(async move {
             let (stream, _) = listener.accept().await.unwrap();
-            let config = Arc::new(server::Config {
-                keys: vec![key],
-                ..Default::default()
+            let config = Arc::new({
+                let mut config = server::Config::default();
+                config.keys = vec![key];
+                config
             });
             let _ = server::run_stream(config, stream, Burst(Some(notify)))
                 .await
@@ -262,9 +264,10 @@ async fn route_probe_distinguishes_live_shell_from_silent_transport() -> anyhow:
             std::future::pending::<()>().await;
         });
         let server = tokio::spawn(async move {
-            let config = Arc::new(server::Config {
-                keys: vec![key],
-                ..Default::default()
+            let config = Arc::new({
+                let mut config = server::Config::default();
+                config.keys = vec![key];
+                config
             });
             let _ = server::run_stream(config, server_side, Burst(None))
                 .await

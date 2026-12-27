@@ -35,6 +35,9 @@ fn root() -> PathBuf {
 fn agent(seconds: u64) -> Result<ureq::Agent> {
     Ok(crate::sync::proxy::Settings::load(&root().join("sync"))?
         .http()?
+        .timeout_per_read(Some(Duration::from_secs(12)))
+        .timeout_connect(Some(Duration::from_secs(10)))
+        .timeout_recv_response(Some(Duration::from_secs(15)))
         .timeout_global(Some(Duration::from_secs(seconds)))
         .build()
         .into())
@@ -159,6 +162,7 @@ fn download(r: &Release, p: &Progress) -> Result<tempfile::TempDir> {
         platform()
     );
     let mut res = agent(900)?.get(&url).call()?;
+    ensure!(!p.cancel.load(Ordering::Relaxed), "Cancelled");
     let mut f = std::fs::File::create(dir.path().join("update.zip"))?;
     stream(res.body_mut().as_reader(), &mut f, &r.asset, p)?;
     f.sync_all()?;
