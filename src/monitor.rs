@@ -18,9 +18,9 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext, ClipboardItem, Context, CursorStyle, DragMoveEvent, ElementId,
-    Empty, Entity, EntityId, FocusHandle, Focusable as _, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, font, px,
-    relative, rgb,
+    Empty, Entity, EntityId, FocusHandle, Focusable as _, Hsla, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _,
+    Subscription, Task, Window, div, font, px, relative, rgb,
 };
 use wqshell_hosts::Host;
 
@@ -52,23 +52,42 @@ impl CpuSampler {
         let mut latest = None;
         while let Some(end) = self.pending.iter().position(|&b| b == b'\n') {
             let line = self.pending.drain(..=end).collect::<Vec<_>>();
-            let Ok(text) = std::str::from_utf8(&line) else { continue };
-            let Ok(fields) = text.split_whitespace().map(str::parse::<u64>).collect::<Result<Vec<_>, _>>() else { continue };
-            if fields.len() != 8 { continue; }
-            let Some(total) = fields.iter().copied().try_fold(0u64, u64::checked_add) else { continue };
+            let Ok(text) = std::str::from_utf8(&line) else {
+                continue;
+            };
+            let Ok(fields) = text
+                .split_whitespace()
+                .map(str::parse::<u64>)
+                .collect::<Result<Vec<_>, _>>()
+            else {
+                continue;
+            };
+            if fields.len() != 8 {
+                continue;
+            }
+            let Some(total) = fields.iter().copied().try_fold(0u64, u64::checked_add) else {
+                continue;
+            };
             let idle = fields[3];
             if let Some((prev, prev_idle)) = self.previous.replace((total, idle))
-                && total > prev && idle >= prev_idle && idle - prev_idle <= total - prev
+                && total > prev
+                && idle >= prev_idle
+                && idle - prev_idle <= total - prev
             {
-                latest = Some(100. * ((total - prev) - (idle - prev_idle)) as f32 / (total - prev) as f32);
+                latest = Some(
+                    100. * ((total - prev) - (idle - prev_idle)) as f32 / (total - prev) as f32,
+                );
             }
         }
-        if self.pending.len() > 512 { self.pending.clear(); }
+        if self.pending.len() > 512 {
+            self.pending.clear();
+        }
         latest
     }
 }
 
-const MONITOR_COMMAND: &str = concat!(r#"
+const MONITOR_COMMAND: &str = concat!(
+    r#"
 export LC_ALL=C
 printf 'hostname=%s\n' "$(hostname 2>/dev/null || uname -n)"
 printf 'os=%s %s\n' "$(uname -s)" "$(uname -r)"
@@ -199,7 +218,9 @@ if [ -r /proc/self/stat ] && [ -r /proc/uptime ] &&
   printf 'process_clock=%s %s %s\n' "$up" "$hz" "$pagesize"
   find /proc -maxdepth 2 -path '/proc/[0-9]*/stat' -exec cat {} + 2>/dev/null |
     awk -v self="$$" '
-"#, include_str!("process_users.awk"), r#"
+"#,
+    include_str!("process_users.awk"),
+    r#"
       NF > 24 && $1 ~ /^[0-9]+$/ {
         pid=$1
         line=$0
@@ -224,7 +245,8 @@ elif processes=$(ps -axo pid=,rss=,pcpu=,user=,lstart=,comm= 2>/dev/null); then
     printf "process=%s\t%s\t%s\t%s\t%s\t%s\n", $2, $3, name, $4, $1, started
   }'
 fi
-"#);
+"#
+);
 
 async fn await_monitor_output(
     receiver: tokio::sync::oneshot::Receiver<anyhow::Result<String>>,
@@ -446,18 +468,39 @@ fn distribution_family(id: &str) -> Option<&'static str> {
 
 fn detected_family(metrics: &SystemMetrics) -> Option<&'static str> {
     let id = metrics.os_id.as_deref();
-    if metrics.os.split_whitespace().next().is_some_and(|s| s.eq_ignore_ascii_case("linux"))
+    if metrics
+        .os
+        .split_whitespace()
+        .next()
+        .is_some_and(|s| s.eq_ignore_ascii_case("linux"))
         && id.and_then(distribution_family).is_none()
     {
-        let name = metrics.os_name.as_deref().unwrap_or_default().to_ascii_lowercase();
+        let name = metrics
+            .os_name
+            .as_deref()
+            .unwrap_or_default()
+            .to_ascii_lowercase();
         for (prefix, family) in [
-            ("openeuler", "openeuler"), ("kylin linux", "kylin"), ("银河麒麟", "kylin"),
-            ("uniontech", "uos"), ("统信", "uos"), ("deepin", "deepin"),
-            ("anolis", "anolis"), ("alibaba cloud linux", "alinux"), ("tencentos", "tencentos"),
-            ("opencloudos", "opencloudos"), ("openkylin", "openkylin"), ("euleros", "euleros"),
-            ("neokylin", "neokylin"), ("中标麒麟", "neokylin"), ("中科方德", "nfs"),
-            ("fnos", "fnos"), ("synology dsm", "dsm"), ("qnap qts", "qts"),
-            ("ugos", "ugos"), ("terramaster", "tos"),
+            ("openeuler", "openeuler"),
+            ("kylin linux", "kylin"),
+            ("银河麒麟", "kylin"),
+            ("uniontech", "uos"),
+            ("统信", "uos"),
+            ("deepin", "deepin"),
+            ("anolis", "anolis"),
+            ("alibaba cloud linux", "alinux"),
+            ("tencentos", "tencentos"),
+            ("opencloudos", "opencloudos"),
+            ("openkylin", "openkylin"),
+            ("euleros", "euleros"),
+            ("neokylin", "neokylin"),
+            ("中标麒麟", "neokylin"),
+            ("中科方德", "nfs"),
+            ("fnos", "fnos"),
+            ("synology dsm", "dsm"),
+            ("qnap qts", "qts"),
+            ("ugos", "ugos"),
+            ("terramaster", "tos"),
         ] {
             if name.starts_with(prefix) {
                 return Some(family);
@@ -565,7 +608,10 @@ impl MonitorPanel {
     #[doc(hidden)]
     pub fn insert_monitor_output_for_layout_test(&mut self, output: &str, cx: &mut Context<Self>) {
         if let Ok(metrics) = parse_metrics(output) {
-            self.process_generation = self.terminal.as_ref().map(|t| t.read(cx).session_generation());
+            self.process_generation = self
+                .terminal
+                .as_ref()
+                .map(|t| t.read(cx).session_generation());
             for interface in &metrics.interfaces {
                 self.record_network_sample(
                     interface.name.clone(),
@@ -585,8 +631,16 @@ impl MonitorPanel {
         cx.notify();
     }
 
-    pub(crate) fn set_open_processes(&mut self, cpu: bool, open: impl Fn(ProcessAction, &mut Window, &mut App) + 'static) {
-        self.process_sort = if cpu { ProcessSort::Cpu } else { ProcessSort::Memory };
+    pub(crate) fn set_open_processes(
+        &mut self,
+        cpu: bool,
+        open: impl Fn(ProcessAction, &mut Window, &mut App) + 'static,
+    ) {
+        self.process_sort = if cpu {
+            ProcessSort::Cpu
+        } else {
+            ProcessSort::Memory
+        };
         self.open_processes = Some(Box::new(open));
     }
 
@@ -615,22 +669,44 @@ impl MonitorPanel {
 
     pub(crate) fn session_status(&self, host: &Host, cx: &App) -> AnyElement {
         let metrics = self.metrics.as_ref().filter(|_| {
-            self.host.as_ref().is_some_and(|active| active.id == host.id)
+            self.host
+                .as_ref()
+                .is_some_and(|active| active.id == host.id)
         });
-        let os = metrics.map(|m| m.os_name.as_deref().unwrap_or(&m.os)).unwrap_or("—");
+        let os = metrics
+            .map(|m| m.os_name.as_deref().unwrap_or(&m.os))
+            .unwrap_or("—");
         let arch = metrics.and_then(|m| m.arch.as_deref()).unwrap_or("—");
-        let latency = metrics.and_then(|m| m.latency)
+        let latency = metrics
+            .and_then(|m| m.latency)
             .map_or_else(|| "—".to_owned(), |ms| format!("{ms:.0} ms"));
-        let info = metrics.map(|m| SystemInfo::new(m, &host.address, &rust_i18n::locale()).with_icon(Some(host)));
+        let info = metrics
+            .map(|m| SystemInfo::new(m, &host.address, &rust_i18n::locale()).with_icon(Some(host)));
         // Compress the gaps first, then the OS label, keeping the other values readable.
-        let divider = || h_flex()
-            .w(px(25.)).min_w(px(7.)).flex_shrink(1000.).justify_center()
-            .child(div().flex_none().w(px(1.)).h(px(12.)).bg(visual::divider(cx)));
+        let divider = || {
+            h_flex()
+                .w(px(25.))
+                .min_w(px(7.))
+                .flex_shrink(1000.)
+                .justify_center()
+                .child(
+                    div()
+                        .flex_none()
+                        .w(px(1.))
+                        .h(px(12.))
+                        .bg(visual::divider(cx)),
+                )
+        };
         let copy = |id: &'static str, value: &str| {
             let text = value.to_owned();
             let hint = text.clone();
-            div().id(id).test_support().aria_value(text.clone())
-                .min_w_0().truncate().child(text.clone())
+            div()
+                .id(id)
+                .test_support()
+                .aria_value(text.clone())
+                .min_w_0()
+                .truncate()
+                .child(text.clone())
                 .when(value != "—" && !value.is_empty(), |item| {
                     item.cursor_pointer()
                         .hover(|el| el.text_color(cx.theme().foreground))
@@ -642,27 +718,54 @@ impl MonitorPanel {
                 })
         };
         visual::status_bar(cx)
-            .id("session-status").test_support()
-            .justify_center().px_3().overflow_hidden()
-            .text_xs().text_color(cx.theme().muted_foreground)
+            .id("session-status")
+            .test_support()
+            .justify_center()
+            .px_3()
+            .overflow_hidden()
+            .text_xs()
+            .text_color(cx.theme().muted_foreground)
             .child(copy("status-address", &host.address))
             .child(divider())
-            .child(div().id("status-os").test_support().aria_value(os.to_owned())
-                .min_w_0().flex_shrink(12.).truncate().child(os.to_owned())
-                .when_some(info, |item, info| {
-                    item.cursor_pointer().hover(|el| el.text_color(cx.theme().foreground))
-                        .tooltip(|_, cx| cx.new(|_| Tooltip::new(t!("System information").into_owned())).into())
-                        .on_click(move |_, window, cx| info.clone().open(window, cx))
-                }))
+            .child(
+                div()
+                    .id("status-os")
+                    .test_support()
+                    .aria_value(os.to_owned())
+                    .min_w_0()
+                    .flex_shrink(12.)
+                    .truncate()
+                    .child(os.to_owned())
+                    .when_some(info, |item, info| {
+                        item.cursor_pointer()
+                            .hover(|el| el.text_color(cx.theme().foreground))
+                            .tooltip(|_, cx| {
+                                cx.new(|_| Tooltip::new(t!("System information").into_owned()))
+                                    .into()
+                            })
+                            .on_click(move |_, window, cx| info.clone().open(window, cx))
+                    }),
+            )
             .child(divider())
             .child(copy("status-arch", arch))
             .child(divider())
             .child(copy("status-user", &host.username))
             .child(divider())
-            .child(h_flex().id("status-latency").test_support()
-                .flex_none().w(px(18.) + cx.theme().font_size * 3.25).gap_1().items_center()
-                .child(Icon::new(IconName::Activity).size(px(13.)).text_color(visual::purple_icon(cx)))
-                .child(latency))
+            .child(
+                h_flex()
+                    .id("status-latency")
+                    .test_support()
+                    .flex_none()
+                    .w(px(18.) + cx.theme().font_size * 3.25)
+                    .gap_1()
+                    .items_center()
+                    .child(
+                        Icon::new(IconName::Activity)
+                            .size(px(13.))
+                            .text_color(visual::purple_icon(cx)),
+                    )
+                    .child(latency),
+            )
             .into_any_element()
     }
 
@@ -719,14 +822,28 @@ impl MonitorPanel {
     }
 
     fn start_cpu_stream(&mut self, generation: u64, cx: &mut Context<Self>) {
-        let Some(writer) = self.terminal.as_ref().and_then(|t| t.read(cx).session_writer()) else { return };
-        let Ok(mut stream) = writer.stream_stdout(CPU_STREAM.to_owned()) else { return };
+        let Some(writer) = self
+            .terminal
+            .as_ref()
+            .and_then(|t| t.read(cx).session_writer())
+        else {
+            return;
+        };
+        let Ok(mut stream) = writer.stream_stdout(CPU_STREAM.to_owned()) else {
+            return;
+        };
         self.cpu_stream = Some(cx.spawn(async move |this, cx| {
             let mut sampler = CpuSampler::default();
             while let Some(Ok(chunk)) = stream.recv().await {
-                let Some(cpu) = sampler.feed(&chunk) else { continue };
+                let Some(cpu) = sampler.feed(&chunk) else {
+                    continue;
+                };
                 let active = this.update(cx, |this, cx| {
-                    if this.terminal.as_ref().is_none_or(|t| t.read(cx).session_generation() != generation) {
+                    if this
+                        .terminal
+                        .as_ref()
+                        .is_none_or(|t| t.read(cx).session_generation() != generation)
+                    {
                         return false;
                     }
                     if let Some(metrics) = &mut this.metrics {
@@ -737,7 +854,9 @@ impl MonitorPanel {
                     }
                     true
                 });
-                if !matches!(active, Ok(true)) { break; }
+                if !matches!(active, Ok(true)) {
+                    break;
+                }
             }
         }));
     }
@@ -1038,7 +1157,9 @@ impl MonitorPanel {
                             .flatten();
                         update_process_activity(&mut metrics, previous);
                         let live = this.process_generation == Some(generation)
-                            && this.cpu_updated.is_some_and(|at| at.elapsed() < Duration::from_secs(3));
+                            && this
+                                .cpu_updated
+                                .is_some_and(|at| at.elapsed() < Duration::from_secs(3));
                         if live {
                             metrics.cpu = this.metrics.as_ref().and_then(|m| m.cpu);
                         } else {
@@ -1134,10 +1255,9 @@ impl MonitorPanel {
             .map(|host| host.address.clone())
             .unwrap_or_default();
         let copy_address = address.clone();
-        let system_info = self
-            .metrics
-            .as_ref()
-            .map(|metrics| SystemInfo::new(metrics, &address, &rust_i18n::locale()).with_icon(host.as_ref()));
+        let system_info = self.metrics.as_ref().map(|metrics| {
+            SystemInfo::new(metrics, &address, &rust_i18n::locale()).with_icon(host.as_ref())
+        });
         let show_system_info = system_info.clone();
         v_flex()
             .id("system-monitor")
@@ -1286,15 +1406,18 @@ impl MonitorPanel {
                     cx,
                 )
             });
-            self.interface_subscription = Some(cx.subscribe_in(&select, window, |_, select, event, window, cx| {
-                if matches!(event, SelectEvent::Confirm(_)) {
-                    let focus = select.read(cx).focus_handle(cx);
-                    if focus.is_focused(window) {
-                        window.blur(cx);
-                    }
-                    cx.notify();
-                }
-            }));
+            self.interface_subscription =
+                Some(
+                    cx.subscribe_in(&select, window, |_, select, event, window, cx| {
+                        if matches!(event, SelectEvent::Confirm(_)) {
+                            let focus = select.read(cx).focus_handle(cx);
+                            if focus.is_focused(window) {
+                                window.blur(cx);
+                            }
+                            cx.notify();
+                        }
+                    }),
+                );
             self.interface_trigger_focus = Some(select.read(cx).focus_handle(cx));
             self.interface_select = Some(select);
         } else if let Some(select) = &self.interface_select
@@ -1314,13 +1437,35 @@ impl MonitorPanel {
     fn system_summary(metrics: &SystemMetrics, cx: &App) -> impl IntoElement {
         let os = metrics.os_name.as_ref().unwrap_or(&metrics.os).clone();
         h_flex()
-            .w_full().min_w_0().items_center().gap_2().overflow_hidden()
-            .child(div().id("monitor-os").test_support()
-                .min_w_0().truncate().child(os.clone())
-                .tooltip(move |_, cx| cx.new(|_| Tooltip::new(os.clone())).into()))
+            .w_full()
+            .min_w_0()
+            .items_center()
+            .gap_2()
+            .overflow_hidden()
+            .child(
+                div()
+                    .id("monitor-os")
+                    .test_support()
+                    .min_w_0()
+                    .truncate()
+                    .child(os.clone())
+                    .tooltip(move |_, cx| cx.new(|_| Tooltip::new(os.clone())).into()),
+            )
             .when_some(metrics.arch.clone(), |row, arch| {
-                row.child(div().flex_none().w(px(1.)).h(px(12.)).bg(visual::divider(cx)))
-                    .child(div().id("monitor-arch").test_support().flex_none().child(arch))
+                row.child(
+                    div()
+                        .flex_none()
+                        .w(px(1.))
+                        .h(px(12.))
+                        .bg(visual::divider(cx)),
+                )
+                .child(
+                    div()
+                        .id("monitor-arch")
+                        .test_support()
+                        .flex_none()
+                        .child(arch),
+                )
             })
     }
 
@@ -1421,9 +1566,11 @@ impl MonitorPanel {
                                         this.process_action(ProcessAction::List, window, cx);
                                     })),
                             )
-                            .when(show_user, |row| row.child(
-                                div().flex_none().w(user_width).truncate().child(t!("User"))
-                            ))
+                            .when(show_user, |row| {
+                                row.child(
+                                    div().flex_none().w(user_width).truncate().child(t!("User")),
+                                )
+                            })
                             .child(self.process_sort_button(ProcessSort::Memory, cx))
                             .child(self.process_sort_button(ProcessSort::Cpu, cx)),
                     )
@@ -1459,23 +1606,36 @@ impl MonitorPanel {
                                 });
                                 let memory = format_bytes_compact(process.memory);
                                 let info = format!("{} · {}", process.name, process.user);
-                                let detail = detail.map(|d| format!("{info} · {d}")).unwrap_or(info);
+                                let detail =
+                                    detail.map(|d| format!("{info} · {d}")).unwrap_or(info);
                                 let cpu = if process.cpu.is_finite() {
                                     format!("{:.1}%", process.cpu)
                                 } else {
                                     "—".into()
                                 };
-                                let identity = process.counter.map(|c| (c.pid, c.start.to_string()))
+                                let identity = process
+                                    .counter
+                                    .map(|c| (c.pid, c.start.to_string()))
                                     .or_else(|| process.ps_identity.clone());
                                 let terminal = self.terminal.as_ref().map(Entity::entity_id);
                                 let generation = self.process_generation;
                                 let total = metrics.memory.map_or(0, |(_, total)| total);
-                                let snapshot = identity.map(|(pid, started)| crate::workspace::ProcessInfo {
-                                    pid, started, user: process.user.clone(), uids: process.uids, memory: process.memory,
-                                    memory_percent: if total > 0 { 100. * process.memory as f32 / total as f32 } else { 0. },
-                                    cpu: process.cpu, system_name: Some(process.name.clone()),
-                                    command: String::new(),
-                                });
+                                let snapshot =
+                                    identity.map(|(pid, started)| crate::workspace::ProcessInfo {
+                                        pid,
+                                        started,
+                                        user: process.user.clone(),
+                                        uids: process.uids,
+                                        memory: process.memory,
+                                        memory_percent: if total > 0 {
+                                            100. * process.memory as f32 / total as f32
+                                        } else {
+                                            0.
+                                        },
+                                        cpu: process.cpu,
+                                        system_name: Some(process.name.clone()),
+                                        command: String::new(),
+                                    });
                                 h_flex()
                                     .id(ElementId::Name(format!("monitor-process-{index}").into()))
                                     .test_support()
@@ -1483,16 +1643,31 @@ impl MonitorPanel {
                                     .gap_1()
                                     .text_xs()
                                     .when(cpu_spike || memory_spike, |row| {
-                                        row.rounded_sm().bg(visual::usage_amber_meter().opacity(0.19))
+                                        row.rounded_sm()
+                                            .bg(visual::usage_amber_meter().opacity(0.19))
                                     })
                                     .when_some(snapshot, |row, snapshot| {
-                                        row.rounded_sm().cursor_pointer()
+                                        row.rounded_sm()
+                                            .cursor_pointer()
                                             .hover(|row| row.bg(visual::hover(cx)))
                                             .on_click(cx.listener(move |this, _, window, cx| {
-                                                if this.terminal.as_ref().map(Entity::entity_id) != terminal
-                                                    || this.terminal.as_ref().is_some_and(|t| Some(t.read(cx).session_generation()) != generation)
-                                                { return; }
-                                                this.process_action(ProcessAction::Detail(snapshot.clone(), terminal), window, cx);
+                                                if this.terminal.as_ref().map(Entity::entity_id)
+                                                    != terminal
+                                                    || this.terminal.as_ref().is_some_and(|t| {
+                                                        Some(t.read(cx).session_generation())
+                                                            != generation
+                                                    })
+                                                {
+                                                    return;
+                                                }
+                                                this.process_action(
+                                                    ProcessAction::Detail(
+                                                        snapshot.clone(),
+                                                        terminal,
+                                                    ),
+                                                    window,
+                                                    cx,
+                                                );
                                             }))
                                     })
                                     .tooltip(move |_, cx| {
@@ -1509,12 +1684,19 @@ impl MonitorPanel {
                                             .text_ellipsis()
                                             .child(process.name.clone()),
                                     )
-                                    .when(show_user, |row| row.child(
-                                        div().id(("monitor-process-user", index)).test_support().aria_label(process.user.clone())
-                                            .flex_none().w(user_width).truncate()
-                                            .text_color(cx.theme().muted_foreground)
-                                            .child(process.user.clone())
-                                    ))
+                                    .when(show_user, |row| {
+                                        row.child(
+                                            div()
+                                                .id(("monitor-process-user", index))
+                                                .test_support()
+                                                .aria_label(process.user.clone())
+                                                .flex_none()
+                                                .w(user_width)
+                                                .truncate()
+                                                .text_color(cx.theme().muted_foreground)
+                                                .child(process.user.clone()),
+                                        )
+                                    })
                                     .child(
                                         div()
                                             .id(("monitor-process-memory", index))
@@ -1588,7 +1770,9 @@ impl MonitorPanel {
                 header = header.child(
                     div()
                         .on_mouse_down_out(move |_, window, cx| {
-                            let Some(focus) = trigger_focus.clone() else { return };
+                            let Some(focus) = trigger_focus.clone() else {
+                                return;
+                            };
                             // Outside-click dismissal can first return focus to the trigger.
                             window.defer(cx, move |window, cx| {
                                 if focus.is_focused(window) {
@@ -1797,9 +1981,15 @@ impl MonitorPanel {
             .when(selected, |button| button.text_color(visual::icon(cx)))
             .on_click(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
-                if this.process_sort == sort { return; }
+                if this.process_sort == sort {
+                    return;
+                }
                 this.process_sort = sort;
-                this.process_action(ProcessAction::SortByCpu(sort == ProcessSort::Cpu), window, cx);
+                this.process_action(
+                    ProcessAction::SortByCpu(sort == ProcessSort::Cpu),
+                    window,
+                    cx,
+                );
                 cx.notify();
             }))
     }
@@ -2027,7 +2217,11 @@ fn render_usage(
 }
 
 fn process_user(value: Option<&&str>) -> String {
-    value.copied().filter(|s| !s.is_empty()).unwrap_or("—").to_owned()
+    value
+        .copied()
+        .filter(|s| !s.is_empty())
+        .unwrap_or("—")
+        .to_owned()
 }
 
 fn parse_metrics(output: &str) -> anyhow::Result<SystemMetrics> {
@@ -2116,8 +2310,10 @@ fn parse_metrics(output: &str) -> anyhow::Result<SystemMetrics> {
                     .parse::<u64>()?;
                 let path = values.next().context("missing mount path")?;
                 // Filter kernel trees even when df does not support filesystem exclusions.
-                if path == "/sys" || path.starts_with("/sys/")
-                    || path == "/proc" || path.starts_with("/proc/")
+                if path == "/sys"
+                    || path.starts_with("/sys/")
+                    || path == "/proc"
+                    || path.starts_with("/proc/")
                 {
                     continue;
                 }
@@ -2182,7 +2378,9 @@ fn parse_metrics(output: &str) -> anyhow::Result<SystemMetrics> {
                         name: values[2].to_string(),
                         activity: None,
                         counter: None,
-                        ps_identity: values.get(4).zip(values.get(5))
+                        ps_identity: values
+                            .get(4)
+                            .zip(values.get(5))
                             .and_then(|(pid, start)| Some((pid.parse().ok()?, start.to_string()))),
                     });
                 }
@@ -2217,8 +2415,15 @@ fn parse_metrics(output: &str) -> anyhow::Result<SystemMetrics> {
 fn hardware_name(value: &str) -> Option<String> {
     let value = value.trim();
     match value.to_ascii_lowercase().as_str() {
-        "" | "none" | "n/a" | "unknown" | "not specified" | "default string"
-        | "system product name" | "base board product name" | "to be filled by o.e.m."
+        ""
+        | "none"
+        | "n/a"
+        | "unknown"
+        | "not specified"
+        | "default string"
+        | "system product name"
+        | "base board product name"
+        | "to be filled by o.e.m."
         | "to be filled by oem" => None,
         _ => Some(value.to_owned()),
     }
@@ -2270,7 +2475,8 @@ struct InfoGroup {
 
 impl SystemInfo {
     fn with_icon(mut self, host: Option<&Host>) -> Self {
-        if let Some((family, _)) = host.and_then(|h| h.icon_override.as_deref())
+        if let Some((family, _)) = host
+            .and_then(|h| h.icon_override.as_deref())
             .and_then(crate::system_icons::lookup)
         {
             self.family = family;
@@ -2289,9 +2495,7 @@ impl SystemInfo {
                 .title(t!("System information"))
                 .bg(visual::detail_canvas(cx))
                 .width((viewport.width - px(48.)).min(px(600.)))
-                .content(move |content, _, cx| {
-                    content.child(preview.render(viewport.height, cx))
-                })
+                .content(move |content, _, cx| content.child(preview.render(viewport.height, cx)))
                 .footer(
                     DialogFooter::new().child(
                         Button::new("copy-system-info")
@@ -2299,15 +2503,9 @@ impl SystemInfo {
                             .label(t!("Copy all"))
                             .outline()
                             .on_click(move |_, window, cx| {
-                                cx.write_to_clipboard(
-                                    ClipboardItem::new_string(
-                                        copy_info.clone(),
-                                    ),
-                                );
+                                cx.write_to_clipboard(ClipboardItem::new_string(copy_info.clone()));
                                 window.push_notification(
-                                    Notification::success(t!(
-                                        "System information copied."
-                                    )),
+                                    Notification::success(t!("System information copied.")),
                                     cx,
                                 );
                             }),
@@ -2328,7 +2526,10 @@ impl SystemInfo {
                 (t!("Kernel", locale = locale), metrics.os.clone()),
                 (
                     t!("Architecture", locale = locale),
-                    metrics.arch.clone().unwrap_or_else(|| t!("Unknown", locale = locale).into_owned()),
+                    metrics
+                        .arch
+                        .clone()
+                        .unwrap_or_else(|| t!("Unknown", locale = locale).into_owned()),
                 ),
             ],
         };
@@ -2346,38 +2547,55 @@ impl SystemInfo {
             rows: Vec::new(),
         };
         if let Some(cpu) = &metrics.cpu_model {
-            hardware.rows.push((t!("CPU", locale = locale), cpu.clone()));
+            hardware
+                .rows
+                .push((t!("CPU", locale = locale), cpu.clone()));
         }
         if let Some(cores) = metrics.cores {
-            hardware.rows.push((t!("Logical CPUs", locale = locale), cores.to_string()));
+            hardware
+                .rows
+                .push((t!("Logical CPUs", locale = locale), cores.to_string()));
         }
         if let Some((_, total)) = metrics.memory {
-            hardware.rows.push((t!("Total memory", locale = locale), format_bytes(total)));
+            hardware
+                .rows
+                .push((t!("Total memory", locale = locale), format_bytes(total)));
         }
         if let Some(model) = &metrics.model {
-            hardware.rows.push((t!("Machine model", locale = locale), model.clone()));
+            hardware
+                .rows
+                .push((t!("Machine model", locale = locale), model.clone()));
         } else if let Some(board) = &metrics.board_model {
-            hardware.rows.push((t!("Motherboard model", locale = locale), board.clone()));
+            hardware
+                .rows
+                .push((t!("Motherboard model", locale = locale), board.clone()));
         }
         let mut runtime = InfoGroup {
             icon: IconName::Activity,
             title: Some(t!("Runtime", locale = locale)),
             rows: vec![
-                (t!("Uptime", locale = locale), format_uptime(metrics.uptime, locale)),
-                (t!("Load average", locale = locale), format!(
-                    "{:.2}, {:.2}, {:.2}", metrics.load[0], metrics.load[1], metrics.load[2]
-                )),
+                (
+                    t!("Uptime", locale = locale),
+                    format_uptime(metrics.uptime, locale),
+                ),
+                (
+                    t!("Load average", locale = locale),
+                    format!(
+                        "{:.2}, {:.2}, {:.2}",
+                        metrics.load[0], metrics.load[1], metrics.load[2]
+                    ),
+                ),
             ],
         };
         if let Some((used, total)) = metrics.memory {
-            runtime.rows.push((t!("Memory", locale = locale), format!(
-                "{} / {}", format_bytes(used), format_bytes(total)
-            )));
+            runtime.rows.push((
+                t!("Memory", locale = locale),
+                format!("{} / {}", format_bytes(used), format_bytes(total)),
+            ));
         }
         Self {
             chinese: locale == "zh-CN",
-            family: detected_family(metrics)
-                .unwrap_or("unknown"),
+            family: detected_family(metrics).unwrap_or("unknown"),
             has_cpu: metrics.cpu_model.is_some(),
             memory_fraction: metrics.memory.and_then(|(used, total)| {
                 (total > 0).then(|| used.min(total) as f32 / total as f32)
@@ -2391,11 +2609,24 @@ impl SystemInfo {
 
     fn copy_text(&self) -> String {
         let separator = if self.chinese { "：" } else { ": " };
-        self.groups.iter().map(|group| {
-            group.title.iter().map(|title| title.to_string())
-                .chain(group.rows.iter().map(|(label, value)| format!("{label}{separator}{value}")))
-                .collect::<Vec<_>>().join("\n")
-        }).collect::<Vec<_>>().join("\n\n")
+        self.groups
+            .iter()
+            .map(|group| {
+                group
+                    .title
+                    .iter()
+                    .map(|title| title.to_string())
+                    .chain(
+                        group
+                            .rows
+                            .iter()
+                            .map(|(label, value)| format!("{label}{separator}{value}")),
+                    )
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            })
+            .collect::<Vec<_>>()
+            .join("\n\n")
     }
 
     fn render(&self, height: gpui_kit::Pixels, cx: &App) -> impl IntoElement {
@@ -2405,7 +2636,10 @@ impl SystemInfo {
         let logo = if icons.is_some_and(|i| i.0 == crate::settings::HostIconStyle::Generic) {
             Icon::new(IconName::Server).size(px(42.)).into_any_element()
         } else {
-            let mark = icons.and_then(|i| i.1.get(self.family)).copied().unwrap_or_default();
+            let mark = icons
+                .and_then(|i| i.1.get(self.family))
+                .copied()
+                .unwrap_or_default();
             crate::host_panel::system_icon(self.family, mark, px(44.), cx)
         };
         let summary = v_flex()
@@ -2426,10 +2660,12 @@ impl SystemInfo {
                 .test_support()
                 .text_sm(),
             );
-        let mut body = v_flex()
-            .gap(px(10.))
-            .pr_1()
-            .child(visual::detail_hero(div().child(logo), summary, false, cx));
+        let mut body = v_flex().gap(px(10.)).pr_1().child(visual::detail_hero(
+            div().child(logo),
+            summary,
+            false,
+            cx,
+        ));
         for (index, group) in self.groups.iter().enumerate().skip(1) {
             let mut card = visual::detail_section(cx).gap(px(5.)).child(
                 visual::detail_heading(group.icon, group.title.clone().unwrap_or_default(), cx)
@@ -2612,9 +2848,18 @@ mod tests {
         impl Render for Preview {
             fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
                 let panel = self.0.read(cx);
-                v_flex().w(px(360.)).child(panel.session_status(&self.1, cx))
-                    .child(div().w(px(180.)).text_xs()
-                        .child(MonitorPanel::system_summary(panel.metrics.as_ref().unwrap(), cx)))
+                v_flex()
+                    .w(px(360.))
+                    .child(panel.session_status(&self.1, cx))
+                    .child(
+                        div()
+                            .w(px(180.))
+                            .text_xs()
+                            .child(MonitorPanel::system_summary(
+                                panel.metrics.as_ref().unwrap(),
+                                cx,
+                            )),
+                    )
             }
         }
 
@@ -2640,13 +2885,23 @@ mod tests {
             assert!(arch.right() <= os.left() + px(180.) && arch.top() == os.top());
             let bar = window.find("session-status").bounds();
             let mut edge = bar.left();
-            for id in ["status-address", "status-os", "status-arch", "status-user", "status-latency"] {
+            for id in [
+                "status-address",
+                "status-os",
+                "status-arch",
+                "status-user",
+                "status-latency",
+            ] {
                 let field = window.find(id).bounds();
                 assert!(field.left() >= edge && field.size.width > px(0.), "{id}");
-                assert!(field.bottom() <= bar.bottom() && field.right() <= bar.right(), "{id}");
+                assert!(
+                    field.bottom() <= bar.bottom() && field.right() <= bar.right(),
+                    "{id}"
+                );
                 edge = field.right();
             }
-        }).unwrap();
+        })
+        .unwrap();
     }
 
     #[gpui_kit::test]
@@ -2728,24 +2983,57 @@ mod tests {
     fn detects_domestic_and_nas_systems_before_compatible_families() {
         for &(id, _) in crate::system_icons::SYSTEMS {
             if matches!(crate::system_icons::category(id), 2 | 3) {
-                assert_eq!(system_family("Linux", Some(&id.to_uppercase()), Some("debian rhel")), Some(id));
+                assert_eq!(
+                    system_family("Linux", Some(&id.to_uppercase()), Some("debian rhel")),
+                    Some(id)
+                );
             }
         }
         let input = "hostname=nas\nos=Linux 6.18\nos_name=Debian GNU/Linux 12\nos_id=debian\nos_id_like=debian\nos_id=fnos\nuptime=60\nload=0 0 0\n";
-        assert_eq!(detected_family(&parse_metrics(input).unwrap()), Some("fnos"));
-        let input = input.replace("Debian GNU/Linux 12", "Alibaba Cloud Linux 3").replace("os_id=fnos", "os_id=unknown");
-        assert_eq!(detected_family(&parse_metrics(&input).unwrap()), Some("alinux"));
+        assert_eq!(
+            detected_family(&parse_metrics(input).unwrap()),
+            Some("fnos")
+        );
+        let input = input
+            .replace("Debian GNU/Linux 12", "Alibaba Cloud Linux 3")
+            .replace("os_id=fnos", "os_id=unknown");
+        assert_eq!(
+            detected_family(&parse_metrics(&input).unwrap()),
+            Some("alinux")
+        );
         assert_eq!(distribution_family("tlinux"), Some("tencentos"));
     }
 
     #[test]
     fn identifies_common_host_system_families() {
-        assert_eq!(system_family("Linux", Some("ol"), Some("rhel")), Some("oracle"));
-        assert_eq!(system_family("Linux", Some("amzn"), Some("fedora")), Some("amazon"));
-        assert_eq!(system_family("Linux 6.8", Some("ubuntu"), Some("debian")), Some("ubuntu"));
-        assert_eq!(system_family("Linux 6.8", Some("rocky"), Some("rhel fedora")), Some("rocky"));
-        assert_eq!(system_family("Linux 6.8", Some("linuxmint"), Some("unknown ubuntu debian")), Some("ubuntu"));
-        assert_eq!(system_family("Linux 6.8", Some("unknown"), None), Some("linux"));
+        assert_eq!(
+            system_family("Linux", Some("ol"), Some("rhel")),
+            Some("oracle")
+        );
+        assert_eq!(
+            system_family("Linux", Some("amzn"), Some("fedora")),
+            Some("amazon")
+        );
+        assert_eq!(
+            system_family("Linux 6.8", Some("ubuntu"), Some("debian")),
+            Some("ubuntu")
+        );
+        assert_eq!(
+            system_family("Linux 6.8", Some("rocky"), Some("rhel fedora")),
+            Some("rocky")
+        );
+        assert_eq!(
+            system_family(
+                "Linux 6.8",
+                Some("linuxmint"),
+                Some("unknown ubuntu debian")
+            ),
+            Some("ubuntu")
+        );
+        assert_eq!(
+            system_family("Linux 6.8", Some("unknown"), None),
+            Some("linux")
+        );
         assert_eq!(system_family("Darwin 24.0", None, None), Some("macos"));
         assert_eq!(system_family("FreeBSD 14.2", None, None), Some("freebsd"));
         assert_eq!(system_family("CYGWIN_NT-10.0", None, None), Some("windows"));
@@ -2780,14 +3068,19 @@ mod tests {
         assert_eq!(sampler.feed(b"100 0 0 900 0 0 0 0\n125 0"), None);
         assert_eq!(sampler.feed(b" 0 975 0 0 0 0\n"), Some(25.));
         assert_eq!(sampler.feed(b"bad\n0 0 0 0 0 0 0 0\n"), None);
-        assert_eq!(sampler.feed(b"100 0 0 0 0 0 0 0\n100 0 0 100 0 0 0 0\n"), Some(0.));
+        assert_eq!(
+            sampler.feed(b"100 0 0 0 0 0 0 0\n100 0 0 100 0 0 0 0\n"),
+            Some(0.)
+        );
         assert_eq!(sampler.feed(b"200 0 0 100 0 0 0 0\n"), Some(100.));
     }
 
     #[test]
     fn hardware_model_uses_board_only_when_system_identity_is_missing() {
         let info = |fields: &str| {
-            let input = format!("hostname=nas\nos=Linux 6.1\nos_name=Debian\nuptime=60\nload=1 2 3\n{fields}");
+            let input = format!(
+                "hostname=nas\nos=Linux 6.1\nos_name=Debian\nuptime=60\nload=1 2 3\n{fields}"
+            );
             SystemInfo::new(&parse_metrics(&input).unwrap(), "localhost", "en").copy_text()
         };
         let board = info("model=To Be Filled By O.E.M.\nboard_model=X570\n");
@@ -2849,28 +3142,40 @@ mod tests {
         write("42/uid_map", "0 1001 1\n1 100000 65536\n");
         write("43/uid_map", "0 0 4294967295\n");
         write("44/uid_map", "0 1001 1\n1 100000 65536\n");
-        write("lookup", "echo \"$@\" >> calls\necho dockerroot:x:1001:1001:::x\n");
+        write(
+            "lookup",
+            "echo \"$@\" >> calls\necho dockerroot:x:1001:1001:::x\n",
+        );
         let script = include_str!("process_users.awk")
             .replace("/etc/passwd", "passwd")
             .replace("/proc/", "./")
             .replace("timeout 1 getent passwd", "sh lookup");
         let result = std::process::Command::new("awk")
             .current_dir(tmp.path())
-            .arg(format!("{script}\nBEGIN {{
+            .arg(format!(
+                "{script}\nBEGIN {{
                 record_user(42, \"\", \"mapped=\", \"\")
                 record_user(43, 100998, \"identity=\", \"\")
                 record_user(44, 1001, \"direct=\", \"\")
                 record_user(45, 42, \"local=\", \"\")
-            }}"))
+            }}"
+            ))
             .stdin(std::process::Stdio::null())
-            .output().unwrap();
+            .output()
+            .unwrap();
         assert!(result.status.success(), "{result:?}");
         let output = String::from_utf8(result.stdout).unwrap();
-        assert!(output.contains("mapped=dockerroot:100998:999:1001"), "{output}");
+        assert!(
+            output.contains("mapped=dockerroot:100998:999:1001"),
+            "{output}"
+        );
         assert!(output.contains("identity=100998:100998"));
         assert!(output.contains("direct=dockerroot:1001:0:1001"));
         assert!(output.contains("local=local:42"));
-        assert_eq!(std::fs::read_to_string(tmp.path().join("calls")).unwrap(), "100998 1001\n");
+        assert_eq!(
+            std::fs::read_to_string(tmp.path().join("calls")).unwrap(),
+            "100998 1001\n"
+        );
     }
 
     #[test]
@@ -3008,6 +3313,10 @@ mod tests {
         assert!(metrics.mounts.iter().all(|mount| mount.total > 0));
         assert!(!metrics.processes.is_empty());
         assert!(metrics.load.iter().all(|value| value.is_finite()));
-        assert!(SystemInfo::new(&metrics, "127.0.0.1", "en").copy_text().contains(&metrics.hostname));
+        assert!(
+            SystemInfo::new(&metrics, "127.0.0.1", "en")
+                .copy_text()
+                .contains(&metrics.hostname)
+        );
     }
 }

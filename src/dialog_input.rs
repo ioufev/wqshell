@@ -200,7 +200,9 @@ pub(crate) fn selectable_detail(id: impl Into<ElementId>, value: &str, cx: &App)
 }
 
 pub(crate) fn selectable_text(id: impl Into<ElementId>, value: &str) -> Div {
-    div().min_w_0().child(gpui_kit::base::SelectableText::new(id, value.to_owned()))
+    div()
+        .min_w_0()
+        .child(gpui_kit::base::SelectableText::new(id, value.to_owned()))
 }
 
 /// Select returns focus to its trigger on both confirmation and cancellation.

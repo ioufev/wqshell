@@ -7,8 +7,7 @@ use alacritty_terminal::vte::ansi::Rgb;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{
-    ActiveTheme, FocusableExt as _, Icon, IndexPath, Root, Selectable as _, Sizable,
-    WindowExt,
+    ActiveTheme, FocusableExt as _, Icon, IndexPath, Root, Selectable as _, Sizable, WindowExt,
     button::{Button, ButtonGroup, ButtonVariants as _},
     h_flex,
     input::{Input, InputEvent, InputState},
@@ -22,8 +21,9 @@ use gpui_kit::*;
 
 use crate::i18n::{Language, t};
 use crate::settings::{
-    Appearance, HostIconStyle, HostMark, MAX_TERMINAL_FONT_SIZE, MAX_TERMINAL_LINE_HEIGHT, MIN_TERMINAL_FONT_SIZE,
-    MIN_TERMINAL_LINE_HEIGHT, Settings, installed_chinese_fonts, installed_monospace_fonts,
+    Appearance, HostIconStyle, HostMark, MAX_TERMINAL_FONT_SIZE, MAX_TERMINAL_LINE_HEIGHT,
+    MIN_TERMINAL_FONT_SIZE, MIN_TERMINAL_LINE_HEIGHT, Settings, installed_chinese_fonts,
+    installed_monospace_fonts,
 };
 use crate::settings_pages::{self, BackgroundEditor, HighlightRulesEditor, ShortcutsEditor};
 use crate::terminal::theme::{Palette, TerminalScheme};
@@ -69,7 +69,14 @@ pub(crate) enum SettingsSection {
 }
 
 pub fn open(window: &mut Window, cx: &mut App, settings: Settings, callbacks: SettingsCallbacks) {
-    let content = build_settings(window, cx, settings, callbacks, Rc::new(Cell::new(SettingsSection::General)), Default::default());
+    let content = build_settings(
+        window,
+        cx,
+        settings,
+        callbacks,
+        Rc::new(Cell::new(SettingsSection::General)),
+        Default::default(),
+    );
     window.open_dialog(cx, move |dialog, window, _| {
         let width = (window.viewport_size().width.as_f32() - 48.).clamp(640., 900.);
         dialog.title(t!("Settings")).width(px(width)).content({
@@ -451,12 +458,16 @@ fn build_settings(
             }
             if state.terminal_visuals.opacity != update.opacity {
                 state.terminal_visuals.opacity = update.opacity;
-                background_editor.update(cx, |editor, cx| editor.set_opacity(update.opacity, window, cx));
+                background_editor.update(cx, |editor, cx| {
+                    editor.set_opacity(update.opacity, window, cx)
+                });
             }
             if state.terminal_font_size != update.font_size {
                 state.terminal_font_size = update.font_size;
                 current_font.borrow_mut().1 = update.font_size;
-                font_size.update(cx, |input, cx| input.set_value(update.font_size.to_string(), window, cx));
+                font_size.update(cx, |input, cx| {
+                    input.set_value(update.font_size.to_string(), window, cx)
+                });
             }
         }
         let viewport = window.viewport_size();
@@ -912,8 +923,18 @@ fn settings_navigation(
                 true,
             ))
         })
-        .child(item("settings-network", t!("Connection and network"), SettingsSection::Network, false))
-        .child(item("settings-sync", t!("Sync"), SettingsSection::Sync, false))
+        .child(item(
+            "settings-network",
+            t!("Connection and network"),
+            SettingsSection::Network,
+            false,
+        ))
+        .child(item(
+            "settings-sync",
+            t!("Sync"),
+            SettingsSection::Sync,
+            false,
+        ))
         .child(item(
             "settings-about",
             t!("About"),
@@ -984,8 +1005,8 @@ fn open_host_icons(
     window: &mut Window,
     cx: &mut App,
 ) {
-    use HostMark::*;
     use crate::system_icons::{SYSTEMS, category};
+    use HostMark::*;
     let search = cx.new(|cx| InputState::new(window, cx).placeholder(t!("Search systems…")));
     let watch = Rc::new(cx.subscribe(&search, |_, event, cx| {
         if matches!(event, InputEvent::Change) {
@@ -1009,108 +1030,143 @@ fn open_host_icons(
             .title(t!("System icons"))
             .width((window.viewport_size().width - px(40.)).min(px(510.)))
             .content(move |body, _, cx| {
-                let rows = SYSTEMS.iter().filter(|&&(family, name)| {
-                    (active == 0 || active == category(family))
-                        && (name.to_lowercase().contains(&query) || family.contains(&query))
-                }).map(|&(family, name)| {
-                    let selected = state
-                        .borrow()
-                        .host_icons
-                        .get(family)
-                        .copied()
-                        .unwrap_or_default();
-                    let options = [
-                        ("mark", Mark, t!("Original mark")),
-                        ("circle", Circle, t!("Circle badge")),
-                        ("square", Square, t!("Square badge")),
-                        ("soft", Soft, t!("Soft badge")),
-                        ("mono", Mono, t!("Monochrome")),
-                        ("classic", Classic, t!("Ubuntu classic")),
-                        ("heritage", Heritage, t!("Ubuntu heritage")),
-                    ];
-                    h_flex()
-                        .w_full()
-                        .flex_none()
-                        .py_1()
-                        .gap_1()
-                        .border_b_1()
-                        .border_color(crate::visual::subtle_divider(cx))
-                        .child(div().flex_1().max_w(px(164.)).min_w_0().truncate().text_sm().child(name))
-                        .children(
-                            options
-                                .into_iter()
-                                .filter(|(_, mark, _)| {
-                                    if family == "ubuntu" {
-                                        *mark != Mono
-                                    } else {
-                                        !matches!(mark, Classic | Heritage)
-                                    }
-                                })
-                                .map(|(suffix, mark, label)| {
-                                    let active = mark == selected;
-                                    let state = state.clone();
-                                    let apply = apply.clone();
-                                    let label = format!("{name} · {label}");
-                                    let hover = crate::visual::hover(cx);
-                                    h_flex()
-                                        .id(SharedString::from(format!("{family}-{suffix}")))
-                                        .test_support()
-                                        .aria_label(label.clone())
-                                        .size(px(36.))
-                                        .flex_none()
-                                        .justify_center()
-                                        .rounded_md()
-                                        .border_1()
-                                        .border_color(transparent_black())
-                                        .cursor_pointer()
-                                        .when(active, |tile| {
-                                            tile.bg(crate::visual::selected(cx))
-                                                .border_color(cx.theme().primary)
-                                        })
-                                        .when(!active, |tile| tile.hover(move |s| s.bg(hover)))
-                                        .tooltip(move |_, cx| {
-                                            cx.new(|_| {
-                                                gpui_kit::component::tooltip::Tooltip::new(
-                                                    label.clone(),
-                                                )
+                let rows = SYSTEMS
+                    .iter()
+                    .filter(|&&(family, name)| {
+                        (active == 0 || active == category(family))
+                            && (name.to_lowercase().contains(&query) || family.contains(&query))
+                    })
+                    .map(|&(family, name)| {
+                        let selected = state
+                            .borrow()
+                            .host_icons
+                            .get(family)
+                            .copied()
+                            .unwrap_or_default();
+                        let options = [
+                            ("mark", Mark, t!("Original mark")),
+                            ("circle", Circle, t!("Circle badge")),
+                            ("square", Square, t!("Square badge")),
+                            ("soft", Soft, t!("Soft badge")),
+                            ("mono", Mono, t!("Monochrome")),
+                            ("classic", Classic, t!("Ubuntu classic")),
+                            ("heritage", Heritage, t!("Ubuntu heritage")),
+                        ];
+                        h_flex()
+                            .w_full()
+                            .flex_none()
+                            .py_1()
+                            .gap_1()
+                            .border_b_1()
+                            .border_color(crate::visual::subtle_divider(cx))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .max_w(px(164.))
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_sm()
+                                    .child(name),
+                            )
+                            .children(
+                                options
+                                    .into_iter()
+                                    .filter(|(_, mark, _)| {
+                                        if family == "ubuntu" {
+                                            *mark != Mono
+                                        } else {
+                                            !matches!(mark, Classic | Heritage)
+                                        }
+                                    })
+                                    .map(|(suffix, mark, label)| {
+                                        let active = mark == selected;
+                                        let state = state.clone();
+                                        let apply = apply.clone();
+                                        let label = format!("{name} · {label}");
+                                        let hover = crate::visual::hover(cx);
+                                        h_flex()
+                                            .id(SharedString::from(format!("{family}-{suffix}")))
+                                            .test_support()
+                                            .aria_label(label.clone())
+                                            .size(px(36.))
+                                            .flex_none()
+                                            .justify_center()
+                                            .rounded_md()
+                                            .border_1()
+                                            .border_color(transparent_black())
+                                            .cursor_pointer()
+                                            .when(active, |tile| {
+                                                tile.bg(crate::visual::selected(cx))
+                                                    .border_color(cx.theme().primary)
                                             })
-                                            .into()
-                                        })
-                                        .child(crate::host_panel::system_icon(
-                                            family,
-                                            mark,
-                                            px(22.),
-                                            cx,
-                                        ))
-                                        .on_click(move |_, window, cx| {
-                                            let mut next = state.borrow().clone();
-                                            if mark == Mark {
-                                                next.host_icons.remove(family);
-                                            } else {
-                                                next.host_icons.insert(family.into(), mark);
-                                            }
-                                            apply(next, window, cx);
-                                        })
-                                }),
-                        )
-                });
+                                            .when(!active, |tile| tile.hover(move |s| s.bg(hover)))
+                                            .tooltip(move |_, cx| {
+                                                cx.new(|_| {
+                                                    gpui_kit::component::tooltip::Tooltip::new(
+                                                        label.clone(),
+                                                    )
+                                                })
+                                                .into()
+                                            })
+                                            .child(crate::host_panel::system_icon(
+                                                family,
+                                                mark,
+                                                px(22.),
+                                                cx,
+                                            ))
+                                            .on_click(move |_, window, cx| {
+                                                let mut next = state.borrow().clone();
+                                                if mark == Mark {
+                                                    next.host_icons.remove(family);
+                                                } else {
+                                                    next.host_icons.insert(family.into(), mark);
+                                                }
+                                                apply(next, window, cx);
+                                            })
+                                    }),
+                            )
+                    });
                 body.child(
                     v_flex()
                         .gap_2()
-                        .child(crate::dialog_input::field_input(&search, cx, Input::new(&search)
-                            .id("system-icon-search").small().cleanable(true)
-                            .prefix(Icon::new(IconName::Search).small())))
-                        .child(h_flex().gap_1().children([
-                            t!("All systems"), t!("Common systems"), t!("Chinese systems"),
-                            "NAS".into(), t!("Other systems")
-                        ].into_iter().enumerate().map(|(i, label)| {
-                            let filter = filter.clone();
-                            preference_segment(format!("system-filter-{i}"), i == active, cx)
-                                .small().label(label).on_click(move |_, window, _| {
-                                    filter.set(i);
-                                    window.refresh();
-                                })
-                        })))
+                        .child(crate::dialog_input::field_input(
+                            &search,
+                            cx,
+                            Input::new(&search)
+                                .id("system-icon-search")
+                                .small()
+                                .cleanable(true)
+                                .prefix(Icon::new(IconName::Search).small()),
+                        ))
+                        .child(
+                            h_flex().gap_1().children(
+                                [
+                                    t!("All systems"),
+                                    t!("Common systems"),
+                                    t!("Chinese systems"),
+                                    "NAS".into(),
+                                    t!("Other systems"),
+                                ]
+                                .into_iter()
+                                .enumerate()
+                                .map(|(i, label)| {
+                                    let filter = filter.clone();
+                                    preference_segment(
+                                        format!("system-filter-{i}"),
+                                        i == active,
+                                        cx,
+                                    )
+                                    .small()
+                                    .label(label)
+                                    .on_click(
+                                        move |_, window, _| {
+                                            filter.set(i);
+                                            window.refresh();
+                                        },
+                                    )
+                                }),
+                            ),
+                        )
                         .child(div().text_xs().text_color(hint).child(t!(
                             "Choose an icon for each system. Changes apply immediately."
                         )))
@@ -1198,52 +1254,78 @@ fn general_page(
         ))
         .child(preference_row(t!("Appearance"), appearance))
         .child(preference_row(t!("Preview multiline paste"), {
-            let state=settings.clone();
-            let change=change.clone();
-            Switch::new("preview-paste").small().checked(settings.borrow().preview_paste)
-                .on_click(move |on,window,cx|{
-                    let mut next=state.borrow().clone();
-                    next.preview_paste=*on;
-                    change(next,window,cx);
+            let state = settings.clone();
+            let change = change.clone();
+            Switch::new("preview-paste")
+                .small()
+                .checked(settings.borrow().preview_paste)
+                .on_click(move |on, window, cx| {
+                    let mut next = state.borrow().clone();
+                    next.preview_paste = *on;
+                    change(next, window, cx);
                 })
         }))
         .child(preference_row(
             t!("On startup"),
             ButtonGroup::new("settings-startup-action")
-                .small().outline().w(px(260.))
-                .children([(false, t!("Open home")), (true, t!("Restore last session"))]
-                    .into_iter().map(|(restore, label)| {
-                        let state = settings.clone();
-                        let change = change.clone();
-                        preference_segment(
-                            format!("startup-action-{restore}"),
-                            settings.borrow().restore_last_session == restore,
-                            cx,
-                        ).label(label).on_click(move |_, window, cx| {
-                            let mut next = state.borrow().clone();
-                            next.restore_last_session = restore;
-                            change(next, window, cx);
-                        })
-                    })),
+                .small()
+                .outline()
+                .w(px(260.))
+                .children(
+                    [(false, t!("Open home")), (true, t!("Restore last session"))]
+                        .into_iter()
+                        .map(|(restore, label)| {
+                            let state = settings.clone();
+                            let change = change.clone();
+                            preference_segment(
+                                format!("startup-action-{restore}"),
+                                settings.borrow().restore_last_session == restore,
+                                cx,
+                            )
+                            .label(label)
+                            .on_click(move |_, window, cx| {
+                                let mut next = state.borrow().clone();
+                                next.restore_last_session = restore;
+                                change(next, window, cx);
+                            })
+                        }),
+                ),
         ))
         .child(preference_row(
             t!("When closing the main window"),
             ButtonGroup::new("settings-close-action")
-                .small().outline().w(px(if cfg!(windows) { 280. } else { 228. }))
-                .children([(false, t!("Close")), (true, if cfg!(windows) { t!("Minimize to tray") } else { t!("Minimize window") })]
-                    .into_iter().map(|(minimize, label)| {
+                .small()
+                .outline()
+                .w(px(if cfg!(windows) { 280. } else { 228. }))
+                .children(
+                    [
+                        (false, t!("Close")),
+                        (
+                            true,
+                            if cfg!(windows) {
+                                t!("Minimize to tray")
+                            } else {
+                                t!("Minimize window")
+                            },
+                        ),
+                    ]
+                    .into_iter()
+                    .map(|(minimize, label)| {
                         let state = settings.clone();
                         let change = change.clone();
                         preference_segment(
                             format!("close-action-{minimize}"),
                             settings.borrow().minimize_on_close == minimize,
                             cx,
-                        ).label(label).on_click(move |_, window, cx| {
+                        )
+                        .label(label)
+                        .on_click(move |_, window, cx| {
                             let mut next = state.borrow().clone();
                             next.minimize_on_close = minimize;
                             change(next, window, cx);
                         })
-                    })),
+                    }),
+                ),
         ))
         .into_any_element()
 }
@@ -1421,76 +1503,192 @@ macro_rules! license_text {
 
 const LICENSE_NOTICES: &[(&str, &str)] = &[
     ("WqShell", license_text!("LICENSE")),
-    ("Rust dependencies", license_text!("assets/licenses/rust-dependencies.txt")),
-    ("Host system icons", concat!(
-        license_text!("ACKNOWLEDGMENTS.md"), "\n\n",
-        license_text!("assets/licenses/CC-BY-SA-3.0.txt"), "\n\n",
-        license_text!("assets/licenses/CC0-1.0.txt"),
-    )),
-    ("wqshell-hosts", license_text!("crates/wqshell-hosts/LICENSE")),
+    (
+        "Rust dependencies",
+        license_text!("assets/licenses/rust-dependencies.txt"),
+    ),
+    (
+        "Host system icons",
+        concat!(
+            license_text!("ACKNOWLEDGMENTS.md"),
+            "\n\n",
+            license_text!("assets/licenses/CC-BY-SA-3.0.txt"),
+            "\n\n",
+            license_text!("assets/licenses/CC0-1.0.txt"),
+        ),
+    ),
+    (
+        "wqshell-hosts",
+        license_text!("crates/wqshell-hosts/LICENSE"),
+    ),
     ("wqshell-ssh", license_text!("crates/wqshell-ssh/LICENSE")),
     ("wqshell-sftp", license_text!("crates/wqshell-sftp/LICENSE")),
     ("GPUI", license_text!("vendor/gpui/LICENSE-APACHE")),
     ("russh-sftp", license_text!("vendor/russh-sftp/LICENSE")),
-    ("libgit2", license_text!("assets/licenses/libgit2-GPL2-linking-exception.txt")),
-    ("OpenSSL", license_text!("assets/licenses/openssl-Apache-2.0.txt")),
-    ("Tree-sitter Nginx", license_text!("assets/licenses/tree-sitter-nginx-MIT.txt")),
-    ("Bundled fonts", license_text!("assets/fonts/licenses/README.md")),
-    ("Cascadia Mono", license_text!("assets/fonts/licenses/CascadiaMono-OFL.txt")),
-    ("DejaVu Sans Mono", license_text!("assets/fonts/licenses/DejaVu-LICENSE.txt")),
-    ("IBM Plex Mono", license_text!("assets/fonts/licenses/IBMPlexMono-OFL.txt")),
-    ("JetBrains Mono NL", license_text!("assets/fonts/licenses/JetBrainsMonoNL-OFL.txt")),
-    ("Nerd Fonts", concat!(
-        license_text!("assets/fonts/licenses/NerdFonts-DejaVu-LICENSE.txt"), "\n\n",
-        license_text!("assets/fonts/licenses/NerdFonts-DejaVu-README.md"), "\n\n",
-        license_text!("assets/fonts/licenses/NerdFonts-Glyph-Sources.md"), "\n\n",
-        license_text!("assets/fonts/licenses/NerdFonts-License-Audit.md"),
-    )),
-    ("Codicons", license_text!("assets/fonts/licenses/Codicons.txt")),
-    ("Devicon", license_text!("assets/fonts/licenses/Devicon.txt")),
-    ("Font Awesome", license_text!("assets/fonts/licenses/Font-Awesome.txt")),
-    ("Font Logos", license_text!("assets/fonts/licenses/Font-Logos.txt")),
+    (
+        "libgit2",
+        license_text!("assets/licenses/libgit2-GPL2-linking-exception.txt"),
+    ),
+    (
+        "OpenSSL",
+        license_text!("assets/licenses/openssl-Apache-2.0.txt"),
+    ),
+    (
+        "Tree-sitter Nginx",
+        license_text!("assets/licenses/tree-sitter-nginx-MIT.txt"),
+    ),
+    (
+        "Bundled fonts",
+        license_text!("assets/fonts/licenses/README.md"),
+    ),
+    (
+        "Cascadia Mono",
+        license_text!("assets/fonts/licenses/CascadiaMono-OFL.txt"),
+    ),
+    (
+        "DejaVu Sans Mono",
+        license_text!("assets/fonts/licenses/DejaVu-LICENSE.txt"),
+    ),
+    (
+        "IBM Plex Mono",
+        license_text!("assets/fonts/licenses/IBMPlexMono-OFL.txt"),
+    ),
+    (
+        "JetBrains Mono NL",
+        license_text!("assets/fonts/licenses/JetBrainsMonoNL-OFL.txt"),
+    ),
+    (
+        "Nerd Fonts",
+        concat!(
+            license_text!("assets/fonts/licenses/NerdFonts-DejaVu-LICENSE.txt"),
+            "\n\n",
+            license_text!("assets/fonts/licenses/NerdFonts-DejaVu-README.md"),
+            "\n\n",
+            license_text!("assets/fonts/licenses/NerdFonts-Glyph-Sources.md"),
+            "\n\n",
+            license_text!("assets/fonts/licenses/NerdFonts-License-Audit.md"),
+        ),
+    ),
+    (
+        "Codicons",
+        license_text!("assets/fonts/licenses/Codicons.txt"),
+    ),
+    (
+        "Devicon",
+        license_text!("assets/fonts/licenses/Devicon.txt"),
+    ),
+    (
+        "Font Awesome",
+        license_text!("assets/fonts/licenses/Font-Awesome.txt"),
+    ),
+    (
+        "Font Logos",
+        license_text!("assets/fonts/licenses/Font-Logos.txt"),
+    ),
     ("Hack", license_text!("assets/fonts/licenses/Hack.txt")),
-    ("IEC Power Symbols", license_text!("assets/fonts/licenses/IEC-Power-Symbols.txt")),
-    ("Material Design", license_text!("assets/fonts/licenses/Material-Design.txt")),
-    ("Octicons", license_text!("assets/fonts/licenses/Octicons.txt")),
-    ("Pomicons", license_text!("assets/fonts/licenses/Pomicons.txt")),
-    ("Powerline", license_text!("assets/fonts/licenses/Powerline.txt")),
-    ("Powerline Extra", license_text!("assets/fonts/licenses/Powerline-Extra.txt")),
-    ("Seti UI", license_text!("assets/fonts/licenses/Seti-UI.txt")),
-    ("Weather Icons", license_text!("assets/fonts/licenses/Weather-Icons.txt")),
-    ("Apache 2.0", license_text!("assets/fonts/licenses/Apache-2.0.txt")),
+    (
+        "IEC Power Symbols",
+        license_text!("assets/fonts/licenses/IEC-Power-Symbols.txt"),
+    ),
+    (
+        "Material Design",
+        license_text!("assets/fonts/licenses/Material-Design.txt"),
+    ),
+    (
+        "Octicons",
+        license_text!("assets/fonts/licenses/Octicons.txt"),
+    ),
+    (
+        "Pomicons",
+        license_text!("assets/fonts/licenses/Pomicons.txt"),
+    ),
+    (
+        "Powerline",
+        license_text!("assets/fonts/licenses/Powerline.txt"),
+    ),
+    (
+        "Powerline Extra",
+        license_text!("assets/fonts/licenses/Powerline-Extra.txt"),
+    ),
+    (
+        "Seti UI",
+        license_text!("assets/fonts/licenses/Seti-UI.txt"),
+    ),
+    (
+        "Weather Icons",
+        license_text!("assets/fonts/licenses/Weather-Icons.txt"),
+    ),
+    (
+        "Apache 2.0",
+        license_text!("assets/fonts/licenses/Apache-2.0.txt"),
+    ),
 ];
 
 fn open_source_licenses(window: &mut Window, cx: &mut App) {
     window.open_dialog(cx, |dialog, window, _| {
         let width = (window.viewport_size().width - px(48.)).min(px(680.));
-        dialog.title(t!("Open-source licenses")).width(width).content(|body, _, _| {
-            body.child(h_flex().id("open-source-license-projects").test_support()
-                .flex_wrap().gap_2().children(LICENSE_NOTICES.iter().map(|&(project, text)| {
-                    Button::new(ElementId::Name(format!("license-project-{project}").into()))
-                        .small().outline().label(project)
-                        .on_click(move |_, window, cx| open_license_notice(project, text, window, cx))
-                })))
-        })
+        dialog
+            .title(t!("Open-source licenses"))
+            .width(width)
+            .content(|body, _, _| {
+                body.child(
+                    h_flex()
+                        .id("open-source-license-projects")
+                        .test_support()
+                        .flex_wrap()
+                        .gap_2()
+                        .children(LICENSE_NOTICES.iter().map(|&(project, text)| {
+                            Button::new(ElementId::Name(
+                                format!("license-project-{project}").into(),
+                            ))
+                            .small()
+                            .outline()
+                            .label(project)
+                            .on_click(move |_, window, cx| {
+                                open_license_notice(project, text, window, cx)
+                            })
+                        })),
+                )
+            })
     });
 }
 
-fn open_license_notice(project: &'static str, text: &'static str, window: &mut Window, cx: &mut App) {
+fn open_license_notice(
+    project: &'static str,
+    text: &'static str,
+    window: &mut Window,
+    cx: &mut App,
+) {
     window.open_dialog(cx, move |dialog, window, _| {
         let viewport = window.viewport_size();
         let width = (viewport.width - px(48.)).min(px(680.));
         let height = (viewport.height - px(175.)).clamp(px(48.), px(440.));
-        dialog.title(project).width(width)
+        dialog
+            .title(project)
+            .width(width)
             .content(move |body, _, _| {
-                body.child(div().id("open-source-notices").test_support()
-                    .h(height).p_3().overflow_y_scroll().text_sm().child(text))
+                body.child(
+                    div()
+                        .id("open-source-notices")
+                        .test_support()
+                        .h(height)
+                        .p_3()
+                        .overflow_y_scroll()
+                        .text_sm()
+                        .child(text),
+                )
             })
-            .footer(gpui_kit::component::dialog::DialogFooter::new().child(
-                Button::new("copy-open-source-notices").outline().small()
-                    .label(t!("Copy license text"))
-                    .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(text.to_owned()))),
-            ))
+            .footer(
+                gpui_kit::component::dialog::DialogFooter::new().child(
+                    Button::new("copy-open-source-notices")
+                        .outline()
+                        .small()
+                        .label(t!("Copy license text"))
+                        .on_click(move |_, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(text.to_owned()))
+                        }),
+                ),
+            )
     });
 }
 
@@ -1701,7 +1899,9 @@ fn font_page(
                                 .child(t!("Font size")),
                         )
                         .child(crate::dialog_input::preference_input(
-                            &font_size, cx, Input::new(&font_size).id("terminal-font-size").w_full(),
+                            &font_size,
+                            cx,
+                            Input::new(&font_size).id("terminal-font-size").w_full(),
                         ))
                         .child(
                             div()
@@ -1720,11 +1920,11 @@ fn font_page(
                                 .font_weight(FontWeight::MEDIUM)
                                 .child(t!("Line height")),
                         )
-                        .child(
-                            crate::dialog_input::preference_input(
-                                &line_height, cx, Input::new(&line_height).id("terminal-line-height").w_full(),
-                            ),
-                        )
+                        .child(crate::dialog_input::preference_input(
+                            &line_height,
+                            cx,
+                            Input::new(&line_height).id("terminal-line-height").w_full(),
+                        ))
                         .child(
                             div()
                                 .text_xs()

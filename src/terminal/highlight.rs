@@ -123,7 +123,13 @@ impl HighlightSet {
         lines: &[String],
         dark_background: bool,
     ) -> Vec<Vec<Option<Rgb>>> {
-        self.paint_rows(lines, |rule| if dark_background { rule.dark_color } else { rule.color })
+        self.paint_rows(lines, |rule| {
+            if dark_background {
+                rule.dark_color
+            } else {
+                rule.color
+            }
+        })
     }
 
     fn paint_rows(

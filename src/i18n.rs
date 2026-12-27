@@ -113,12 +113,39 @@ mod tests {
     #[test]
     fn file_identity_messages_include_login_and_error() {
         for (locale, status, action, failure) in [
-            ("zh-CN", "正在以 ubuntu 身份管理文件。", "切回 ubuntu", "无法切换文件身份：denied"),
-            ("en", "Managing files as ubuntu.", "Switch back to ubuntu", "Could not switch file identity: denied"),
+            (
+                "zh-CN",
+                "正在以 ubuntu 身份管理文件。",
+                "切回 ubuntu",
+                "无法切换文件身份：denied",
+            ),
+            (
+                "en",
+                "Managing files as ubuntu.",
+                "Switch back to ubuntu",
+                "Could not switch file identity: denied",
+            ),
         ] {
-            assert_eq!(t!("Managing files as {user}.", locale = locale, user = "ubuntu"), status);
-            assert_eq!(t!("Switch back to {user}", locale = locale, user = "ubuntu"), action);
-            assert_eq!(t!("Could not switch file identity: {error}", locale = locale, error = "denied"), failure);
+            assert_eq!(
+                t!(
+                    "Managing files as {user}.",
+                    locale = locale,
+                    user = "ubuntu"
+                ),
+                status
+            );
+            assert_eq!(
+                t!("Switch back to {user}", locale = locale, user = "ubuntu"),
+                action
+            );
+            assert_eq!(
+                t!(
+                    "Could not switch file identity: {error}",
+                    locale = locale,
+                    error = "denied"
+                ),
+                failure
+            );
         }
     }
 

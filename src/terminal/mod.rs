@@ -2,10 +2,10 @@
 //! routes emulator events (title, clipboard, PTY replies) back to the session.
 
 pub(crate) mod background;
+mod folds;
 pub mod highlight;
 pub mod input;
 mod shell;
-mod folds;
 pub(crate) use shell::CommandStatus;
 pub mod theme;
 pub mod view;
@@ -68,7 +68,7 @@ pub enum TerminalStatus {
 pub struct Terminal {
     term: Arc<FairMutex<AlacTerm>>,
     processor: Processor,
-    revision:u64,
+    revision: u64,
     reports: shell::Reports,
     folds: folds::Folds,
     prompts: std::collections::VecDeque<i32>,
@@ -118,7 +118,7 @@ impl Terminal {
         Self {
             term: Arc::new(FairMutex::new(term)),
             processor: Processor::new(),
-            revision:0,
+            revision: 0,
             reports: Default::default(),
             folds: Default::default(),
             prompts: Default::default(),
@@ -174,7 +174,11 @@ impl Terminal {
                         terminal.feed(&bytes);
                     }
                     terminal.flush_clipboard(cx);
-                    if let Some(SessionEvent::Disconnected { reason, transport_lost }) = end {
+                    if let Some(SessionEvent::Disconnected {
+                        reason,
+                        transport_lost,
+                    }) = end
+                    {
                         terminal.reports = Default::default();
                         terminal.transport_lost = transport_lost;
                         terminal.writer = None;
@@ -189,7 +193,9 @@ impl Terminal {
                 // Even an always-ready channel must return control to GPUI.
                 if processed >= 128 * 1024 || slice.elapsed() >= Duration::from_millis(3) {
                     if !events.is_empty() {
-                        cx.background_executor().timer(Duration::from_millis(1)).await;
+                        cx.background_executor()
+                            .timer(Duration::from_millis(1))
+                            .await;
                     }
                     slice = Instant::now();
                     processed = 0;
@@ -230,11 +236,15 @@ impl Terminal {
 
     /// Parse remote output and answer emulator requests in order.
     pub fn feed(&mut self, bytes: &[u8]) {
-        self.revision=self.revision.wrapping_add(1);
+        self.revision = self.revision.wrapping_add(1);
         self.reports.feed(bytes);
         let mut term = self.term.lock();
         let mut start = 0;
-        for (end, marker) in self.reports.markers.iter().copied()
+        for (end, marker) in self
+            .reports
+            .markers
+            .iter()
+            .copied()
             .chain(std::iter::once((bytes.len(), 0)))
         {
             let history = term.history_size() as i32;
@@ -242,7 +252,7 @@ impl Terminal {
             // top row by its backing allocation without copying any terminal text.
             let anchor = ((!self.prompts.is_empty() || self.folds.tracking())
                 && !term.mode().contains(TermMode::ALT_SCREEN))
-                .then(|| std::ptr::from_ref(&term.grid()[Line(0)][Column(0)]));
+            .then(|| std::ptr::from_ref(&term.grid()[Line(0)][Column(0)]));
             self.processor.advance(&mut *term, &bytes[start..end]);
             start = end;
             if term.mode().contains(TermMode::ALT_SCREEN) {
@@ -272,7 +282,8 @@ impl Terminal {
                 }
             }
             let row = now + term.grid().cursor.point.line.0;
-            self.folds.mark(marker, row, term.grid().cursor.point.column.0);
+            self.folds
+                .mark(marker, row, term.grid().cursor.point.column.0);
             if marker == b'A' {
                 if self.prompts.back() != Some(&row) {
                     if self.prompts.len() == 512 {
@@ -409,7 +420,7 @@ impl Terminal {
 
         self.prompts.clear();
         self.folds.clear();
-        self.revision=self.revision.wrapping_add(1);
+        self.revision = self.revision.wrapping_add(1);
         let last_column = Column(term.columns() - 1);
         let screen_end = Line(term.screen_lines() as i32);
         let grid = term.grid_mut();
@@ -503,7 +514,11 @@ impl Terminal {
         let bottom = self.folds.bottom(&term);
         let top = bottom - term.grid().display_offset() as i32;
         let target = if previous {
-            self.prompts.iter().map(|r| self.folds.compressed(*r)).filter(|r| *r < top).max()
+            self.prompts
+                .iter()
+                .map(|r| self.folds.compressed(*r))
+                .filter(|r| *r < top)
+                .max()
         } else {
             self.prompts
                 .iter()
@@ -536,7 +551,7 @@ impl Terminal {
             self.prompts.clear();
             self.folds.clear();
         }
-        self.revision=self.revision.wrapping_add(1);
+        self.revision = self.revision.wrapping_add(1);
         self.size = TermSize { columns, rows };
         self.term.lock().resize(self.size);
         if let Some(writer) = &self.writer {
@@ -652,9 +667,16 @@ mod tests {
         let mut terminal = Terminal::new(10, 3);
         terminal.feed(b"run 192.168.0.1 now\r\nnext\r\nlast");
         let (start, end) = terminal.word_range(Point::new(Line(-1), Column(6)));
-        assert_eq!(terminal.selected_text(start, end).as_deref(), Some("192.168.0.1"));
-        assert_eq!(terminal.selected_text(Point::new(Line(1), Column(4)), start).as_deref(),
-                   Some("192.168.0.1 now\nnext"));
+        assert_eq!(
+            terminal.selected_text(start, end).as_deref(),
+            Some("192.168.0.1")
+        );
+        assert_eq!(
+            terminal
+                .selected_text(Point::new(Line(1), Column(4)), start)
+                .as_deref(),
+            Some("192.168.0.1 now\nnext")
+        );
         let mut wide = Terminal::new(20, 3);
         wide.feed("中文 log-file.txt".as_bytes());
         let (start, end) = wide.word_range(Point::new(Line(0), Column(1)));

@@ -4,9 +4,9 @@ use std::io::{self, BufRead, Write};
 use std::time::Duration;
 
 use anyhow::{Context as _, bail, ensure};
-use wqshell_hosts::{EncryptedSecretStore, Host, Store};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use wqshell_hosts::{EncryptedSecretStore, Host, Store};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

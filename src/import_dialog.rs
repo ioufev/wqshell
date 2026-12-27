@@ -54,7 +54,12 @@ pub fn open_path(
     );
 }
 
-pub(crate) fn format_card(action: &str, title: &'static str, hint: &str, cx: &App) -> impl StatefulInteractiveElement + IntoElement {
+pub(crate) fn format_card(
+    action: &str,
+    title: &'static str,
+    hint: &str,
+    cx: &App,
+) -> impl StatefulInteractiveElement + IntoElement {
     use gpui_kit::component::Icon;
     let (mark, color) = match title {
         "FinalShell" => ("F", 0x3386da),
@@ -65,16 +70,61 @@ pub(crate) fn format_card(action: &str, title: &'static str, hint: &str, cx: &Ap
         _ => ("WQ", 0x8661df),
     };
     let accent = rgb(color);
-    h_flex().id(ElementId::Name(format!("{action}-{title}").into())).test_support()
-        .aria_label(title).w_full().min_w_0().items_center().gap_3().p_3().cursor_pointer()
-        .rounded_lg().border_1().border_color(crate::visual::divider(cx)).bg(crate::visual::surface(cx))
-        .hover(|card| card.bg(crate::visual::hover(cx)).border_color(cx.theme().primary.opacity(0.5)))
-        .child(div().flex().flex_none().size(px(36.)).items_center().justify_center().rounded_lg()
-            .bg(accent.opacity(0.14)).text_color(accent).font_weight(FontWeight::BOLD).child(mark))
-        .child(v_flex().flex_1().min_w_0().gap_1()
-            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(title))
-            .child(div().text_xs().truncate().text_color(cx.theme().muted_foreground).child(hint.to_owned())))
-        .child(Icon::new(IconName::ChevronRight).small().text_color(cx.theme().muted_foreground))
+    h_flex()
+        .id(ElementId::Name(format!("{action}-{title}").into()))
+        .test_support()
+        .aria_label(title)
+        .w_full()
+        .min_w_0()
+        .items_center()
+        .gap_3()
+        .p_3()
+        .cursor_pointer()
+        .rounded_lg()
+        .border_1()
+        .border_color(crate::visual::divider(cx))
+        .bg(crate::visual::surface(cx))
+        .hover(|card| {
+            card.bg(crate::visual::hover(cx))
+                .border_color(cx.theme().primary.opacity(0.5))
+        })
+        .child(
+            div()
+                .flex()
+                .flex_none()
+                .size(px(36.))
+                .items_center()
+                .justify_center()
+                .rounded_lg()
+                .bg(accent.opacity(0.14))
+                .text_color(accent)
+                .font_weight(FontWeight::BOLD)
+                .child(mark),
+        )
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .gap_1()
+                .child(
+                    div()
+                        .text_sm()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(title),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .truncate()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(hint.to_owned()),
+                ),
+        )
+        .child(
+            Icon::new(IconName::ChevronRight)
+                .small()
+                .text_color(cx.theme().muted_foreground),
+        )
 }
 
 pub(crate) fn choose_source(
@@ -116,25 +166,23 @@ pub(crate) fn choose_source(
                                 Some(Source::OpenSSH) => "~/.ssh/config",
                                 None => "WqShell · TOML",
                             };
-                            format_card("import", title, hint, cx).on_click(
-                                move |_, window, cx| {
-                                    window.close_dialog(cx);
-                                    if let Some(source) = kind {
-                                        choose_into(
-                                            source,
-                                            store.clone(),
-                                            panel.clone(),
-                                            destination.clone(),
-                                            window,
-                                            cx,
-                                        );
-                                    } else {
-                                        panel.update(cx, |p, cx| {
-                                            p.import_connections(destination.clone(), window, cx)
-                                        });
-                                    }
-                                },
-                            )
+                            format_card("import", title, hint, cx).on_click(move |_, window, cx| {
+                                window.close_dialog(cx);
+                                if let Some(source) = kind {
+                                    choose_into(
+                                        source,
+                                        store.clone(),
+                                        panel.clone(),
+                                        destination.clone(),
+                                        window,
+                                        cx,
+                                    );
+                                } else {
+                                    panel.update(cx, |p, cx| {
+                                        p.import_connections(destination.clone(), window, cx)
+                                    });
+                                }
+                            })
                         }),
                     ),
                 )
@@ -568,8 +616,15 @@ mod preview_tests {
 }
 
 #[cfg(test)]
-pub(crate) fn read_session_export(path: &std::path::Path, xshell: bool) -> Vec<ssh_config::SshConfigEntry> {
-    let source = if xshell { Source::Xshell } else { Source::FinalShell };
+pub(crate) fn read_session_export(
+    path: &std::path::Path,
+    xshell: bool,
+) -> Vec<ssh_config::SshConfigEntry> {
+    let source = if xshell {
+        Source::Xshell
+    } else {
+        Source::FinalShell
+    };
     let data = source.read(path).unwrap();
     assert!(data.folders.iter().all(Vec::is_empty));
     data.entries

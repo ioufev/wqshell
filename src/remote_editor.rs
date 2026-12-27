@@ -137,7 +137,10 @@ impl RemoteTextEditor {
             .as_ref()
             .and_then(|draft| TextEncoding::ALL.get(draft.encoding).copied())
             .unwrap_or(file.encoding);
-        let crlf = draft.as_ref().and_then(|draft| draft.crlf).unwrap_or(file.crlf);
+        let crlf = draft
+            .as_ref()
+            .and_then(|draft| draft.crlf)
+            .unwrap_or(file.crlf);
         let initial_text = draft.map_or_else(|| file.text.clone(), |draft| draft.text);
         let language = language_for_name(&path);
         let input = cx.new(|cx| {
@@ -148,7 +151,10 @@ impl RemoteTextEditor {
                 .default_value(initial_text);
             if language == "log" {
                 editor = editor
-                    .tab_size(gpui_kit::component::input::TabSize { tab_size: 4, hard_tabs: true })
+                    .tab_size(gpui_kit::component::input::TabSize {
+                        tab_size: 4,
+                        hard_tabs: true,
+                    })
                     .wrapping_indent(gpui_kit::component::input::WrappingIndent::Same)
                     .indent_guides(true)
                     .folding(true);
@@ -384,11 +390,23 @@ impl RemoteTextEditor {
             async move {
                 if let Some(dir) = backup {
                     let bytes = original.clone();
-                    tokio::task::spawn_blocking(move || revisions::store_backup(&dir, &bytes, old_encoding))
-                        .await?.map_err(|err| anyhow::anyhow!("{} {err}", t!("Local backup failed. Save cancelled.")))?;
+                    tokio::task::spawn_blocking(move || {
+                        revisions::store_backup(&dir, &bytes, old_encoding)
+                    })
+                    .await?
+                    .map_err(|err| {
+                        anyhow::anyhow!("{} {err}", t!("Local backup failed. Save cancelled."))
+                    })?;
                 }
-                sftp.write_checked_edit(&operation_path, &transfer_text, &stamp, encoding, crlf, Some(&original))
-                    .await
+                sftp.write_checked_edit(
+                    &operation_path,
+                    &transfer_text,
+                    &stamp,
+                    encoding,
+                    crlf,
+                    Some(&original),
+                )
+                .await
             },
             move |this, result, window, cx| {
                 this.busy = false;
@@ -809,12 +827,7 @@ impl Render for RemoteEditorTabs {
                                     .small()
                                     .text_color(visual::icon(cx)),
                             )
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .truncate()
-                                    .child(document.name.clone()),
-                            )
+                            .child(div().min_w_0().truncate().child(document.name.clone()))
                             .when(document.dirty(cx), |tab| {
                                 tab.child(
                                     div()
@@ -995,11 +1008,19 @@ impl Render for RemoteTextEditor {
                             reload_editor.update(cx, |this, cx| this.reload(window, cx));
                         }),
                     )
-                    .when(!self.preview, |bar| bar
-                        .child(Button::new("editor-diff").small().ghost().label(t!("Compare"))
-                            .disabled(busy)
-                            .on_click(cx.listener(|this, _, window, cx| this.compare_remote(window,cx))))
-                        .child(self.backup_menu(cx)))
+                    .when(!self.preview, |bar| {
+                        bar.child(
+                            Button::new("editor-diff")
+                                .small()
+                                .ghost()
+                                .label(t!("Compare"))
+                                .disabled(busy)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.compare_remote(window, cx)
+                                })),
+                        )
+                        .child(self.backup_menu(cx))
+                    })
                     .child(div().flex_1())
                     .when(busy, |this| {
                         this.child(
@@ -1360,14 +1381,18 @@ impl InputHighlighter for LogHighlighter {
                 end = index;
                 continue;
             }
-            if let Some(start) = header.take() && end > start {
+            if let Some(start) = header.take()
+                && end > start
+            {
                 ranges.push(FoldRange::new(start, end));
             }
             if !blank {
                 header = Some(index);
             }
         }
-        if let Some(start) = header && end > start {
+        if let Some(start) = header
+            && end > start
+        {
             ranges.push(FoldRange::new(start, end));
         }
         ranges
@@ -1448,7 +1473,8 @@ mod tests {
     #[test]
     fn log_fold_ranges_preserve_indented_frames_and_separate_entries() {
         use super::{FoldRange, InputHighlighter, LogHighlighter, Rope};
-        let text = Rope::from_str("ERROR 错误\n\tat main\n    at run\nINFO next\n\nWARN end\n\tlast");
+        let text =
+            Rope::from_str("ERROR 错误\n\tat main\n    at run\nINFO next\n\nWARN end\n\tlast");
         let ranges = LogHighlighter::default().fold_ranges(&text);
         assert_eq!(ranges, vec![FoldRange::new(0, 2), FoldRange::new(5, 6)]);
     }

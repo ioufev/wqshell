@@ -21,7 +21,10 @@ use super::{
     proxy::{Mode, Settings as ProxySettings},
 };
 use crate::i18n::t;
-use gpui_kit::{assets::IconName, component::{Icon, button::ButtonCustomVariant, h_flex, v_flex}};
+use gpui_kit::{
+    assets::IconName,
+    component::{Icon, button::ButtonCustomVariant, h_flex, v_flex},
+};
 
 mod network;
 type Reload = Rc<dyn Fn(&mut App)>;
@@ -131,7 +134,9 @@ pub fn page(
                 form.update(cx, |this, cx| {
                     if this.network_page != network {
                         this.network_page = network;
-                        if network { this.detect_proxy(cx); }
+                        if network {
+                            this.detect_proxy(cx);
+                        }
                         cx.notify();
                     }
                 });
@@ -503,7 +508,9 @@ impl SyncForm {
     }
 
     fn submit(&mut self, create: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.running { return; }
+        if self.running {
+            return;
+        }
         self.pending_issue = false;
         self.start_sync(create, window, cx);
         if !self.running && matches!(self.status, Some((_, true))) {
@@ -517,14 +524,19 @@ impl SyncForm {
         }
         if !self.editing_connection {
             match super::config::load(&self.root) {
-                Ok(saved) if saved.as_ref().map(|s| &s.location) != self.active_location.as_ref() => {
-                    self.cancel_setup(window,cx);
-                    self.status = Some((t!("The sync source changed. Check it before syncing.").into_owned(),true));
+                Ok(saved)
+                    if saved.as_ref().map(|s| &s.location) != self.active_location.as_ref() =>
+                {
+                    self.cancel_setup(window, cx);
+                    self.status = Some((
+                        t!("The sync source changed. Check it before syncing.").into_owned(),
+                        true,
+                    ));
                     cx.notify();
                     return;
                 }
                 Err(err) => {
-                    self.status = Some((err.to_string(),true));
+                    self.status = Some((err.to_string(), true));
                     cx.notify();
                     return;
                 }
@@ -545,8 +557,7 @@ impl SyncForm {
         let provider = self.provider;
         let account = self.account.read(cx).value().trim().to_owned();
         let region = self.region.read(cx).value().trim().to_owned();
-        if ((provider.requires_credentials())
-            && token.is_empty())
+        if ((provider.requires_credentials()) && token.is_empty())
             || (!create
                 && provider != Provider::Gist
                 && provider.address_label().is_some()
@@ -564,7 +575,10 @@ impl SyncForm {
             return;
         }
         if provider == Provider::Jianguoyun && !is_jianguoyun(&destination) {
-            self.status = Some((t!("Use a folder URL under the Nutstore WebDAV server.").into_owned(), true));
+            self.status = Some((
+                t!("Use a folder URL under the Nutstore WebDAV server.").into_owned(),
+                true,
+            ));
             cx.notify();
             return;
         }
@@ -574,13 +588,18 @@ impl SyncForm {
             && matches!(saved, Location::WebDav { .. } | Location::S3 { .. })
         {
             let (_, old_address, old_account, _) = location_fields(Some(saved.clone()));
-            if (account != old_account || super::cloud::root(&destination).ok().map(|u| u.origin())
-                != super::cloud::root(&old_address).ok().map(|u| u.origin()))
+            if (account != old_account
+                || super::cloud::root(&destination).ok().map(|u| u.origin())
+                    != super::cloud::root(&old_address).ok().map(|u| u.origin()))
                 && sha2::Sha256::digest(token.as_bytes())[..] == fingerprint[..]
             {
                 self.restored_location = None;
-                self.token.update(cx, |input,cx| input.set_value("",window,cx));
-                self.status = Some((t!("Server or account changed. Enter the new credentials.").into_owned(),true));
+                self.token
+                    .update(cx, |input, cx| input.set_value("", window, cx));
+                self.status = Some((
+                    t!("Server or account changed. Enter the new credentials.").into_owned(),
+                    true,
+                ));
                 cx.notify();
                 return;
             }
@@ -672,7 +691,15 @@ impl SyncForm {
                 this.token.update(cx, |input, cx| {
                     input.set_value(std::mem::take(&mut *token), window, cx)
                 });
-                if this.issue_open && matches!(&result, Ok(Report { outcome: Outcome::Updated { .. } | Outcome::JoinPreview { .. }, .. })) {
+                if this.issue_open
+                    && matches!(
+                        &result,
+                        Ok(Report {
+                            outcome: Outcome::Updated { .. } | Outcome::JoinPreview { .. },
+                            ..
+                        })
+                    )
+                {
                     this.issue_open = false;
                     window.close_dialog(cx);
                 }
@@ -694,7 +721,9 @@ impl SyncForm {
                 }
                 if this.compact && matches!(this.status, Some((_, false))) {
                     this.success_timer = Some(cx.spawn(async move |form, cx| {
-                        cx.background_executor().timer(std::time::Duration::from_secs(2)).await;
+                        cx.background_executor()
+                            .timer(std::time::Duration::from_secs(2))
+                            .await;
                         let _ = form.update(cx, |form, cx| {
                             if matches!(form.status, Some((_, false))) {
                                 form.status = None;
@@ -825,8 +854,6 @@ impl SyncForm {
         self.clear_conflicts();
         cx.notify();
     }
-
-
 }
 
 struct SyncSetupDialog(Entity<SyncForm>);
@@ -847,9 +874,21 @@ impl Render for SyncSetupDialog {
 }
 
 impl SyncForm {
-    pub(crate) fn quick(store: Store, secrets: Arc<dyn SecretStore>, preferences: OpenPreferences, window: &mut Window, cx: &mut App) -> Option<Entity<Self>> {
-        let form = build_form(super::config::root()?, store, secrets,
-            Rc::new(|cx| cx.set_global(super::ConnectionsChanged)), window, cx);
+    pub(crate) fn quick(
+        store: Store,
+        secrets: Arc<dyn SecretStore>,
+        preferences: OpenPreferences,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<Entity<Self>> {
+        let form = build_form(
+            super::config::root()?,
+            store,
+            secrets,
+            Rc::new(|cx| cx.set_global(super::ConnectionsChanged)),
+            window,
+            cx,
+        );
         form.update(cx, |form, _| {
             form.compact = true;
             form.quick_visible = true;
@@ -862,11 +901,16 @@ impl SyncForm {
         self.running
     }
 
-    pub(crate) fn settings_action(&self, cx: &App) -> Option<(std::borrow::Cow<'static, str>, IconName)> {
+    pub(crate) fn settings_action(
+        &self,
+        cx: &App,
+    ) -> Option<(std::borrow::Cow<'static, str>, IconName)> {
         if !self.connected {
             Some((t!("Configure sync"), IconName::Cloud))
-        } else if self.saved_password.is_none() || (self.provider.requires_credentials()
-            && self.token.read(cx).value().trim().is_empty()) {
+        } else if self.saved_password.is_none()
+            || (self.provider.requires_credentials()
+                && self.token.read(cx).value().trim().is_empty())
+        {
             Some((t!("Sync settings"), IconName::Settings))
         } else {
             None
@@ -875,7 +919,9 @@ impl SyncForm {
 
     fn compact_view(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
-        let icon = if !self.connected { IconName::Cloud } else {
+        let icon = if !self.connected {
+            IconName::Cloud
+        } else {
             match self.provider {
                 Provider::Gist => IconName::Github,
                 Provider::WebDav => IconName::Server,
@@ -885,30 +931,75 @@ impl SyncForm {
             }
         };
         let (name, detail) = if self.connected {
-            (self.provider.label(), self.last_success.map_or_else(
-                || t!("No recent sync result").into_owned(),
-                |date| t!("Last successful sync: {date}", date = date.format("%Y-%m-%d %H:%M").to_string()).into_owned()))
+            (
+                self.provider.label(),
+                self.last_success.map_or_else(
+                    || t!("No recent sync result").into_owned(),
+                    |date| {
+                        t!(
+                            "Last successful sync: {date}",
+                            date = date.format("%Y-%m-%d %H:%M").to_string()
+                        )
+                        .into_owned()
+                    },
+                ),
+            )
         } else {
             (t!("Sync is not configured"), t!("Sync connections and groups between devices. Your data is encrypted before upload.").into_owned())
         };
         let mut body = v_flex().gap(px(10.)).text_sm().child(
-            h_flex().id("quick-sync-service").test_support().items_center().gap_2().p_3().min_h(px(64.)).rounded(px(10.))
+            h_flex()
+                .id("quick-sync-service")
+                .test_support()
+                .items_center()
+                .gap_2()
+                .p_3()
+                .min_h(px(64.))
+                .rounded(px(10.))
                 .bg(theme.foreground.opacity(0.055))
-                .child(h_flex().flex_none().size(px(34.)).rounded_full().bg(theme.background)
-                    .items_center().justify_center().child(Icon::new(icon).size(px(18.))))
-                .child(v_flex().flex_1().min_w_0().gap_1()
-                    .child(div().font_weight(FontWeight::MEDIUM).child(name))
-                    .child(div().text_xs().text_color(theme.muted_foreground).child(detail)))
+                .child(
+                    h_flex()
+                        .flex_none()
+                        .size(px(34.))
+                        .rounded_full()
+                        .bg(theme.background)
+                        .items_center()
+                        .justify_center()
+                        .child(Icon::new(icon).size(px(18.))),
+                )
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap_1()
+                        .child(div().font_weight(FontWeight::MEDIUM).child(name))
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(detail),
+                        ),
+                ),
         );
         if self.pending_issue {
-            body = body.child(quick_action("quick-sync-review", cx)
-                .icon(IconName::TriangleAlert)
-                .label(if self.conflicts.is_empty() { t!("Sync failed") } else { t!("View sync conflicts") })
-                .on_click(cx.listener(|this, _, window, cx| this.open_issue(window, cx))));
+            body = body.child(
+                quick_action("quick-sync-review", cx)
+                    .icon(IconName::TriangleAlert)
+                    .label(if self.conflicts.is_empty() {
+                        t!("Sync failed")
+                    } else {
+                        t!("View sync conflicts")
+                    })
+                    .on_click(cx.listener(|this, _, window, cx| this.open_issue(window, cx))),
+            );
         } else if self.settings_action(cx).is_some() {
             if self.connected {
-                body = body.child(div().text_xs().text_color(theme.danger)
-                    .child(t!("Check credentials in Sync settings.")));
+                body = body.child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.danger)
+                        .child(t!("Check credentials in Sync settings.")),
+                );
             }
         } else {
             let (label, icon) = match (&self.status, self.running) {
@@ -917,9 +1008,14 @@ impl SyncForm {
                 (Some((_, false)), _) => (t!("Sync complete"), IconName::Check),
                 _ => (t!("Sync now"), IconName::RefreshCw),
             };
-            let action = quick_action("sync-now", cx).icon(icon).label(label)
-                .when(icon == IconName::Check, |button| button.text_color(theme.success))
-                .loading(self.running).disabled(self.running)
+            let action = quick_action("sync-now", cx)
+                .icon(icon)
+                .label(label)
+                .when(icon == IconName::Check, |button| {
+                    button.text_color(theme.success)
+                })
+                .loading(self.running)
+                .disabled(self.running)
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.success_timer = None;
                     this.submit(false, window, cx);
@@ -932,19 +1028,28 @@ impl SyncForm {
 
 pub(crate) fn quick_action(id: &'static str, cx: &App) -> Button {
     let theme = cx.theme();
-    Button::new(id).custom(ButtonCustomVariant::new(cx)
-        .color(theme.foreground.opacity(0.065))
-        .foreground(theme.foreground)
-        .hover(theme.primary.opacity(0.12))
-        .hover_foreground(theme.primary)
-        .active(theme.primary.opacity(0.18)))
-        .w_full().h(px(38.)).rounded(px(10.))
+    Button::new(id)
+        .custom(
+            ButtonCustomVariant::new(cx)
+                .color(theme.foreground.opacity(0.065))
+                .foreground(theme.foreground)
+                .hover(theme.primary.opacity(0.12))
+                .hover_foreground(theme.primary)
+                .active(theme.primary.opacity(0.18)),
+        )
+        .w_full()
+        .h(px(38.))
+        .rounded(px(10.))
 }
 
 impl Render for SyncForm {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.network_page { return self.render_proxy(window, cx); }
-        if self.compact { return self.compact_view(cx); }
+        if self.network_page {
+            return self.render_proxy(window, cx);
+        }
+        if self.compact {
+            return self.compact_view(cx);
+        }
         self.render_content(false, window, cx)
     }
 }
@@ -962,7 +1067,11 @@ impl SyncForm {
 
     fn show_setup_dialog(&self, window: &mut Window, cx: &mut Context<Self>) {
         let title = if self.configuring_storage {
-            let provider = if self.provider.is_webdav() { Provider::WebDav } else { self.provider };
+            let provider = if self.provider.is_webdav() {
+                Provider::WebDav
+            } else {
+                self.provider
+            };
             t!("Configure {provider}", provider = provider.label())
         } else {
             match self.setup {
@@ -988,18 +1097,32 @@ impl SyncForm {
         cx.notify();
     }
 
-    fn configure_storage(&mut self, provider: Provider, window: &mut Window, cx: &mut Context<Self>) {
+    fn configure_storage(
+        &mut self,
+        provider: Provider,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let opening = !self.configuring_storage;
         if !opening && provider == self.provider {
             return;
         }
         let result = (|| {
-            let saved = self.profiles.iter().find(|location| {
-                let kind = location_fields(Some((*location).clone())).0;
-                kind == provider || (opening && provider == Provider::WebDav && kind.is_webdav())
-            }).cloned();
-            let token = saved.as_ref().map(|loc| super::config::token(&*self.secrets, loc))
-                .transpose()?.flatten().unwrap_or_default();
+            let saved = self
+                .profiles
+                .iter()
+                .find(|location| {
+                    let kind = location_fields(Some((*location).clone())).0;
+                    kind == provider
+                        || (opening && provider == Provider::WebDav && kind.is_webdav())
+                })
+                .cloned();
+            let token = saved
+                .as_ref()
+                .map(|loc| super::config::token(&*self.secrets, loc))
+                .transpose()?
+                .flatten()
+                .unwrap_or_default();
             Ok::<_, anyhow::Error>((saved, token))
         })();
         let (saved, mut token) = match result {
@@ -1011,12 +1134,18 @@ impl SyncForm {
             }
         };
         use sha2::Digest as _;
-        self.restored_location = saved.clone().map(|loc| (loc,sha2::Sha256::digest(token.trim().as_bytes()).into()));
-        let (provider,address,account,region) = match saved {
+        self.restored_location = saved
+            .clone()
+            .map(|loc| (loc, sha2::Sha256::digest(token.trim().as_bytes()).into()));
+        let (provider, address, account, region) = match saved {
             Some(loc) => location_fields(Some(loc)),
             None => {
-                let preset = if opening && provider == Provider::WebDav { Provider::Jianguoyun } else { provider };
-                (preset, String::new(),String::new(),String::new())
+                let preset = if opening && provider == Provider::WebDav {
+                    Provider::Jianguoyun
+                } else {
+                    provider
+                };
+                (preset, String::new(), String::new(), String::new())
             }
         };
         self.provider = provider;
@@ -1069,7 +1198,9 @@ impl SyncForm {
             let _ = view.update(cx, |this, cx| {
                 this.testing_proxy = false;
                 this.proxy_status = Some(match result {
-                    Ok(()) if terminal => (t!("Local proxy port is reachable.").into_owned(), false),
+                    Ok(()) if terminal => {
+                        (t!("Local proxy port is reachable.").into_owned(), false)
+                    }
                     Ok(()) => (t!("Sync endpoint is reachable.").into_owned(), false),
                     Err(error) => (
                         t!("Connection test failed: {error}", error = error.to_string())
@@ -1085,11 +1216,20 @@ impl SyncForm {
     }
 
     fn sync_button(&self, label: std::borrow::Cow<'static, str>, cx: &mut Context<Self>) -> Button {
-        Button::new("sync-now").small().primary().label(label)
-            .disabled(self.running || self.saved_password.is_none()
-                || ((self.provider.requires_credentials())
-                    && self.token.read(cx).value().trim().is_empty())
-                || self.conflicts.iter().any(|conflict| !self.choices.contains_key(&conflict.path)))
+        Button::new("sync-now")
+            .small()
+            .primary()
+            .label(label)
+            .disabled(
+                self.running
+                    || self.saved_password.is_none()
+                    || ((self.provider.requires_credentials())
+                        && self.token.read(cx).value().trim().is_empty())
+                    || self
+                        .conflicts
+                        .iter()
+                        .any(|conflict| !self.choices.contains_key(&conflict.path)),
+            )
             .on_click(cx.listener(|this, _, window, cx| {
                 let create = this.provider == Provider::Gist
                     && this.setup != Some(Setup::Join)
@@ -1115,45 +1255,92 @@ impl SyncForm {
             let blocked = self.running || self.editing_connection;
             let select = location.clone();
             let forget = location.clone();
-            list = list.child(h_flex().items_center().gap_2().py_1()
-                .child(v_flex().flex_1().min_w_0()
-                    .child(div().text_sm().child(title))
-                    .when(!address.is_empty(), |col| col.child(div().text_xs()
-                        .text_color(cx.theme().muted_foreground).truncate().child(address))))
-                .when(!confirming, |row| row
-                    .when(active, |r| r.child(div().text_sm().text_color(cx.theme().primary).child(t!("In use"))))
-                    .when(!active, |r| r.child(Button::new(("use-sync-profile",index)).small().outline()
-                        .label(t!("Use")).disabled(blocked)
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            match super::config::activate(&this.root, Some(&select)) {
-                                Ok(()) => this.cancel_setup(window, cx),
-                                Err(err) => this.status = Some((err.to_string(),true)),
-                            }
-                            cx.notify();
-                        }))))
-                    .child(Button::new(("forget-sync-profile",index)).small().ghost()
-                        .label(t!("Forget")).disabled(blocked)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.forgetting = Some(forget.clone());
-                            cx.notify();
-                        }))))
-                .when(confirming, |row| {
-                    let target = location.clone();
-                    row.child(Button::new(("cancel-forget-profile",index)).small().outline()
-                        .label(t!("Cancel")).on_click(cx.listener(|this, _, _, cx| {
-                            this.forgetting = None;
-                            cx.notify();
-                        })))
-                        .child(Button::new(("confirm-forget-profile",index)).small().danger()
-                            .label(t!("Forget configuration")).disabled(blocked)
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                match super::config::forget(&this.root, &*this.secrets, &target) {
-                                    Ok(()) => this.cancel_setup(window,cx),
-                                    Err(err) => this.status = Some((err.to_string(),true)),
-                                }
-                                cx.notify();
-                            })))
-                }));
+            list = list.child(
+                h_flex()
+                    .items_center()
+                    .gap_2()
+                    .py_1()
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .child(div().text_sm().child(title))
+                            .when(!address.is_empty(), |col| {
+                                col.child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .truncate()
+                                        .child(address),
+                                )
+                            }),
+                    )
+                    .when(!confirming, |row| {
+                        row.when(active, |r| {
+                            r.child(
+                                div()
+                                    .text_sm()
+                                    .text_color(cx.theme().primary)
+                                    .child(t!("In use")),
+                            )
+                        })
+                        .when(!active, |r| {
+                            r.child(
+                                Button::new(("use-sync-profile", index))
+                                    .small()
+                                    .outline()
+                                    .label(t!("Use"))
+                                    .disabled(blocked)
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        match super::config::activate(&this.root, Some(&select)) {
+                                            Ok(()) => this.cancel_setup(window, cx),
+                                            Err(err) => this.status = Some((err.to_string(), true)),
+                                        }
+                                        cx.notify();
+                                    })),
+                            )
+                        })
+                        .child(
+                            Button::new(("forget-sync-profile", index))
+                                .small()
+                                .ghost()
+                                .label(t!("Forget"))
+                                .disabled(blocked)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.forgetting = Some(forget.clone());
+                                    cx.notify();
+                                })),
+                        )
+                    })
+                    .when(confirming, |row| {
+                        let target = location.clone();
+                        row.child(
+                            Button::new(("cancel-forget-profile", index))
+                                .small()
+                                .outline()
+                                .label(t!("Cancel"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.forgetting = None;
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            Button::new(("confirm-forget-profile", index))
+                                .small()
+                                .danger()
+                                .label(t!("Forget configuration"))
+                                .disabled(blocked)
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    match super::config::forget(&this.root, &*this.secrets, &target)
+                                    {
+                                        Ok(()) => this.cancel_setup(window, cx),
+                                        Err(err) => this.status = Some((err.to_string(), true)),
+                                    }
+                                    cx.notify();
+                                })),
+                        )
+                    }),
+            );
             if confirming {
                 list = list.child(div().text_xs().text_color(cx.theme().danger)
                     .child(t!("Remove this configuration and credentials from this device? Cloud data will be kept.")));
@@ -1180,15 +1367,17 @@ impl SyncForm {
         let choose_storage = storage_step && !self.configuring_storage;
         let configure_storage = storage_step && self.configuring_storage;
         let ready = self.saved_password.is_some()
-            && in_dialog && self.configuring_storage && (!joining || self.join_password_step);
+            && in_dialog
+            && self.configuring_storage
+            && (!joining || self.join_password_step);
         let display_provider = if dashboard && self.editing_connection {
-            self.active_location.clone()
+            self.active_location
+                .clone()
                 .map(|loc| location_fields(Some(loc)).0)
                 .unwrap_or(self.provider)
         } else {
             self.provider
         };
-
 
         div().id(if in_dialog { "sync-wizard" } else { "sync-form" }).test_support().child(
             gpui_kit::component::v_flex()
@@ -1725,51 +1914,80 @@ mod tests {
         AppContext as _, Context, Entity, IntoElement, ParentElement, Render, TestAppContext,
         Window, div, px, size,
     };
-    use wqshell_hosts::{MemorySecretStore, Store};
     use std::{rc::Rc, sync::Arc};
+    use wqshell_hosts::{MemorySecretStore, Store};
 
     struct TestSettings(Entity<SyncForm>);
 
     impl Render for TestSettings {
         fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-            div()
-                .child(self.0.clone())
+            div().child(self.0.clone())
         }
     }
 
     #[gpui_kit::test]
-    fn network_proxy_modes_save_independently(cx:&mut TestAppContext){
-        use super::super::proxy::{Settings,Mode,Source};
+    fn network_proxy_modes_save_independently(cx: &mut TestAppContext) {
+        use super::super::proxy::{Mode, Settings, Source};
         cx.update(gpui_kit::init);
-        let data=tempfile::tempdir().unwrap();
-        let initial=Settings { mode:Mode::Manual, address:"http://127.0.0.1:7890".into(),terminal:"socks5://127.0.0.1:1080".into(),source:Source::Manual };
+        let data = tempfile::tempdir().unwrap();
+        let initial = Settings {
+            mode: Mode::Manual,
+            address: "http://127.0.0.1:7890".into(),
+            terminal: "socks5://127.0.0.1:1080".into(),
+            source: Source::Manual,
+        };
         initial.save(data.path()).unwrap();
-        let handle=cx.open_window(size(px(760.),px(660.)),|window,cx|{
-            let form=build_form(data.path().to_owned(), Store::open_in_memory().unwrap(),Arc::new(MemorySecretStore::default()),Rc::new(|_|panic!("must not sync")),window,cx);
-            form.update(cx,|this,_|this.network_page=true);
-            let settings=cx.new(|_|TestSettings(form));
-            Root::new(settings,window,cx)
+        let handle = cx.open_window(size(px(760.), px(660.)), |window, cx| {
+            let form = build_form(
+                data.path().to_owned(),
+                Store::open_in_memory().unwrap(),
+                Arc::new(MemorySecretStore::default()),
+                Rc::new(|_| panic!("must not sync")),
+                window,
+                cx,
+            );
+            form.update(cx, |this, _| this.network_page = true);
+            let settings = cx.new(|_| TestSettings(form));
+            Root::new(settings, window, cx)
         });
-        cx.update_window(handle.into(),|_,window,cx|{
-            for id in ["sync-proxy-direct","terminal-system","sync-proxy-manual","terminal-manual"]{
+        cx.update_window(handle.into(), |_, window, cx| {
+            for id in [
+                "sync-proxy-direct",
+                "terminal-system",
+                "sync-proxy-manual",
+                "terminal-manual",
+            ] {
                 window.render_frame(cx);
-                window.click(id,cx);
-                let saved=Settings::load(data.path()).unwrap();
-                assert_eq!(saved.address,initial.address);
-                assert_eq!(saved.terminal,initial.terminal);
-                assert!((saved.mode==Mode::Direct)==matches!(id,"sync-proxy-direct"|"terminal-system"));
-                assert!((saved.source==Source::System)==matches!(id,"terminal-system"|"sync-proxy-manual"));
+                window.click(id, cx);
+                let saved = Settings::load(data.path()).unwrap();
+                assert_eq!(saved.address, initial.address);
+                assert_eq!(saved.terminal, initial.terminal);
+                assert!(
+                    (saved.mode == Mode::Direct)
+                        == matches!(id, "sync-proxy-direct" | "terminal-system")
+                );
+                assert!(
+                    (saved.source == Source::System)
+                        == matches!(id, "terminal-system" | "sync-proxy-manual")
+                );
             }
-        }).unwrap();
+        })
+        .unwrap();
     }
 
     #[test]
     fn nutstore_only_accepts_its_https_webdav_origin() {
         assert!(super::is_jianguoyun(super::JIANGUOYUN_DAV));
         assert!(super::is_jianguoyun("https://dav.jianguoyun.com/dav/同步"));
-        assert!(!super::is_jianguoyun("https://dav.jianguoyun.com.example.org/dav/"));
-        assert!(!super::is_jianguoyun("https://dav.jianguoyun.com:8443/dav/"));
-        assert!(!super::is_jianguoyun("https://dav.jianguoyun.com/dav/../elsewhere"));
+        assert!(!super::is_jianguoyun(
+            "https://dav.jianguoyun.com.example.org/dav/"
+        ));
+        assert!(!super::is_jianguoyun(
+            "https://dav.jianguoyun.com:8443/dav/"
+        ));
+        assert!(!super::is_jianguoyun(
+            "https://dav.jianguoyun.com/dav/../elsewhere"
+        ));
     }
 
     #[gpui_kit::test]
@@ -1783,30 +2001,47 @@ mod tests {
             username: "alice".into(),
         };
         let gist = Location::Gist("test-id".into());
-        for (location,secret) in [(dav.clone(),"dav-pass"),(gist.clone(),"gist-token")] {
-            config::save(data.path(),&*vault,&config::Saved {location},"test sync password",secret).unwrap();
+        for (location, secret) in [(dav.clone(), "dav-pass"), (gist.clone(), "gist-token")] {
+            config::save(
+                data.path(),
+                &*vault,
+                &config::Saved { location },
+                "test sync password",
+                secret,
+            )
+            .unwrap();
         }
-        let handle = cx.open_window(size(px(760.),px(660.)), |window,cx| {
-            let form = build_form(data.path().to_owned(),Store::open_in_memory().unwrap(),
-                vault.clone(),Rc::new(|_|panic!("switching must not sync")),window,cx);
+        let handle = cx.open_window(size(px(760.), px(660.)), |window, cx| {
+            let form = build_form(
+                data.path().to_owned(),
+                Store::open_in_memory().unwrap(),
+                vault.clone(),
+                Rc::new(|_| panic!("switching must not sync")),
+                window,
+                cx,
+            );
             let settings = cx.new(|_| TestSettings(form));
-            Root::new(settings,window,cx)
+            Root::new(settings, window, cx)
         });
-        cx.update_window(handle.into(), |_,window,cx| {
+        cx.update_window(handle.into(), |_, window, cx| {
             assert!(window.try_find("sync-now").is_none());
-            for expected in [&dav,&gist] {
+            for expected in [&dav, &gist] {
                 window.render_frame(cx);
-                window.click(("use-sync-profile",1usize),cx);
+                window.click(("use-sync-profile", 1usize), cx);
                 window.render_frame(cx);
-                assert_eq!(&config::load(data.path()).unwrap().unwrap().location,expected);
+                assert_eq!(
+                    &config::load(data.path()).unwrap().unwrap().location,
+                    expected
+                );
                 assert!(window.try_find("sync-setup-dialog").is_none());
             }
-            window.click(("forget-sync-profile",1usize),cx);
+            window.click(("forget-sync-profile", 1usize), cx);
             window.render_frame(cx);
-            window.click(("cancel-forget-profile",1usize),cx);
-            assert_eq!(config::profiles(data.path()).unwrap().len(),2);
+            window.click(("cancel-forget-profile", 1usize), cx);
+            assert_eq!(config::profiles(data.path()).unwrap().len(), 2);
             assert!(!data.path().join("device").exists());
-        }).unwrap();
+        })
+        .unwrap();
     }
 
     #[gpui_kit::test]
@@ -1815,53 +2050,68 @@ mod tests {
         cx.update(gpui_kit::init);
         let data = tempfile::tempdir().unwrap();
         let mut entity = None;
-        let handle = cx.open_window(size(px(760.),px(660.)), |window,cx| {
-            let form = build_form(data.path().to_owned(), Store::open_in_memory().unwrap(),
-                Arc::new(MemorySecretStore::default()), Rc::new(|_| panic!("unexpected sync")),window,cx);
+        let handle = cx.open_window(size(px(760.), px(660.)), |window, cx| {
+            let form = build_form(
+                data.path().to_owned(),
+                Store::open_in_memory().unwrap(),
+                Arc::new(MemorySecretStore::default()),
+                Rc::new(|_| panic!("unexpected sync")),
+                window,
+                cx,
+            );
             entity = Some(form.clone());
             let view = cx.new(|_| TestSettings(form));
-            Root::new(view,window,cx)
+            Root::new(view, window, cx)
         });
         let form = entity.unwrap();
-        cx.update_window(handle.into(), |_,window,cx| {
-            form.update(cx, |f,cx| {
-                f.compact=true;
+        cx.update_window(handle.into(), |_, window, cx| {
+            form.update(cx, |f, cx| {
+                f.compact = true;
                 f.handle_result(Err(anyhow::anyhow!("connection timed out")));
-                f.present_issue(window,cx);
+                f.present_issue(window, cx);
                 assert!(f.retain_quick());
                 assert!(f.issue_color(cx).is_some());
             });
             window.render_frame(cx);
             assert!(window.try_find("sync-issue").is_none());
-            window.click("quick-sync-review",cx);
+            window.click("quick-sync-review", cx);
             window.render_frame(cx);
             assert!(window.try_find("sync-copy-error").is_some());
-            window.click("sync-issue-cancel",cx);
+            window.click("sync-issue-cancel", cx);
             window.render_frame(cx);
-            form.update(cx, |f,cx| {
-                let items = ["host-a","host-b"].map(|name|Conflict{
-                    path:vec!["remote".into(),"hosts".into(),name.into(),"name".into()],
-                    object_name:Some(name.into()),base:None,
-                    local:Some("new".into()),remote:None,
+            form.update(cx, |f, cx| {
+                let items = ["host-a", "host-b"].map(|name| Conflict {
+                    path: vec!["remote".into(), "hosts".into(), name.into(), "name".into()],
+                    object_name: Some(name.into()),
+                    base: None,
+                    local: Some("new".into()),
+                    remote: None,
                 });
-                f.handle_result(Ok(Report{outcome:Outcome::Conflict(Merge::Conflicts(items.into())),versions:Default::default()}));
-                f.present_issue(window,cx);
+                f.handle_result(Ok(Report {
+                    outcome: Outcome::Conflict(Merge::Conflicts(items.into())),
+                    versions: Default::default(),
+                }));
+                f.present_issue(window, cx);
             });
             window.render_frame(cx);
-            window.click("quick-sync-review",cx);
+            window.click("quick-sync-review", cx);
             window.render_frame(cx);
-            window.click("sync-all-local",cx);
+            window.click("sync-all-local", cx);
             window.render_frame(cx);
-            window.click(("sync-choice",1usize),cx);
+            window.click(("sync-choice", 1usize), cx);
             window.render_frame(cx);
             let choices = &form.read(cx).choices;
-            assert_eq!(choices.len(),2);
-            assert_eq!(choices.values().copied().collect::<Vec<_>>(),vec![Side::Remote,Side::Local]);
-            window.click("sync-issue-cancel",cx);
+            assert_eq!(choices.len(), 2);
+            assert_eq!(
+                choices.values().copied().collect::<Vec<_>>(),
+                vec![Side::Remote, Side::Local]
+            );
+            window.click("sync-issue-cancel", cx);
             window.render_frame(cx);
             assert!(window.try_find("sync-issue").is_none());
-            assert_eq!(form.read(cx).choices.len(),2);
-        }).unwrap();
+            assert_eq!(form.read(cx).choices.len(), 2);
+        })
+        .unwrap();
     }
 
     #[gpui_kit::test]
@@ -1926,8 +2176,6 @@ mod tests {
             window.click("webdav-nutstore-preset", cx);
             window.render_frame(cx);
             assert!(window.try_find("nutstore-app-password-help").is_some());
-
-
         })
         .unwrap();
     }

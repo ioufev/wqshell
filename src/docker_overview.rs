@@ -21,7 +21,10 @@ use serde_json::Value;
 
 use crate::{
     dialog_input::selectable_detail,
-    docker::{self, Container, DockerAccess, ENGINE_INFO_FIELDS, Engine, SystemAccess, is_rootless, json_template},
+    docker::{
+        self, Container, DockerAccess, ENGINE_INFO_FIELDS, Engine, SystemAccess, is_rootless,
+        json_template,
+    },
     docker_compose::{Project, ProjectFiles},
     docker_session::{self, Target},
     i18n::t,
@@ -263,7 +266,6 @@ struct DockerColumnDrag(usize);
 const CONTAINERS_WIDTHS: [f32; 4] = [190., 160., 170., 190.];
 const IMAGES_WIDTHS: [f32; 5] = [190., 110., 125., 220., 95.];
 
-
 const SUMMARY_TEMPLATE: &str = r#"{{json .}}{{printf "	"}}{{json (.Label "com.docker.compose.project")}}{{printf "	"}}{{json (.Label "com.docker.compose.service")}}{{printf "	"}}{{json (.Label "com.docker.compose.project.working_dir")}}{{printf "	"}}{{json (.Label "com.docker.compose.project.config_files")}}"#;
 
 fn parse_summaries(output: &str) -> anyhow::Result<Vec<Summary>> {
@@ -349,16 +351,21 @@ struct ExportDirectory {
 }
 
 fn folder_listing(path: &str) -> String {
-    format!(r#"cd {} || exit 1
+    format!(
+        r#"cd {} || exit 1
 ls -a . >/dev/null || exit 1
 for dir in ./* ./.[!.]* ./..?*; do
     if [ -d "$dir" ]; then printf '%s\000' "${{dir#./}}"; fi
-done"#, shell_quote(path))
+done"#,
+        shell_quote(path)
+    )
 }
 
 impl ExportDirectory {
     fn browse(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
-        if self.loading { return; }
+        if self.loading {
+            return;
+        }
         if !path.starts_with('/') || path.chars().any(char::is_control) {
             window.push_notification(t!("Enter an absolute remote directory."), cx);
             return;
@@ -367,7 +374,8 @@ impl ExportDirectory {
             window.push_notification(t!("Docker requires an active SSH session."), cx);
             return;
         };
-        self.input.update(cx, |input, cx| input.set_value(path.clone(), window, cx));
+        self.input
+            .update(cx, |input, cx| input.set_value(path.clone(), window, cx));
         self.expanded = true;
         self.loading = true;
         self.error = None;
@@ -381,11 +389,16 @@ impl ExportDirectory {
                 while let Some(data) = stream.recv().await {
                     bytes.extend(data?);
                 }
-                Ok::<_, anyhow::Error>(bytes.split(|b| *b == 0)
-                    .filter_map(|entry| std::str::from_utf8(entry).ok())
-                    .filter(|name| !name.is_empty() && !name.chars().any(char::is_control))
-                    .map(str::to_owned).collect())
-            }.await;
+                Ok::<_, anyhow::Error>(
+                    bytes
+                        .split(|b| *b == 0)
+                        .filter_map(|entry| std::str::from_utf8(entry).ok())
+                        .filter(|name| !name.is_empty() && !name.chars().any(char::is_control))
+                        .map(str::to_owned)
+                        .collect(),
+                )
+            }
+            .await;
             let _ = view.update(cx, |this, cx| {
                 this.loading = false;
                 match result {
@@ -394,7 +407,8 @@ impl ExportDirectory {
                 }
                 cx.notify();
             });
-        }).detach();
+        })
+        .detach();
     }
 }
 
@@ -402,40 +416,110 @@ impl Render for ExportDirectory {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let path = self.input.read(cx).value().to_string();
         let root = path.trim_end_matches('/');
-        let parent = root.rsplit_once('/').map(|(p, _)| p).filter(|p| !p.is_empty()).unwrap_or("/").to_owned();
-        v_flex().gap_1().w_full()
-            .child(h_flex().gap_2()
-                .child(div().flex_1().min_w_0().child(crate::dialog_input::field_input(
-                    &self.input, cx, Input::new(&self.input).small().disabled(self.expanded))))
-                .child(Button::new("export-browse").small().icon(IconName::FolderOpen)
-                    .label(if self.expanded { t!("Select folder") } else { t!("Choose folder") })
-                    .disabled(self.loading)
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        if this.expanded {
-                            this.expanded = false;
-                            cx.notify();
-                        } else {
-                            let value = this.input.read(cx).value();
-                            let path = value.trim();
-                            this.browse(if path.is_empty() { "/".into() } else { path.into() }, window, cx);
-                        }
-                    }))))
-            .when(self.expanded, |panel| panel
-                .child(Button::new("export-up").small().label(t!("Parent directory"))
-                    .disabled(root.is_empty() || self.loading)
-                    .on_click(cx.listener(move |this, _, window, cx| this.browse(parent.clone(), window, cx))))
-                .child(v_flex().id("export-folders").h(px(160.)).overflow_y_scroll().track_scroll(&self.scroll)
-                    .when(self.loading, |list| list.child(Icon::new(IconName::LoaderCircle)))
-                    .when_some(self.error.clone(), |list, err| list.child(err))
-                    .when(!self.loading && self.error.is_none() && self.folders.is_empty(), |list| list.child(t!("(empty)")))
-                    .children(self.folders.iter().enumerate().map(|(i, name)| {
-                        let next = format!("{root}/{name}");
-                        h_flex().id(("export-dir", i)).w_full().min_w_0().h(px(28.)).flex_none().gap_2().px_2()
-                            .cursor_pointer().hover(|row| row.bg(cx.theme().accent))
-                            .child(div().flex_none().child(Icon::new(IconName::Folder).small()))
-                            .child(crate::sftp::directory_label(("export-dir-name", i), name))
-                            .on_click(cx.listener(move |this, _, window, cx| this.browse(next.clone(), window, cx)))
-                    }))))
+        let parent = root
+            .rsplit_once('/')
+            .map(|(p, _)| p)
+            .filter(|p| !p.is_empty())
+            .unwrap_or("/")
+            .to_owned();
+        v_flex()
+            .gap_1()
+            .w_full()
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(crate::dialog_input::field_input(
+                                &self.input,
+                                cx,
+                                Input::new(&self.input).small().disabled(self.expanded),
+                            )),
+                    )
+                    .child(
+                        Button::new("export-browse")
+                            .small()
+                            .icon(IconName::FolderOpen)
+                            .label(if self.expanded {
+                                t!("Select folder")
+                            } else {
+                                t!("Choose folder")
+                            })
+                            .disabled(self.loading)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                if this.expanded {
+                                    this.expanded = false;
+                                    cx.notify();
+                                } else {
+                                    let value = this.input.read(cx).value();
+                                    let path = value.trim();
+                                    this.browse(
+                                        if path.is_empty() {
+                                            "/".into()
+                                        } else {
+                                            path.into()
+                                        },
+                                        window,
+                                        cx,
+                                    );
+                                }
+                            })),
+                    ),
+            )
+            .when(self.expanded, |panel| {
+                panel
+                    .child(
+                        Button::new("export-up")
+                            .small()
+                            .label(t!("Parent directory"))
+                            .disabled(root.is_empty() || self.loading)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.browse(parent.clone(), window, cx)
+                            })),
+                    )
+                    .child(
+                        v_flex()
+                            .id("export-folders")
+                            .h(px(160.))
+                            .overflow_y_scroll()
+                            .track_scroll(&self.scroll)
+                            .when(self.loading, |list| {
+                                list.child(Icon::new(IconName::LoaderCircle))
+                            })
+                            .when_some(self.error.clone(), |list, err| list.child(err))
+                            .when(
+                                !self.loading && self.error.is_none() && self.folders.is_empty(),
+                                |list| list.child(t!("(empty)")),
+                            )
+                            .children(self.folders.iter().enumerate().map(|(i, name)| {
+                                let next = format!("{root}/{name}");
+                                h_flex()
+                                    .id(("export-dir", i))
+                                    .w_full()
+                                    .min_w_0()
+                                    .h(px(28.))
+                                    .flex_none()
+                                    .gap_2()
+                                    .px_2()
+                                    .cursor_pointer()
+                                    .hover(|row| row.bg(cx.theme().accent))
+                                    .child(
+                                        div()
+                                            .flex_none()
+                                            .child(Icon::new(IconName::Folder).small()),
+                                    )
+                                    .child(crate::sftp::directory_label(
+                                        ("export-dir-name", i),
+                                        name,
+                                    ))
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.browse(next.clone(), window, cx)
+                                    }))
+                            })),
+                    )
+            })
     }
 }
 
@@ -573,7 +657,10 @@ impl DockerOverview {
         self.busy = true;
         cx.notify();
         cx.spawn_in(window, async move |view, cx| {
-            let output = reply.await.map_err(anyhow::Error::from).and_then(|result| result);
+            let output = reply
+                .await
+                .map_err(anyhow::Error::from)
+                .and_then(|result| result);
             let _ = view.update_in(cx, |this, window, cx| {
                 if this.request != request {
                     return;
@@ -1266,7 +1353,7 @@ fn format_duration(seconds: u64) -> String {
         seconds % 60
     );
     if seconds >= 86400 {
-        t!("{days}d {clock}",days=seconds/86400,clock=clock).into_owned()
+        t!("{days}d {clock}", days = seconds / 86400, clock = clock).into_owned()
     } else {
         clock
     }
@@ -1390,7 +1477,13 @@ impl DockerOverview {
                                 .gap_2()
                                 .child(technical(mirror.clone().into()).flex_1().min_w_0())
                                 .child(
-                                    gpui_kit::component::clipboard::Clipboard::new(("copy-docker-registry-mirror", index)).small().tooltip(t!("Copy")).value(address),
+                                    gpui_kit::component::clipboard::Clipboard::new((
+                                        "copy-docker-registry-mirror",
+                                        index,
+                                    ))
+                                    .small()
+                                    .tooltip(t!("Copy"))
+                                    .value(address),
                                 )
                         },
                     )),
@@ -1925,9 +2018,7 @@ impl DockerOverview {
                                         .gap_2()
                                         .text_color(cx.theme().muted_foreground)
                                         .child("↳")
-                                        .child(
-                                            container_link.flex_1(),
-                                        ),
+                                        .child(container_link.flex_1()),
                                 ),
                         )
                         .child(
@@ -2306,15 +2397,22 @@ impl DockerOverview {
         let actions = Lifecycle::available(&container.state);
         let running = container.state == "running";
         let forward = self.forward.clone();
-        let published = if running && self.instances.get(self.active).is_some_and(|(_, instance)| {
-            instance.endpoint.is_empty() || instance.endpoint.starts_with("unix://")
-        }) {
+        let published = if running
+            && self
+                .instances
+                .get(self.active)
+                .is_some_and(|(_, instance)| {
+                    instance.endpoint.is_empty() || instance.endpoint.starts_with("unix://")
+                }) {
             crate::forward_target::published(&container.names, &row.ports)
-        } else { Vec::new() };
+        } else {
+            Vec::new()
+        };
         let details_id = id.clone();
-        let files_target = self.instances.get(self.active).map(|(engine, instance)| {
-            (*engine, instance.id.clone(), container.id.clone())
-        });
+        let files_target = self
+            .instances
+            .get(self.active)
+            .map(|(engine, instance)| (*engine, instance.id.clone(), container.id.clone()));
         let open_files = self.open_files.clone();
         let [name_width, status_width, image_width, port_width] = self.container_widths;
         let busy = self.busy;
@@ -2383,7 +2481,8 @@ impl DockerOverview {
                 v_flex()
                     .w(px(name_width))
                     .flex_none()
-                    .pr_2().pl(px(visual::TOOL_CONTENT_LEFT))
+                    .pr_2()
+                    .pl(px(visual::TOOL_CONTENT_LEFT))
                     .min_w_0()
                     .text_sm()
                     .child(div().truncate().child(container.names.clone()))
@@ -2465,22 +2564,22 @@ impl DockerOverview {
                             "docker-row-files-{}",
                             container.id
                         )))
-                            .small()
-                            .tool_action(IconName::FolderOpen, !running || files_target.is_none())
-                            .label(t!("Container files"))
-                            .on_click(move |_, window, cx| {
-                                cx.stop_propagation();
-                                if let Some((engine, instance, container)) = &files_target {
-                                    open_files(
-                                        *engine,
-                                        instance.clone(),
-                                        container.clone(),
-                                        Destination::Container(None),
-                                        window,
-                                        cx,
-                                    );
-                                }
-                            }),
+                        .small()
+                        .tool_action(IconName::FolderOpen, !running || files_target.is_none())
+                        .label(t!("Container files"))
+                        .on_click(move |_, window, cx| {
+                            cx.stop_propagation();
+                            if let Some((engine, instance, container)) = &files_target {
+                                open_files(
+                                    *engine,
+                                    instance.clone(),
+                                    container.clone(),
+                                    Destination::Container(None),
+                                    window,
+                                    cx,
+                                );
+                            }
+                        }),
                     )
                     .child(Self::log_button(direct.clone()))
                     .child(
@@ -2592,7 +2691,14 @@ impl DockerOverview {
                         widths[index] = ((drag.event.position.x - drag.bounds.left()).as_f32()
                             - left)
                             .clamp(72., 720.);
-                        crate::columns::save(if this.show_images {"images"} else {"containers"}, widths.to_vec());
+                        crate::columns::save(
+                            if this.show_images {
+                                "images"
+                            } else {
+                                "containers"
+                            },
+                            widths.to_vec(),
+                        );
                         cx.notify();
                     }
                 }),
@@ -2628,17 +2734,28 @@ impl DockerOverview {
                                     .h_full()
                                     .flex_none()
                                     .cursor(CursorStyle::ResizeLeftRight)
-                                    .on_click(cx.listener(move |this, ev: &gpui_kit::ClickEvent, _, cx| {
-                                        if ev.click_count() != 2 { return; }
-                                        if this.show_images {
-                                            this.image_widths[index] = IMAGES_WIDTHS[index];
-                                            crate::columns::save("images", this.image_widths.to_vec());
-                                        } else {
-                                            this.container_widths[index] = CONTAINERS_WIDTHS[index];
-                                            crate::columns::save("containers", this.container_widths.to_vec());
-                                        }
-                                        cx.notify();
-                                    }))
+                                    .on_click(cx.listener(
+                                        move |this, ev: &gpui_kit::ClickEvent, _, cx| {
+                                            if ev.click_count() != 2 {
+                                                return;
+                                            }
+                                            if this.show_images {
+                                                this.image_widths[index] = IMAGES_WIDTHS[index];
+                                                crate::columns::save(
+                                                    "images",
+                                                    this.image_widths.to_vec(),
+                                                );
+                                            } else {
+                                                this.container_widths[index] =
+                                                    CONTAINERS_WIDTHS[index];
+                                                crate::columns::save(
+                                                    "containers",
+                                                    this.container_widths.to_vec(),
+                                                );
+                                            }
+                                            cx.notify();
+                                        },
+                                    ))
                                     .on_drag(DockerColumnDrag(index), |_, _, _, cx| {
                                         cx.new(|_| Empty)
                                     })
@@ -2748,39 +2865,61 @@ impl DockerOverview {
             let save = format!("{docker} image save -- {}", shell_quote(&reference));
             let check = check.clone();
             let name = name.clone();
-            alert.title(t!("Save image on server"))
-                .description(v_flex().gap_2()
-                    .child(t!("Remote directory"))
-                    .child(picker.clone())
-                    .child(name.clone())
-                    .child(t!("Download the archive from Files.")))
-                .button_props(DialogButtonProps::default()
-                    .show_cancel(true)
-                    .cancel_text(t!("Cancel"))
-                    .ok_text(t!("Export image"))
-                    .on_ok(move |_, window, cx| {
-                        let value = field.read(cx).value();
-                        let dir = value.trim();
-                        if !dir.starts_with('/') || dir.chars().any(char::is_control) {
-                            window.push_notification(t!("Enter an absolute remote directory."), cx);
-                            return false;
-                        }
-                        let dir = dir.trim_end_matches('/');
-                        let dest = format!("{dir}/{name}");
-                        let work = format!("{dir}/.wqshell-{}", uuid::Uuid::new_v4());
-                        let cmd = format!("{check}; sh -c {} export {} {} {} {save}",
-                            shell_quote(include_str!("docker_export.sh")), shell_quote(&dest),
-                            shell_quote(&work), shell_quote(&t!("Archive already exists")));
-                        let _ = view.update(cx, |this, cx| {
-                            this.start_export(cmd, dest, work, window, cx);
-                        });
-                        true
-                    }))
+            alert
+                .title(t!("Save image on server"))
+                .description(
+                    v_flex()
+                        .gap_2()
+                        .child(t!("Remote directory"))
+                        .child(picker.clone())
+                        .child(name.clone())
+                        .child(t!("Download the archive from Files.")),
+                )
+                .button_props(
+                    DialogButtonProps::default()
+                        .show_cancel(true)
+                        .cancel_text(t!("Cancel"))
+                        .ok_text(t!("Export image"))
+                        .on_ok(move |_, window, cx| {
+                            let value = field.read(cx).value();
+                            let dir = value.trim();
+                            if !dir.starts_with('/') || dir.chars().any(char::is_control) {
+                                window.push_notification(
+                                    t!("Enter an absolute remote directory."),
+                                    cx,
+                                );
+                                return false;
+                            }
+                            let dir = dir.trim_end_matches('/');
+                            let dest = format!("{dir}/{name}");
+                            let work = format!("{dir}/.wqshell-{}", uuid::Uuid::new_v4());
+                            let cmd = format!(
+                                "{check}; sh -c {} export {} {} {} {save}",
+                                shell_quote(include_str!("docker_export.sh")),
+                                shell_quote(&dest),
+                                shell_quote(&work),
+                                shell_quote(&t!("Archive already exists"))
+                            );
+                            let _ = view.update(cx, |this, cx| {
+                                this.start_export(cmd, dest, work, window, cx);
+                            });
+                            true
+                        }),
+                )
         });
     }
 
-    fn start_export(&mut self, command: String, dest: String, work: String, window: &mut Window, cx: &mut Context<Self>) {
-        if self.busy || self.access.read(cx).elevated() { return; }
+    fn start_export(
+        &mut self,
+        command: String,
+        dest: String,
+        work: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.busy || self.access.read(cx).elevated() {
+            return;
+        }
         let Some(writer) = self.terminal.read(cx).session_writer() else {
             window.push_notification(t!("Docker requires an active SSH session."), cx);
             return;
@@ -2803,10 +2942,14 @@ impl DockerOverview {
                         })?;
                     }
                 }
-                ensure!(output.ends_with(b"saved\n") || output.ends_with(b"stopped\n"),
-                    "{}", t!("Docker returned an empty image archive."));
+                ensure!(
+                    output.ends_with(b"saved\n") || output.ends_with(b"stopped\n"),
+                    "{}",
+                    t!("Docker returned an empty image archive.")
+                );
                 Ok::<_, anyhow::Error>(output.ends_with(b"saved\n"))
-            }.await;
+            }
+            .await;
             let _ = view.update_in(cx, |this, window, cx| {
                 this.busy = false;
                 this.export = None;
@@ -2823,12 +2966,17 @@ impl DockerOverview {
                 window.push_notification(message, cx);
                 cx.notify();
             });
-        }).detach();
+        })
+        .detach();
     }
 
     fn stop_export(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((_, work)) = &self.export else { return };
-        if work.is_empty() { return; }
+        let Some((_, work)) = &self.export else {
+            return;
+        };
+        if work.is_empty() {
+            return;
+        }
         let Some(writer) = self.terminal.read(cx).session_writer() else {
             window.push_notification(t!("Docker requires an active SSH session."), cx);
             return;
@@ -2839,12 +2987,17 @@ impl DockerOverview {
             let result = async { reply?.await? }.await;
             if let Err(error) = result {
                 let _ = view.update_in(cx, |this, window, cx| {
-                    if this.export.as_ref().is_some_and(|(_, active)| active == &work) {
+                    if this
+                        .export
+                        .as_ref()
+                        .is_some_and(|(_, active)| active == &work)
+                    {
                         window.push_notification(error.to_string(), cx);
                     }
                 });
             }
-        }).detach();
+        })
+        .detach();
     }
 
     fn finish_image_transfer(
@@ -2877,7 +3030,11 @@ impl DockerOverview {
             let view = view.clone();
             alert
                 .title(t!("Pull image"))
-                .description(crate::dialog_input::field_input(&input, cx, Input::new(&input).small()))
+                .description(crate::dialog_input::field_input(
+                    &input,
+                    cx,
+                    Input::new(&input).small(),
+                ))
                 .button_props(
                     DialogButtonProps::default()
                         .show_cancel(true)
@@ -3025,7 +3182,10 @@ impl DockerOverview {
                     .items_center()
                     .border_b_1()
                     .border_color(visual::subtle_divider(cx))
-                    .child(Self::table_cell(repository, row.repository.clone()).pl(px(visual::TOOL_CONTENT_LEFT)))
+                    .child(
+                        Self::table_cell(repository, row.repository.clone())
+                            .pl(px(visual::TOOL_CONTENT_LEFT)),
+                    )
                     .child(Self::table_cell(tag, row.tag.clone()))
                     .child(Self::table_cell(id, short_id.to_owned()))
                     .child(Self::table_cell(digest, row.digest.clone()))
@@ -3247,7 +3407,8 @@ impl Render for DockerOverview {
             };
             rows.push(
                 div()
-                    .p_3().pl(px(visual::TOOL_CONTENT_LEFT))
+                    .p_3()
+                    .pl(px(visual::TOOL_CONTENT_LEFT))
                     .text_sm()
                     .text_color(cx.theme().muted_foreground)
                     .child(message)
@@ -3268,7 +3429,8 @@ impl Render for DockerOverview {
             .overflow_hidden()
             .child(
                 h_flex()
-                    .pr_2().pl(px(visual::TOOL_CONTENT_LEFT))
+                    .pr_2()
+                    .pl(px(visual::TOOL_CONTENT_LEFT))
                     .gap_2()
                     .h(px(40.))
                     .flex_none()
@@ -3334,9 +3496,10 @@ impl Render for DockerOverview {
                                 )
                             }),
                     )
-                    .when(self.elevated || self.system_access.is_some_and(SystemAccess::needs_sudo), |row| {
-                        row.child(docker::sudo_button(&self.access, self.busy, cx))
-                    })
+                    .when(
+                        self.elevated || self.system_access.is_some_and(SystemAccess::needs_sudo),
+                        |row| row.child(docker::sudo_button(&self.access, self.busy, cx)),
+                    )
                     .child(
                         Button::new("docker-instance-details")
                             .small()
@@ -3355,17 +3518,35 @@ impl Render for DockerOverview {
                     ),
             )
             .when_some(self.export.clone(), |view, (dest, work)| {
-                view.child(h_flex().pr_2().pl(px(visual::TOOL_CONTENT_LEFT)).py_1().gap_2()
-                    .child(div().flex_1().min_w_0().truncate()
-                        .child(format!("{} · {dest}", t!("Export image"))))
-                    .child(Button::new("docker-stop-export").small()
-                        .label(t!("Stop export")).disabled(work.is_empty())
-                        .on_click(cx.listener(|this, _, window, cx| this.stop_export(window, cx)))))
+                view.child(
+                    h_flex()
+                        .pr_2()
+                        .pl(px(visual::TOOL_CONTENT_LEFT))
+                        .py_1()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .child(format!("{} · {dest}", t!("Export image"))),
+                        )
+                        .child(
+                            Button::new("docker-stop-export")
+                                .small()
+                                .label(t!("Stop export"))
+                                .disabled(work.is_empty())
+                                .on_click(
+                                    cx.listener(|this, _, window, cx| this.stop_export(window, cx)),
+                                ),
+                        ),
+                )
             })
             .when(self.changing, |view| {
                 view.child(
                     div()
-                        .pr_2().pl(px(visual::TOOL_CONTENT_LEFT))
+                        .pr_2()
+                        .pl(px(visual::TOOL_CONTENT_LEFT))
                         .py_1()
                         .text_xs()
                         .text_color(cx.theme().muted_foreground)
@@ -3373,24 +3554,52 @@ impl Render for DockerOverview {
                 )
             })
             .when(self.elevated, |view| {
-                view.child(div().pr_2().pl(px(visual::TOOL_CONTENT_LEFT)).py_1().text_xs().child(t!("System Docker · sudo inspection")))
-            })
-            .when_some(self.system_access.and_then(SystemAccess::group_hint).filter(|_| !self.elevated), |view, hint| {
-                view.child(div().pr_2().pl(px(visual::TOOL_CONTENT_LEFT)).py_1().text_xs().child(hint))
-            })
-            .when_some(self.access.read(cx).error.clone().or_else(|| self.error.clone()), |view, error| {
                 view.child(
                     div()
-                        .pr_2().pl(px(visual::TOOL_CONTENT_LEFT))
+                        .pr_2()
+                        .pl(px(visual::TOOL_CONTENT_LEFT))
                         .py_1()
-                        .text_sm()
-                        .text_color(cx.theme().danger)
-                        .child(error),
+                        .text_xs()
+                        .child(t!("System Docker · sudo inspection")),
                 )
             })
+            .when_some(
+                self.system_access
+                    .and_then(SystemAccess::group_hint)
+                    .filter(|_| !self.elevated),
+                |view, hint| {
+                    view.child(
+                        div()
+                            .pr_2()
+                            .pl(px(visual::TOOL_CONTENT_LEFT))
+                            .py_1()
+                            .text_xs()
+                            .child(hint),
+                    )
+                },
+            )
+            .when_some(
+                self.access
+                    .read(cx)
+                    .error
+                    .clone()
+                    .or_else(|| self.error.clone()),
+                |view, error| {
+                    view.child(
+                        div()
+                            .pr_2()
+                            .pl(px(visual::TOOL_CONTENT_LEFT))
+                            .py_1()
+                            .text_sm()
+                            .text_color(cx.theme().danger)
+                            .child(error),
+                    )
+                },
+            )
             .child(
                 h_flex()
-                    .p_2().pl(px(visual::TOOL_CONTENT_LEFT))
+                    .p_2()
+                    .pl(px(visual::TOOL_CONTENT_LEFT))
                     .gap_1()
                     .flex_none()
                     .child(
@@ -3418,7 +3627,11 @@ impl Render for DockerOverview {
                             })),
                     )
                     .child(
-                        crate::dialog_input::tool_search(&self.search, "docker-container-search", cx)
+                        crate::dialog_input::tool_search(
+                            &self.search,
+                            "docker-container-search",
+                            cx,
+                        )
                         .w(px(280.))
                         .min_w_0(),
                     )
@@ -3528,9 +3741,7 @@ mod tests {
 
     impl Render for DialogHarness {
         fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-            div()
-                .size_full()
-                .child(self.0.clone())
+            div().size_full().child(self.0.clone())
         }
     }
     use serde_json::{Value, json};
@@ -3620,8 +3831,10 @@ esac
         std::fs::create_dir(base.join(".hidden")).unwrap();
         std::fs::write(base.join("file.tar"), b"file").unwrap();
         let output = Command::new("sh")
-            .arg("-c").arg(super::folder_listing(base.to_str().unwrap()))
-            .output().unwrap();
+            .arg("-c")
+            .arg(super::folder_listing(base.to_str().unwrap()))
+            .output()
+            .unwrap();
         assert!(output.status.success());
         assert_eq!(output.stdout, "镜像 1\0.hidden\0".as_bytes());
     }
@@ -3632,10 +3845,15 @@ esac
         let dir = tempfile::tempdir().unwrap();
         let dest = dir.path().join("my image.tar");
         let work = dir.path().join(".staging");
-        let run = |script: &str| Command::new("sh")
-            .args(["-c", include_str!("docker_export.sh"), "export"])
-            .arg(&dest).arg(&work).args(["exists", "sh", "-c", script])
-            .output().unwrap();
+        let run = |script: &str| {
+            Command::new("sh")
+                .args(["-c", include_str!("docker_export.sh"), "export"])
+                .arg(&dest)
+                .arg(&work)
+                .args(["exists", "sh", "-c", script])
+                .output()
+                .unwrap()
+        };
         assert!(!run("printf partial; exit 2").status.success());
         assert!(!dest.exists() && !work.exists());
         let stop = run(&format!("rmdir '{}/running'; exec sleep 5", work.display()));
@@ -3686,8 +3904,7 @@ esac
         assert!(ports.contains(&(Some("[::1]:8080".into()), "80".into(), "TCP".into())));
         assert!(ports.contains(&(None, "53".into(), "UDP".into())));
         assert!(
-            restart_policy(&json!({"Name":"on-failure","MaximumRetryCount":3}))
-                .0 == "on-failure:3"
+            restart_policy(&json!({"Name":"on-failure","MaximumRetryCount":3})).0 == "on-failure:3"
         );
     }
 
@@ -3764,11 +3981,11 @@ esac
             .map(|line| serde_json::from_str(line).unwrap())
             .collect();
         assert_eq!(details[0]["state"], "running");
-        assert!(
-            port_bindings(&details[0]["ports"])
-                .iter()
-                .any(|port| port.0.as_deref().is_some_and(|s| s.starts_with("127.0.0.1:")))
-        );
+        assert!(port_bindings(&details[0]["ports"]).iter().any(|port| {
+            port.0
+                .as_deref()
+                .is_some_and(|s| s.starts_with("127.0.0.1:"))
+        }));
         assert!(details[1]["arch"].is_string());
         let images = shell(&image_list_command(Engine::Current, &instance.id));
         let images: Vec<ImageRow> = images
@@ -3843,8 +4060,8 @@ esac
                 }
                 assert!(w.find((key, i)).visible());
                 if key == "docker-detail-mount-source" && i == 0 {
-                    let center = w.find((key,i)).bounds().center();
-                    w.drag(center,gpui_kit::point(center.x + px(36.), center.y),cx);
+                    let center = w.find((key, i)).bounds().center();
+                    w.drag(center, gpui_kit::point(center.x + px(36.), center.y), cx);
                     w.render_frame(cx);
                     assert!(w.find("docker-inspection").visible());
                     assert!(opened.borrow().is_empty());
@@ -3857,25 +4074,32 @@ esac
         }
         let draft = Rc::new(std::cell::RefCell::new(None));
         let result = draft.clone();
-        actions.forward = Some(Rc::new(move |target,http,_,_| {
-            result.replace(Some((target,http)));
+        actions.forward = Some(Rc::new(move |target, http, _, _| {
+            result.replace(Some((target, http)));
         }));
-        let data = Rc::new((data,Value::Null));
-        cx.update_window(handle.into(),|_,w,cx|{
-            super::inspection_dialog(w,cx,move |_|Some(Some((data.clone(),Some(actions.clone())))));
+        let data = Rc::new((data, Value::Null));
+        cx.update_window(handle.into(), |_, w, cx| {
+            super::inspection_dialog(w, cx, move |_| {
+                Some(Some((data.clone(), Some(actions.clone()))))
+            });
             w.render_frame(cx);
-            w.right_click(("docker-detail-ports",0usize),cx);
-        }).unwrap();
+            w.right_click(("docker-detail-ports", 0usize), cx);
+        })
+        .unwrap();
         cx.run_until_parked();
-        cx.update_window(handle.into(),|_,w,cx|{
+        cx.update_window(handle.into(), |_, w, cx| {
             w.render_frame(cx);
-            w.press("down",cx);
-            w.press("enter",cx);
-        }).unwrap();
+            w.press("down", cx);
+            w.press("enter", cx);
+        })
+        .unwrap();
         cx.run_until_parked();
-        let (target,http)=draft.take().expect("TCP forwarding action");
+        let (target, http) = draft.take().expect("TCP forwarding action");
         assert!(!http);
-        assert_eq!((target.name.as_str(),target.host.as_str(),target.port),("example","127.0.0.1",8080));
+        assert_eq!(
+            (target.name.as_str(), target.host.as_str(), target.port),
+            ("example", "127.0.0.1", 8080)
+        );
         let got = opened.borrow();
         assert!(matches!(&got[0],Destination::Host(p) if p=="/srv/example.conf"));
         assert!(matches!(&got[1],Destination::Container(Some(p)) if p=="/etc/example.conf"));

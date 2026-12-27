@@ -3,7 +3,17 @@ use gpui_kit::component::table::{Column, TableDelegate, TableEvent, TableState};
 
 pub(super) type State = TableState<Network>;
 // Keep the PID text width when replacing the small table’s 6px inset.
-const WIDTHS: [f32; 9] = [104. + visual::TOOL_CONTENT_LEFT - 6., 116., 136., 72., 104., 104., 104., 104., 108.];
+const WIDTHS: [f32; 9] = [
+    104. + visual::TOOL_CONTENT_LEFT - 6.,
+    116.,
+    136.,
+    72.,
+    104.,
+    104.,
+    104.,
+    104.,
+    108.,
+];
 pub(super) struct Network {
     pub rows: Vec<NetworkGroup>,
     forward: crate::forward_target::Open,

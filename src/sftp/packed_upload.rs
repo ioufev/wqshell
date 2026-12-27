@@ -2,7 +2,9 @@ use std::{future::Future, path::PathBuf, sync::Arc};
 
 use anyhow::Context as _;
 
-use super::{DroppedUpload, TransferUpdate, join_posix, pack_paths, valid_remote_name, TransferMode};
+use super::{
+    DroppedUpload, TransferMode, TransferUpdate, join_posix, pack_paths, valid_remote_name,
+};
 use crate::i18n::t;
 
 type Target = Option<wqshell_sftp::UploadTarget>;
@@ -57,10 +59,13 @@ impl PackedItem {
             {
                 return None;
             }
-            (size, FileCheckpoint::Upload {
-                target: self.expected.clone(),
-                state: Default::default(),
-            })
+            (
+                size,
+                FileCheckpoint::Upload {
+                    target: self.expected.clone(),
+                    state: Default::default(),
+                },
+            )
         } else {
             let mut entries = Vec::new();
             self.collect(String::new(), overwrite, &mut entries);
@@ -78,7 +83,6 @@ impl PackedItem {
             checkpoint: Arc::new(tokio::sync::Mutex::new(checkpoint)),
         })
     }
-
 
     pub(super) fn inspect<'a>(
         local: PathBuf,
@@ -347,15 +351,24 @@ pub(super) async fn upload(
         None
     } else {
         let compressed = plan.mode == TransferMode::Gzip;
-        let phase = if compressed { t!("Compressing upload…") } else { t!("Packing upload…") };
+        let phase = if compressed {
+            t!("Compressing upload…")
+        } else {
+            t!("Packing upload…")
+        };
         let mut profile = Profile::default();
         for item in items {
             profile.visit(item);
         }
-        progress(TransferUpdate::Phase(t!(
-            "{phase} {count} files · {size}",
-            phase = phase, count = profile.files, size = super::format_size(profile.total as u64)
-        ).into_owned()));
+        progress(TransferUpdate::Phase(
+            t!(
+                "{phase} {count} files · {size}",
+                phase = phase,
+                count = profile.files,
+                size = super::format_size(profile.total as u64)
+            )
+            .into_owned(),
+        ));
         let archive = tempfile::NamedTempFile::new()?;
         let result = if compressed {
             pack_paths(&plan.paths, archive.path()).await
@@ -364,8 +377,13 @@ pub(super) async fn upload(
         };
         match result {
             Ok(()) => Some(archive),
-            Err(error) if error.downcast_ref::<std::io::Error>()
-                .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound) => None,
+            Err(error)
+                if error
+                    .downcast_ref::<std::io::Error>()
+                    .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound) =>
+            {
+                None
+            }
             Err(error) => return Err(error),
         }
     };
@@ -382,9 +400,15 @@ pub(super) async fn upload(
     let content = join_posix(&path, "content");
     sftp.create_dir(&content).await?;
     let uploaded = if let Some(archive) = archive {
-        let filename = if plan.mode == TransferMode::Tar { "upload.tar" } else { "upload.tar.gz" };
+        let filename = if plan.mode == TransferMode::Tar {
+            "upload.tar"
+        } else {
+            "upload.tar.gz"
+        };
         let path = join_posix(&path, filename);
-        progress(TransferUpdate::UploadSize(archive.as_file().metadata()?.len()));
+        progress(TransferUpdate::UploadSize(
+            archive.as_file().metadata()?.len(),
+        ));
         let bytes = sftp
             .upload_new(archive.path(), &path, |bytes| {
                 progress(TransferUpdate::Bytes(bytes))
@@ -443,21 +467,40 @@ mod tests {
     fn smart_upload_uses_size_and_type_across_the_whole_tree() {
         use TransferMode::*;
         let file = |name: &str, size| PackedItem {
-            local: name.into(), name: name.into(), directory: false, expected: None,
-            source: Some((size, std::time::UNIX_EPOCH)), children: vec![],
+            local: name.into(),
+            name: name.into(),
+            directory: false,
+            expected: None,
+            source: Some((size, std::time::UNIX_EPOCH)),
+            children: vec![],
         };
         let folder = |children| PackedItem {
-            local: "dist".into(), name: "dist".into(), directory: true, expected: None,
-            source: None, children,
+            local: "dist".into(),
+            name: "dist".into(),
+            directory: true,
+            expected: None,
+            source: None,
+            children,
         };
         assert_eq!(resolve_mode(Gzip, &[file("single.js", 100)]), Direct);
         assert_eq!(resolve_mode(Auto, &[folder(vec![])]), Direct);
-        assert_eq!(resolve_mode(Auto, &[file("app.JAR", 50), file("app.war", 10)]), Direct);
-        let dist = folder(vec![file("index.html", 10), folder(vec![file("app.js", 50)])]);
+        assert_eq!(
+            resolve_mode(Auto, &[file("app.JAR", 50), file("app.war", 10)]),
+            Direct
+        );
+        let dist = folder(vec![
+            file("index.html", 10),
+            folder(vec![file("app.js", 50)]),
+        ]);
         assert_eq!(resolve_mode(Auto, std::slice::from_ref(&dist)), Gzip);
         assert_eq!(resolve_mode(Direct, &[dist]), Direct);
-        assert_eq!(resolve_mode(Auto, &[folder(vec![file("db.sql", 256 << 20)])]), Direct);
-        let images = (0..20).map(|_| file("picture.JPG", 100)).collect::<Vec<_>>();
+        assert_eq!(
+            resolve_mode(Auto, &[folder(vec![file("db.sql", 256 << 20)])]),
+            Direct
+        );
+        let images = (0..20)
+            .map(|_| file("picture.JPG", 100))
+            .collect::<Vec<_>>();
         assert_eq!(resolve_mode(Auto, &images[..19]), Direct);
         assert_eq!(resolve_mode(Auto, &images), Tar);
         assert_eq!(resolve_mode(Gzip, &images), Gzip);
@@ -578,11 +621,16 @@ async fn packed_upload_extracts_merges_skips_and_overwrites() -> anyhow::Result<
         while std::fs::read_dir(destination.path()).unwrap().count() != 1 {
             tokio::time::sleep(std::time::Duration::from_millis(25)).await;
         }
-    }).await?;
+    })
+    .await?;
     assert_eq!(std::fs::read(target.join("config.yaml"))?, b"old");
     assert!(!target.join("new.txt").exists());
 
-    for (overwrite, mode) in [(false, TransferMode::Gzip), (true, TransferMode::Tar), (true, TransferMode::Direct)] {
+    for (overwrite, mode) in [
+        (false, TransferMode::Gzip),
+        (true, TransferMode::Tar),
+        (true, TransferMode::Direct),
+    ] {
         plan.mode = mode;
         let item = PackedItem::inspect(source.clone(), &sftp, Some(plan.directory.clone())).await?;
         upload(&sftp, &plan, &[item], overwrite, |_| {}).await?;

@@ -50,8 +50,8 @@ pub(crate) fn category(key: &str) -> usize {
         "fnos" | "dsm" | "qts" | "ugos" | "tos" => 3,
         "openeuler" | "kylin" | "uos" | "deepin" | "anolis" | "alinux" | "tencentos"
         | "opencloudos" | "openkylin" | "euleros" | "neokylin" | "nfs" => 2,
-        "ubuntu" | "debian" | "centos" | "rocky" | "almalinux" | "rhel" | "linux"
-        | "windows" | "macos" => 1,
+        "ubuntu" | "debian" | "centos" | "rocky" | "almalinux" | "rhel" | "linux" | "windows"
+        | "macos" => 1,
         _ => 4,
     }
 }

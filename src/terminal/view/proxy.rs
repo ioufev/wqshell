@@ -253,14 +253,20 @@ impl TerminalView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.proxy_pending || self.proxy_endpoint().is_some() || (endpoint.is_none() && self.integration_active()) {
+        if self.proxy_pending
+            || self.proxy_endpoint().is_some()
+            || (endpoint.is_none() && self.integration_active())
+        {
             return;
         }
         let Some(writer) = self.terminal.read(cx).session_writer() else {
             return;
         };
         let generation = self.terminal.read(cx).session_generation();
-        let visible = self.proxy_shell.as_ref().map_or(&*self, |p| p.view.read(cx));
+        let visible = self
+            .proxy_shell
+            .as_ref()
+            .map_or(&*self, |p| p.view.read(cx));
         let terminal = visible.terminal.read(cx);
         let report = if visible.mode(cx).contains(TermMode::ALT_SCREEN) {
             None

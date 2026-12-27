@@ -173,7 +173,11 @@ pub(crate) fn enter(target: Target, configure: bool, window: &mut Window, cx: &m
                 v_flex()
                     .gap_1()
                     .child(label)
-                    .child(crate::dialog_input::field_input(state, cx, Input::new(state).small()))
+                    .child(crate::dialog_input::field_input(
+                        state,
+                        cx,
+                        Input::new(state).small(),
+                    ))
             })))
             .button_props(
                 DialogButtonProps::default()
@@ -345,12 +349,33 @@ struct LogResize {
     vertical: bool,
 }
 
-fn log_resize_edge(id: &'static str, horizontal: bool, vertical: bool, window: &Window, cx: &App) -> impl IntoElement {
-    let drag = LogResize { window: window.window_handle(), horizontal, vertical };
-    let edge = if horizontal && vertical { crate::visual::resize_corner(cx) } else { div() };
-    edge.id(id).absolute().right_0().bottom_0()
-        .when(horizontal && !vertical, |d| d.w(px(6.)).h_full().cursor(CursorStyle::ResizeLeftRight))
-        .when(vertical && !horizontal, |d| d.h(px(6.)).w_full().cursor(CursorStyle::ResizeUpDown))
+fn log_resize_edge(
+    id: &'static str,
+    horizontal: bool,
+    vertical: bool,
+    window: &Window,
+    cx: &App,
+) -> impl IntoElement {
+    let drag = LogResize {
+        window: window.window_handle(),
+        horizontal,
+        vertical,
+    };
+    let edge = if horizontal && vertical {
+        crate::visual::resize_corner(cx)
+    } else {
+        div()
+    };
+    edge.id(id)
+        .absolute()
+        .right_0()
+        .bottom_0()
+        .when(horizontal && !vertical, |d| {
+            d.w(px(6.)).h_full().cursor(CursorStyle::ResizeLeftRight)
+        })
+        .when(vertical && !horizontal, |d| {
+            d.h(px(6.)).w_full().cursor(CursorStyle::ResizeUpDown)
+        })
         .on_drag(drag, |_, _, _, cx| cx.new(|_| Empty))
 }
 
@@ -405,7 +430,9 @@ fn open_logs(
         WindowOptions {
             is_resizable: true,
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-                None, size(px(1040.), px(640.)), cx,
+                None,
+                size(px(1040.), px(640.)),
+                cx,
             ))),
             ..window_options(format!("{title} · {}", t!("Logs")))
         },
@@ -708,12 +735,19 @@ impl Render for LogView {
             .relative()
             .on_drag_move(|event: &DragMoveEvent<LogResize>, window, cx| {
                 let drag = event.drag(cx);
-                if drag.window != window.window_handle() || window.is_fullscreen() || window.is_maximized() {
+                if drag.window != window.window_handle()
+                    || window.is_fullscreen()
+                    || window.is_maximized()
+                {
                     return;
                 }
                 let mut next = window.viewport_size();
-                if drag.horizontal { next.width = (event.event.position.x + px(4.)).max(px(560.)); }
-                if drag.vertical { next.height = (event.event.position.y + px(4.)).max(px(360.)); }
+                if drag.horizontal {
+                    next.width = (event.event.position.x + px(4.)).max(px(560.));
+                }
+                if drag.vertical {
+                    next.height = (event.event.position.y + px(4.)).max(px(360.));
+                }
                 window.resize(next);
             })
             .min_h_0()
@@ -773,8 +807,11 @@ impl Render for LogView {
                     )
                     .child(
                         Button::new("docker-log-wrap")
-                            .small().auxiliary_tool().icon(IconName::TextWrap)
-                            .tooltip(t!("Word wrap")).toggled(self.wrap)
+                            .small()
+                            .auxiliary_tool()
+                            .icon(IconName::TextWrap)
+                            .tooltip(t!("Word wrap"))
+                            .toggled(self.wrap)
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.wrap = !this.wrap;
                                 cx.notify();
@@ -861,9 +898,12 @@ impl Render for LogView {
                                 "docker-log-output",
                                 &self.scroll,
                                 content.w_full(),
-                            ).into_any_element()
+                            )
+                            .into_any_element()
                         } else {
-                            use gpui_kit::component::scroll::{ScrollableElement as _, ScrollbarAxis};
+                            use gpui_kit::component::scroll::{
+                                ScrollableElement as _, ScrollbarAxis,
+                            };
                             h_flex()
                                 .id("docker-log-output")
                                 .size_full()

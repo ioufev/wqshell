@@ -1,5 +1,5 @@
 //! Manual smoke test against a real SSH server with the SFTP subsystem:
-//! cargo run -p wqshell-sftp --example smoke -- 127.0.0.1 2222 $USER /tmp/wqshell-smoke/client_key
+//! cargo run -p wqshell-sftp --example sftp_smoke -- 127.0.0.1 2222 $USER /tmp/wqshell-smoke/client_key
 
 use wqshell_sftp::{Auth, connect};
 

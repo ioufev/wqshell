@@ -247,7 +247,9 @@ impl Store {
     pub fn last_connections(&self) -> Result<HashMap<String, i64>> {
         let conn = self.conn();
         let mut stmt = conn.prepare("SELECT host_id, connected_at FROM local_host_activity")?;
-        Ok(stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?)
+        Ok(stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?)
     }
 
     pub fn record_recent_host(&self, id: &str) -> Result<()> {
@@ -305,8 +307,14 @@ impl Store {
     }
 
     pub fn sync_baseline(&self, source: &str) -> Result<Option<Vec<u8>>> {
-        Ok(self.conn().query_row("SELECT envelope FROM sync_baselines WHERE source=?1",
-            [source], |row| row.get(0)).optional()?)
+        Ok(self
+            .conn()
+            .query_row(
+                "SELECT envelope FROM sync_baselines WHERE source=?1",
+                [source],
+                |row| row.get(0),
+            )
+            .optional()?)
     }
 
     fn syncable_change<T>(&self, edit: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
@@ -786,10 +794,13 @@ impl Store {
             return Ok(false);
         }
         if let Some((source, previous, envelope)) = baseline {
-            let saved: Option<Vec<u8>> = tx.query_row(
-                "SELECT envelope FROM sync_baselines WHERE source=?1",
-                [source], |row| row.get(0),
-            ).optional()?;
+            let saved: Option<Vec<u8>> = tx
+                .query_row(
+                    "SELECT envelope FROM sync_baselines WHERE source=?1",
+                    [source],
+                    |row| row.get(0),
+                )
+                .optional()?;
             if saved.as_deref() != previous {
                 return Ok(false);
             }
@@ -1021,21 +1032,36 @@ impl Store {
     pub fn selected_backup(&self, ids: &HashSet<String>) -> Result<ConnectionBackup> {
         let mut backup = self.connection_backup()?;
         backup.hosts.retain(|h| ids.contains(&h.id));
-        anyhow::ensure!(!ids.is_empty() && backup.hosts.len() == ids.len(), "invalid host selection");
+        anyhow::ensure!(
+            !ids.is_empty() && backup.hosts.len() == ids.len(),
+            "invalid host selection"
+        );
         let mut groups = HashSet::new();
         for host in &mut backup.hosts {
-            if host.jump_host_id.as_ref().is_some_and(|id| !ids.contains(id)) {
+            if host
+                .jump_host_id
+                .as_ref()
+                .is_some_and(|id| !ids.contains(id))
+            {
                 host.jump_host_id = None;
             }
             let mut parent = host.group_id.as_ref();
             while let Some(id) = parent {
-                if !groups.insert(id.clone()) { break; }
-                parent = backup.groups.iter().find(|g| &g.id == id).and_then(|g| g.parent_id.as_ref());
+                if !groups.insert(id.clone()) {
+                    break;
+                }
+                parent = backup
+                    .groups
+                    .iter()
+                    .find(|g| &g.id == id)
+                    .and_then(|g| g.parent_id.as_ref());
             }
         }
         backup.groups.retain(|g| groups.contains(&g.id));
         backup.forwards.retain(|r| ids.contains(&r.host_id));
-        backup.directory_bookmarks.retain(|b| ids.contains(&b.host_id));
+        backup
+            .directory_bookmarks
+            .retain(|b| ids.contains(&b.host_id));
         Ok(backup)
     }
 
@@ -1786,7 +1812,9 @@ mod tests {
         let times = db.last_connections().unwrap();
         assert_eq!(times.len(), 1);
         assert!(times[&target.id] > 0);
-        let backup = db.selected_backup(&HashSet::from([target.id.clone()])).unwrap();
+        let backup = db
+            .selected_backup(&HashSet::from([target.id.clone()]))
+            .unwrap();
         assert_eq!(backup.hosts.len(), 1);
         assert_eq!(backup.hosts[0].id, target.id);
         assert!(backup.hosts[0].jump_host_id.is_none());
@@ -1797,10 +1825,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("sidebar.db");
         let db = Store::open(&path).unwrap();
-        db.conn().execute_batch("DROP TABLE sidebar_layout;
+        db.conn()
+            .execute_batch(
+                "DROP TABLE sidebar_layout;
             CREATE TABLE sidebar_layout(id INTEGER PRIMARY KEY, sidebar_hidden INTEGER,
                 hosts_hidden INTEGER, width INTEGER, monitor_height INTEGER);
-            INSERT INTO sidebar_layout VALUES(1,0,0,315,360);").unwrap();
+            INSERT INTO sidebar_layout VALUES(1,0,0,315,360);",
+            )
+            .unwrap();
         drop(db);
         let db = Store::open(&path).unwrap();
         let mut layout = db.sidebar_layout().unwrap();
@@ -1811,7 +1843,10 @@ mod tests {
         layout.monitor_hidden = true;
         db.save_sidebar_layout(layout).unwrap();
         drop(db);
-        assert_eq!(Store::open(&path).unwrap().sidebar_layout().unwrap(), layout);
+        assert_eq!(
+            Store::open(&path).unwrap().sidebar_layout().unwrap(),
+            layout
+        );
     }
 
     #[test]
@@ -2156,7 +2191,10 @@ mod tests {
                 .unwrap()
         );
         assert_eq!(replica.host(&host.id).unwrap().unwrap().notes, host.notes);
-        assert_eq!(replica.host(&host.id).unwrap().unwrap().icon_override, host.icon_override);
+        assert_eq!(
+            replica.host(&host.id).unwrap().unwrap().icon_override,
+            host.icon_override
+        );
     }
 
     #[test]

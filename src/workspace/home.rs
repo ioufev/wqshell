@@ -2,15 +2,22 @@ use super::*;
 
 fn home_wordmark(dark: bool) -> StyledText {
     let colors = if dark {
-        [0xbc9aff, 0xae9fff, 0xa0a5ff, 0x92aaff, 0x84afff, 0x76b4ff, 0x68b9ff]
+        [
+            0xbc9aff, 0xae9fff, 0xa0a5ff, 0x92aaff, 0x84afff, 0x76b4ff, 0x68b9ff,
+        ]
     } else {
-        [0x7638cb, 0x693ed0, 0x5b44d4, 0x4e4ad9, 0x4050dd, 0x3356e2, 0x255ce6]
+        [
+            0x7638cb, 0x693ed0, 0x5b44d4, 0x4e4ad9, 0x4050dd, 0x3356e2, 0x255ce6,
+        ]
     };
     StyledText::new("WqShell").with_highlights(colors.into_iter().enumerate().map(|(i, color)| {
-        (i..i + 1, HighlightStyle {
-            color: Some(rgb(color).into()),
-            ..Default::default()
-        })
+        (
+            i..i + 1,
+            HighlightStyle {
+                color: Some(rgb(color).into()),
+                ..Default::default()
+            },
+        )
     }))
 }
 
@@ -100,7 +107,10 @@ impl Workspace {
 
     pub(super) fn render_home(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let panel = self.host_panel.clone();
-        let content = v_flex().w_full().max_w(px(680.)).gap_3()
+        let content = v_flex()
+            .w_full()
+            .max_w(px(680.))
+            .gap_3()
             .child(
                 v_flex()
                     .id("home-brand")
@@ -111,62 +121,75 @@ impl Workspace {
                     .items_center()
                     .gap(px(10.))
                     .mb(px(20.))
-                    .child(img(settings_dialog::app_icon()).size(px(if window.viewport_size().height < px(600.) { 64. } else { 88. })).object_fit(ObjectFit::Contain))
-                    .child(div().text_size(px(32.)).line_height(px(38.)).font_weight(FontWeight::BOLD)
-                        .child(home_wordmark(cx.theme().is_dark()))),
+                    .child(
+                        img(settings_dialog::app_icon())
+                            .size(px(if window.viewport_size().height < px(600.) {
+                                64.
+                            } else {
+                                88.
+                            }))
+                            .object_fit(ObjectFit::Contain),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(32.))
+                            .line_height(px(38.))
+                            .font_weight(FontWeight::BOLD)
+                            .child(home_wordmark(cx.theme().is_dark())),
+                    ),
             )
             .children(self.previous_session_card(cx))
             .child(
-            h_flex()
-                .items_center()
-                .gap_3()
-                .child(
-                    div()
-                        .id("home-heading")
-                        .test_support()
-                        .flex_1()
-                        .min_w_0()
-                        .text_xl()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(t!("Recent connections")),
-                )
-                .child(
-                    Button::new("home-manager")
-                        .outline()
-                        .icon(IconName::Server)
-                        .label(t!("Connection manager"))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            let panel = this.manager_panel.clone();
-                            panel.update(cx, |panel, cx| panel.refresh_data(cx));
-                            window.open_dialog(cx, move |dialog, window, _| {
-                                let panel = panel.clone();
-                                let size = window.viewport_size();
-                                dialog
-                                    .title(t!("Connection manager"))
-                                    .width((size.width - px(56.)).min(px(1180.)))
-                                    .content(move |body, _, _| {
-                                        body.child(
-                                            div()
-                                                .id("manager-dialog")
-                                                .test_support()
-                                                .h((size.height - px(160.)).min(px(700.)))
-                                                .w_full()
-                                                .child(panel.clone()),
-                                        )
-                                    })
-                            });
-                        })),
-                )
-                .child(
-                    Button::new("home-new-host")
-                        .primary()
-                        .icon(IconName::Plus)
-                        .label(t!("New host"))
-                        .on_click(move |_, window, cx| {
-                            crate::host_dialog::open_new(window, cx, panel.clone())
-                        }),
-                ),
-        );
+                h_flex()
+                    .items_center()
+                    .gap_3()
+                    .child(
+                        div()
+                            .id("home-heading")
+                            .test_support()
+                            .flex_1()
+                            .min_w_0()
+                            .text_xl()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(t!("Recent connections")),
+                    )
+                    .child(
+                        Button::new("home-manager")
+                            .outline()
+                            .icon(IconName::Server)
+                            .label(t!("Connection manager"))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                let panel = this.manager_panel.clone();
+                                panel.update(cx, |panel, cx| panel.refresh_data(cx));
+                                window.open_dialog(cx, move |dialog, window, _| {
+                                    let panel = panel.clone();
+                                    let size = window.viewport_size();
+                                    dialog
+                                        .title(t!("Connection manager"))
+                                        .width((size.width - px(56.)).min(px(1180.)))
+                                        .content(move |body, _, _| {
+                                            body.child(
+                                                div()
+                                                    .id("manager-dialog")
+                                                    .test_support()
+                                                    .h((size.height - px(160.)).min(px(700.)))
+                                                    .w_full()
+                                                    .child(panel.clone()),
+                                            )
+                                        })
+                                });
+                            })),
+                    )
+                    .child(
+                        Button::new("home-new-host")
+                            .primary()
+                            .icon(IconName::Plus)
+                            .label(t!("New host"))
+                            .on_click(move |_, window, cx| {
+                                crate::host_dialog::open_new(window, cx, panel.clone())
+                            }),
+                    ),
+            );
         let footer = h_flex()
             .w_full()
             .items_center()

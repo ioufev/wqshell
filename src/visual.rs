@@ -392,12 +392,14 @@ impl ToolbarButton for Button {
 
     fn file_toolbar_icon(self, cx: &App) -> Self {
         let primary = cx.theme().primary;
-        self.custom(tool_style(cx)
-            .foreground(cx.theme().secondary_foreground)
-            .hover(primary.opacity(0.10))
-            .hover_foreground(primary))
-            .rounded(px(5.))
-            .size(px(28.))
+        self.custom(
+            tool_style(cx)
+                .foreground(cx.theme().secondary_foreground)
+                .hover(primary.opacity(0.10))
+                .hover_foreground(primary),
+        )
+        .rounded(px(5.))
+        .size(px(28.))
     }
 
     fn frequent_toolbar_icon(self, cx: &App) -> Self {

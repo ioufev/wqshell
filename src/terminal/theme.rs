@@ -51,10 +51,22 @@ impl Palette {
         background: rgb(0xfafbfc),
         cursor: rgb(0x2563eb),
         ansi: [
-            rgb(0x24292f), rgb(0xcf222e), rgb(0x117a45), rgb(0x9a6700),
-            rgb(0x0969da), rgb(0x8250df), rgb(0x087c87), rgb(0x656d76),
-            rgb(0x576477), rgb(0xb41137), rgb(0x006c43), rgb(0x8b5000),
-            rgb(0x004fc1), rgb(0x7035be), rgb(0x006b78), rgb(0x394455),
+            rgb(0x24292f),
+            rgb(0xcf222e),
+            rgb(0x117a45),
+            rgb(0x9a6700),
+            rgb(0x0969da),
+            rgb(0x8250df),
+            rgb(0x087c87),
+            rgb(0x656d76),
+            rgb(0x576477),
+            rgb(0xb41137),
+            rgb(0x006c43),
+            rgb(0x8b5000),
+            rgb(0x004fc1),
+            rgb(0x7035be),
+            rgb(0x006b78),
+            rgb(0x394455),
         ],
         gradient: None,
     };
@@ -64,10 +76,22 @@ impl Palette {
         background: rgb(0x151b24),
         cursor: rgb(0x82b9f5),
         ansi: [
-            rgb(0x343e4d), rgb(0xe78284), rgb(0x98c379), rgb(0xddbb78),
-            rgb(0x79a8e8), rgb(0xb39ddb), rgb(0x72c1c3), rgb(0xc3cbd6),
-            rgb(0x79889c), rgb(0xf19a9c), rgb(0xafd895), rgb(0xebcb8b),
-            rgb(0x99c1f1), rgb(0xc9b5ed), rgb(0x91d5d5), rgb(0xe2e8f0),
+            rgb(0x343e4d),
+            rgb(0xe78284),
+            rgb(0x98c379),
+            rgb(0xddbb78),
+            rgb(0x79a8e8),
+            rgb(0xb39ddb),
+            rgb(0x72c1c3),
+            rgb(0xc3cbd6),
+            rgb(0x79889c),
+            rgb(0xf19a9c),
+            rgb(0xafd895),
+            rgb(0xebcb8b),
+            rgb(0x99c1f1),
+            rgb(0xc9b5ed),
+            rgb(0x91d5d5),
+            rgb(0xe2e8f0),
         ],
         gradient: Some(TerminalGradient {
             top: rgb(0x181f29),
@@ -109,7 +133,11 @@ impl Palette {
             return self.background_fill();
         }
         let scale = |v: u8| (f32::from(v) * f32::from(brightness) / 100.).round() as u8;
-        let adjust = |c: Rgb| Rgb { r: scale(c.r), g: scale(c.g), b: scale(c.b) };
+        let adjust = |c: Rgb| Rgb {
+            r: scale(c.r),
+            g: scale(c.g),
+            b: scale(c.b),
+        };
         let mut adjusted = *self;
         adjusted.background = adjust(self.background);
         adjusted.gradient = self.gradient.map(|g| TerminalGradient {
@@ -370,8 +398,7 @@ impl TerminalScheme {
 fn tab_colors(edge: Rgb, foreground: Rgb) -> (Rgb, Rgb) {
     const MIN_CONTRAST: f64 = 4.5;
     let white = rgb(0xffffff);
-    let dark = edge.contrast(white) >= 3.0
-        || foreground.contrast(rgb(0)) > edge.contrast(rgb(0));
+    let dark = edge.contrast(white) >= 3.0 || foreground.contrast(rgb(0)) > edge.contrast(rgb(0));
     let (target, weight) = if dark {
         (white, 0.25)
     } else {
@@ -388,7 +415,11 @@ fn tab_colors(edge: Rgb, foreground: Rgb) -> (Rgb, Rgb) {
     let mut surface = background;
     while surface.contrast(white) < MIN_CONTRAST {
         let dim = |v: u8| (v as f32 * 0.96) as u8;
-        surface = Rgb { r: dim(surface.r), g: dim(surface.g), b: dim(surface.b) };
+        surface = Rgb {
+            r: dim(surface.r),
+            g: dim(surface.g),
+            b: dim(surface.b),
+        };
     }
     (surface, white)
 }
@@ -422,8 +453,14 @@ mod tests {
 
     #[test]
     fn active_tabs_follow_palette_and_keep_text_readable() {
-        assert_eq!(TerminalScheme::default().active_tab_colors(), (rgb(0x52758a), rgb(0xffffff)));
-        assert_eq!(tab_colors(rgb(0), rgb(0xffffff)), (rgb(0x404040), rgb(0xffffff)));
+        assert_eq!(
+            TerminalScheme::default().active_tab_colors(),
+            (rgb(0x52758a), rgb(0xffffff))
+        );
+        assert_eq!(
+            tab_colors(rgb(0), rgb(0xffffff)),
+            (rgb(0x404040), rgb(0xffffff))
+        );
         for edge in [rgb(0xffffff), rgb(0xf8fafc), rgb(0xfff8ed)] {
             let (background, text) = tab_colors(edge, rgb(0));
             assert_eq!(text, rgb(0xffffff));
@@ -456,7 +493,10 @@ mod tests {
             assert_eq!(TerminalScheme::parse(scheme.as_str()), scheme);
         }
         assert_eq!(TerminalScheme::parse("unknown"), TerminalScheme::default());
-        assert_eq!(TerminalScheme::parse("finallyshell"), TerminalScheme::WQSHELL);
+        assert_eq!(
+            TerminalScheme::parse("finallyshell"),
+            TerminalScheme::WQSHELL
+        );
     }
 
     #[test]
@@ -484,7 +524,14 @@ mod tests {
         let scheme = TerminalScheme::WQSHELL_DARK;
         assert_eq!(TerminalScheme::parse("wqshell-dark"), scheme);
         assert_eq!(scheme.label(), "WqShell Dark");
-        assert_eq!(&TerminalScheme::ALL[..3], &[TerminalScheme::WQSHELL, TerminalScheme::WQSHELL_LIGHT, scheme]);
+        assert_eq!(
+            &TerminalScheme::ALL[..3],
+            &[
+                TerminalScheme::WQSHELL,
+                TerminalScheme::WQSHELL_LIGHT,
+                scheme
+            ]
+        );
         assert_eq!(scheme.active_tab_colors(), (rgb(0x354b64), rgb(0xffffff)));
         let palette = scheme.palette();
         let gradient = palette.gradient.unwrap();
@@ -509,7 +556,9 @@ mod tests {
         let palette = scheme.palette();
         assert_eq!(palette.gradient, None);
         assert_eq!(palette.background, rgb(0xfafbfc));
-        assert!(!crate::terminal::background::uses_text_outline(to_hsla(palette.background)));
+        assert!(!crate::terminal::background::uses_text_outline(to_hsla(
+            palette.background
+        )));
         assert!(palette.foreground.contrast(palette.background) >= 12.);
         assert!(palette.cursor.contrast(palette.background) >= 4.5);
         assert_eq!(palette.selection_tint().a, 0.20);
@@ -532,7 +581,10 @@ mod tests {
         assert_eq!(&palette.ansi[..4], &tomorrow.ansi[..4]);
         assert_eq!(&palette.ansi[5..7], &tomorrow.ansi[5..7]);
         assert_eq!(palette.background, rgb(0x2d5064));
-        assert_eq!(palette.selection_tint(), to_hsla(palette.cursor).opacity(0.35));
+        assert_eq!(
+            palette.selection_tint(),
+            to_hsla(palette.cursor).opacity(0.35)
+        );
         assert_eq!(scheme.active_tab_colors(), (rgb(0x52758a), rgb(0xffffff)));
         assert_eq!(
             palette.gradient,

@@ -411,7 +411,12 @@ fn open_host_probe(
         move |window, cx| {
             let view = cx.new(|cx| {
                 let address = cx.new(|cx| InputState::new(window, cx).default_value(host));
-                let port = cx.new(|cx| InputState::new(window, cx).min(1.).max(65535.).default_value(port));
+                let port = cx.new(|cx| {
+                    InputState::new(window, cx)
+                        .min(1.)
+                        .max(65535.)
+                        .default_value(port)
+                });
                 focus_name(&address, None, window, cx);
                 ProbeWindow {
                     kind,
@@ -678,12 +683,16 @@ fn open(
             .default_value(default(|h| h.address.clone()))
     });
     let port = cx.new(|cx| {
-        InputState::new(window, cx).min(1.).max(65535.).placeholder("22").default_value(
-            existing
-                .as_ref()
-                .map(|h| h.port.to_string())
-                .unwrap_or_else(|| "22".into()),
-        )
+        InputState::new(window, cx)
+            .min(1.)
+            .max(65535.)
+            .placeholder("22")
+            .default_value(
+                existing
+                    .as_ref()
+                    .map(|h| h.port.to_string())
+                    .unwrap_or_else(|| "22".into()),
+            )
     });
     let username = cx.new(|cx| {
         InputState::new(window, cx)
@@ -753,8 +762,11 @@ fn open(
         .map(|ix| ix + 1)
         .unwrap_or(0);
     let systems = crate::system_icons::SYSTEMS;
-    let icon_index = existing.as_ref().and_then(|host| host.icon_override.as_deref())
-        .and_then(|key| systems.iter().position(|(id, _)| *id == key)).map_or(0, |i| i + 1);
+    let icon_index = existing
+        .as_ref()
+        .and_then(|host| host.icon_override.as_deref())
+        .and_then(|key| systems.iter().position(|(id, _)| *id == key))
+        .map_or(0, |i| i + 1);
     let mut names = vec![t!("Detect automatically").into_owned()];
     names.extend(systems.iter().map(|(_, name)| name.to_string()));
     let icon = crate::dialog_input::new_select(window, cx, |window, cx| {
@@ -1150,10 +1162,27 @@ fn open(
     });
 }
 
-fn port_field(id: &'static str, state: &Entity<InputState>, disabled: bool, cx: &App) -> impl IntoElement {
+fn port_field(
+    id: &'static str,
+    state: &Entity<InputState>,
+    disabled: bool,
+    cx: &App,
+) -> impl IntoElement {
     let focus = state.read(cx).focus_handle(cx);
     crate::dialog_input::blur_on_outside_click(
-        div().id(id).test_support().aria_value(state.read(cx).value()).track_focus(&focus).w_full(), focus,
-    ).child(gpui_kit::component::input::NumberInput::new(state)
-        .accessibility_label(t!("Port")).disabled(disabled).stepper(false).w_full())
+        div()
+            .id(id)
+            .test_support()
+            .aria_value(state.read(cx).value())
+            .track_focus(&focus)
+            .w_full(),
+        focus,
+    )
+    .child(
+        gpui_kit::component::input::NumberInput::new(state)
+            .accessibility_label(t!("Port"))
+            .disabled(disabled)
+            .stepper(false)
+            .w_full(),
+    )
 }

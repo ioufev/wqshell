@@ -71,14 +71,16 @@ fn open_host_details(cx: &mut TestAppContext, handle: gpui_kit::WindowHandle<Roo
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
         window.right_click(row.to_owned(), cx);
-    }).unwrap();
+    })
+    .unwrap();
     cx.run_until_parked();
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
         window.press("down", cx);
         window.press("down", cx);
         window.press("enter", cx);
-    }).unwrap();
+    })
+    .unwrap();
     cx.run_until_parked();
 }
 
@@ -170,13 +172,11 @@ impl SettingsHarness {
 
 impl Render for SettingsHarness {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .size_full()
-            .child(
-                Button::new("open-settings")
-                    .label("Settings")
-                    .on_click(cx.listener(Self::open_settings)),
-            )
+        div().size_full().child(
+            Button::new("open-settings")
+                .label("Settings")
+                .on_click(cx.listener(Self::open_settings)),
+        )
     }
 }
 
@@ -194,7 +194,11 @@ fn creates_a_host_through_the_dialog(cx: &mut TestAppContext) {
     });
 
     let short_name_height = std::cell::Cell::new(px(0.));
-    let select_all = if cfg!(target_os = "macos") { "cmd-a" } else { "ctrl-a" };
+    let select_all = if cfg!(target_os = "macos") {
+        "cmd-a"
+    } else {
+        "ctrl-a"
+    };
     let limit_name = "主".repeat(64);
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
@@ -246,7 +250,14 @@ fn creates_a_host_through_the_dialog(cx: &mut TestAppContext) {
         window.click("host-address", cx);
         window.input("10.0.0.5", cx);
         window.click("host-port", cx);
-        window.press(if cfg!(target_os = "macos") { "cmd-a" } else { "ctrl-a" }, cx);
+        window.press(
+            if cfg!(target_os = "macos") {
+                "cmd-a"
+            } else {
+                "ctrl-a"
+            },
+            cx,
+        );
         window.input("10220", cx);
         window.click("host-username", cx);
         window.input("deploy", cx);
@@ -255,24 +266,37 @@ fn creates_a_host_through_the_dialog(cx: &mut TestAppContext) {
         window.click("host-name", cx);
         window.press(select_all, cx);
         window.input(&limit_name, cx);
-    }).unwrap();
+    })
+    .unwrap();
     cx.run_until_parked();
     cx.update_window(handle.into(), |_, window, cx| {
         window.input("超", cx);
-    }).unwrap();
+    })
+    .unwrap();
     cx.run_until_parked();
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
-        assert_eq!(window.find("host-name").value().as_deref(), Some(limit_name.as_str()));
-        let paste = if cfg!(target_os = "macos") { "cmd-v" } else { "ctrl-v" };
+        assert_eq!(
+            window.find("host-name").value().as_deref(),
+            Some(limit_name.as_str())
+        );
+        let paste = if cfg!(target_os = "macos") {
+            "cmd-v"
+        } else {
+            "ctrl-v"
+        };
         cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string("长名称".into()));
         window.press(paste, cx);
-    }).unwrap();
+    })
+    .unwrap();
     cx.run_until_parked();
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
         window.render_frame(cx);
-        assert_eq!(window.find("host-name").value().as_deref(), Some(limit_name.as_str()));
+        assert_eq!(
+            window.find("host-name").value().as_deref(),
+            Some(limit_name.as_str())
+        );
         assert!(window.find("host-name").bounds().size.height > short_name_height.get());
         window.press(select_all, cx);
         window.input("web-1", cx);
@@ -315,7 +339,8 @@ fn creates_a_host_through_the_dialog(cx: &mut TestAppContext) {
         gpui_kit::component::WindowExt::close_dialog(window, cx);
         window.render_frame(cx);
         release_context_menu(window, cx, &row_id);
-    }).unwrap();
+    })
+    .unwrap();
 }
 
 #[gpui_kit::test]
@@ -475,7 +500,8 @@ fn host_dialog_saves_a_private_key_passphrase(cx: &mut TestAppContext) {
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
         release_context_menu(window, cx, &format!("host-{host_id}"));
-    }).unwrap();
+    })
+    .unwrap();
 }
 
 #[gpui_kit::test]
@@ -494,7 +520,12 @@ fn dragging_hosts_and_groups_changes_their_saved_order(cx: &mut TestAppContext) 
     let panel_store = store.clone();
     let handle = cx.open_window(size(px(420.), px(680.)), |window, cx| {
         let panel = cx.new(|cx| {
-            HostPanel::new(panel_store, Arc::new(MemorySecretStore::default()), window, cx)
+            HostPanel::new(
+                panel_store,
+                Arc::new(MemorySecretStore::default()),
+                window,
+                cx,
+            )
         });
         let harness = cx.new(|_| HostPanelHarness {
             panel,
@@ -505,24 +536,52 @@ fn dragging_hosts_and_groups_changes_their_saved_order(cx: &mut TestAppContext) 
 
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
-        let first = window.find(ElementId::Name(format!("group-{}", first_group.id).into())).bounds();
-        let second = window.find(ElementId::Name(format!("group-{}", second_group.id).into())).bounds();
-        window.drag(second.center(), point(first.center().x, first.top() + px(2.)), cx);
+        let first = window
+            .find(ElementId::Name(format!("group-{}", first_group.id).into()))
+            .bounds();
+        let second = window
+            .find(ElementId::Name(format!("group-{}", second_group.id).into()))
+            .bounds();
+        window.drag(
+            second.center(),
+            point(first.center().x, first.top() + px(2.)),
+            cx,
+        );
         window.render_frame(cx);
         assert_eq!(store.groups().unwrap()[0].id, second_group.id);
 
-        let first = window.find(ElementId::Name(format!("host-{}", first_host.id).into())).bounds();
-        let second = window.find(ElementId::Name(format!("host-{}", second_host.id).into())).bounds();
-        window.drag(first.center(), point(second.center().x, second.bottom() - px(2.)), cx);
+        let first = window
+            .find(ElementId::Name(format!("host-{}", first_host.id).into()))
+            .bounds();
+        let second = window
+            .find(ElementId::Name(format!("host-{}", second_host.id).into()))
+            .bounds();
+        window.drag(
+            first.center(),
+            point(second.center().x, second.bottom() - px(2.)),
+            cx,
+        );
         window.render_frame(cx);
         assert_eq!(store.hosts().unwrap()[0].id, second_host.id);
 
-        let destination = window.find(ElementId::Name(format!("group-{}", second_group.id).into())).bounds();
-        let host = window.find(ElementId::Name(format!("host-{}", first_host.id).into())).bounds();
-        window.drag(host.center(), point(destination.center().x, destination.top() + px(2.)), cx);
+        let destination = window
+            .find(ElementId::Name(format!("group-{}", second_group.id).into()))
+            .bounds();
+        let host = window
+            .find(ElementId::Name(format!("host-{}", first_host.id).into()))
+            .bounds();
+        window.drag(
+            host.center(),
+            point(destination.center().x, destination.top() + px(2.)),
+            cx,
+        );
         window.render_frame(cx);
-        assert_eq!(store.host(&first_host.id).unwrap().unwrap().group_id, Some(second_group.id.clone()));
-    }).unwrap();
+        assert_eq!(
+            store.host(&first_host.id).unwrap().unwrap().group_id,
+            Some(second_group.id.clone())
+        );
+    })
+    .unwrap();
 }
 
 #[gpui_kit::test]
@@ -1198,8 +1257,15 @@ fn connected_workspace_has_monitoring_connections_and_split_tools(cx: &mut TestA
     });
     cx.update(|window, cx| {
         window.render_frame(cx);
-        assert!(window.find("connection-sidebar").bounds().size.width >= px(248.), "after drag {:?}", window.find("connection-sidebar").bounds());
-        assert_eq!(window.find(("monitor-process-user", 0usize)).label(), Some("deploy"));
+        assert!(
+            window.find("connection-sidebar").bounds().size.width >= px(248.),
+            "after drag {:?}",
+            window.find("connection-sidebar").bounds()
+        );
+        assert_eq!(
+            window.find(("monitor-process-user", 0usize)).label(),
+            Some("deploy")
+        );
     });
 }
 
@@ -1226,7 +1292,11 @@ fn settings_offer_system_light_and_dark_appearance(cx: &mut TestAppContext) {
     })
     .unwrap();
 
-    let settings_window = cx.windows().into_iter().find(|window| *window != handle.into()).unwrap();
+    let settings_window = cx
+        .windows()
+        .into_iter()
+        .find(|window| *window != handle.into())
+        .unwrap();
     cx.update_window(settings_window, |_, window, cx| {
         window.render_frame(cx);
         assert!(window.try_find("appearance-system").is_some());
@@ -1269,11 +1339,26 @@ fn settings_offer_system_light_and_dark_appearance(cx: &mut TestAppContext) {
         assert!(window.try_find("interface-font-size-13").is_some());
         assert!(window.try_find("interface-font-size-16").is_some());
         assert!(window.try_find("interface-font-size-18").is_none());
-        for id in ["forwarding", "network", "route-trace", "command", "docker", "container-files"] {
-            assert!(window.try_find(ElementId::Name(format!("show-bottom-tab-{id}").into())).is_some());
+        for id in [
+            "forwarding",
+            "network",
+            "route-trace",
+            "command",
+            "docker",
+            "container-files",
+        ] {
+            assert!(
+                window
+                    .try_find(ElementId::Name(format!("show-bottom-tab-{id}").into()))
+                    .is_some()
+            );
         }
         for id in ["files", "transfers", "processes"] {
-            assert!(window.try_find(ElementId::Name(format!("show-bottom-tab-{id}").into())).is_none());
+            assert!(
+                window
+                    .try_find(ElementId::Name(format!("show-bottom-tab-{id}").into()))
+                    .is_none()
+            );
         }
 
         window.click("settings-hosts", cx);
@@ -1434,7 +1519,11 @@ fn settings_switch_interface_language_immediately(cx: &mut TestAppContext) {
             "picker value {:?}",
             window.find("settings-language-select").value()
         );
-        assert!(gpui_kit::base::active_focus_trap(window, cx).unwrap().is_focused(window));
+        assert!(
+            gpui_kit::base::active_focus_trap(window, cx)
+                .unwrap()
+                .is_focused(window)
+        );
         assert_eq!(&*rust_i18n::locale(), "en");
         assert_eq!(window.find("settings-general").label(), Some("General"));
 
@@ -1553,7 +1642,8 @@ fn terminal_font_settings_apply_and_clamp_immediately(cx: &mut TestAppContext) {
     let appearance = Rc::new(Cell::new(Appearance::System));
     let terminal_scheme = Rc::new(Cell::new(TerminalScheme::WQSHELL));
     let default = Settings::default();
-    let family = cx.update(|cx| wqshell::settings::resolve_terminal_font(&default.terminal_font, cx));
+    let family =
+        cx.update(|cx| wqshell::settings::resolve_terminal_font(&default.terminal_font, cx));
     let fonts = cx.update(|cx| wqshell::settings::installed_monospace_fonts(&*cx));
     let terminal_font = Rc::new(RefCell::new((
         family.clone(),
@@ -1612,27 +1702,46 @@ fn terminal_font_settings_apply_and_clamp_immediately(cx: &mut TestAppContext) {
 
     if fonts.len() > 1 {
         let index = fonts.iter().position(|font| font == &family).unwrap();
-        let (key, next) = if index + 1 < fonts.len() { ("down", index + 1) } else { ("up", index - 1) };
+        let (key, next) = if index + 1 < fonts.len() {
+            ("down", index + 1)
+        } else {
+            ("up", index - 1)
+        };
         cx.update_window(handle.into(), |_, window, cx| {
             window.click("terminal-font-family", cx);
             window.press(key, cx);
-            assert_eq!(window.find("terminal-font-preview").label(), Some(fonts[next].as_str()));
+            assert_eq!(
+                window.find("terminal-font-preview").label(),
+                Some(fonts[next].as_str())
+            );
             assert_eq!(terminal_font.borrow().0, family);
             window.press("escape", cx);
-        }).unwrap();
+        })
+        .unwrap();
         cx.run_until_parked();
         cx.update_window(handle.into(), |_, window, cx| {
             window.render_frame(cx);
-            assert_eq!(window.find("terminal-font-preview").label(), Some(family.as_str()));
-            assert!(gpui_kit::base::active_focus_trap(window, cx).unwrap().is_focused(window));
+            assert_eq!(
+                window.find("terminal-font-preview").label(),
+                Some(family.as_str())
+            );
+            assert!(
+                gpui_kit::base::active_focus_trap(window, cx)
+                    .unwrap()
+                    .is_focused(window)
+            );
             window.click("terminal-font-family", cx);
             window.render_frame(cx);
             window.click("terminal-font-metrics", cx);
             window.render_frame(cx);
-            assert!(gpui_kit::base::active_focus_trap(window, cx).unwrap().is_focused(window));
-        }).unwrap();
+            assert!(
+                gpui_kit::base::active_focus_trap(window, cx)
+                    .unwrap()
+                    .is_focused(window)
+            );
+        })
+        .unwrap();
     }
-
 
     cx.update_window(handle.into(), |_, window, cx| {
         window.click("terminal-font-size", cx);
@@ -1699,9 +1808,16 @@ fn terminal_font_settings_apply_and_clamp_immediately(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(
         *terminal_font.borrow(),
-        (family, default.terminal_font_size, default.terminal_line_height)
+        (
+            family,
+            default.terminal_font_size,
+            default.terminal_line_height
+        )
     );
-    assert_eq!(settings.borrow().terminal_cjk_font, default.terminal_cjk_font);
+    assert_eq!(
+        settings.borrow().terminal_cjk_font,
+        default.terminal_cjk_font
+    );
     cx.update_window(handle.into(), |_, window, cx| {
         window.within("dialog-close").click("close", cx);
     })
@@ -1712,8 +1828,9 @@ fn terminal_font_settings_apply_and_clamp_immediately(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn terminal_font_changes_refresh_open_and_new_sessions(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
-    let family = cx
-        .update(|cx| wqshell::settings::resolve_terminal_font(&Settings::default().terminal_font, cx));
+    let family = cx.update(|cx| {
+        wqshell::settings::resolve_terminal_font(&Settings::default().terminal_font, cx)
+    });
     let alpha = Host::new("alpha", "127.0.0.1", "deploy");
     let beta = Host::new("beta", "127.0.0.2", "deploy");
     let gamma = Host::new("gamma", "127.0.0.3", "deploy");
@@ -1827,7 +1944,11 @@ fn settings_scroll_and_fit_at_the_minimum_window_size(cx: &mut TestAppContext) {
     })
     .unwrap();
 
-    let settings_window = cx.windows().into_iter().find(|window| *window != handle.into()).unwrap();
+    let settings_window = cx
+        .windows()
+        .into_iter()
+        .find(|window| *window != handle.into())
+        .unwrap();
     cx.update_window(settings_window, |_, window, cx| {
         Language::English.apply();
         window.render_frame(cx);
@@ -1852,7 +1973,14 @@ fn settings_scroll_and_fit_at_the_minimum_window_size(cx: &mut TestAppContext) {
         assert_eq!(language_picker.left(), light.left());
         assert!(language_picker.bottom() <= light.top());
         assert!(window.try_find("settings-accent-options").is_none());
-        assert!(window.find("settings-keyword-highlighting").bounds().size.width >= px(176.));
+        assert!(
+            window
+                .find("settings-keyword-highlighting")
+                .bounds()
+                .size
+                .width
+                >= px(176.)
+        );
         assert!(window.try_find("export-settings").is_none());
         assert!(window.try_find("import-settings").is_none());
 
@@ -2080,8 +2208,12 @@ fn shell_tabs_switch_host_scoped_tool_tabs(cx: &mut TestAppContext) {
         let workspace = cx.new(|cx| {
             store.save_host(&alpha).unwrap();
             store.save_host(&beta).unwrap();
-            let mut workspace =
-                Workspace::new(store.clone(), Arc::new(MemorySecretStore::default()), window, cx);
+            let mut workspace = Workspace::new(
+                store.clone(),
+                Arc::new(MemorySecretStore::default()),
+                window,
+                cx,
+            );
             workspace.insert_terminal_for_layout_test(alpha.clone(), alpha_view.clone(), cx);
             workspace.insert_tool_tab_for_layout_test(alpha.clone(), cx);
             workspace.insert_terminal_for_layout_test(beta.clone(), beta_view, cx);
@@ -2253,7 +2385,8 @@ fn shell_tabs_switch_host_scoped_tool_tabs(cx: &mut TestAppContext) {
         window.render_frame(cx);
         assert!(window.try_find(("socket-cell", 10usize)).is_none());
         window.double_click(("socket-cell", 0usize), cx);
-    }).unwrap();
+    })
+    .unwrap();
     cx.run_until_parked();
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
@@ -2262,13 +2395,15 @@ fn shell_tabs_switch_host_scoped_tool_tabs(cx: &mut TestAppContext) {
         window.click("close-network-details", cx);
         window.render_frame(cx);
         window.right_click("network-row-0-3", cx);
-    }).unwrap();
+    })
+    .unwrap();
     cx.run_until_parked();
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
         window.press("down", cx);
         window.press("enter", cx);
-    }).unwrap();
+    })
+    .unwrap();
     cx.run_until_parked();
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
@@ -2348,7 +2483,8 @@ ENGINE current local
         let divider = point(terminal.left() + px(100.), terminal.bottom());
         window.drag(divider, divider + point(px(0.), px(220.)), cx);
         window.render_frame(cx);
-    }).unwrap();
+    })
+    .unwrap();
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
         assert!(window.try_find("process-resource-overview").is_none());
@@ -2376,14 +2512,31 @@ ENGINE current local
             window.find("process-row-10").bounds().origin.y
                 < window.find("process-row-20").bounds().origin.y
         );
-        let name_divider = window.find(("process-column-divider", 0usize)).bounds().center();
-        window.drag(name_divider, point(name_divider.x + px(40.), name_divider.y), cx);
+        let name_divider = window
+            .find(("process-column-divider", 0usize))
+            .bounds()
+            .center();
+        window.drag(
+            name_divider,
+            point(name_divider.x + px(40.), name_divider.y),
+            cx,
+        );
         window.render_frame(cx);
         let wider_name = window.find(("process-command", 10u32)).bounds();
         assert!(wider_name.size.width > command.size.width + px(24.));
-        assert_eq!(wider_name.size.width, window.find("process-sort-command").bounds().size.width);
-        let cpu_divider = window.find(("process-column-divider", 1usize)).bounds().center();
-        window.drag(cpu_divider, point(cpu_divider.x + px(24.), cpu_divider.y), cx);
+        assert_eq!(
+            wider_name.size.width,
+            window.find("process-sort-command").bounds().size.width
+        );
+        let cpu_divider = window
+            .find(("process-column-divider", 1usize))
+            .bounds()
+            .center();
+        window.drag(
+            cpu_divider,
+            point(cpu_divider.x + px(24.), cpu_divider.y),
+            cx,
+        );
         window.render_frame(cx);
         assert!(window.find("process-sort-cpu").bounds().size.width > px(90.));
         window.click("process-sort-memory", cx);
@@ -2414,14 +2567,22 @@ ENGINE current local
         assert!(window.try_find("command-panel").is_some());
         assert!(window.try_find("remote-command-bar").is_none());
         assert!(window.try_find("remote-command-input").is_none());
-        assert_eq!(window.find("command-history-search").bounds().size.height, px(32.));
+        assert_eq!(
+            window.find("command-history-search").bounds().size.height,
+            px(32.)
+        );
         assert!(window.try_find("command-history-refresh").is_some());
         assert!(window.try_find("manage-quick-commands").is_none());
 
         workspace_check.update(cx, |workspace, cx| {
             workspace.replace_command_history_for_layout_test(
                 &alpha_id,
-                &["printf first\nprintf second", "docker ps -a", "df -h", "docker logs -f api"],
+                &[
+                    "printf first\nprintf second",
+                    "docker ps -a",
+                    "df -h",
+                    "docker logs -f api",
+                ],
                 cx,
             );
         });
@@ -2451,7 +2612,10 @@ ENGINE current local
         let row = window.find(("command-history-row", 0usize)).bounds();
         assert!(panel.size.width <= px(720.));
         assert_eq!(row.size.height, px(30.));
-        assert_eq!(list.left(), window.find("command-history-search").bounds().left());
+        assert_eq!(
+            list.left(),
+            window.find("command-history-search").bounds().left()
+        );
         assert!(window.try_find(("command-history-run", 0usize)).is_some());
         assert!(window.try_find(("command-history-run", 3usize)).is_none());
         assert!(window.try_find("command-history-item-3").is_some());
@@ -2601,28 +2765,42 @@ fn repeated_double_click_opens_independent_session_tabs(cx: &mut TestAppContext)
 fn forwarding_manager_opens_from_settings_without_shortcut(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let handle = cx.open_window(size(px(960.), px(680.)), |window, cx| {
-        let view = cx.new(|cx| Workspace::new_with_settings(Store::open_in_memory().unwrap(),
-            Arc::new(MemorySecretStore::default()), Settings::default(), window, cx));
+        let view = cx.new(|cx| {
+            Workspace::new_with_settings(
+                Store::open_in_memory().unwrap(),
+                Arc::new(MemorySecretStore::default()),
+                Settings::default(),
+                window,
+                cx,
+            )
+        });
         Root::new(view, window, cx)
     });
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
         assert!(window.try_find("global-forwarding").is_none());
         window.click("settings", cx);
-    }).unwrap();
-    let settings = cx.windows().into_iter().find(|w| *w != handle.into()).unwrap();
+    })
+    .unwrap();
+    let settings = cx
+        .windows()
+        .into_iter()
+        .find(|w| *w != handle.into())
+        .unwrap();
     cx.update_window(settings, |_, window, cx| {
         window.render_frame(cx);
         window.click("settings-port-forwarding", cx);
         window.render_frame(cx);
         window.click("settings-open-forwarding", cx);
-    }).unwrap();
+    })
+    .unwrap();
     cx.run_until_parked();
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
         assert!(window.try_find("forward-manager").is_some());
         assert!(window.try_find("forward-all").is_none());
-    }).unwrap();
+    })
+    .unwrap();
 }
 
 #[gpui_kit::test]
@@ -2641,17 +2819,42 @@ fn forwarding_overview_groups_saved_rules_and_filters_hosts(cx: &mut TestAppCont
     let other = Host::new("db", "10.1.0.3", "ops");
     for host in [&web, &other] {
         store.save_host(host).unwrap();
-        store.save_forward_rule(&wqshell_hosts::ForwardRule {
-            id: host.id.clone(), name: host.name.clone(), host_id: host.id.clone(),
-            direction: if host == &web {ForwardDirection::Http} else {ForwardDirection::Local},
-            listen_host: if host == &web {"draw.old.localhost".into()} else {"127.0.0.1".into()},
-            listen_port: 8080, target_host: "127.0.0.1".into(), target_port: 5000, enabled: false,
-        }).unwrap();
+        store
+            .save_forward_rule(&wqshell_hosts::ForwardRule {
+                id: host.id.clone(),
+                name: host.name.clone(),
+                host_id: host.id.clone(),
+                direction: if host == &web {
+                    ForwardDirection::Http
+                } else {
+                    ForwardDirection::Local
+                },
+                listen_host: if host == &web {
+                    "draw.old.localhost".into()
+                } else {
+                    "127.0.0.1".into()
+                },
+                listen_port: 8080,
+                target_host: "127.0.0.1".into(),
+                target_port: 5000,
+                enabled: false,
+            })
+            .unwrap();
     }
     let check = store.clone();
     let handle = cx.open_window(size(px(1080.), px(760.)), |window, cx| {
-        let view = cx.new(|cx| Workspace::new_with_settings(store, Arc::new(MemorySecretStore::default()),
-            Settings { show_forwarding_button: true, ..Settings::default() }, window, cx));
+        let view = cx.new(|cx| {
+            Workspace::new_with_settings(
+                store,
+                Arc::new(MemorySecretStore::default()),
+                Settings {
+                    show_forwarding_button: true,
+                    ..Settings::default()
+                },
+                window,
+                cx,
+            )
+        });
         Root::new(view, window, cx)
     });
     cx.update_window(handle.into(), |_, window, cx| {
@@ -2659,9 +2862,21 @@ fn forwarding_overview_groups_saved_rules_and_filters_hosts(cx: &mut TestAppCont
         window.click("global-forwarding", cx);
         window.render_frame(cx);
         assert!(window.try_find("forward-row-1").is_some());
-        assert!(window.try_find(format!("forward-host-{}", idle.id)).is_none());
-        assert!(window.try_find(format!("forward-group-{}", unused.id)).is_none());
-        assert!(window.try_find(format!("forward-host-{}", web.id)).is_some());
+        assert!(
+            window
+                .try_find(format!("forward-host-{}", idle.id))
+                .is_none()
+        );
+        assert!(
+            window
+                .try_find(format!("forward-group-{}", unused.id))
+                .is_none()
+        );
+        assert!(
+            window
+                .try_find(format!("forward-host-{}", web.id))
+                .is_some()
+        );
         window.click(format!("forward-group-{}", parent.id), cx);
         window.render_frame(cx);
         assert!(window.try_find("forward-row-0").is_some());
@@ -2680,20 +2895,25 @@ fn forwarding_overview_groups_saved_rules_and_filters_hosts(cx: &mut TestAppCont
         assert!(window.try_find("forward-host-picker").is_some());
         window.click("forward-host-picker", cx);
         window.render_frame(cx);
-    }).unwrap();
-    cx.executor().advance_clock(std::time::Duration::from_millis(200));
+    })
+    .unwrap();
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(200));
     cx.run_until_parked();
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
         window.input("10.1.0.1", cx);
         window.render_frame(cx);
-    }).unwrap();
-    cx.executor().advance_clock(std::time::Duration::from_millis(300));
+    })
+    .unwrap();
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(300));
     cx.run_until_parked();
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
         window.press("enter", cx);
-    }).unwrap();
+    })
+    .unwrap();
     cx.run_until_parked();
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
@@ -2703,11 +2923,25 @@ fn forwarding_overview_groups_saved_rules_and_filters_hosts(cx: &mut TestAppCont
         window.input("9090", cx);
         window.click("add-rule", cx);
         window.render_frame(cx);
-        assert_eq!(check.forward_rules(&idle.id).unwrap().len(), 1, "{:?}", check.all_forward_rules());
-        assert!(window.try_find(format!("forward-group-{}", unused.id)).is_some());
-        assert!(window.try_find(format!("forward-host-{}", idle.id)).is_some());
+        assert_eq!(
+            check.forward_rules(&idle.id).unwrap().len(),
+            1,
+            "{:?}",
+            check.all_forward_rules()
+        );
+        assert!(
+            window
+                .try_find(format!("forward-group-{}", unused.id))
+                .is_some()
+        );
+        assert!(
+            window
+                .try_find(format!("forward-host-{}", idle.id))
+                .is_some()
+        );
         assert!(window.try_find("forward-row-1").is_none());
-    }).unwrap();
+    })
+    .unwrap();
 }
 
 #[gpui_kit::test]
@@ -2764,7 +2998,10 @@ fn forward_rules_are_managed_through_the_dialog(cx: &mut TestAppContext) {
     assert_eq!(rules[0].listen_port, 8080);
     assert_eq!(rules[0].target_host, "db.internal");
     assert_eq!(rules[0].target_port, 5432);
-    assert_eq!(store_check.matching_forward_rules("DB.internal").unwrap(), vec![(host_id.clone(), rules[0].id.clone())]);
+    assert_eq!(
+        store_check.matching_forward_rules("DB.internal").unwrap(),
+        vec![(host_id.clone(), rules[0].id.clone())]
+    );
     assert_eq!(store_check.matching_forward_rules("8080").unwrap().len(), 1);
 
     cx.update_window(handle.into(), |_, window, cx| {
@@ -2774,7 +3011,8 @@ fn forward_rules_are_managed_through_the_dialog(cx: &mut TestAppContext) {
         window.render_frame(cx);
         window.press("down", cx);
         window.press("enter", cx);
-    }).unwrap();
+    })
+    .unwrap();
     cx.run_until_parked();
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
@@ -2785,12 +3023,14 @@ fn forward_rules_are_managed_through_the_dialog(cx: &mut TestAppContext) {
         window.render_frame(cx);
         assert!(window.try_find("forward-manager").is_none());
         assert!(window.try_find("global-forwarding").is_none());
-    }).unwrap();
+    })
+    .unwrap();
     assert!(store_check.forward_rules(&host_id).unwrap().is_empty());
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
         release_context_menu(window, cx, &row_id);
-    }).unwrap();
+    })
+    .unwrap();
 }
 
 #[gpui_kit::test]
@@ -2901,7 +3141,8 @@ fn sftp_without_a_secret_shows_an_error_tab(cx: &mut TestAppContext) {
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
         release_context_menu(window, cx, &row_id);
-    }).unwrap();
+    })
+    .unwrap();
 }
 
 #[gpui_kit::test]
@@ -2943,7 +3184,8 @@ fn sftp_with_a_password_starts_a_connecting_tab(cx: &mut TestAppContext) {
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
         release_context_menu(window, cx, &row_id);
-    }).unwrap();
+    })
+    .unwrap();
 }
 
 #[gpui_kit::test]
@@ -2978,7 +3220,12 @@ fn host_and_credential_tabs_manage_saved_credentials(cx: &mut TestAppContext) {
         assert!(credentials.bounds().size.width < px(136.));
         let settings = window.find("settings").bounds();
         let new_host = window.find("new-host").bounds();
-        for action in [settings, new_host, window.find("monitor-panel-toggle").bounds(), window.find("connections-panel-toggle").bounds()] {
+        for action in [
+            settings,
+            new_host,
+            window.find("monitor-panel-toggle").bounds(),
+            window.find("connections-panel-toggle").bounds(),
+        ] {
             assert_eq!(action.size, size(px(24.), px(24.)));
             assert!(action.top() >= hosts.bounds().top());
             assert!(action.bottom() <= hosts.bounds().bottom());
@@ -3002,13 +3249,21 @@ fn host_and_credential_tabs_manage_saved_credentials(cx: &mut TestAppContext) {
     })
     .unwrap();
     cx.run_until_parked();
-    let generator = cx.windows().into_iter().find(|window| *window != handle.into()).unwrap();
+    let generator = cx
+        .windows()
+        .into_iter()
+        .find(|window| *window != handle.into())
+        .unwrap();
     cx.update_window(generator, |_, window, cx| {
         window.render_frame(cx);
         assert!(window.find("key-generator").visible());
         assert!(window.find("generate-key-passphrase").visible());
         assert!(window.find("confirm-key-passphrase").visible());
-        window.scroll("key-generator-content", ScrollDelta::Lines(point(0., -20.)), cx);
+        window.scroll(
+            "key-generator-content",
+            ScrollDelta::Lines(point(0., -20.)),
+            cx,
+        );
         window.render_frame(cx);
         window.click("key-algorithm-rsa", cx);
         window.render_frame(cx);
@@ -3016,17 +3271,37 @@ fn host_and_credential_tabs_manage_saved_credentials(cx: &mut TestAppContext) {
         window.click("key-algorithm-ed25519", cx);
         window.render_frame(cx);
         assert!(window.try_find("rsa-key-size").is_none());
-        window.scroll("key-generator-content", ScrollDelta::Lines(point(0., 20.)), cx);
+        window.scroll(
+            "key-generator-content",
+            ScrollDelta::Lines(point(0., 20.)),
+            cx,
+        );
         window.render_frame(cx);
         window.click("generate-key", cx);
         window.render_frame(cx);
         assert!(window.find("generated-public-key").visible());
         window.click("copy-generated-key", cx);
-        let public = cx.read_from_clipboard().and_then(|item| item.text()).unwrap();
+        let public = cx
+            .read_from_clipboard()
+            .and_then(|item| item.text())
+            .unwrap();
         assert!(public.starts_with("ssh-ed25519 "));
-        assert!(public.split_whitespace().last().unwrap().starts_with("ed25519-key-"));
+        assert!(
+            public
+                .split_whitespace()
+                .last()
+                .unwrap()
+                .starts_with("ed25519-key-")
+        );
         window.click("key-comment", cx);
-        window.press(if cfg!(target_os = "macos") { "cmd-a" } else { "ctrl-a" }, cx);
+        window.press(
+            if cfg!(target_os = "macos") {
+                "cmd-a"
+            } else {
+                "ctrl-a"
+            },
+            cx,
+        );
         window.input("deploy key", cx);
         window.render_frame(cx);
         assert_eq!(window.find("key-comment").focused(), Some(true));
@@ -3254,8 +3529,10 @@ fn key_credentials_store_passphrases_and_warn_about_usage(cx: &mut TestAppContex
     let key = wqshell_ssh::generated_key::GeneratedKey::generate().unwrap();
     let first = dir.path().join("beta_key");
     let second = dir.path().join("beta_key_2");
-    key.write_private_key(std::fs::File::create(&first).unwrap(), "pp").unwrap();
-    key.write_private_key(std::fs::File::create(&second).unwrap(), "").unwrap();
+    key.write_private_key(std::fs::File::create(&first).unwrap(), "pp")
+        .unwrap();
+    key.write_private_key(std::fs::File::create(&second).unwrap(), "")
+        .unwrap();
     let first = first.to_str().unwrap();
     let second = second.to_str().unwrap();
     let store = Store::open_in_memory().unwrap();
@@ -3332,12 +3609,7 @@ fn key_credentials_store_passphrases_and_warn_about_usage(cx: &mut TestAppContex
 
     let creds = store_check.credentials().unwrap();
     assert_eq!(creds.len(), 1);
-    assert_eq!(
-        creds[0].kind,
-        CredentialKind::Key {
-            path: first.into()
-        }
-    );
+    assert_eq!(creds[0].kind, CredentialKind::Key { path: first.into() });
     let cred_id = creds[0].id.clone();
     assert_eq!(
         secrets_check
@@ -3397,9 +3669,7 @@ fn key_credentials_store_passphrases_and_warn_about_usage(cx: &mut TestAppContex
         "a legacy passphrase must not follow the credential to another key"
     );
     assert_eq!(
-        secrets_check
-            .get(&key_passphrase_key(second))
-            .unwrap(),
+        secrets_check.get(&key_passphrase_key(second)).unwrap(),
         None
     );
 
@@ -3497,7 +3767,8 @@ fn new_host_can_select_a_saved_key_from_login_methods(cx: &mut TestAppContext) {
         window.press("down", cx);
         window.press("enter", cx);
         window.render_frame(cx);
-    }).unwrap();
+    })
+    .unwrap();
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
         window.click("host-name", cx);
@@ -3531,11 +3802,15 @@ fn host_can_reference_a_shared_credential(cx: &mut TestAppContext) {
         .set(&credential_password_key(&credential.id), "team-secret")
         .unwrap();
     for index in 0..200 {
-        store.save_credential(&Credential {
-            id: wqshell_hosts::new_id(),
-            name: format!("z-key-{index:03}"),
-            kind: CredentialKind::Key { path: "/tmp/test-key".into() },
-        }).unwrap();
+        store
+            .save_credential(&Credential {
+                id: wqshell_hosts::new_id(),
+                name: format!("z-key-{index:03}"),
+                kind: CredentialKind::Key {
+                    path: "/tmp/test-key".into(),
+                },
+            })
+            .unwrap();
     }
     let store_check = store.clone();
 
@@ -3890,7 +4165,15 @@ fn extended_settings_pages_apply_and_persist_changes(cx: &mut TestAppContext) {
             assert!(window.find(id).visible());
             window.click(id, cx);
             window.render_frame(cx);
-            assert_eq!(settings.borrow().host_icons.get("ubuntu").copied().unwrap_or_default(), choice);
+            assert_eq!(
+                settings
+                    .borrow()
+                    .host_icons
+                    .get("ubuntu")
+                    .copied()
+                    .unwrap_or_default(),
+                choice
+            );
             assert_eq!(settings.borrow().host_icons["debian"], HostMark::Circle);
         }
         window.click("reset-host-icons", cx);
@@ -4250,7 +4533,10 @@ fn macos_settings_menu_works_unfocused_with_tabs_attached_to_terminal(cx: &mut T
         window.drag(split, point(split.x + px(32.), split.y), cx);
         let moved_tabs = window.find("tab-bar").bounds();
         assert!(moved_tabs.left() > tabs.left());
-        assert_eq!(moved_tabs.left(), window.find("terminal-panel").bounds().left());
+        assert_eq!(
+            moved_tabs.left(),
+            window.find("terminal-panel").bounds().left()
+        );
         window.click("terminal-tools-toggle", cx);
         assert!(window.try_find("tools-panel").is_none());
         window.click("terminal-tools-toggle", cx);
@@ -4263,7 +4549,11 @@ fn macos_settings_menu_works_unfocused_with_tabs_attached_to_terminal(cx: &mut T
         window.dispatch_action(Box::new(wqshell::shortcuts::OpenSettings), cx);
     })
     .unwrap();
-    let settings_window = cx.windows().into_iter().find(|window| *window != handle.into()).unwrap();
+    let settings_window = cx
+        .windows()
+        .into_iter()
+        .find(|window| *window != handle.into())
+        .unwrap();
     cx.update_window(settings_window, |_, window, cx| {
         window.render_frame(cx);
         assert!(window.find("settings-content").visible());
@@ -4289,9 +4579,8 @@ fn group_menu_connects_nested_hosts_without_duplicate_tabs(cx: &mut TestAppConte
         store.save_host(&host).unwrap();
     }
     let handle = cx.open_window(size(px(960.), px(800.)), |window, cx| {
-        let workspace = cx.new(|cx| {
-            Workspace::new(store, Arc::new(MemorySecretStore::default()), window, cx)
-        });
+        let workspace =
+            cx.new(|cx| Workspace::new(store, Arc::new(MemorySecretStore::default()), window, cx));
         Root::new(workspace, window, cx)
     });
     for _ in 0..2 {
@@ -4336,9 +4625,8 @@ fn group_menu_opens_script_and_upload_without_terminal_tabs(cx: &mut TestAppCont
     other.auth = AuthMethod::Password;
     store.save_host(&other).unwrap();
     let handle = cx.open_window(size(px(960.), px(800.)), |window, cx| {
-        let workspace = cx.new(|cx| {
-            Workspace::new(store, Arc::new(MemorySecretStore::default()), window, cx)
-        });
+        let workspace =
+            cx.new(|cx| Workspace::new(store, Arc::new(MemorySecretStore::default()), window, cx));
         Root::new(workspace, window, cx)
     });
     let mut opened = Vec::new();
@@ -4435,25 +4723,42 @@ fn group_menu_opens_script_and_upload_without_terminal_tabs(cx: &mut TestAppCont
             .unwrap();
             let command = format!("# {}\nuptime\nprintf '%s\\n' \"$HOME\"\n", "x".repeat(4096));
             cx.update_window(task, |_, window, cx| {
-                let paste = if cfg!(target_os = "macos") { "cmd-v" } else { "ctrl-v" };
+                let paste = if cfg!(target_os = "macos") {
+                    "cmd-v"
+                } else {
+                    "ctrl-v"
+                };
                 cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(command.clone()));
                 window.press(paste, cx);
                 window.render_frame(cx);
                 assert_eq!(window.find("group-command").focused(), Some(true));
                 let content = window.find("group-task-content").bounds();
-                window.click_at("group-task-content", point(px(10.), content.size.height - px(10.)), cx);
+                window.click_at(
+                    "group-task-content",
+                    point(px(10.), content.size.height - px(10.)),
+                    cx,
+                );
                 window.render_frame(cx);
                 assert_eq!(window.find("group-command").focused(), Some(false));
                 let compact = window.find("group-command").bounds().size.height;
-                assert_eq!(window.find("group-command").value().as_deref(), Some(command.as_str()));
+                assert_eq!(
+                    window.find("group-command").value().as_deref(),
+                    Some(command.as_str())
+                );
                 window.click("group-command-size", cx);
                 window.render_frame(cx);
                 assert!(window.find("group-command").bounds().size.height > compact);
-                assert_eq!(window.find("group-command").value().as_deref(), Some(command.as_str()));
+                assert_eq!(
+                    window.find("group-command").value().as_deref(),
+                    Some(command.as_str())
+                );
                 window.click("group-command-size", cx);
                 window.render_frame(cx);
                 assert_eq!(window.find("group-command").bounds().size.height, compact);
-                assert_eq!(window.find("group-command").value().as_deref(), Some(command.as_str()));
+                assert_eq!(
+                    window.find("group-command").value().as_deref(),
+                    Some(command.as_str())
+                );
                 window.click("group-start", cx);
                 window.render_frame(cx);
                 assert!(window.find(("group-report", 0usize)).visible());
@@ -4516,7 +4821,11 @@ fn terminal_tabs_wrap_to_three_rows_and_reveal_overflow_selection(cx: &mut TestA
     cx.run_until_parked();
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
-        assert!(window.find(format!("tab-{}", first_hidden.unwrap())).visible());
+        assert!(
+            window
+                .find(format!("tab-{}", first_hidden.unwrap()))
+                .visible()
+        );
         assert!(window.try_find("tab-11").is_none());
         window.click("more-terminal-tabs", cx);
         window.render_frame(cx);
@@ -4599,16 +4908,17 @@ fn connection_manager_returns_after_deselecting_a_host(cx: &mut TestAppContext) 
     let row = format!("host-{}", host.id);
     let saved = store.clone();
     let handle = cx.open_window(size(px(1050.), px(750.)), |window, cx| {
-        let workspace = cx.new(|cx| Workspace::new(store, Arc::new(MemorySecretStore::default()), window, cx));
+        let workspace =
+            cx.new(|cx| Workspace::new(store, Arc::new(MemorySecretStore::default()), window, cx));
         Root::new(workspace, window, cx)
     });
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
         assert_eq!(window.find("home-brand").label(), Some("WqShell"));
-        assert!(window.find(format!("recent-{}",host.id)).visible());
+        assert!(window.find(format!("recent-{}", host.id)).visible());
         window.click("clear-recent", cx);
         window.render_frame(cx);
-        assert!(window.try_find(format!("recent-{}",host.id)).is_none());
+        assert!(window.try_find(format!("recent-{}", host.id)).is_none());
         assert!(saved.recent_host_ids().unwrap().is_empty());
         assert!(saved.last_connections().unwrap().contains_key(&host.id));
         assert!(window.find(row.clone()).visible());
@@ -4622,13 +4932,15 @@ fn connection_manager_returns_after_deselecting_a_host(cx: &mut TestAppContext) 
             assert!(window.find("connection-manager").visible());
             window.click(back.to_owned(), cx);
         }
-    }).unwrap();
+    })
+    .unwrap();
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
         window.click("home-new-host", cx);
         window.render_frame(cx);
         assert!(window.find("host-name").visible());
-    }).unwrap();
+    })
+    .unwrap();
 }
 
 #[gpui_kit::test]
@@ -4638,7 +4950,9 @@ fn manager_filters_linked_hosts_and_returns_home(cx: &mut TestAppContext) {
     let key = Credential {
         id: "deploy".into(),
         name: "Deploy".into(),
-        kind: CredentialKind::Key { path: "/tmp/demo-key".into() },
+        kind: CredentialKind::Key {
+            path: "/tmp/demo-key".into(),
+        },
     };
     store.save_credential(&key).unwrap();
     let mut host = Host::new("web", "example.com", "ops");
@@ -4647,17 +4961,27 @@ fn manager_filters_linked_hosts_and_returns_home(cx: &mut TestAppContext) {
     let other = Host::new("db", "db.test", "ops");
     store.save_host(&other).unwrap();
     let handle = cx.open_window(size(px(1240.), px(780.)), |window, cx| {
-        let workspace = cx.new(|cx| Workspace::new(store, Arc::new(MemorySecretStore::default()), window, cx));
+        let workspace =
+            cx.new(|cx| Workspace::new(store, Arc::new(MemorySecretStore::default()), window, cx));
         Root::new(workspace, window, cx)
     });
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
-        for id in ["home-manager", "manager-keys-tab", "manager-grid", "key-usage-deploy"] {
+        for id in [
+            "home-manager",
+            "manager-keys-tab",
+            "manager-grid",
+            "key-usage-deploy",
+        ] {
             window.click(id, cx);
             window.render_frame(cx);
         }
         assert!(window.find(format!("manager-host-{}", host.id)).visible());
-        assert!(window.try_find(format!("manager-host-{}", other.id)).is_none());
+        assert!(
+            window
+                .try_find(format!("manager-host-{}", other.id))
+                .is_none()
+        );
         window.click("clear-usage", cx);
         window.render_frame(cx);
         assert!(window.find(format!("manager-host-{}", other.id)).visible());
@@ -4669,7 +4993,8 @@ fn manager_filters_linked_hosts_and_returns_home(cx: &mut TestAppContext) {
         gpui_kit::component::WindowExt::close_dialog(window, cx);
         window.render_frame(cx);
         assert!(window.find("home-manager").visible());
-    }).unwrap();
+    })
+    .unwrap();
 }
 
 #[gpui_kit::test]
@@ -4736,10 +5061,15 @@ fn host_key_manager_removes_only_confirmed_alias(cx: &mut TestAppContext) {
     let Ok(home) = std::env::var("WQSHELL_HOST_KEY_TEST_HOME") else {
         let dir = tempfile::tempdir().unwrap();
         let result = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "host_key_manager_removes_only_confirmed_alias", "--nocapture"])
+            .args([
+                "--exact",
+                "host_key_manager_removes_only_confirmed_alias",
+                "--nocapture",
+            ])
             .env("HOME", dir.path())
             .env("WQSHELL_HOST_KEY_TEST_HOME", dir.path())
-            .status().unwrap();
+            .status()
+            .unwrap();
         assert!(result.success());
         return;
     };
@@ -4790,58 +5120,75 @@ fn host_key_manager_removes_only_confirmed_alias(cx: &mut TestAppContext) {
         window.click("settings-hosts", cx);
         window.render_frame(cx);
         window.click("manage-host-keys", cx);
-    }).unwrap();
+    })
+    .unwrap();
     cx.run_until_parked();
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
         assert!(window.find("host-key-manager").visible());
         window.click("host-key-search", cx);
         window.input("2202", cx);
-    }).unwrap();
+    })
+    .unwrap();
     cx.run_until_parked();
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
-        assert!(window.try_find(("remove-host-key",0usize)).is_none());
-        window.click(("remove-host-key",1usize), cx);
+        assert!(window.try_find(("remove-host-key", 0usize)).is_none());
+        window.click(("remove-host-key", 1usize), cx);
         window.render_frame(cx);
         window.click("cancel", cx);
         window.render_frame(cx);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), initial);
-        window.click(("remove-host-key",1usize), cx);
+        window.click(("remove-host-key", 1usize), cx);
         window.render_frame(cx);
         window.click("ok", cx);
-    }).unwrap();
+    })
+    .unwrap();
     cx.run_until_parked();
-    assert_eq!(std::fs::read_to_string(&path).unwrap(), format!("alpha {key}\n"));
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        format!("alpha {key}\n")
+    );
 }
 
 #[gpui_kit::test]
 fn manager_offers_import_and_export_cards(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let store = Store::open_in_memory().unwrap();
-    store.save_host(&Host::new("web", "example.test", "ops")).unwrap();
+    store
+        .save_host(&Host::new("web", "example.test", "ops"))
+        .unwrap();
     let handle = cx.open_window(size(px(1120.), px(800.)), |window, cx| {
-        let workspace = cx.new(|cx| Workspace::new(store, Arc::new(MemorySecretStore::default()), window, cx));
+        let workspace =
+            cx.new(|cx| Workspace::new(store, Arc::new(MemorySecretStore::default()), window, cx));
         Root::new(workspace, window, cx)
     });
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
-        window.click("home-manager",cx);
+        window.click("home-manager", cx);
         window.render_frame(cx);
-        window.click("manager-import",cx);
+        window.click("manager-import", cx);
         window.render_frame(cx);
-        for source in ["FinalShell","Xshell","SecureCRT","MobaXterm","OpenSSH","WqShell"] {
+        for source in [
+            "FinalShell",
+            "Xshell",
+            "SecureCRT",
+            "MobaXterm",
+            "OpenSSH",
+            "WqShell",
+        ] {
             assert!(window.find(format!("import-{source}")).visible());
         }
         gpui_kit::component::WindowExt::close_dialog(window, cx);
         window.render_frame(cx);
-        window.click("manager-export",cx);
+        window.click("manager-export", cx);
         window.render_frame(cx);
-        for source in ["FinalShell","Xshell","WqShell"] {
+        for source in ["FinalShell", "Xshell", "WqShell"] {
             assert!(window.find(format!("export-{source}")).visible());
         }
-        window.click("export-Xshell",cx);
-    }).unwrap();
+        window.click("export-Xshell", cx);
+    })
+    .unwrap();
     cx.run_until_parked();
     assert!(cx.did_prompt_for_paths());
     cx.simulate_path_prompt_response(|_| None);

@@ -6,9 +6,9 @@
 
 use std::time::Duration;
 
-use wqshell_ssh::{Auth, Forward, connect};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
+use wqshell_ssh::{Auth, Forward, connect};
 
 #[tokio::main(flavor = "multi_thread", worker_threads = 2)]
 async fn main() -> anyhow::Result<()> {

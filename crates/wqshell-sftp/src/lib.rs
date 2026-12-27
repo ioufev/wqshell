@@ -1,29 +1,28 @@
 //! SFTP file operations over an authenticated SSH connection.
 
-mod resumable;
 mod folder_stream;
-pub use resumable::{SavedProgress, DownloadCheckpoint, TransferChanged, UploadCheckpoint};
+mod resumable;
+pub use resumable::{DownloadCheckpoint, SavedProgress, TransferChanged, UploadCheckpoint};
 
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context as _, anyhow, bail};
-pub use wqshell_ssh::Auth;
-use wqshell_ssh::{ClientHandler, open_handle, open_handle_through};
 use russh::Disconnect;
 use russh::client::Handle;
 use russh_sftp::client::{SftpSession, error::Error as SftpError};
 use russh_sftp::protocol::{FileAttributes, FileType, OpenFlags, StatusCode};
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
+pub use wqshell_ssh::Auth;
+use wqshell_ssh::{ClientHandler, open_handle, open_handle_through};
 
 const CHUNK: usize = 64 * 1024;
 const MAX_TEXT_SIZE: u64 = 5 * 1024 * 1024;
 const REMOTE_FILE_CHANGED: &str = "remote file changed; reload before saving";
 
 /// The size and modification time of a remote file.
-#[derive(Clone, Debug, PartialEq, Eq)]
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct FileStamp {
     pub size: u64,
     pub modified: Option<u64>,
@@ -86,8 +85,7 @@ pub struct Entry {
     pub group: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct UploadTarget {
     pub regular: bool,
     pub directory: bool,
@@ -181,7 +179,9 @@ pub async fn connect_shared(transport: Arc<wqshell_ssh::Transport>) -> anyhow::R
     tokio::time::timeout(
         Duration::from_secs(12),
         open_channel(transport.handle().clone(), Vec::new(), Some(transport)),
-    ).await.context("shared SFTP channel timed out")?
+    )
+    .await
+    .context("shared SFTP channel timed out")?
 }
 
 async fn open_channel(
@@ -537,7 +537,8 @@ impl Sftp {
         crlf: bool,
     ) -> anyhow::Result<FileStamp> {
         self.write_checked_edit(path, text, expected, encoding, crlf, None)
-            .await.map(|(stamp, _)| stamp)
+            .await
+            .map(|(stamp, _)| stamp)
     }
 
     /// Check the original bytes too, since SFTP modification times can be coarse.
@@ -619,7 +620,10 @@ impl Sftp {
             if let Some(original) = original {
                 let mut current = self.session.open(&target).await?;
                 let mut source = Vec::with_capacity(original.len());
-                (&mut current).take(original.len() as u64 + 1).read_to_end(&mut source).await?;
+                (&mut current)
+                    .take(original.len() as u64 + 1)
+                    .read_to_end(&mut source)
+                    .await?;
                 current.close().await?;
                 verify_source(&source, original)?;
             }
@@ -789,7 +793,9 @@ impl Sftp {
     pub async fn publish_new_upload(&self, from: &str, to: &str) -> anyhow::Result<()> {
         if self.session.hardlink(from, to).await? {
             // A hard link publishes without clobbering. Both names still exist.
-            self.remove_stage(from).await.with_context(||format!("published {to}, but failed to clean up {from}"))?;
+            self.remove_stage(from)
+                .await
+                .with_context(|| format!("published {to}, but failed to clean up {from}"))?;
             return Ok(());
         }
         // SFTP v3 rename fails when the destination already exists.
@@ -992,7 +998,11 @@ fn extract_upload_command(archive: &str, directory: &str) -> String {
         format!("'{}'", path.replace('\'', "'\\''"))
     }
 
-    let flags = if archive.ends_with(".tar") { "-xof" } else { "-xzof" };
+    let flags = if archive.ends_with(".tar") {
+        "-xof"
+    } else {
+        "-xzof"
+    };
     format!(
         "unset TAR_OPTIONS; command -v tar >/dev/null 2>&1 || exit 127; exec tar {flags} {} -C {}",
         quote(archive),
@@ -1046,7 +1056,10 @@ fn same_length_edits_and_appends_are_conflicts() {
     }
 }
 
-pub fn decode_with_encoding(bytes: &[u8], encoding: TextEncoding) -> anyhow::Result<(String, bool)> {
+pub fn decode_with_encoding(
+    bytes: &[u8],
+    encoding: TextEncoding,
+) -> anyhow::Result<(String, bool)> {
     let text = match encoding {
         TextEncoding::Utf8 | TextEncoding::Utf8Bom => {
             let (text, _, crlf) = decode_text(bytes)?;
@@ -1253,8 +1266,10 @@ mod tests {
                     .status()?
                     .success()
             );
-            let command =
-                super::extract_upload_command(archive.to_str().unwrap(), destination.to_str().unwrap());
+            let command = super::extract_upload_command(
+                archive.to_str().unwrap(),
+                destination.to_str().unwrap(),
+            );
             assert!(
                 std::process::Command::new("sh")
                     .arg("-c")
@@ -1270,7 +1285,8 @@ mod tests {
         }
         let command = super::extract_upload_command("missing.tar", ".");
         let missing = std::process::Command::new("sh")
-            .arg("-c").arg(format!("PATH=/nonexistent; {command}"))
+            .arg("-c")
+            .arg(format!("PATH=/nonexistent; {command}"))
             .status()?;
         assert_eq!(missing.code(), Some(127));
         Ok(())

@@ -201,7 +201,10 @@ impl TerminalTextLine {
                 .map(|run| TextRun {
                     len: run.len,
                     font: run.font.clone(),
-                    color: Hsla { a: run.color.a * strength, ..run.color },
+                    color: Hsla {
+                        a: run.color.a * strength,
+                        ..run.color
+                    },
                     background_color: None,
                     underline: None,
                     strikethrough: None,

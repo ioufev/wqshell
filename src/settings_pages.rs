@@ -51,11 +51,15 @@ pub struct BackgroundEditor {
 
 impl BackgroundEditor {
     pub(crate) fn set_background_brightness(&self, value: u8, window: &mut Window, cx: &mut App) {
-        self.background_brightness.update(cx, |slider, cx| slider.set_value(f32::from(value), window, cx));
+        self.background_brightness.update(cx, |slider, cx| {
+            slider.set_value(f32::from(value), window, cx)
+        });
     }
 
     pub(crate) fn set_opacity(&self, value: u8, window: &mut Window, cx: &mut App) {
-        self.opacity.update(cx, |slider, cx| slider.set_value(f32::from(value), window, cx));
+        self.opacity.update(cx, |slider, cx| {
+            slider.set_value(f32::from(value), window, cx)
+        });
     }
 
     pub fn new(
@@ -73,16 +77,24 @@ impl BackgroundEditor {
                     .max(150.)
                     .default_value(f32::from(visuals.brightness))
             });
-            let background_brightness = cx.new(|_| SliderState::new().min(60.).max(120.)
-                .default_value(f32::from(visuals.background_brightness)));
+            let background_brightness = cx.new(|_| {
+                SliderState::new()
+                    .min(60.)
+                    .max(120.)
+                    .default_value(f32::from(visuals.background_brightness))
+            });
             let subscriptions = [
-                cx.subscribe_in(&background_brightness, window, |this, _, event, window, cx| {
-                    if let SliderEvent::Change(SliderValue::Single(value)) = event {
-                        let mut next = this.settings.borrow().clone();
-                        next.terminal_visuals.background_brightness = *value as u8;
-                        (this.change)(next, window, cx);
-                    }
-                }),
+                cx.subscribe_in(
+                    &background_brightness,
+                    window,
+                    |this, _, event, window, cx| {
+                        if let SliderEvent::Change(SliderValue::Single(value)) = event {
+                            let mut next = this.settings.borrow().clone();
+                            next.terminal_visuals.background_brightness = *value as u8;
+                            (this.change)(next, window, cx);
+                        }
+                    },
+                ),
                 cx.subscribe_in(&opacity, window, |this, _, event, window, cx| {
                     if let SliderEvent::Change(SliderValue::Single(value)) = event {
                         let mut next = this.settings.borrow().clone();
@@ -266,10 +278,21 @@ impl Render for BackgroundEditor {
                 ),
             )
             .child(if has_image {
-                visual_slider("terminal-opacity-slider", t!("Image opacity"), visuals.opacity, &self.opacity, false)
+                visual_slider(
+                    "terminal-opacity-slider",
+                    t!("Image opacity"),
+                    visuals.opacity,
+                    &self.opacity,
+                    false,
+                )
             } else {
-                visual_slider("terminal-background-brightness-slider", t!("Background brightness"),
-                    visuals.background_brightness, &self.background_brightness, false)
+                visual_slider(
+                    "terminal-background-brightness-slider",
+                    t!("Background brightness"),
+                    visuals.background_brightness,
+                    &self.background_brightness,
+                    false,
+                )
             })
             .child(visual_slider(
                 "terminal-brightness-slider",
@@ -286,7 +309,8 @@ impl Render for BackgroundEditor {
                         .relative()
                         .overflow_hidden()
                         .rounded_md()
-                        .bg(palette.adjusted_fill(visuals.background_brightness, self.image.is_some()))
+                        .bg(palette
+                            .adjusted_fill(visuals.background_brightness, self.image.is_some()))
                         .when_some(
                             self.image.clone().filter(|_| visuals.opacity > 0),
                             |preview, image| preview.child(background::layer(image, visuals)),
@@ -363,7 +387,11 @@ impl Render for BackgroundEditor {
                         .on_click(cx.listener(|this, _, window, cx| {
                             let mut next = this.settings.borrow().clone();
                             next.terminal_visuals = TerminalVisuals::default();
-                            this.set_background_brightness(next.terminal_visuals.background_brightness, window, cx);
+                            this.set_background_brightness(
+                                next.terminal_visuals.background_brightness,
+                                window,
+                                cx,
+                            );
                             this.opacity.update(cx, |state, cx| {
                                 state.set_value(
                                     f32::from(next.terminal_visuals.opacity),
@@ -882,9 +910,9 @@ impl Render for HighlightRulesEditor {
         let rules = settings.highlights.rules.clone();
         let change = self.change.clone();
         let count = rules.len();
-        let has_custom_rules = rules.iter().any(|rule| {
-            rule.enabled && rule.valid_pattern() && rule.valid_color()
-        });
+        let has_custom_rules = rules
+            .iter()
+            .any(|rule| rule.enabled && rule.valid_pattern() && rule.valid_color());
         let sample = self.sample.read(cx).value();
         let samples = preview_lines(if self.show_sample { &sample } else { "" });
         let content = v_flex()
@@ -1247,14 +1275,23 @@ impl HighlightRulesEditor {
                     this.commit(next, window, cx);
                 }))
                 .into_any_element(),
-            crate::dialog_input::validated_preference(&pattern, cx, Input::new(&pattern)
-                .id(ElementId::Name(format!("highlight-pattern-{index}").into()))
-                .small(), inputs.pattern_valid)
-                .into_any_element(),
-            crate::dialog_input::preference_input(&note, cx, Input::new(&note)
-                .id(ElementId::Name(format!("highlight-note-{index}").into()))
-                .small())
-                .into_any_element(),
+            crate::dialog_input::validated_preference(
+                &pattern,
+                cx,
+                Input::new(&pattern)
+                    .id(ElementId::Name(format!("highlight-pattern-{index}").into()))
+                    .small(),
+                inputs.pattern_valid,
+            )
+            .into_any_element(),
+            crate::dialog_input::preference_input(
+                &note,
+                cx,
+                Input::new(&note)
+                    .id(ElementId::Name(format!("highlight-note-{index}").into()))
+                    .small(),
+            )
+            .into_any_element(),
             h_flex()
                 .gap_1()
                 .child(
@@ -1267,11 +1304,17 @@ impl HighlightRulesEditor {
                             .unwrap_or(cx.theme().muted)),
                 )
                 .child(
-                    div().flex_1().min_w_0().child(
-                        crate::dialog_input::validated_preference(&color, cx, Input::new(&color)
-                            .id(ElementId::Name(format!("highlight-color-{index}").into()))
-                            .small(), inputs.color_valid),
-                    ),
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(crate::dialog_input::validated_preference(
+                            &color,
+                            cx,
+                            Input::new(&color)
+                                .id(ElementId::Name(format!("highlight-color-{index}").into()))
+                                .small(),
+                            inputs.color_valid,
+                        )),
                 )
                 .into_any_element(),
             Checkbox::new(format!("highlight-notify-{index}"))
@@ -1585,7 +1628,12 @@ impl ShortcutsEditor {
             }
             let keys = stroke.unparse(cx.platform_info().os);
             let mut next = self.settings.borrow().clone();
-            if let Err(error) = shortcuts::validate(cx.platform_info().os, index, &keys, &next.shortcut_overrides) {
+            if let Err(error) = shortcuts::validate(
+                cx.platform_info().os,
+                index,
+                &keys,
+                &next.shortcut_overrides,
+            ) {
                 window.push_notification(error, cx);
                 return;
             }
@@ -1613,7 +1661,9 @@ impl ShortcutsEditor {
         if enabled {
             let saved = next.disabled_shortcut_keys.remove(spec.id);
             let keys = saved.as_deref().unwrap_or_else(|| spec.default_keys());
-            if let Err(error) = shortcuts::validate(cx.platform_info().os, index, keys, &next.shortcut_overrides) {
+            if let Err(error) =
+                shortcuts::validate(cx.platform_info().os, index, keys, &next.shortcut_overrides)
+            {
                 window.push_notification(error, cx);
                 cx.refresh_windows();
                 return;
@@ -1890,9 +1940,12 @@ fn shortcut_row(
                 .disabled(is_default)
                 .on_click(cx.listener(move |this, _, window, cx| {
                     let mut next = this.settings.borrow().clone();
-                    if let Err(error) =
-                        shortcuts::validate(cx.platform_info().os, index, spec.default_keys(), &next.shortcut_overrides)
-                    {
+                    if let Err(error) = shortcuts::validate(
+                        cx.platform_info().os,
+                        index,
+                        spec.default_keys(),
+                        &next.shortcut_overrides,
+                    ) {
                         window.push_notification(error, cx);
                         return;
                     }

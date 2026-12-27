@@ -97,14 +97,32 @@ pub fn open(host: &Host, store: Store, window: &mut Window, cx: &mut App) {
 type RuleAdded = Rc<dyn Fn(String, &mut Window, &mut App)>;
 
 pub(crate) fn open_target(
-    host: &Host, store: Store, target: crate::forward_target::Target, http: bool,
-    window: &mut Window, cx: &mut App, on_added: RuleAdded,
+    host: &Host,
+    store: Store,
+    target: crate::forward_target::Target,
+    http: bool,
+    window: &mut Window,
+    cx: &mut App,
+    on_added: RuleAdded,
 ) {
-    open_form(Some(host), store, false, None, Some((target, http)), Some(on_added), window, cx);
+    open_form(
+        Some(host),
+        store,
+        false,
+        None,
+        Some((target, http)),
+        Some(on_added),
+        window,
+        cx,
+    );
 }
 
 pub(crate) fn open_manager_rule(
-    host: Option<&Host>, store: Store, window: &mut Window, cx: &mut App, on_added: RuleAdded,
+    host: Option<&Host>,
+    store: Store,
+    window: &mut Window,
+    cx: &mut App,
+    on_added: RuleAdded,
 ) {
     open_form(host, store, true, None, None, Some(on_added), window, cx);
 }
@@ -117,7 +135,16 @@ pub(crate) fn open_new(
     cx: &mut App,
     on_added: RuleAdded,
 ) {
-    open_form(Some(host), store, independent, None, None, Some(on_added), window, cx);
+    open_form(
+        Some(host),
+        store,
+        independent,
+        None,
+        None,
+        Some(on_added),
+        window,
+        cx,
+    );
 }
 
 pub(crate) fn open_edit(
@@ -128,7 +155,16 @@ pub(crate) fn open_edit(
     cx: &mut App,
     on_saved: RuleAdded,
 ) {
-    open_form(Some(host), store, false, Some(rule), None, Some(on_saved), window, cx);
+    open_form(
+        Some(host),
+        store,
+        false,
+        Some(rule),
+        None,
+        Some(on_saved),
+        window,
+        cx,
+    );
 }
 
 #[derive(Clone)]
@@ -139,8 +175,12 @@ struct HostChoice {
 
 impl SelectItem for HostChoice {
     type Value = String;
-    fn title(&self) -> SharedString { self.label.clone() }
-    fn value(&self) -> &String { &self.id }
+    fn title(&self) -> SharedString {
+        self.label.clone()
+    }
+    fn value(&self) -> &String {
+        &self.id
+    }
 }
 
 fn open_form(
@@ -156,7 +196,11 @@ fn open_form(
     let independent = independent || existing.as_ref().is_some_and(|r| !r.enabled);
     let host_id = host.map(|h| h.id.clone()).unwrap_or_default();
     let host_name = host.map(|h| h.name.clone()).unwrap_or_default();
-    let rules = if on_added.is_none() {store.forward_rules(&host_id).unwrap_or_default()} else {Vec::new()};
+    let rules = if on_added.is_none() {
+        store.forward_rules(&host_id).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
     let model = cx.new(|_| RulesModel { rules });
     let title = if existing.is_some() {
         t!("Edit forwarding rule")
@@ -168,13 +212,19 @@ fn open_form(
     .into_owned();
 
     let shortcut = preset.is_some();
-    let default_row = if preset.as_ref().is_some_and(|(_, http)| *http) { 3 } else { 0 };
-    let initial_direction = existing.as_ref().map_or(default_row, |rule| match rule.direction {
-        ForwardDirection::Local => 0,
-        ForwardDirection::Remote => 1,
-        ForwardDirection::Dynamic => 2,
-        ForwardDirection::Http => 3,
-    });
+    let default_row = if preset.as_ref().is_some_and(|(_, http)| *http) {
+        3
+    } else {
+        0
+    };
+    let initial_direction = existing
+        .as_ref()
+        .map_or(default_row, |rule| match rule.direction {
+            ForwardDirection::Local => 0,
+            ForwardDirection::Remote => 1,
+            ForwardDirection::Dynamic => 2,
+            ForwardDirection::Http => 3,
+        });
     let direction = crate::dialog_input::new_select(window, cx, |window, cx| {
         SelectState::new(
             directions(),
@@ -185,12 +235,24 @@ fn open_form(
     });
     let drafts: [RuleDraft; 4] = std::array::from_fn(|index| {
         let existing = existing.as_ref().filter(|_| index == initial_direction);
-        let seed = preset.as_ref().filter(|_| matches!(index, 0 | 3)).map(|(target, _)| ForwardRule {
-            name: target.name.clone(), target_host: target.host.clone(), target_port: target.port,
-            listen_port: if index == 0 { target.port } else { 0 },
-            direction: if index == 0 { ForwardDirection::Local } else { ForwardDirection::Http },
-            id: String::new(), host_id: host_id.clone(), listen_host: String::new(), enabled: true,
-        });
+        let seed = preset
+            .as_ref()
+            .filter(|_| matches!(index, 0 | 3))
+            .map(|(target, _)| ForwardRule {
+                name: target.name.clone(),
+                target_host: target.host.clone(),
+                target_port: target.port,
+                listen_port: if index == 0 { target.port } else { 0 },
+                direction: if index == 0 {
+                    ForwardDirection::Local
+                } else {
+                    ForwardDirection::Http
+                },
+                id: String::new(),
+                host_id: host_id.clone(),
+                listen_host: String::new(),
+                enabled: true,
+            });
         RuleDraft::new(existing.or(seed.as_ref()), window, cx)
     });
     let existing_domain = existing
@@ -202,22 +264,41 @@ fn open_form(
     let domain = cx.new(|cx| {
         InputState::new(window, cx)
             .placeholder("excalidraw")
-            .default_value(preset.as_ref().map(|(target, _)| target.service()).unwrap_or_else(|| service.to_owned()))
+            .default_value(
+                preset
+                    .as_ref()
+                    .map(|(target, _)| target.service())
+                    .unwrap_or_else(|| service.to_owned()),
+            )
     });
     let picker = (independent && existing.is_none()).then(|| {
         let groups = store.groups().unwrap_or_default();
         let paths = crate::host_dialog::group_choices(&groups, String::new());
-        let mut choices = store.hosts().unwrap_or_default().into_iter().map(|h| {
-            let path = h.group_id.as_ref()
-                .and_then(|id| groups.iter().position(|g| &g.id == id))
-                .map_or(String::new(), |i| format!("{} / ", paths[i + 1]));
-            HostChoice {
-                label: format!("{path}{}  ·  {}@{}:{}", h.name, h.username, h.address, h.port).into(),
-                id: h.id,
-            }
-        }).collect::<Vec<_>>();
-        choices.sort_by(|a,b| a.label.cmp(&b.label));
-        let initial = choices.iter().position(|c| c.id == host_id).map(IndexPath::new);
+        let mut choices = store
+            .hosts()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|h| {
+                let path = h
+                    .group_id
+                    .as_ref()
+                    .and_then(|id| groups.iter().position(|g| &g.id == id))
+                    .map_or(String::new(), |i| format!("{} / ", paths[i + 1]));
+                HostChoice {
+                    label: format!(
+                        "{path}{}  ·  {}@{}:{}",
+                        h.name, h.username, h.address, h.port
+                    )
+                    .into(),
+                    id: h.id,
+                }
+            })
+            .collect::<Vec<_>>();
+        choices.sort_by(|a, b| a.label.cmp(&b.label));
+        let initial = choices
+            .iter()
+            .position(|c| c.id == host_id)
+            .map(IndexPath::new);
         let select = crate::dialog_input::new_select(window, cx, |window, cx| {
             SelectState::new(SearchableVec::new(choices), initial, window, cx).searchable(true)
         });
@@ -738,8 +819,12 @@ fn conflicts(rule: &ForwardRule, other: &ForwardRule, alias: &str) -> bool {
     use ForwardDirection::*;
     match (rule.direction, other.direction) {
         (Local | Dynamic, Local | Dynamic) => rule.listen_port == other.listen_port,
-        (Http, Http) => rule.listen_host.eq_ignore_ascii_case(&effective_http_domain(
-            &other.listen_host, (!alias.is_empty()).then_some(alias))),
+        (Http, Http) => rule
+            .listen_host
+            .eq_ignore_ascii_case(&effective_http_domain(
+                &other.listen_host,
+                (!alias.is_empty()).then_some(alias),
+            )),
         _ => false,
     }
 }

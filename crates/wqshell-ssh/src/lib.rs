@@ -15,10 +15,12 @@ use russh::keys::agent::client::AgentClient;
 pub mod generated_key;
 mod host_key;
 mod http_forward;
-pub use http_forward::{DEFAULT_HTTP_FORWARD_PORT, http_forward_origin, valid_domain as valid_http_domain};
+pub use http_forward::{
+    DEFAULT_HTTP_FORWARD_PORT, http_forward_origin, valid_domain as valid_http_domain,
+};
+mod recovery;
 mod socks;
 mod transport;
-mod recovery;
 use recovery::Route;
 pub use transport::{ForwardLease, Transport, connect_forwarding};
 #[cfg(test)]
@@ -58,7 +60,12 @@ pub struct JumpHop {
 pub enum Forward {
     /// Temporary proxy. Only route after verifying the remote loopback bind.
     TerminalProxy(std::net::SocketAddr),
-    Http { domain: String, listen_port: u16, target_host: String, target_port: u16 },
+    Http {
+        domain: String,
+        listen_port: u16,
+        target_host: String,
+        target_port: u16,
+    },
     /// Expose a SOCKS5 proxy on the local loopback interface (ssh -D).
     Dynamic { listen_port: u16 },
     /// Listen on 127.0.0.1:`listen_port` locally and tunnel to the target
@@ -137,8 +144,15 @@ enum Command {
         password: Option<zeroize::Zeroizing<String>>,
         reply: oneshot::Sender<anyhow::Result<String>>,
     },
-    Stream { command: String, stdout_only: bool, events: mpsc::Sender<anyhow::Result<Vec<u8>>> },
-    ExecPty { command: String, reply: oneshot::Sender<anyhow::Result<Session>> },
+    Stream {
+        command: String,
+        stdout_only: bool,
+        events: mpsc::Sender<anyhow::Result<Vec<u8>>>,
+    },
+    ExecPty {
+        command: String,
+        reply: oneshot::Sender<anyhow::Result<Session>>,
+    },
     ExecWithFile {
         command: String,
         input: PathBuf,
@@ -235,7 +249,6 @@ impl SessionWriter {
         (!self.cmd_tx.is_closed() && !lease.handle().is_closed()).then_some(lease)
     }
 
-
     pub fn write(&self, bytes: Vec<u8>) -> anyhow::Result<()> {
         self.cmd_tx
             .send(Command::Write(bytes))
@@ -279,32 +292,55 @@ impl SessionWriter {
         password: Option<String>,
     ) -> anyhow::Result<oneshot::Receiver<anyhow::Result<String>>> {
         let (reply, receiver) = oneshot::channel();
-        self.cmd_tx.send(Command::ExecSudo {
-            command,
-            password: password.map(zeroize::Zeroizing::new),
-            reply,
-        }).map_err(|_| anyhow!("the session is closed"))?;
+        self.cmd_tx
+            .send(Command::ExecSudo {
+                command,
+                password: password.map(zeroize::Zeroizing::new),
+                reply,
+            })
+            .map_err(|_| anyhow!("the session is closed"))?;
         Ok(receiver)
     }
 
-    pub fn stream(&self, command: String) -> anyhow::Result<mpsc::Receiver<anyhow::Result<Vec<u8>>>> {
+    pub fn stream(
+        &self,
+        command: String,
+    ) -> anyhow::Result<mpsc::Receiver<anyhow::Result<Vec<u8>>>> {
         self.open_stream(command, false)
     }
 
     /// Stream binary stdout without mixing remote diagnostics into the payload.
-    pub fn stream_stdout(&self, command: String) -> anyhow::Result<mpsc::Receiver<anyhow::Result<Vec<u8>>>> {
+    pub fn stream_stdout(
+        &self,
+        command: String,
+    ) -> anyhow::Result<mpsc::Receiver<anyhow::Result<Vec<u8>>>> {
         self.open_stream(command, true)
     }
 
-    fn open_stream(&self, command: String, stdout_only: bool) -> anyhow::Result<mpsc::Receiver<anyhow::Result<Vec<u8>>>> {
+    fn open_stream(
+        &self,
+        command: String,
+        stdout_only: bool,
+    ) -> anyhow::Result<mpsc::Receiver<anyhow::Result<Vec<u8>>>> {
         let (events, receiver) = mpsc::channel(16);
-        self.cmd_tx.send(Command::Stream { command, stdout_only, events }).map_err(|_| anyhow!("the session is closed"))?;
+        self.cmd_tx
+            .send(Command::Stream {
+                command,
+                stdout_only,
+                events,
+            })
+            .map_err(|_| anyhow!("the session is closed"))?;
         Ok(receiver)
     }
 
-    pub fn exec_pty(&self, command: String) -> anyhow::Result<oneshot::Receiver<anyhow::Result<Session>>> {
+    pub fn exec_pty(
+        &self,
+        command: String,
+    ) -> anyhow::Result<oneshot::Receiver<anyhow::Result<Session>>> {
         let (reply, receiver) = oneshot::channel();
-        self.cmd_tx.send(Command::ExecPty { command, reply }).map_err(|_| anyhow!("the session is closed"))?;
+        self.cmd_tx
+            .send(Command::ExecPty { command, reply })
+            .map_err(|_| anyhow!("the session is closed"))?;
         Ok(receiver)
     }
 
@@ -315,7 +351,11 @@ impl SessionWriter {
     ) -> anyhow::Result<oneshot::Receiver<anyhow::Result<()>>> {
         let (reply, receiver) = oneshot::channel();
         self.cmd_tx
-            .send(Command::ExecWithFile { command, input, reply })
+            .send(Command::ExecWithFile {
+                command,
+                input,
+                reply,
+            })
             .map_err(|_| anyhow!("the session is closed"))?;
         Ok(receiver)
     }
@@ -560,7 +600,9 @@ pub async fn check_ssh_handshake(host: &str, port: u16) -> anyhow::Result<()> {
     tokio::time::timeout(
         Duration::from_secs(10),
         direct_handshake(host, port, Arc::new(Mutex::new(HashMap::new()))),
-    ).await.context("SSH handshake timed out")??;
+    )
+    .await
+    .context("SSH handshake timed out")??;
     Ok(())
 }
 
@@ -622,7 +664,9 @@ pub fn is_transient_connection_error(error: &anyhow::Error) -> bool {
     if let Some(failure) = ConnectionFailure::from_error(error) {
         match failure.stage {
             ConnectionStage::Dns => return true,
-            ConnectionStage::Tcp | ConnectionStage::Handshake | ConnectionStage::Shell
+            ConnectionStage::Tcp
+            | ConnectionStage::Handshake
+            | ConnectionStage::Shell
             | ConnectionStage::JumpChannel => {}
             _ => return false,
         }
@@ -714,18 +758,38 @@ async fn connect_jumps_inner(
     };
     let (first, route) = tokio::time::timeout(
         Duration::from_secs(30),
-        open_handle_shared(&first.host, first.port, &first.username, first.auth.clone(), Default::default()),
-    ).await.context("jump connection timed out")??;
+        open_handle_shared(
+            &first.host,
+            first.port,
+            &first.username,
+            first.auth.clone(),
+            Default::default(),
+        ),
+    )
+    .await
+    .context("jump connection timed out")??;
     let mut handles = vec![first];
     for hop in rest {
-        let handle = open_handle_through(handles.last().unwrap(), &hop.host, hop.port,
-            &hop.username, hop.auth.clone()).await?;
+        let handle = open_handle_through(
+            handles.last().unwrap(),
+            &hop.host,
+            hop.port,
+            &hop.username,
+            hop.auth.clone(),
+        )
+        .await?;
         handles.push(handle);
     }
     let forwards: ForwardTargets = Arc::new(Mutex::new(HashMap::new()));
     let handle = open_handle_through_shared(
-        handles.last().unwrap(), host, port, username, auth, forwards.clone(),
-    ).await?;
+        handles.last().unwrap(),
+        host,
+        port,
+        username,
+        auth,
+        forwards.clone(),
+    )
+    .await?;
     open_shell_session(handle, cols, rows, forwards, handles, route)
         .await
         .with_context(|| ConnectionFailure::new(ConnectionStage::Shell, host, port))
@@ -844,18 +908,29 @@ impl client::Handler for ClientHandler {
     ) -> Result<(), Self::Error> {
         let target = {
             let forwards = self.forwards.lock().unwrap_or_else(|e| e.into_inner());
-            forwards.get(&(connected_address.to_string(), connected_port))
+            forwards
+                .get(&(connected_address.to_string(), connected_port))
                 .or_else(|| {
                     // Only ordinary forwards accept alternate bind names.
-                    let mut matches = forwards.iter().filter(|((_, port), _)| *port == connected_port);
+                    let mut matches = forwards
+                        .iter()
+                        .filter(|((_, port), _)| *port == connected_port);
                     match (matches.next(), matches.next()) {
                         (Some((_, target)), None) if target.cancel.is_none() => Some(target),
                         _ => None,
                     }
                 })
-                .map(|t| (t.host.clone(), t.port, t.cancel.as_ref().map(|tx| tx.subscribe())))
+                .map(|t| {
+                    (
+                        t.host.clone(),
+                        t.port,
+                        t.cancel.as_ref().map(|tx| tx.subscribe()),
+                    )
+                })
         };
-        let Some((target_host, target_port, mut cancel)) = target else { return Ok(()); };
+        let Some((target_host, target_port, mut cancel)) = target else {
+            return Ok(());
+        };
         reply.accept().await;
         tokio::spawn(async move {
             let mut stream = channel.into_stream();
@@ -1045,8 +1120,14 @@ pub async fn exec_once(
     for hop in jumps {
         let handle = match handles.last() {
             Some(previous) => {
-                open_handle_through(previous, &hop.host, hop.port, &hop.username, hop.auth.clone())
-                    .await?
+                open_handle_through(
+                    previous,
+                    &hop.host,
+                    hop.port,
+                    &hop.username,
+                    hop.auth.clone(),
+                )
+                .await?
             }
             None => open_handle(&hop.host, hop.port, &hop.username, hop.auth.clone()).await?,
         };
@@ -1166,7 +1247,8 @@ async fn exec_sudo<H: client::Handler<Error = anyhow::Error> + 'static>(
     mut password: Option<zeroize::Zeroizing<String>>,
 ) -> anyhow::Result<String> {
     let mut channel = tokio::time::timeout(Duration::from_secs(5), handle.channel_open_session())
-        .await.context("opening the sudo channel timed out")??;
+        .await
+        .context("opening the sudo channel timed out")??;
     let result = tokio::time::timeout(Duration::from_secs(6), async {
         channel.exec(true, command.as_str()).await?;
         let mut stdout = Vec::new();
@@ -1176,16 +1258,28 @@ async fn exec_sudo<H: client::Handler<Error = anyhow::Error> + 'static>(
         while let Some(message) = channel.wait().await {
             match message {
                 ChannelMsg::Data { data } => {
-                    anyhow::ensure!(stdout.len() + data.len() <= 8 * 1024 * 1024, "sudo command output is too large");
+                    anyhow::ensure!(
+                        stdout.len() + data.len() <= 8 * 1024 * 1024,
+                        "sudo command output is too large"
+                    );
                     stdout.extend_from_slice(&data);
                 }
                 ChannelMsg::ExtendedData { data, ext: 1 } => {
-                    anyhow::ensure!(stderr.len() + data.len() <= 8192, "sudo diagnostic output is too large");
+                    anyhow::ensure!(
+                        stderr.len() + data.len() <= 8192,
+                        "sudo diagnostic output is too large"
+                    );
                     stderr.extend_from_slice(&data);
-                    if stderr.windows(SUDO_PROMPT.len()).any(|chunk| chunk == SUDO_PROMPT.as_bytes()) {
+                    if stderr
+                        .windows(SUDO_PROMPT.len())
+                        .any(|chunk| chunk == SUDO_PROMPT.as_bytes())
+                    {
                         anyhow::ensure!(!sent, "sudo rejected the password");
                         let mut password = password.take().ok_or(SudoPasswordRequired)?;
-                        anyhow::ensure!(!password.contains(['\r', '\n', '\0']), "invalid sudo password");
+                        anyhow::ensure!(
+                            !password.contains(['\r', '\n', '\0']),
+                            "invalid sudo password"
+                        );
                         password.push('\n');
                         channel.data(&mut password.as_bytes()).await?;
                         sent = true;
@@ -1206,7 +1300,10 @@ async fn exec_sudo<H: client::Handler<Error = anyhow::Error> + 'static>(
             bail!("sudo command failed with exit status {status:?}");
         }
         Ok(String::from_utf8_lossy(&stdout).into_owned())
-    }).await.context("the sudo command timed out").and_then(|result| result);
+    })
+    .await
+    .context("the sudo command timed out")
+    .and_then(|result| result);
     let _ = channel.close().await;
     result
 }
@@ -1239,13 +1336,18 @@ async fn exec_with_file<H: client::Handler<Error = anyhow::Error> + 'static>(
                         diagnostic.extend_from_slice(&data[..limit]);
                     }
                     ChannelMsg::Failure => bail!("the server rejected the SSH command"),
-                    ChannelMsg::ExitSignal { signal_name, .. } => bail!("remote command terminated by {signal_name:?}"),
+                    ChannelMsg::ExitSignal { signal_name, .. } => {
+                        bail!("remote command terminated by {signal_name:?}")
+                    }
                     ChannelMsg::Close => break,
                     _ => {}
                 }
             }
             if status != Some(0) {
-                bail!("remote command failed: {}", String::from_utf8_lossy(&diagnostic).trim());
+                bail!(
+                    "remote command failed: {}",
+                    String::from_utf8_lossy(&diagnostic).trim()
+                );
             }
             Ok(())
         };
@@ -1257,10 +1359,14 @@ async fn exec_with_file<H: client::Handler<Error = anyhow::Error> + 'static>(
 }
 
 async fn stream_command<H: client::Handler<Error = anyhow::Error>>(
-    handle: &Handle<H>, command: String, stdout_only: bool, events: mpsc::Sender<anyhow::Result<Vec<u8>>>,
+    handle: &Handle<H>,
+    command: String,
+    stdout_only: bool,
+    events: mpsc::Sender<anyhow::Result<Vec<u8>>>,
 ) -> anyhow::Result<()> {
     let mut channel = tokio::time::timeout(Duration::from_secs(10), handle.channel_open_session())
-        .await.context("SSH channel timed out")??;
+        .await
+        .context("SSH channel timed out")??;
     let result = async {
         channel.exec(true, command).await?;
         channel.eof().await?;
@@ -1276,11 +1382,15 @@ async fn stream_command<H: client::Handler<Error = anyhow::Error>>(
                     stderr.extend_from_slice(&data[..data.len().min(available)]);
                 }
                 ChannelMsg::Data { data } | ChannelMsg::ExtendedData { data, .. } => {
-                    if events.send(Ok(data.to_vec())).await.is_err() { return Ok(()); }
+                    if events.send(Ok(data.to_vec())).await.is_err() {
+                        return Ok(());
+                    }
                 }
                 ChannelMsg::ExitStatus { exit_status } => status = Some(exit_status),
                 ChannelMsg::Failure => bail!("SSH command rejected"),
-                ChannelMsg::ExitSignal { signal_name, .. } => bail!("remote command terminated by {signal_name:?}"),
+                ChannelMsg::ExitSignal { signal_name, .. } => {
+                    bail!("remote command terminated by {signal_name:?}")
+                }
                 ChannelMsg::Close => break,
                 _ => {}
             }
@@ -1291,16 +1401,20 @@ async fn stream_command<H: client::Handler<Error = anyhow::Error>>(
             Some(code) => bail!("remote command exited with status {code}"),
             None => bail!("SSH output stream interrupted"),
         }
-    }.await;
+    }
+    .await;
     let _ = channel.close().await;
     result
 }
 
 async fn exec_pty<H: client::Handler<Error = anyhow::Error>>(
-    handle: &Handle<H>, command: String,
+    handle: &Handle<H>,
+    command: String,
 ) -> anyhow::Result<Session> {
     let mut channel = handle.channel_open_session().await?;
-    channel.request_pty(true, "xterm-256color", 80, 24, 0, 0, &[]).await?;
+    channel
+        .request_pty(true, "xterm-256color", 80, 24, 0, 0, &[])
+        .await?;
     channel.exec(true, command).await?;
     let (cmd_tx, mut commands) = mpsc::unbounded_channel();
     let (events_tx, events) = mpsc::channel(OUTPUT_QUEUE_DEPTH);
@@ -1340,11 +1454,24 @@ async fn exec_pty<H: client::Handler<Error = anyhow::Error>>(
             }
         }
         let _ = channel.close().await;
-        let reason = reason.or_else(|| status.filter(|code| *code != 0)
-            .map(|code| format!("remote shell exited with status {code}")));
-        let _ = events_tx.send(SessionEvent::Disconnected { reason, transport_lost }).await;
+        let reason = reason.or_else(|| {
+            status
+                .filter(|code| *code != 0)
+                .map(|code| format!("remote shell exited with status {code}"))
+        });
+        let _ = events_tx
+            .send(SessionEvent::Disconnected {
+                reason,
+                transport_lost,
+            })
+            .await;
     });
-    Ok(Session { transport: Default::default(), cmd_tx, next_forward_id: Arc::new(AtomicU64::new(1)), events })
+    Ok(Session {
+        transport: Default::default(),
+        cmd_tx,
+        next_forward_id: Arc::new(AtomicU64::new(1)),
+        events,
+    })
 }
 
 enum RunningForward {
@@ -1474,13 +1601,16 @@ async fn pump<H: client::Handler<Error = anyhow::Error> + 'static>(
     let _ = tokio::time::timeout(Duration::from_secs(2), async {
         let _ = channel.eof().await;
         let _ = channel.close().await;
-    }).await;
+    })
+    .await;
     release_listeners(handle, &forwards, forward_tasks).await;
     drop(transport);
-    let _ = event_tx.send(SessionEvent::Disconnected {
-        reason,
-        transport_lost,
-    }).await;
+    let _ = event_tx
+        .send(SessionEvent::Disconnected {
+            reason,
+            transport_lost,
+        })
+        .await;
 }
 
 // Abort only schedules cancellation. Wait for the listener to drop before
@@ -1516,7 +1646,8 @@ async fn release_listeners<H: client::Handler<Error = anyhow::Error> + 'static>(
             for (host, port) in remote {
                 let _ = handle.cancel_tcpip_forward(host, port).await;
             }
-        }).await;
+        })
+        .await;
     }
 }
 
@@ -1532,9 +1663,20 @@ async fn start_forward<H: client::Handler<Error = anyhow::Error> + 'static>(
         bail!("the forward is already running");
     }
     match forward {
-        Forward::Http { domain, listen_port, target_host, target_port } => {
-            let registration =
-                http_forward::register(handle.clone(), domain, listen_port, target_host, target_port).await?;
+        Forward::Http {
+            domain,
+            listen_port,
+            target_host,
+            target_port,
+        } => {
+            let registration = http_forward::register(
+                handle.clone(),
+                domain,
+                listen_port,
+                target_host,
+                target_port,
+            )
+            .await?;
             let port = registration.port;
             tasks.insert(id, RunningForward::Http(registration));
             Ok(port)
@@ -1587,19 +1729,31 @@ async fn start_forward<H: client::Handler<Error = anyhow::Error> + 'static>(
             Ok(bound)
         }
         Forward::TerminalProxy(target) => {
-            anyhow::ensure!(target.ip().is_loopback() && target.port() != 0, "invalid local proxy");
+            anyhow::ensure!(
+                target.ip().is_loopback() && target.port() != 0,
+                "invalid local proxy"
+            );
             let host = "127.0.0.1".to_owned();
             let port = handle.tcpip_forward(host.clone(), 0).await?;
             // GatewayPorts=yes can override a requested loopback address.
             // The listener has no local target until the check succeeds.
             let command = format!("LC_ALL=C ss -H -ltn 'sport = :{port}' | awk '{{print $4}}'");
             let check = exec_command(handle, command, true).await;
-            if port == 0 || port > 65535 || !check.is_ok_and(|out| out.trim() == format!("127.0.0.1:{port}")) {
+            if port == 0
+                || port > 65535
+                || !check.is_ok_and(|out| out.trim() == format!("127.0.0.1:{port}"))
+            {
                 let _ = handle.cancel_tcpip_forward(host, port).await;
                 bail!("Cannot verify remote loopback listener. Check ss and GatewayPorts.");
             }
-            forwards.lock().unwrap_or_else(|e| e.into_inner()).insert((host.clone(), port),
-                Target { host: target.ip().to_string(), port: target.port(), cancel: Some(tokio::sync::watch::channel(()).0) });
+            forwards.lock().unwrap_or_else(|e| e.into_inner()).insert(
+                (host.clone(), port),
+                Target {
+                    host: target.ip().to_string(),
+                    port: target.port(),
+                    cancel: Some(tokio::sync::watch::channel(()).0),
+                },
+            );
             tasks.insert(id, RunningForward::Remote { host, port });
             Ok(port as u16)
         }
@@ -1615,10 +1769,14 @@ async fn start_forward<H: client::Handler<Error = anyhow::Error> + 'static>(
                 .with_context(|| {
                     format!("the server refused to listen on {listen_host}:{listen_port}")
                 })?;
-            forwards
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .insert((listen_host.clone(), bound), Target { host: target_host, port: target_port, cancel: None });
+            forwards.lock().unwrap_or_else(|e| e.into_inner()).insert(
+                (listen_host.clone(), bound),
+                Target {
+                    host: target_host,
+                    port: target_port,
+                    cancel: None,
+                },
+            );
             let port = u16::try_from(bound).context("the server bound an out-of-range port")?;
             tasks.insert(
                 id,

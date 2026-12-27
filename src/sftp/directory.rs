@@ -182,7 +182,13 @@ pub(super) struct Archive {
 
 impl Archive {
     #[cfg(test)]
-    async fn run(&mut self, sftp: &Sftp, remote: &str, local: &Path, report: impl FnMut(u64)) -> anyhow::Result<u64> {
+    async fn run(
+        &mut self,
+        sftp: &Sftp,
+        remote: &str,
+        local: &Path,
+        report: impl FnMut(u64),
+    ) -> anyhow::Result<u64> {
         self.run_inner(sftp, remote, local, None, report).await
     }
 
@@ -233,7 +239,8 @@ impl Archive {
             anyhow::ensure!(before == &entries, TransferChanged);
         }
         if self.staging.is_none() {
-            let staging = tempfile::tempdir_in(local.parent().context("missing download directory")?)?;
+            let staging =
+                tempfile::tempdir_in(local.parent().context("missing download directory")?)?;
             let root = staging.path().join(archive_member(
                 remote.rsplit('/').next().unwrap_or_default(),
             )?);
@@ -380,7 +387,11 @@ mod tests {
             .await?;
         assert!(resumed.unwrap() >= 4 * 1024 * 1024 + 5);
         assert!(dest.join("empty").is_dir());
-        assert!(!std::fs::read_dir(&dest)?.flatten().any(|e| e.file_name().to_string_lossy().ends_with(".part")));
+        assert!(
+            !std::fs::read_dir(&dest)?
+                .flatten()
+                .any(|e| e.file_name().to_string_lossy().ends_with(".part"))
+        );
         assert_eq!(
             std::fs::read(dest.join("b"))?,
             std::fs::read(source.join("b"))?

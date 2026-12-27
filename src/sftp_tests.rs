@@ -237,8 +237,16 @@ fn rebuilding_a_tree_keeps_expansion_but_uses_the_fresh_listing() {
     super::tree_node_mut(&mut previous, "/home/deploy/app/keep")
         .unwrap()
         .expanded = true;
-    let mut current = fallback_tree("/home/deploy/app", &[directory("/home/deploy/app/new"), directory("/home/deploy/app/keep")]);
-    super::tree_node_mut(&mut previous, "/home/deploy/app/old").unwrap().expanded = true;
+    let mut current = fallback_tree(
+        "/home/deploy/app",
+        &[
+            directory("/home/deploy/app/new"),
+            directory("/home/deploy/app/keep"),
+        ],
+    );
+    super::tree_node_mut(&mut previous, "/home/deploy/app/old")
+        .unwrap()
+        .expanded = true;
     merge_tree_state(&previous, &mut current, "/home/deploy/app");
     let names: Vec<_> = super::tree_node_mut(&mut current, "/home/deploy/app")
         .unwrap()
@@ -636,8 +644,13 @@ fn file_layout_keeps_headers_outside_the_scrolling_panes() {
     let header_start = remote.find("file_list_header(").unwrap();
     let list_start = remote.find("\"remote-files\"").unwrap();
     assert!(remote.contains(".overflow_x_scrollbar()"));
-    let header = source.split_once("fn file_list_header<").unwrap().1
-        .split_once("fn file_scroll_pane(").unwrap().0;
+    let header = source
+        .split_once("fn file_list_header<")
+        .unwrap()
+        .1
+        .split_once("fn file_scroll_pane(")
+        .unwrap()
+        .0;
     assert!(header_start < list_start);
     assert!(header.contains(".w_full()"));
     assert!(header.contains(".bg(visual::chrome(cx))"));
@@ -710,9 +723,7 @@ fn archive_rejects_remote_names_that_could_escape_the_staging_folder() {
 fn remote_name_dialogs_accept_typing_without_clicking_the_field(cx: &mut gpui_kit::TestAppContext) {
     use gpui_kit::component::Root;
     use gpui_kit::test::TestWindowExt as _;
-    use gpui_kit::{
-        AppContext as _, Context, IntoElement, Render, Window, div, px, size,
-    };
+    use gpui_kit::{AppContext as _, Context, IntoElement, Render, Window, div, px, size};
 
     struct Content;
     impl Render for Content {
@@ -1038,9 +1049,18 @@ fn transfer_toolbar_popover_uses_live_session_history(cx: &mut gpui_kit::TestApp
 #[test]
 fn remote_drag_accepts_only_distinct_destinations_outside_source() {
     use super::move_destination;
-    assert_eq!(move_destination("/a/log", "log", "/b").as_deref(), Some("/b/log"));
-    assert_eq!(move_destination("/a/log", "log", "/").as_deref(), Some("/log"));
-    assert_eq!(move_destination("/a/log", "log", "/a/logs").as_deref(), Some("/a/logs/log"));
+    assert_eq!(
+        move_destination("/a/log", "log", "/b").as_deref(),
+        Some("/b/log")
+    );
+    assert_eq!(
+        move_destination("/a/log", "log", "/").as_deref(),
+        Some("/log")
+    );
+    assert_eq!(
+        move_destination("/a/log", "log", "/a/logs").as_deref(),
+        Some("/a/logs/log")
+    );
     for path in ["/a", "/a/log", "/a/log/child", ""] {
         assert!(move_destination("/a/log", "log", path).is_none());
     }
@@ -1080,9 +1100,9 @@ fn queue_file(name: &str) -> super::PendingFileTransfer {
         total: 100,
         upload: false,
         elevated: false,
-        checkpoint: std::sync::Arc::new(tokio::sync::Mutex::new(
-            super::FileCheckpoint::Download(Default::default()),
-        )),
+        checkpoint: std::sync::Arc::new(tokio::sync::Mutex::new(super::FileCheckpoint::Download(
+            Default::default(),
+        ))),
     }
 }
 
@@ -1124,7 +1144,12 @@ fn queue_preserves_order_and_only_retries_failed_files_for_current_identity() {
     }
     for task in log.retryable() {
         log.remember(task.clone());
-        log.enqueue(task.name, false, Some(task.job.clone()), Box::new(|_, _| {}));
+        log.enqueue(
+            task.name,
+            false,
+            Some(task.job.clone()),
+            Box::new(|_, _| {}),
+        );
         assert!(log.scheduled(&task.job));
         if log.waiting.back().unwrap().name == "cancel" {
             log.discard(&task.job);

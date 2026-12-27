@@ -236,7 +236,7 @@ fn write_sessions(parent: &Path, kind: Format, sessions: &[Session]) -> anyhow::
 
 #[cfg(test)]
 mod tests {
-    use super::{Host, Format, Session, safe_stem, write_sessions, import_dialog};
+    use super::{Format, Host, Session, import_dialog, safe_stem, write_sessions};
     #[test]
     fn flat_exports_round_trip_without_authentication_or_group_fields() {
         let parent = tempfile::tempdir().unwrap();

@@ -1,5 +1,5 @@
-mod manager;
 mod export;
+mod manager;
 use crate::visual::ToolbarButton as _;
 use std::collections::{HashMap, HashSet};
 use std::io::{Read as _, Write as _};
@@ -25,7 +25,7 @@ use wqshell_hosts::{
     host_key_passphrase_key, host_password_key,
 };
 
-use crate::settings::{HostIcons, HostIconStyle, HostMark};
+use crate::settings::{HostIconStyle, HostIcons, HostMark};
 use crate::{credential_dialog, group_dialog, host_dialog, i18n::t, import_dialog, visual};
 
 const CONNECTION_BACKUP_LIMIT: u64 = 4 * 1024 * 1024;
@@ -149,8 +149,13 @@ pub(crate) fn system_icon(family: &str, mark: HostMark, size: Pixels, cx: &App) 
     if family == "ubuntu" && mark != Mono {
         return ubuntu_host_icon(mark, size, cx).into_any_element();
     }
-    if mark == Mark && let Some(image) = host_system_icon(family) {
-        return img(image).size(size).object_fit(ObjectFit::Contain).into_any_element();
+    if mark == Mark
+        && let Some(image) = host_system_icon(family)
+    {
+        return img(image)
+            .size(size)
+            .object_fit(ObjectFit::Contain)
+            .into_any_element();
     }
     let (file, color): (&[u8], Option<u32>) = match family {
         "ubuntu" => (
@@ -182,7 +187,10 @@ pub(crate) fn system_icon(family: &str, mark: HostMark, size: Pixels, cx: &App) 
             include_bytes!("../assets/host-icons/rockylinux.svg"),
             Some(0x10b981),
         ),
-        "almalinux" => (include_bytes!("../assets/host-icons/almalinux.svg"), Some(0x008c89)),
+        "almalinux" => (
+            include_bytes!("../assets/host-icons/almalinux.svg"),
+            Some(0x008c89),
+        ),
         "arch" => (
             include_bytes!("../assets/host-icons/archlinux.svg"),
             Some(0x1793d1),
@@ -211,7 +219,10 @@ pub(crate) fn system_icon(family: &str, mark: HostMark, size: Pixels, cx: &App) 
             include_bytes!("../assets/host-icons/raspberrypi.svg"),
             Some(0xbc2251),
         ),
-        "macos" => (include_bytes!("../assets/host-icons/apple.svg"), Some(0x738398)),
+        "macos" => (
+            include_bytes!("../assets/host-icons/apple.svg"),
+            Some(0x738398),
+        ),
         "windows" => (
             include_bytes!("../assets/host-icons/windows.svg"),
             Some(0x0078d4),
@@ -228,38 +239,114 @@ pub(crate) fn system_icon(family: &str, mark: HostMark, size: Pixels, cx: &App) 
             include_bytes!("../assets/host-icons/netbsd.svg"),
             Some(0xdf6700),
         ),
-        "oracle" => (include_bytes!("../assets/host-icons/oracle.svg"), Some(0xd83228)),
-        "amazon" => (include_bytes!("../assets/host-icons/amazon.svg"), Some(0xdf8200)),
-        "openeuler" => (include_bytes!("../assets/host-icons/openeuler.svg"), Some(0x2367d6)),
-        "kylin" => (include_bytes!("../assets/host-icons/kylin.svg"), Some(0xc84128)),
-        "uos" => (include_bytes!("../assets/host-icons/uos.svg"), Some(0x1564dc)),
-        "deepin" => (include_bytes!("../assets/host-icons/deepin.svg"), Some(0x087ebb)),
-        "anolis" => (include_bytes!("../assets/host-icons/anolis.svg"), Some(0x008e83)),
-        "alinux" => (include_bytes!("../assets/host-icons/alinux.svg"), Some(0xea6200)),
-        "tencentos" => (include_bytes!("../assets/host-icons/tencentos.svg"), Some(0x1678dd)),
-        "opencloudos" => (include_bytes!("../assets/host-icons/opencloudos.svg"), Some(0x4262db)),
-        "openkylin" => (include_bytes!("../assets/host-icons/openkylin.svg"), Some(0xdb5822)),
-        "euleros" => (include_bytes!("../assets/host-icons/euleros.svg"), Some(0xce2233)),
-        "neokylin" => (include_bytes!("../assets/host-icons/neokylin.svg"), Some(0xb93229)),
-        "nfs" => (include_bytes!("../assets/host-icons/nfs.svg"), Some(0x215ba7)),
-        "fnos" => (include_bytes!("../assets/host-icons/fnos.svg"), Some(0x2471ee)),
-        "dsm" => (include_bytes!("../assets/host-icons/dsm.svg"), Some(0x687488)),
-        "qts" => (include_bytes!("../assets/host-icons/qts.svg"), Some(0x167e9b)),
-        "ugos" => (include_bytes!("../assets/host-icons/ugos.svg"), Some(0x008659)),
-        "tos" => (include_bytes!("../assets/host-icons/tos.svg"), Some(0x377bba)),
-        "bsd" => (include_bytes!("../assets/host-icons/dragonfly.svg"), Some(0xc33f47)),
-        _ => return Icon::new(IconName::Server).size(size).text_color(visual::icon(cx)).into_any_element(),
+        "oracle" => (
+            include_bytes!("../assets/host-icons/oracle.svg"),
+            Some(0xd83228),
+        ),
+        "amazon" => (
+            include_bytes!("../assets/host-icons/amazon.svg"),
+            Some(0xdf8200),
+        ),
+        "openeuler" => (
+            include_bytes!("../assets/host-icons/openeuler.svg"),
+            Some(0x2367d6),
+        ),
+        "kylin" => (
+            include_bytes!("../assets/host-icons/kylin.svg"),
+            Some(0xc84128),
+        ),
+        "uos" => (
+            include_bytes!("../assets/host-icons/uos.svg"),
+            Some(0x1564dc),
+        ),
+        "deepin" => (
+            include_bytes!("../assets/host-icons/deepin.svg"),
+            Some(0x087ebb),
+        ),
+        "anolis" => (
+            include_bytes!("../assets/host-icons/anolis.svg"),
+            Some(0x008e83),
+        ),
+        "alinux" => (
+            include_bytes!("../assets/host-icons/alinux.svg"),
+            Some(0xea6200),
+        ),
+        "tencentos" => (
+            include_bytes!("../assets/host-icons/tencentos.svg"),
+            Some(0x1678dd),
+        ),
+        "opencloudos" => (
+            include_bytes!("../assets/host-icons/opencloudos.svg"),
+            Some(0x4262db),
+        ),
+        "openkylin" => (
+            include_bytes!("../assets/host-icons/openkylin.svg"),
+            Some(0xdb5822),
+        ),
+        "euleros" => (
+            include_bytes!("../assets/host-icons/euleros.svg"),
+            Some(0xce2233),
+        ),
+        "neokylin" => (
+            include_bytes!("../assets/host-icons/neokylin.svg"),
+            Some(0xb93229),
+        ),
+        "nfs" => (
+            include_bytes!("../assets/host-icons/nfs.svg"),
+            Some(0x215ba7),
+        ),
+        "fnos" => (
+            include_bytes!("../assets/host-icons/fnos.svg"),
+            Some(0x2471ee),
+        ),
+        "dsm" => (
+            include_bytes!("../assets/host-icons/dsm.svg"),
+            Some(0x687488),
+        ),
+        "qts" => (
+            include_bytes!("../assets/host-icons/qts.svg"),
+            Some(0x167e9b),
+        ),
+        "ugos" => (
+            include_bytes!("../assets/host-icons/ugos.svg"),
+            Some(0x008659),
+        ),
+        "tos" => (
+            include_bytes!("../assets/host-icons/tos.svg"),
+            Some(0x377bba),
+        ),
+        "bsd" => (
+            include_bytes!("../assets/host-icons/dragonfly.svg"),
+            Some(0xc33f47),
+        ),
+        _ => {
+            return Icon::new(IconName::Server)
+                .size(size)
+                .text_color(visual::icon(cx))
+                .into_any_element();
+        }
     };
     let brand: Hsla = rgb(color.unwrap_or(0x526580)).into();
     let ink = if mark == Mono || color.is_none() {
         cx.theme().foreground
     } else if cx.theme().is_dark() {
-        Hsla { l: brand.l.max(0.65), ..brand }
-    } else { brand };
-    let mut badge = h_flex().size(size).flex_none().items_center().justify_center();
+        Hsla {
+            l: brand.l.max(0.65),
+            ..brand
+        }
+    } else {
+        brand
+    };
+    let mut badge = h_flex()
+        .size(size)
+        .flex_none()
+        .items_center()
+        .justify_center();
     let (scale, tint) = match mark {
         Circle | Square => {
-            badge = badge.rounded(size * if mark == Circle { 0.5 } else { 0.24 }).bg(brand);
+            badge = badge
+                .rounded(size * if mark == Circle { 0.5 } else { 0.24 })
+                .bg(brand);
             (0.71, rgb(0xffffff).into())
         }
         Soft => {
@@ -268,7 +355,14 @@ pub(crate) fn system_icon(family: &str, mark: HostMark, size: Pixels, cx: &App) 
         }
         _ => (1., ink),
     };
-    badge.child(Icon::default().data(file).size(px((size.as_f32() * scale).round())).text_color(tint)).into_any_element()
+    badge
+        .child(
+            Icon::default()
+                .data(file)
+                .size(px((size.as_f32() * scale).round()))
+                .text_color(tint),
+        )
+        .into_any_element()
 }
 
 #[derive(Clone)]
@@ -448,8 +542,14 @@ impl HostPanel {
     }
 
     fn resolved_icon<'a>(&'a self, host: &Host) -> Option<(&'a str, &'a str)> {
-        host.icon_override.as_deref().and_then(crate::system_icons::lookup)
-            .or_else(|| self.host_systems.get(&host.id).map(|(id, name)| (id.as_str(), name.as_str())))
+        host.icon_override
+            .as_deref()
+            .and_then(crate::system_icons::lookup)
+            .or_else(|| {
+                self.host_systems
+                    .get(&host.id)
+                    .map(|(id, name)| (id.as_str(), name.as_str()))
+            })
     }
 
     pub(crate) fn detail_icon(&self, host: &Host, cx: &App) -> AnyElement {
@@ -459,7 +559,10 @@ impl HostPanel {
             let mark = self.host_icons.get(family).copied().unwrap_or_default();
             return system_icon(family, mark, px(32.), cx);
         }
-        Icon::new(IconName::Server).large().text_color(visual::icon(cx)).into_any_element()
+        Icon::new(IconName::Server)
+            .large()
+            .text_color(visual::icon(cx))
+            .into_any_element()
     }
 
     fn host_icon(&self, host: &Host, cx: &App) -> AnyElement {
@@ -474,7 +577,8 @@ impl HostPanel {
                 .size(host_mark_size("", interface_size))
                 .text_color(tint)
         };
-        let Some((family, label)) = self.resolved_icon(host)
+        let Some((family, label)) = self
+            .resolved_icon(host)
             .filter(|_| self.host_icon_style != HostIconStyle::Generic)
         else {
             return h_flex()
@@ -1539,10 +1643,12 @@ impl HostPanel {
                         )
                     }),
             )
-            .map(|group| if self.grid_mode() && !children.is_empty() {
-                group.child(self.item_layout().children(children))
-            } else {
-                group.children(children)
+            .map(|group| {
+                if self.grid_mode() && !children.is_empty() {
+                    group.child(self.item_layout().children(children))
+                } else {
+                    group.children(children)
+                }
             })
             .into_any_element()
     }
@@ -1658,8 +1764,15 @@ impl HostPanel {
             .rounded_md()
             .cursor_pointer()
             .hover(|this| this.bg(visual::hover(cx)))
-            .when(self.grid_mode(), |row| row.min_w_0().h(px(68.)).px_3().rounded_lg()
-                .bg(visual::surface(cx)).border_1().border_color(visual::divider(cx)))
+            .when(self.grid_mode(), |row| {
+                row.min_w_0()
+                    .h(px(68.))
+                    .px_3()
+                    .rounded_lg()
+                    .bg(visual::surface(cx))
+                    .border_1()
+                    .border_color(visual::divider(cx))
+            })
             .when(draggable, |row| {
                 row.relative()
                     .child(Self::credential_drop_zone(credential.id.clone(), false, cx))
@@ -1672,7 +1785,9 @@ impl HostPanel {
                         |drag, _, _, cx| cx.new(|_| drag.clone()),
                     )
             })
-            .when(self.manager.is_some() && !self.grid_mode(), |row| row.gap_0().pl_0())
+            .when(self.manager.is_some() && !self.grid_mode(), |row| {
+                row.gap_0().pl_0()
+            })
             .child(
                 h_flex()
                     .gap_2()
@@ -1850,7 +1965,8 @@ impl HostPanel {
                     .child(t!("No matching hosts."))
                     .into_any_element();
             }
-            return self.item_layout()
+            return self
+                .item_layout()
                 .children(
                     matches
                         .into_iter()
@@ -2007,13 +2123,21 @@ impl Render for HostPanel {
         let management_store = self.store.clone();
         let management_secrets = Arc::clone(&self.secrets);
         let hosts_active = self.page == PanelPage::Hosts;
-        let can_locate = hosts_active && self.manager.is_none()
-            && self.session_host_id.as_deref().is_some_and(|id| self.saved_host(id).is_some());
+        let can_locate = hosts_active
+            && self.manager.is_none()
+            && self
+                .session_host_id
+                .as_deref()
+                .is_some_and(|id| self.saved_host(id).is_some());
         let blank_panel = cx.entity().clone();
 
         let managing = self.manager.is_some();
         if let Some(manager) = &mut self.manager {
-            manager.columns = if _window.viewport_size().width < px(930.) { 2 } else { 3 };
+            manager.columns = if _window.viewport_size().width < px(930.) {
+                2
+            } else {
+                3
+            };
         }
         let table = managing && !self.grid_mode();
         let collapsed = self.sidebar_layout.hosts_hidden;
@@ -2083,7 +2207,11 @@ impl Render for HostPanel {
                                 PanelPage::Hosts,
                                 t!("Hosts"),
                                 IconName::Server,
-                                if managing { "manager-hosts-tab" } else { "hosts-panel-tab" },
+                                if managing {
+                                    "manager-hosts-tab"
+                                } else {
+                                    "hosts-panel-tab"
+                                },
                                 cx,
                             ))
                             .context_menu({
@@ -2104,7 +2232,11 @@ impl Render for HostPanel {
                         PanelPage::Credentials,
                         t!("Credentials"),
                         IconName::KeyRound,
-                        if managing { "manager-keys-tab" } else { "credentials-panel-tab" },
+                        if managing {
+                            "manager-keys-tab"
+                        } else {
+                            "credentials-panel-tab"
+                        },
                         cx,
                     )),
             )
@@ -2177,33 +2309,43 @@ impl Render for HostPanel {
             .when(managing, |p| p.p_4().bg(visual::surface(cx)))
             .child(toolbar)
             .child(
-                h_flex().items_center().gap_1().when(managing, |r| r.max_w(px(380.)))
-                .child(div().flex_1().min_w_0().child(
-                    crate::dialog_input::field_input(
-                        &self.search,
-                        cx,
-                        Input::new(&self.search)
-                            .id("host-search")
-                            .small()
-                            .cleanable(true)
-                            .prefix(
-                                Icon::new(IconName::Search)
+                h_flex()
+                    .items_center()
+                    .gap_1()
+                    .when(managing, |r| r.max_w(px(380.)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(crate::dialog_input::field_input(
+                                &self.search,
+                                cx,
+                                Input::new(&self.search)
+                                    .id("host-search")
                                     .small()
-                                    .text_color(visual::icon(cx)),
-                            ),
-                    ),
-                ))
-                .when(can_locate, |row| {
-                    row.child(Button::new("locate-current-host").small().tool()
-                        .icon(IconName::LocateFixed)
-                        .tooltip(t!("Locate current connection"))
-                        .accessibility_label(t!("Locate current connection"))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            if let Some(id) = this.session_host_id.clone() {
-                                this.locate_host(&id, window, cx);
-                            }
-                        })))
-                }),
+                                    .cleanable(true)
+                                    .prefix(
+                                        Icon::new(IconName::Search)
+                                            .small()
+                                            .text_color(visual::icon(cx)),
+                                    ),
+                            )),
+                    )
+                    .when(can_locate, |row| {
+                        row.child(
+                            Button::new("locate-current-host")
+                                .small()
+                                .tool()
+                                .icon(IconName::LocateFixed)
+                                .tooltip(t!("Locate current connection"))
+                                .accessibility_label(t!("Locate current connection"))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    if let Some(id) = this.session_host_id.clone() {
+                                        this.locate_host(&id, window, cx);
+                                    }
+                                })),
+                        )
+                    }),
             )
             .when(hosts_active && self.selected.len() > 1, |body| {
                 body.child(
@@ -2324,7 +2466,9 @@ impl Render for HostPanel {
                                     })
                                     .flex_1()
                                     .min_h_0()
-                                    .when(hosts_active && !managing, |tree| tree.track_scroll(&self.host_scroll))
+                                    .when(hosts_active && !managing, |tree| {
+                                        tree.track_scroll(&self.host_scroll)
+                                    })
                                     .overflow_y_scroll()
                                     .child(if hosts_active {
                                         v_flex()
@@ -2472,9 +2616,12 @@ mod tests {
 
         struct TestPanel(Entity<super::HostPanel>);
         impl Render for TestPanel {
-            fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-                div()
-                    .child(self.0.clone())
+            fn render(
+                &mut self,
+                _window: &mut Window,
+                _cx: &mut Context<Self>,
+            ) -> impl IntoElement {
+                div().child(self.0.clone())
             }
         }
 
@@ -2561,7 +2708,9 @@ mod tests {
                 assert_eq!(panel.resolved_icon(&manual).unwrap().0, "fnos");
                 manual.icon_override = None;
                 assert_eq!(panel.resolved_icon(&manual).unwrap().0, "debian");
-                panel.host_icons.insert("debian".into(), super::HostMark::Circle);
+                panel
+                    .host_icons
+                    .insert("debian".into(), super::HostMark::Circle);
                 cx.notify();
             });
             window.render_frame(cx);

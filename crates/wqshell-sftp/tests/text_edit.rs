@@ -42,13 +42,28 @@ async fn remote_text_round_trip_and_conflict_detection() -> anyhow::Result<()> {
         tokio::fs::write(&local, other).await?;
         let fresh = sftp.read_text(&remote).await?;
         assert_eq!(fresh.stamp.size, loaded.stamp.size);
-        let conflict = sftp.write_checked_edit(
-            &remote, "stale", &fresh.stamp, loaded.encoding, true, Some(&loaded.original),
-        ).await.unwrap_err();
+        let conflict = sftp
+            .write_checked_edit(
+                &remote,
+                "stale",
+                &fresh.stamp,
+                loaded.encoding,
+                true,
+                Some(&loaded.original),
+            )
+            .await
+            .unwrap_err();
         assert!(conflict.to_string().contains("remote file changed"));
         assert_eq!(tokio::fs::read(&local).await?, other);
         let (saved, written) = sftp
-            .write_checked_edit(&remote, "first\nthird\r\n", &fresh.stamp, fresh.encoding, true, Some(&fresh.original))
+            .write_checked_edit(
+                &remote,
+                "first\nthird\r\n",
+                &fresh.stamp,
+                fresh.encoding,
+                true,
+                Some(&fresh.original),
+            )
             .await?;
         assert_eq!(
             tokio::fs::read(&local).await?,
@@ -126,7 +141,8 @@ async fn staged_upload_preserves_existing_target_until_confirmed_replacement() -
     let unique = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
     let target = format!("{directory}/wqshell-upload-{}-{unique}", std::process::id());
     let staged = format!("{target}.part");
-    let local = std::env::temp_dir().join(format!("wqshell-upload-{}-{unique}", std::process::id()));
+    let local =
+        std::env::temp_dir().join(format!("wqshell-upload-{}-{unique}", std::process::id()));
     let sftp = connect(
         &host,
         port,

@@ -1,10 +1,9 @@
 //! GPUI view of a terminal: paints the character grid, forwards keyboard,
 //! IME and paste input to the session.
 
-mod proxy;
 mod find;
 mod paste_preview;
-
+mod proxy;
 
 use crate::visual::ToolbarButton as _;
 use std::ops::Range;
@@ -33,12 +32,13 @@ use gpui_kit::{
     EntityInputHandler, FocusHandle, Font, FontStyle, FontWeight, GlobalElementId, Hsla,
     InputHandler, InteractiveElement as _, IntoElement, KeyDownEvent, Modifiers, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Point, Render,
-    ScrollDelta, ScrollEvent, ShapedLine, StatefulInteractiveElement as _, StrikethroughStyle, Style, Styled as _,
-    Subscription, Task, TestSupportExt as _, TextAlign, TextInputConfiguration, TextRun,
-    UTF16Selection, UnderlineStyle, Window, div, fill, font, point, px, relative, rgb, size,
+    ScrollDelta, ScrollEvent, ShapedLine, StatefulInteractiveElement as _, StrikethroughStyle,
+    Style, Styled as _, Subscription, Task, TestSupportExt as _, TextAlign, TextInputConfiguration,
+    TextRun, UTF16Selection, UnderlineStyle, Window, div, fill, font, point, px, relative, rgb,
+    size,
 };
-use wqshell_hosts::Host;
 use unicode_script::{Script, UnicodeScript};
+use wqshell_hosts::Host;
 
 use super::background;
 use super::highlight::{HighlightSet, NotificationHistory};
@@ -62,7 +62,8 @@ struct RecoveryWindow(std::collections::VecDeque<std::time::Instant>);
 
 impl RecoveryWindow {
     fn allow(&mut self, now: std::time::Instant) -> bool {
-        self.0.retain(|at| now.duration_since(*at) < Duration::from_secs(60));
+        self.0
+            .retain(|at| now.duration_since(*at) < Duration::from_secs(60));
         if self.0.len() >= 3 {
             return false;
         }
@@ -252,11 +253,15 @@ impl TerminalView {
     }
 
     fn temporary_views(&self) -> impl Iterator<Item = &Entity<TerminalView>> {
-        self.proxy_shell.iter().chain(&self.parked_integration).map(|shell| &shell.view)
+        self.proxy_shell
+            .iter()
+            .chain(&self.parked_integration)
+            .map(|shell| &shell.view)
     }
 
     pub(crate) fn set_palette(&self, palette: super::theme::Palette, cx: &mut Context<Self>) {
-        self.terminal.update(cx, |terminal, _| terminal.set_palette(palette));
+        self.terminal
+            .update(cx, |terminal, _| terminal.set_palette(palette));
         for child in self.temporary_views() {
             child.update(cx, |child, cx| child.set_palette(palette, cx));
         }
@@ -271,7 +276,9 @@ impl TerminalView {
         cx: &mut Context<Self>,
     ) {
         for child in self.temporary_views() {
-            child.update(cx, |child, cx| child.set_terminal_font(family.clone(), size, line_height, cx));
+            child.update(cx, |child, cx| {
+                child.set_terminal_font(family.clone(), size, line_height, cx)
+            });
         }
         self.font_family = family;
         self.font_size = size;
@@ -294,7 +301,9 @@ impl TerminalView {
         cx: &mut Context<Self>,
     ) {
         for child in self.temporary_views() {
-            child.update(cx, |child, cx| child.set_terminal_visuals(visuals.clone(), image.clone(), cx));
+            child.update(cx, |child, cx| {
+                child.set_terminal_visuals(visuals.clone(), image.clone(), cx)
+            });
         }
         self.visuals = visuals;
         self.background_image = image;
@@ -314,7 +323,13 @@ impl TerminalView {
         self.preview_paste = preview_paste;
         for child in self.temporary_views() {
             child.update(cx, |child, cx| {
-                child.set_terminal_interaction(cursor_style, cursor_blinking, preview_paste, highlights.clone(), cx);
+                child.set_terminal_interaction(
+                    cursor_style,
+                    cursor_blinking,
+                    preview_paste,
+                    highlights.clone(),
+                    cx,
+                );
             });
         }
         self.cursor_visible = true;
@@ -438,7 +453,9 @@ impl TerminalView {
         *self.pasted_command.get_mut() = (mode.contains(TermMode::BRACKETED_PASTE)
             && !mode.contains(TermMode::ALT_SCREEN)
             && !command.is_empty()
-            && !command.chars().any(|c| c.is_control() && !matches!(c, '\t' | '\n' | '\r')))
+            && !command
+                .chars()
+                .any(|c| c.is_control() && !matches!(c, '\t' | '\n' | '\r')))
         .then(|| PasteEcho::new(cursor, history, command));
         self.terminal
             .update(cx, |terminal, _| terminal.send_input(bytes));
@@ -477,7 +494,9 @@ impl TerminalView {
     fn fold_target(&self, point: GridPoint, cx: &App) -> Option<(u64, bool)> {
         let terminal = self.terminal.read(cx);
         let term = terminal.term().lock();
-        if self.find.is_some() || term.mode().contains(TermMode::ALT_SCREEN) { return None; }
+        if self.find.is_some() || term.mode().contains(TermMode::ALT_SCREEN) {
+            return None;
+        }
         terminal.folds.at(point.line.0 + term.history_size() as i32)
     }
 
@@ -521,7 +540,9 @@ impl TerminalView {
         self.selection = None;
         cx.notify();
         self.focus(window, cx);
-        let Some(point) = self.grid_point(event.position, cx) else { return };
+        let Some(point) = self.grid_point(event.position, cx) else {
+            return;
+        };
         if let Some((id, true)) = self.fold_target(point, cx) {
             let terminal = self.terminal.read(cx);
             let history = terminal.term().lock().history_size() as i32;
@@ -537,7 +558,11 @@ impl TerminalView {
             (point, point)
         };
         self.selection = Some(anchor);
-        self.drag = Some(SelectionDrag { anchor, words, position: event.position });
+        self.drag = Some(SelectionDrag {
+            anchor,
+            words,
+            position: event.position,
+        });
         cx.stop_propagation();
         cx.notify();
     }
@@ -549,7 +574,9 @@ impl TerminalView {
 
     fn extend_drag(&mut self, cx: &mut Context<Self>) {
         let Some(drag) = &self.drag else { return };
-        let Some(mut at) = self.grid_point(drag.position, cx) else { return };
+        let Some(mut at) = self.grid_point(drag.position, cx) else {
+            return;
+        };
         let (start, end) = drag.anchor;
         let range = if drag.words {
             let (left, right) = self.terminal.read(cx).word_range(at);
@@ -577,21 +604,32 @@ impl TerminalView {
         }
         drag.position = event.position;
         self.extend_drag(cx);
-        let Some((bounds, _, row)) = self.paint_metrics else { return };
+        let Some((bounds, _, row)) = self.paint_metrics else {
+            return;
+        };
         if edge_scroll(bounds, row, event.position.y) == 0 {
             self.selection_scroll = None;
         } else if self.selection_scroll.is_none() {
             self.selection_scroll = Some(cx.spawn(async move |this, cx| {
                 loop {
-                    cx.background_executor().timer(Duration::from_millis(60)).await;
-                    if this.update(cx, |view, cx| {
-                        let Some(drag) = &view.drag else { return };
-                        let Some((bounds, _, row)) = view.paint_metrics else { return };
-                        let lines = edge_scroll(bounds, row, drag.position.y);
-                        if lines != 0 {
-                            view.scroll_selection(lines, cx);
-                        }
-                    }).is_err() { break; }
+                    cx.background_executor()
+                        .timer(Duration::from_millis(60))
+                        .await;
+                    if this
+                        .update(cx, |view, cx| {
+                            let Some(drag) = &view.drag else { return };
+                            let Some((bounds, _, row)) = view.paint_metrics else {
+                                return;
+                            };
+                            let lines = edge_scroll(bounds, row, drag.position.y);
+                            if lines != 0 {
+                                view.scroll_selection(lines, cx);
+                            }
+                        })
+                        .is_err()
+                    {
+                        break;
+                    }
                 }
             }));
         }
@@ -620,7 +658,8 @@ impl TerminalView {
             && let Some((bounds, _, row_height)) = self.paint_metrics
         {
             let x = event.position.x - bounds.left() + px(TERMINAL_PADDING_X);
-            let y = (event.position.y - bounds.top()).clamp(px(0.), bounds.size.height) + px(TERMINAL_PADDING_Y);
+            let y = (event.position.y - bounds.top()).clamp(px(0.), bounds.size.height)
+                + px(TERMINAL_PADDING_Y);
             let max_x = (bounds.size.width + px(TERMINAL_PADDING_X - 80.)).max(px(0.));
             let below = y + row_height;
             let top = if below + px(32.) > bounds.size.height + px(TERMINAL_PADDING_Y) {
@@ -644,7 +683,8 @@ impl TerminalView {
         let keystroke = &event.keystroke;
         let m = keystroke.modifiers;
         let ctrl_shift = m.control && m.shift && !m.alt && !m.platform;
-        let mac_command = cfg!(target_os = "macos") && m.platform && !m.control && !m.shift && !m.alt;
+        let mac_command =
+            cfg!(target_os = "macos") && m.platform && !m.control && !m.shift && !m.alt;
         if keystroke.key == "f" && (mac_command || ctrl_shift) {
             self.open_find(window, cx);
             cx.stop_propagation();
@@ -704,17 +744,13 @@ impl TerminalView {
         cx.notify();
     }
 
-    fn on_scroll_wheel(
-        &mut self,
-        event: &ScrollEvent,
-        _: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn on_scroll_wheel(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
         // Trackpads often send deltas smaller than one row.
         self.scroll_remainder += match event.delta {
             ScrollDelta::Lines(delta) => delta.y,
-            ScrollDelta::Pixels(delta) => delta.y.as_f32()
-                / (self.font_size as f32 * self.line_height as f32 / 100.).max(1.),
+            ScrollDelta::Pixels(delta) => {
+                delta.y.as_f32() / (self.font_size as f32 * self.line_height as f32 / 100.).max(1.)
+            }
         };
         let lines = self.scroll_remainder.trunc() as i32;
         self.scroll_remainder -= lines as f32;
@@ -743,58 +779,99 @@ impl TerminalView {
     fn render_batch_output(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let (output, _) = self.batch_output.as_ref()?;
         let output = output.read(cx);
-        let visible = self.proxy_shell.as_ref().map_or(self, |shell| shell.view.read(cx));
+        let visible = self
+            .proxy_shell
+            .as_ref()
+            .map_or(self, |shell| shell.view.read(cx));
         let alt_screen = visible.mode(cx).contains(TermMode::ALT_SCREEN);
         let expanded = self.batch_output_expanded && !alt_screen;
         let command = &output.command;
-        let result = output.result.clone().unwrap_or_else(|| t!("Batch command in progress").into_owned());
+        let result = output
+            .result
+            .clone()
+            .unwrap_or_else(|| t!("Batch command in progress").into_owned());
         let body = expanded.then(|| {
             let text = String::from_utf8_lossy(&output.bytes);
-            let tail = text.match_indices('\n').rev().nth(7).map_or(0, |(index, _)| index + 1);
-            text[tail..].chars()
+            let tail = text
+                .match_indices('\n')
+                .rev()
+                .nth(7)
+                .map_or(0, |(index, _)| index + 1);
+            text[tail..]
+                .chars()
                 .filter(|ch| !ch.is_control() || matches!(ch, '\n' | '\t'))
                 .collect::<String>()
         });
-        Some(v_flex()
-            .id("terminal-batch-output")
-            .test_support()
-            .absolute()
-            .top(px(8.))
-            .right(px(8.))
-            .left(px(8.))
-            .rounded_md()
-            .shadow_md()
-            .px_3()
-            .py_1()
-            .border_1()
-            .border_color(cx.theme().border)
-            .bg(cx.theme().background)
-            .text_color(cx.theme().foreground)
-            .text_xs()
-            .child(h_flex().gap_2()
-                .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis()
-                    .child(format!("{result} · {command}")))
-                .when(!alt_screen, |row| row.child(
-                    Button::new("toggle-terminal-batch-output")
-                        .ghost().xsmall()
-                        .label(if expanded { t!("Collapse output") } else { t!("Expand output") })
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.batch_output_expanded = !this.batch_output_expanded;
-                            cx.notify();
-                        })),
-                ))
-                .child(Button::new("dismiss-terminal-batch-output")
-                    .ghost().xsmall().icon(IconName::X).tooltip(t!("Close"))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.batch_output = None;
-                        cx.notify();
-                    }))))
-            .when_some(body.filter(|text| !text.is_empty()), |pane, text| {
-                pane.child(div().id("terminal-batch-output-text").test_support().max_h(px(112.))
-                    .overflow_y_scroll().whitespace_nowrap()
-                    .font(font(cx.theme().mono_font_family.clone()))
-                    .children(text.split('\n').map(|line| div().child(line.to_owned()))))
-            }))
+        Some(
+            v_flex()
+                .id("terminal-batch-output")
+                .test_support()
+                .absolute()
+                .top(px(8.))
+                .right(px(8.))
+                .left(px(8.))
+                .rounded_md()
+                .shadow_md()
+                .px_3()
+                .py_1()
+                .border_1()
+                .border_color(cx.theme().border)
+                .bg(cx.theme().background)
+                .text_color(cx.theme().foreground)
+                .text_xs()
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .child(format!("{result} · {command}")),
+                        )
+                        .when(!alt_screen, |row| {
+                            row.child(
+                                Button::new("toggle-terminal-batch-output")
+                                    .ghost()
+                                    .xsmall()
+                                    .label(if expanded {
+                                        t!("Collapse output")
+                                    } else {
+                                        t!("Expand output")
+                                    })
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.batch_output_expanded = !this.batch_output_expanded;
+                                        cx.notify();
+                                    })),
+                            )
+                        })
+                        .child(
+                            Button::new("dismiss-terminal-batch-output")
+                                .ghost()
+                                .xsmall()
+                                .icon(IconName::X)
+                                .tooltip(t!("Close"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.batch_output = None;
+                                    cx.notify();
+                                })),
+                        ),
+                )
+                .when_some(body.filter(|text| !text.is_empty()), |pane, text| {
+                    pane.child(
+                        div()
+                            .id("terminal-batch-output-text")
+                            .test_support()
+                            .max_h(px(112.))
+                            .overflow_y_scroll()
+                            .whitespace_nowrap()
+                            .font(font(cx.theme().mono_font_family.clone()))
+                            .children(text.split('\n').map(|line| div().child(line.to_owned()))),
+                    )
+                }),
+        )
     }
 }
 
@@ -806,23 +883,62 @@ impl Render for TerminalView {
         }
         if let Some(shell) = &self.proxy_shell {
             let integrated = self.integration_active();
-            return v_flex().flex_1().min_h_0()
-                .child(h_flex().px_2().justify_between().bg(cx.theme().secondary)
-                    .child(div().text_sm().child(if integrated { t!("Temporary shell integration") } else { t!("Local proxy · Temporary shell") }))
-                    .when_some(self.command_status(cx), |row,status| row.child(
-                        div().min_w_0().truncate().text_xs().text_color(status.color(cx)).child(status.label())
-                    ))
-                    .child(Button::new("stop-terminal-proxy").small().tool().label(if integrated { t!("Exit temporary shell") } else { t!("Exit proxy shell") })
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            if this.integration_active() { this.request_integration(window, cx); } else { this.request_proxy(None, window, cx); }
-                        }))))
-                .child(v_flex().relative().flex_1().min_h_0()
-                    .child(shell.view.clone())
-                    .children(self.render_batch_output(cx)))
+            return v_flex()
+                .flex_1()
+                .min_h_0()
+                .child(
+                    h_flex()
+                        .px_2()
+                        .justify_between()
+                        .bg(cx.theme().secondary)
+                        .child(div().text_sm().child(if integrated {
+                            t!("Temporary shell integration")
+                        } else {
+                            t!("Local proxy · Temporary shell")
+                        }))
+                        .when_some(self.command_status(cx), |row, status| {
+                            row.child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_xs()
+                                    .text_color(status.color(cx))
+                                    .child(status.label()),
+                            )
+                        })
+                        .child(
+                            Button::new("stop-terminal-proxy")
+                                .small()
+                                .tool()
+                                .label(if integrated {
+                                    t!("Exit temporary shell")
+                                } else {
+                                    t!("Exit proxy shell")
+                                })
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    if this.integration_active() {
+                                        this.request_integration(window, cx);
+                                    } else {
+                                        this.request_proxy(None, window, cx);
+                                    }
+                                })),
+                        ),
+                )
+                .child(
+                    v_flex()
+                        .relative()
+                        .flex_1()
+                        .min_h_0()
+                        .child(shell.view.clone())
+                        .children(self.render_batch_output(cx)),
+                )
                 .into_any_element();
         }
         let palette = self.terminal.read(cx).palette();
-        let terminal_background = palette.adjusted_fill(self.visuals.background_brightness, self.background_image.is_some());
+        let terminal_background = palette.adjusted_fill(
+            self.visuals.background_brightness,
+            self.background_image.is_some(),
+        );
         let status = self.terminal.read(cx).status.clone();
         let mut terminal_font = font(self.font_family.clone());
         terminal_font.weight = FontWeight::NORMAL;
@@ -854,18 +970,22 @@ impl Render for TerminalView {
                 let view = cx.entity();
                 move |mut menu, window, cx| {
                     let v = view.read(cx);
-                    let target = v.grid_point(window.mouse_position(), cx)
+                    let target = v
+                        .grid_point(window.mouse_position(), cx)
                         .and_then(|point| v.fold_target(point, cx));
                     let any = v.terminal.read(cx).folds.any();
                     if let Some((id, folded)) = target {
                         let handle = view.clone();
-                        menu = menu.item(PopupMenuItem::new(if folded {
-                            t!("Expand command output")
-                        } else {
-                            t!("Fold command output")
-                        }).on_click(move |_, _, cx| {
-                            handle.update(cx, |v, cx| v.toggle_fold(Some(id), cx));
-                        }));
+                        menu = menu.item(
+                            PopupMenuItem::new(if folded {
+                                t!("Expand command output")
+                            } else {
+                                t!("Fold command output")
+                            })
+                            .on_click(move |_, _, cx| {
+                                handle.update(cx, |v, cx| v.toggle_fold(Some(id), cx));
+                            }),
+                        );
                     }
                     let (selected_text, has_clipboard, alt_screen) = view.update(cx, |view, cx| {
                         let has_clipboard = cx
@@ -882,10 +1002,11 @@ impl Render for TerminalView {
                     });
                     if any && !alt_screen {
                         let handle = view.clone();
-                        menu = menu.item(PopupMenuItem::new(t!("Expand all outputs"))
-                            .on_click(move |_, _, cx| {
+                        menu = menu.item(PopupMenuItem::new(t!("Expand all outputs")).on_click(
+                            move |_, _, cx| {
                                 handle.update(cx, |v, cx| v.toggle_fold(None, cx));
-                            }));
+                            },
+                        ));
                     }
                     let copy_view = view.clone();
                     let paste_view = view.clone();
@@ -1012,18 +1133,29 @@ impl Render for TerminalView {
                         .bg(color.opacity(0.15))
                         .text_xs()
                         .child(div().flex_1().min_w_0().text_color(color).child(message))
-                        .when(self.reconnect.is_some() && matches!(status, TerminalStatus::Reconnecting), |row| {
-                            let generation = self.terminal.read(cx).session_generation();
-                            row.child(Button::new("cancel-terminal-reconnect")
-                                .outline()
-                                .xsmall()
-                                .label(t!("Cancel"))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if let Some(reconnect) = this.reconnect.clone() {
-                                        cx.defer(move |cx| reconnect(ReconnectAction::Cancel(generation), cx));
-                                    }
-                                })))
-                        })
+                        .when(
+                            self.reconnect.is_some()
+                                && matches!(status, TerminalStatus::Reconnecting),
+                            |row| {
+                                let generation = self.terminal.read(cx).session_generation();
+                                row.child(
+                                    Button::new("cancel-terminal-reconnect")
+                                        .outline()
+                                        .xsmall()
+                                        .label(t!("Cancel"))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            if let Some(reconnect) = this.reconnect.clone() {
+                                                cx.defer(move |cx| {
+                                                    reconnect(
+                                                        ReconnectAction::Cancel(generation),
+                                                        cx,
+                                                    )
+                                                });
+                                            }
+                                        })),
+                                )
+                            },
+                        )
                         .when(
                             self.reconnect.is_some()
                                 && matches!(status, TerminalStatus::Disconnected { .. }),
@@ -1050,7 +1182,6 @@ impl Render for TerminalView {
             .children(self.find_bar(cx))
             .children(self.render_batch_output(cx))
             .into_any_element()
-
     }
 }
 
@@ -1298,7 +1429,9 @@ impl Element for TermElement {
                 };
             }
         }
-        let cursor_row = projected.iter().position(|&(line, _)| line == content.cursor.point.line.0)
+        let cursor_row = projected
+            .iter()
+            .position(|&(line, _)| line == content.cursor.point.line.0)
             .map_or(-1, |row| row as i32);
         let cursor_column = content.cursor.point.column.0;
         let alt_screen = term.mode().contains(TermMode::ALT_SCREEN);
@@ -1319,7 +1452,12 @@ impl Element for TermElement {
                     &palette,
                 );
                 let shift = (content.cursor.point.line.0 - cursor_row).max(0) as usize;
-                if !echo.paint(&mut grid, term.history_size() + shift, foreground, background) {
+                if !echo.paint(
+                    &mut grid,
+                    term.history_size() + shift,
+                    foreground,
+                    background,
+                ) {
                     *pending = None;
                 }
             }
@@ -1336,7 +1474,9 @@ impl Element for TermElement {
         let mut selection = Vec::new();
         for (start, end) in selection_ranges {
             for row in 0..rows {
-                let Some(&(line, 0)) = projected.get(row) else { continue };
+                let Some(&(line, 0)) = projected.get(row) else {
+                    continue;
+                };
                 if line < start.line.0 || line > end.line.0 {
                     continue;
                 }
@@ -1580,7 +1720,8 @@ impl Element for TermElement {
         // Track the originating pane even when dragging beyond its hitbox.
         let target = view.downgrade();
         window.on_mouse_event::<MouseMoveEvent>(move |event, phase, _, cx| {
-            if phase.capture() && let Some(view) = target.upgrade()
+            if phase.capture()
+                && let Some(view) = target.upgrade()
                 && view.read(cx).drag.is_some()
             {
                 view.update(cx, |view, cx| view.on_mouse_move(event, cx));
@@ -1995,7 +2136,11 @@ mod tests {
         cx.update(gpui_kit::init);
         let terminal = cx.new(|_| Terminal::new(80, 24));
         let handle = cx.open_window(size(px(800.), px(480.)), |_, cx| {
-            TerminalView::new(Host::new("server", "localhost", "user"), terminal.clone(), cx)
+            TerminalView::new(
+                Host::new("server", "localhost", "user"),
+                terminal.clone(),
+                cx,
+            )
         });
         let pos = point(px(38.), px(22.));
         cx.update_window(handle.into(), |_, window, cx| {
@@ -2007,38 +2152,75 @@ mod tests {
                 cx.notify();
             });
             window.render_frame(cx);
-            let click = |count, position| MouseDownEvent {
-                button: MouseButton::Left, click_count: count, position, ..Default::default()
-            }.to_platform_input();
+            let click = |count, position| {
+                MouseDownEvent {
+                    button: MouseButton::Left,
+                    click_count: count,
+                    position,
+                    ..Default::default()
+                }
+                .to_platform_input()
+            };
             window.dispatch_event(click(2, pos), cx);
-            window.dispatch_event(MouseUpEvent {
-                button: MouseButton::Left, position: pos, ..Default::default()
-            }.to_platform_input(), cx);
+            window.dispatch_event(
+                MouseUpEvent {
+                    button: MouseButton::Left,
+                    position: pos,
+                    ..Default::default()
+                }
+                .to_platform_input(),
+                cx,
+            );
             window.press("cmd-c", cx);
-            assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()).as_deref(), Some("hello"));
+            assert_eq!(
+                cx.read_from_clipboard()
+                    .and_then(|item| item.text())
+                    .as_deref(),
+                Some("hello")
+            );
             window.dispatch_event(click(1, point(px(100.), px(400.))), cx);
-            window.dispatch_event(MouseMoveEvent {
-                pressed_button: Some(MouseButton::Left), position: point(px(24.), px(1.)), ..Default::default()
-            }.to_platform_input(), cx);
-        }).unwrap();
+            window.dispatch_event(
+                MouseMoveEvent {
+                    pressed_button: Some(MouseButton::Left),
+                    position: point(px(24.), px(1.)),
+                    ..Default::default()
+                }
+                .to_platform_input(),
+                cx,
+            );
+        })
+        .unwrap();
         cx.run_until_parked();
         cx.executor().advance_clock(Duration::from_millis(180));
         cx.run_until_parked();
         cx.update_window(handle.into(), |_, window, cx| {
             assert!(terminal.read(cx).term().lock().grid().display_offset() > 0);
-            window.dispatch_event(MouseUpEvent {
-                button: MouseButton::Left, position: point(px(24.), px(1.)), ..Default::default()
-            }.to_platform_input(), cx);
+            window.dispatch_event(
+                MouseUpEvent {
+                    button: MouseButton::Left,
+                    position: point(px(24.), px(1.)),
+                    ..Default::default()
+                }
+                .to_platform_input(),
+                cx,
+            );
             window.press("cmd-c", cx);
-            let text = cx.read_from_clipboard().and_then(|item| item.text()).unwrap();
+            let text = cx
+                .read_from_clipboard()
+                .and_then(|item| item.text())
+                .unwrap();
             let offset = terminal.read(cx).term().lock().grid().display_offset();
             assert!(text.starts_with("hello ") && text.lines().count() > 10);
             assert!(text.lines().count() > offset);
-        }).unwrap();
+        })
+        .unwrap();
         let stopped = terminal.read_with(cx, |t, _| t.term().lock().grid().display_offset());
         cx.executor().advance_clock(Duration::from_millis(180));
         cx.run_until_parked();
-        assert_eq!(terminal.read_with(cx, |t, _| t.term().lock().grid().display_offset()), stopped);
+        assert_eq!(
+            terminal.read_with(cx, |t, _| t.term().lock().grid().display_offset()),
+            stopped
+        );
     }
 
     #[gpui_kit::test]
@@ -2096,7 +2278,10 @@ mod tests {
         assert!(lines.iter().flatten().all(|cell| cell.bg == fg));
         restore_paste_colors(&mut lines, 1, "ip a", fg, bg);
         assert!(lines.iter().flatten().skip(1).take(4).all(|cell| {
-            cell.paste_echo && cell.fg == fg && cell.bg == bg && !cell.flags.contains(Flags::INVERSE)
+            cell.paste_echo
+                && cell.fg == fg
+                && cell.bg == bg
+                && !cell.flags.contains(Flags::INVERSE)
         }));
         assert_eq!(lines[0][0].bg, fg);
         assert_eq!(lines[1][2].bg, fg);
@@ -2106,10 +2291,22 @@ mod tests {
     fn paste_partial_echo_tracks_scroll_and_remote_redraw() {
         let palette = theme::TerminalScheme::default().palette();
         let (fg, bg) = (palette.foreground, palette.background);
-        let row = |text: &str| text.chars().map(|c| RenderCell {
-            paste_echo: false, text: c.to_string(), fg: bg, bg: fg, flags: Flags::INVERSE,
-        }).collect::<Vec<_>>();
-        let mut paste = PasteEcho::new(GridPoint::new(alacritty_terminal::index::Line(1), Column(1)), 10, "apt update".into());
+        let row = |text: &str| {
+            text.chars()
+                .map(|c| RenderCell {
+                    paste_echo: false,
+                    text: c.to_string(),
+                    fg: bg,
+                    bg: fg,
+                    flags: Flags::INVERSE,
+                })
+                .collect::<Vec<_>>()
+        };
+        let mut paste = PasteEcho::new(
+            GridPoint::new(alacritty_terminal::index::Line(1), Column(1)),
+            10,
+            "apt update".into(),
+        );
         let mut grid = vec![row("$apt"), row("    ")];
         grid[1][1].flags = Flags::empty();
         assert!(paste.paint(&mut grid, 11, fg, bg));
@@ -2121,7 +2318,9 @@ mod tests {
         assert!(paste.paint(&mut grid, 13, fg, bg));
         assert!(grid[0].iter().all(|c| c.paste_echo));
         assert!(!grid[1][2].paste_echo);
-        for cell in grid.iter_mut().flatten() { cell.flags = Flags::empty(); }
+        for cell in grid.iter_mut().flatten() {
+            cell.flags = Flags::empty();
+        }
         assert!(!paste.paint(&mut grid, 13, fg, bg));
         let mut grid = vec![row("a       b"), row("cmd      ")];
         restore_paste_colors(&mut grid, 0, "a\tb\ncmd", fg, bg);

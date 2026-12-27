@@ -124,7 +124,9 @@ pub struct ConnectionBackup {
 }
 
 impl ConnectionBackup {
-    pub fn host_count(&self) -> usize { self.hosts.len() }
+    pub fn host_count(&self) -> usize {
+        self.hosts.len()
+    }
     pub fn group_count(&self) -> usize {
         self.groups.len()
     }

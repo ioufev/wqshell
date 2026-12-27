@@ -235,11 +235,13 @@ impl<'a> Gist<'a> {
     }
 
     fn with_remote<T>(&self, operation: impl FnOnce(git2::Remote<'_>) -> Result<T>) -> Result<T> {
-        if self.url.starts_with("https://gist.github.com/")
-        {
-            return super::gist_direct::with(&self.url, self.token, self.proxy.http()?.build().proxy().cloned(), |url| {
-                operation(self.remote(url)?)
-            });
+        if self.url.starts_with("https://gist.github.com/") {
+            return super::gist_direct::with(
+                &self.url,
+                self.token,
+                self.proxy.http()?.build().proxy().cloned(),
+                |url| operation(self.remote(url)?),
+            );
         }
         operation(self.remote(&self.url)?)
     }
@@ -370,7 +372,9 @@ fn credentials(token: &str) -> RemoteCallbacks<'_> {
 fn gist_transport_error(stage: &str, error: git2::Error) -> anyhow::Error {
     let advice = match error.class() {
         git2::ErrorClass::Os | git2::ErrorClass::Net => {
-            crate::i18n::t!("Check access to gist.github.com and the proxy in Connection and network.")
+            crate::i18n::t!(
+                "Check access to gist.github.com and the proxy in Connection and network."
+            )
         }
         _ => std::borrow::Cow::Borrowed(""),
     };

@@ -515,7 +515,10 @@ impl Settings {
             settings.terminal_cjk_font = Some(font).filter(|font| !font.trim().is_empty());
         }
         settings.terminal_visuals = extras.terminal_visuals;
-        settings.terminal_visuals.background_brightness = settings.terminal_visuals.background_brightness.clamp(60, 120);
+        settings.terminal_visuals.background_brightness = settings
+            .terminal_visuals
+            .background_brightness
+            .clamp(60, 120);
         settings.terminal_visuals.opacity = settings.terminal_visuals.opacity.min(100);
         settings.terminal_visuals.brightness = settings.terminal_visuals.brightness.clamp(50, 150);
         settings.ask_download_destination = extras.ask_download_destination;
@@ -552,7 +555,9 @@ impl Settings {
             None => false,
         };
         settings.highlights = HighlightSettings {
-            enabled: extras.highlight_enabled.unwrap_or(settings.highlights.enabled),
+            enabled: extras
+                .highlight_enabled
+                .unwrap_or(settings.highlights.enabled),
             builtins_enabled,
             preset: extras.highlight_preset,
             rules,
@@ -573,7 +578,8 @@ impl Settings {
                 "appearance" => settings.appearance = Appearance::parse(value),
                 "interface_font_size" => {
                     if let Ok(size) = value.parse::<u32>() {
-                        settings.interface_font_size = ((size as f32 * 0.875).round() as u32).clamp(13, 16);
+                        settings.interface_font_size =
+                            ((size as f32 * 0.875).round() as u32).clamp(13, 16);
                     }
                 }
                 "interface_body_font_size" => {
@@ -786,8 +792,14 @@ mod tests {
         assert_eq!(saved.interface_font_size, 15);
         assert_eq!(saved.terminal_font_size, 14);
         assert_eq!(Settings::parse("").interface_font_size, 14);
-        assert_eq!(Settings::parse("interface_font_size = 16").interface_font_size, 14);
-        assert_eq!(Settings::parse("interface_font_size = 18").interface_font_size, 16);
+        assert_eq!(
+            Settings::parse("interface_font_size = 16").interface_font_size,
+            14
+        );
+        assert_eq!(
+            Settings::parse("interface_font_size = 18").interface_font_size,
+            16
+        );
     }
 
     #[test]
@@ -912,7 +924,10 @@ mod tests {
     fn http_forward_port_round_trips_and_defaults_for_old_settings() {
         let default = wqshell_ssh::DEFAULT_HTTP_FORWARD_PORT;
         assert!(!Settings::parse("").show_forwarding_button);
-        let enabled = Settings { show_forwarding_button: true, ..Settings::default() };
+        let enabled = Settings {
+            show_forwarding_button: true,
+            ..Settings::default()
+        };
         assert!(Settings::parse(&enabled.serialize()).show_forwarding_button);
         assert_eq!(Settings::parse("").http_forward_port, default);
         assert_eq!(
@@ -942,7 +957,10 @@ mod tests {
             shell_integration: true,
             minimize_on_close: true,
             restore_last_session: true,
-            host_icons: HostIcons::from([("ubuntu".into(), HostMark::Heritage), ("debian".into(), HostMark::Circle)]),
+            host_icons: HostIcons::from([
+                ("ubuntu".into(), HostMark::Heritage),
+                ("debian".into(), HostMark::Circle),
+            ]),
             hidden_tool_tabs: BTreeSet::from(["network".into(), "docker".into()]),
             cursor_style: CursorStyle::Beam,
             cursor_blinking: false,
@@ -967,16 +985,21 @@ mod tests {
             ..Settings::default()
         };
         let serialized = settings.clone().serialize();
-        assert_eq!(Settings::parse(&serialized.replace("transfer_mode", "upload_mode")), settings);
+        assert_eq!(
+            Settings::parse(&serialized.replace("transfer_mode", "upload_mode")),
+            settings
+        );
         assert_eq!(Settings::parse(&serialized), settings);
     }
 
     #[test]
     fn old_icon_preferences_keep_ubuntu_and_drop_custom_color() {
-        let old = Settings::parse(r#"host_icon_style = "custom"
+        let old = Settings::parse(
+            r#"host_icon_style = "custom"
 ubuntu_icon = "heritage"
 host_icon_color = "blue"
-show_host_address = true"#);
+show_host_address = true"#,
+        );
         assert!(old.show_host_address);
         assert_eq!(old.host_icon_style, HostIconStyle::Brand);
         assert_eq!(old.host_icons["ubuntu"], HostMark::Heritage);

@@ -268,28 +268,26 @@ fn command_for(directory: &str, command: &str) -> String {
 }
 
 async fn run(
-    host: Host, auth: Auth, jumps: Vec<JumpHop>, plan: Arc<Plan>,
+    host: Host,
+    auth: Auth,
+    jumps: Vec<JumpHop>,
+    plan: Arc<Plan>,
     mut output: impl FnMut(&[u8]),
 ) -> Report {
     let mut result = Report::default();
-    let sftp = match wqshell_sftp::connect_jumps(
-        &jumps,
-        &host.address,
-        host.port,
-        &host.username,
-        auth,
-    )
-    .await
-    {
-        Ok(sftp) => sftp,
-        Err(error) => {
-            return Report {
-                status: Status::ConnectionFailed,
-                detail: format!("{error:#}"),
-                ..result
-            };
-        }
-    };
+    let sftp =
+        match wqshell_sftp::connect_jumps(&jumps, &host.address, host.port, &host.username, auth)
+            .await
+        {
+            Ok(sftp) => sftp,
+            Err(error) => {
+                return Report {
+                    status: Status::ConnectionFailed,
+                    detail: format!("{error:#}"),
+                    ..result
+                };
+            }
+        };
     let upload = if plan.command.is_none() {
         transfer(&sftp, &plan, &mut result).await
     } else {
@@ -364,7 +362,8 @@ struct GroupTask {
     details: Option<usize>,
 }
 
-pub(crate) type TerminalTarget = Rc<dyn Fn(&Host, &mut App) -> Option<Entity<crate::terminal::TerminalView>>>;
+pub(crate) type TerminalTarget =
+    Rc<dyn Fn(&Host, &mut App) -> Option<Entity<crate::terminal::TerminalView>>>;
 
 #[derive(Default)]
 pub(crate) struct TerminalOutput {
@@ -563,7 +562,13 @@ impl GroupTask {
             let terminal = plan.command.as_ref().and_then(|command| {
                 let terminal = (self.terminal_target)(host, cx)?;
                 let output = cx.new(|_| TerminalOutput {
-                    command: command.lines().next().unwrap_or_default().chars().take(240).collect(),
+                    command: command
+                        .lines()
+                        .next()
+                        .unwrap_or_default()
+                        .chars()
+                        .take(240)
+                        .collect(),
                     ..TerminalOutput::default()
                 });
                 terminal.update(cx, |view, cx| view.show_batch_output(output.clone(), cx));
@@ -614,7 +619,8 @@ impl GroupTask {
                             remaining -= count;
                             let _ = tx.send(Update::Output(index, bytes[..count].to_vec()));
                         }
-                    }).await;
+                    })
+                    .await;
                     let _ = tx.send(Update::Finished(index, report));
                 });
             }
@@ -674,7 +680,6 @@ impl GroupTask {
             cx.notify();
         });
     }
-
 }
 
 fn execution_field(

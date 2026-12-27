@@ -103,7 +103,11 @@ fn open_impl(
     let standalone = !matches!(mode, CredentialMode::Manage);
     let title = match &mode {
         CredentialMode::AddKey => t!("New key"),
-        CredentialMode::Edit(credential) if matches!(credential.kind, CredentialKind::Key { .. }) => t!("Edit key"),
+        CredentialMode::Edit(credential)
+            if matches!(credential.kind, CredentialKind::Key { .. }) =>
+        {
+            t!("Edit key")
+        }
         CredentialMode::Edit(_) => t!("Edit credential"),
         CredentialMode::Manage => t!("Shared credentials"),
     };
@@ -163,8 +167,9 @@ fn open_impl(
     );
     let secret =
         cx.new(|cx| InputState::new(window, cx).placeholder(t!("Stored in the encrypted vault")));
-    let kind =
-        crate::dialog_input::new_select(window, cx, |window, cx| SelectState::new(kind_items(), Some(IndexPath::new(kind_index)), window, cx));
+    let kind = crate::dialog_input::new_select(window, cx, |window, cx| {
+        SelectState::new(kind_items(), Some(IndexPath::new(kind_index)), window, cx)
+    });
 
     window.open_dialog(cx, move |dialog, _, _| {
         let model = model.clone();

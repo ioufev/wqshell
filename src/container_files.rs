@@ -28,8 +28,8 @@ use crate::{
     file_icons::{FileIconTheme, entry_icon},
     i18n::t,
     sftp::{
-        FILE_WIDTHS, file_cell, file_table_width, file_list_header, file_scroll_pane, format_modified, format_owner_group, format_size,
-        pack_portable_paths,
+        FILE_WIDTHS, file_cell, file_list_header, file_scroll_pane, file_table_width,
+        format_modified, format_owner_group, format_size, pack_portable_paths,
     },
     terminal::Terminal,
     visual,
@@ -565,20 +565,29 @@ impl ContainerFiles {
         self.busy = true;
         cx.notify();
         cx.spawn_in(window, async move |view, cx| {
-            let result = reply.await.map_err(anyhow::Error::from).and_then(|result| result);
+            let result = reply
+                .await
+                .map_err(anyhow::Error::from)
+                .and_then(|result| result);
             let _ = view.update_in(cx, |this, window, cx| {
                 if this.request != request {
                     return;
                 }
                 this.busy = false;
-                this.error = result.and_then(|output| apply(this, output, window, cx))
-                    .err().map(|error| error.to_string());
-                if !this.busy && let Some((engine, instance, container, destination)) = this.pending_container.take() {
+                this.error = result
+                    .and_then(|output| apply(this, output, window, cx))
+                    .err()
+                    .map(|error| error.to_string());
+                if !this.busy
+                    && let Some((engine, instance, container, destination)) =
+                        this.pending_container.take()
+                {
                     this.open_container(engine, instance, container, destination, window, cx);
                 }
                 cx.notify();
             });
-        }).detach();
+        })
+        .detach();
     }
 
     fn discover(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1199,7 +1208,10 @@ impl ContainerFiles {
                         })),
                 )
                 .child(entry_icon(self.icon_theme, name, true, expanded, false, cx))
-                .child(crate::sftp::directory_label(("container-tree-name", rows.len()), name).text_sm())
+                .child(
+                    crate::sftp::directory_label(("container-tree-name", rows.len()), name)
+                        .text_sm(),
+                )
                 .into_any_element(),
         );
         if expanded && let Some(children) = self.directories.get(path) {
@@ -1265,8 +1277,17 @@ impl ContainerFiles {
             .hover(|row| row.bg(visual::hover(cx)))
             .child(
                 file_cell(h_flex(), &self.file_widths, 0)
-                    .gap_2().items_center().overflow_hidden()
-                    .child(entry_icon(self.icon_theme, &name, directory, false, link, cx))
+                    .gap_2()
+                    .items_center()
+                    .overflow_hidden()
+                    .child(entry_icon(
+                        self.icon_theme,
+                        &name,
+                        directory,
+                        false,
+                        link,
+                        cx,
+                    ))
                     .child(div().flex_1().min_w_0().truncate().text_sm().child(name)),
             )
             .child(cell(
@@ -1403,7 +1424,8 @@ impl Render for ContainerFiles {
             .unwrap_or_else(|| t!("Choose a container").into_owned());
         let mut toolbar = h_flex()
             .h(px(36.))
-            .pr_2().pl(px(visual::TOOL_CONTENT_LEFT))
+            .pr_2()
+            .pl(px(visual::TOOL_CONTENT_LEFT))
             .flex_none()
             .gap_2()
             .bg(visual::chrome(cx))
@@ -1446,7 +1468,12 @@ impl Render for ContainerFiles {
                         }),
                 );
             } else {
-                toolbar = toolbar.child(div().text_xs().text_color(cx.theme().muted_foreground).child(label));
+                toolbar = toolbar.child(
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(label),
+                );
             }
         }
         toolbar = toolbar.child(
@@ -1491,10 +1518,26 @@ impl Render for ContainerFiles {
             .min_h_0()
             .child(toolbar);
         if self.elevated {
-            view = view.child(div().pr_2().pl(px(visual::TOOL_CONTENT_LEFT)).py_1().text_xs().child(t!("System Docker · sudo inspection")));
+            view = view.child(
+                div()
+                    .pr_2()
+                    .pl(px(visual::TOOL_CONTENT_LEFT))
+                    .py_1()
+                    .text_xs()
+                    .child(t!("System Docker · sudo inspection")),
+            );
         }
-        if !self.elevated && let Some(hint) = self.system_access.and_then(SystemAccess::group_hint) {
-            view = view.child(div().pr_2().pl(px(visual::TOOL_CONTENT_LEFT)).py_1().text_xs().child(hint));
+        if !self.elevated
+            && let Some(hint) = self.system_access.and_then(SystemAccess::group_hint)
+        {
+            view = view.child(
+                div()
+                    .pr_2()
+                    .pl(px(visual::TOOL_CONTENT_LEFT))
+                    .py_1()
+                    .text_xs()
+                    .child(hint),
+            );
         }
         if self.busy {
             view = view.child(div().text_sm().child(if self.uploading {
@@ -1515,62 +1558,64 @@ impl Render for ContainerFiles {
             view = view.child(div().text_sm().child(t!("No containers found.")));
         }
         if running {
-            view = view.child(
-                h_flex()
-                    .h(px(44.))
-                    .flex_none()
-                    .gap_1()
-                    .pr_2().pl(px(visual::TOOL_CONTENT_LEFT))
-                    .bg(visual::chrome(cx))
-                    .border_b_1()
-                    .border_color(visual::subtle_divider(cx))
-                    .child(
-                        field_input(
-                            &self.input,
-                            cx,
-                            Input::new(&self.input)
-                                .id("container-path-input")
-                                .w_full()
-                                .h(px(32.))
-                                .text_sm(),
+            view =
+                view.child(
+                    h_flex()
+                        .h(px(44.))
+                        .flex_none()
+                        .gap_1()
+                        .pr_2()
+                        .pl(px(visual::TOOL_CONTENT_LEFT))
+                        .bg(visual::chrome(cx))
+                        .border_b_1()
+                        .border_color(visual::subtle_divider(cx))
+                        .child(
+                            field_input(
+                                &self.input,
+                                cx,
+                                Input::new(&self.input)
+                                    .id("container-path-input")
+                                    .w_full()
+                                    .h(px(32.))
+                                    .text_sm(),
+                            )
+                            .flex_1()
+                            .min_w_0(),
                         )
-                        .flex_1()
-                        .min_w_0(),
-                    )
-                    .child(
-                        Button::new("container-parent")
-                            .small()
-                            .file_toolbar_icon(cx)
-                            .icon(IconName::ArrowUp)
-                            .tooltip(t!("Parent directory"))
-                            .disabled(self.busy || self.path == "/")
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.list(parent.clone(), window, cx)
-                            })),
-                    )
-                    .child(
-                        Button::new("container-root")
-                            .small()
-                            .file_toolbar_icon(cx)
-                            .icon(IconName::House)
-                            .tooltip(t!("Container root directory"))
-                            .disabled(self.busy || self.path == "/")
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.list("/".into(), window, cx)
-                            })),
-                    )
-                    .child(
-                        Button::new("container-refresh-directory")
-                            .small()
-                            .file_toolbar_icon(cx)
-                            .icon(IconName::RefreshCw)
-                            .tooltip(t!("Refresh"))
-                            .disabled(self.busy)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.list(this.path.clone(), window, cx);
-                            })),
-                    ),
-            );
+                        .child(
+                            Button::new("container-parent")
+                                .small()
+                                .file_toolbar_icon(cx)
+                                .icon(IconName::ArrowUp)
+                                .tooltip(t!("Parent directory"))
+                                .disabled(self.busy || self.path == "/")
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.list(parent.clone(), window, cx)
+                                })),
+                        )
+                        .child(
+                            Button::new("container-root")
+                                .small()
+                                .file_toolbar_icon(cx)
+                                .icon(IconName::House)
+                                .tooltip(t!("Container root directory"))
+                                .disabled(self.busy || self.path == "/")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.list("/".into(), window, cx)
+                                })),
+                        )
+                        .child(
+                            Button::new("container-refresh-directory")
+                                .small()
+                                .file_toolbar_icon(cx)
+                                .icon(IconName::RefreshCw)
+                                .tooltip(t!("Refresh"))
+                                .disabled(self.busy)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.list(this.path.clone(), window, cx);
+                                })),
+                        ),
+                );
             let current = self.physical_path.as_deref().unwrap_or(&self.path);
             let mount = self.mount_for(current);
             if let Some(mount) = mount {
@@ -1585,7 +1630,8 @@ impl Render for ContainerFiles {
                     _ => t!("Mounted path"),
                 };
                 let mut banner = h_flex()
-                    .pr_2().pl(px(visual::TOOL_CONTENT_LEFT))
+                    .pr_2()
+                    .pl(px(visual::TOOL_CONTENT_LEFT))
                     .gap_2()
                     .text_sm()
                     .child(detail)
@@ -1635,27 +1681,29 @@ impl Render for ContainerFiles {
                     |view: &mut Self| &mut view.tree_width,
                     cx,
                 )
-                    .child(
-                        v_flex()
-                            .id("container-files-table")
-                            .when(!self.busy && !self.elevated && mount.is_none(), |target| {
-                                target
-                                    .drag_over::<ExternalPaths>(|style, _, _, cx| {
-                                        style.bg(visual::selected(cx))
-                                    })
-                                    .on_drop(cx.listener(
-                                        |this, paths: &ExternalPaths, window, cx| {
-                                            cx.stop_propagation();
-                                            this.drop_upload(paths, window, cx);
-                                        },
-                                    ))
-                            })
-                            .test_support()
-                            .flex_1()
-                            .min_w_0()
-                            .min_h_0()
-                            .h_full()
-                            .child(div().id("container-file-columns").w_full().h_full()
+                .child(
+                    v_flex()
+                        .id("container-files-table")
+                        .when(!self.busy && !self.elevated && mount.is_none(), |target| {
+                            target
+                                .drag_over::<ExternalPaths>(|style, _, _, cx| {
+                                    style.bg(visual::selected(cx))
+                                })
+                                .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                                    cx.stop_propagation();
+                                    this.drop_upload(paths, window, cx);
+                                }))
+                        })
+                        .test_support()
+                        .flex_1()
+                        .min_w_0()
+                        .min_h_0()
+                        .h_full()
+                        .child(
+                            div()
+                                .id("container-file-columns")
+                                .w_full()
+                                .h_full()
                                 .overflow_x_scrollbar()
                                 .child(
                                     v_flex()
@@ -1665,16 +1713,20 @@ impl Render for ContainerFiles {
                                         .h_full()
                                         .min_h_0()
                                         .child(file_list_header(
-                                            "container-files-header", "container-files", &self.file_widths,
-                                            |v| &mut v.file_widths, cx,
+                                            "container-files-header",
+                                            "container-files",
+                                            &self.file_widths,
+                                            |v| &mut v.file_widths,
+                                            cx,
                                         ))
                                         .child(file_scroll_pane(
                                             "container-file-list",
                                             &self.scroll,
                                             v_flex().w_full().children(rows),
                                         )),
-                                )),
-                    ),
+                                ),
+                        ),
+                ),
             );
         }
         view
@@ -1728,21 +1780,58 @@ mod tests {
     fn docker_directory_listing_supports_busybox_and_gnu() {
         use std::process::Command;
         for image in ["alpine:3.22", "debian:trixie-slim"] {
-            let script = format!(r#"set -e
+            let script = format!(
+                r#"set -e
 mkdir -p "/tmp/a 'folder/sub"
 printf 'abc' > "/tmp/a 'folder/.hidden file"
 ln -s missing "/tmp/a 'folder/broken"
-{}"#, super::LIST_DIRECTORY);
-            let run = |path: &str| Command::new("docker")
-                .args(["run", "--rm", "--pull=never", image, "sh", "-c", &script, "sh", path])
-                .output().unwrap();
-            for (path,kind) in [("/etc","dir"),("/etc/hosts","file"),("/no-such-directory","missing")]{
-                let probe=Command::new("docker").args(["run","--rm","--pull=never",image,"sh","-c",super::MOUNT_PATH_KIND,"sh",path]).output().unwrap();
+{}"#,
+                super::LIST_DIRECTORY
+            );
+            let run = |path: &str| {
+                Command::new("docker")
+                    .args([
+                        "run",
+                        "--rm",
+                        "--pull=never",
+                        image,
+                        "sh",
+                        "-c",
+                        &script,
+                        "sh",
+                        path,
+                    ])
+                    .output()
+                    .unwrap()
+            };
+            for (path, kind) in [
+                ("/etc", "dir"),
+                ("/etc/hosts", "file"),
+                ("/no-such-directory", "missing"),
+            ] {
+                let probe = Command::new("docker")
+                    .args([
+                        "run",
+                        "--rm",
+                        "--pull=never",
+                        image,
+                        "sh",
+                        "-c",
+                        super::MOUNT_PATH_KIND,
+                        "sh",
+                        path,
+                    ])
+                    .output()
+                    .unwrap();
                 assert!(probe.status.success());
                 assert_eq!(probe.stdout, kind.as_bytes());
             }
             let result = run("/tmp/a 'folder");
-            assert!(result.status.success(), "{image}: {}", String::from_utf8_lossy(&result.stderr));
+            assert!(
+                result.status.success(),
+                "{image}: {}",
+                String::from_utf8_lossy(&result.stderr)
+            );
             let rows = parse_entries(std::str::from_utf8(&result.stdout).unwrap()).unwrap();
             assert_eq!(rows.len(), 3);
             assert_eq!(rows[0].kind, "d");
@@ -1753,8 +1842,12 @@ ln -s missing "/tmp/a 'folder/broken"
             assert_eq!(rows[2].kind, "l");
             let root = run("/");
             assert!(root.status.success());
-            assert!(parse_entries(std::str::from_utf8(&root.stdout).unwrap()).unwrap()
-                .iter().any(|entry| entry.name == "tmp" && entry.kind == "d"));
+            assert!(
+                parse_entries(std::str::from_utf8(&root.stdout).unwrap())
+                    .unwrap()
+                    .iter()
+                    .any(|entry| entry.name == "tmp" && entry.kind == "d")
+            );
             let missing = run("/no-such-directory");
             assert!(!missing.status.success());
             assert!(!missing.stderr.is_empty());
@@ -1992,9 +2085,10 @@ ln -s missing "/tmp/a 'folder/broken"
                 });
                 browser.entries = listing();
                 browser.expanded.insert("/".into());
-                browser
-                    .directories
-                    .insert("/".into(), vec!["conf.d".into(), "临时 systemd-private-".repeat(10)]);
+                browser.directories.insert(
+                    "/".into(),
+                    vec!["conf.d".into(), "临时 systemd-private-".repeat(10)],
+                );
                 browser
             });
             gpui_kit::component::Root::new(browser, window, cx)
@@ -2008,16 +2102,26 @@ ln -s missing "/tmp/a 'folder/broken"
             assert!(window.try_find("container-path-input").is_some());
             for (target, expected) in [(360., 360.), (800., 520.), (50., 140.), (220., 220.)] {
                 let start = window.find("container-tree-divider").bounds().center();
-                window.drag(start, gpui_kit::point(tree.left() + px(target), start.y), cx);
+                window.drag(
+                    start,
+                    gpui_kit::point(tree.left() + px(target), start.y),
+                    cx,
+                );
                 window.render_frame(cx);
                 let pane = window.find("container-tree-pane").bounds();
                 let label = window.find(("container-tree-name", 2usize));
-                assert_eq!(label.label(), Some("临时 systemd-private-".repeat(10).as_str()));
+                assert_eq!(
+                    label.label(),
+                    Some("临时 systemd-private-".repeat(10).as_str())
+                );
                 assert!(label.bounds().right() <= pane.right());
                 assert!(label.bounds().size.height <= px(28.));
                 assert!(label.bounds().size.width > px(0.));
                 assert_eq!(pane.size.width, px(expected));
-                assert_eq!(window.find("container-files-table").bounds().left(), pane.right() + px(1.));
+                assert_eq!(
+                    window.find("container-files-table").bounds().left(),
+                    pane.right() + px(1.)
+                );
             }
             let divider = |index: usize| ("file-divider", index);
             for column in 0..6 {
@@ -2028,8 +2132,14 @@ ln -s missing "/tmp/a 'folder/broken"
             window.drag(second, gpui_kit::point(second.x + px(64.), second.y), cx);
             window.render_frame(cx);
             assert_eq!(window.find(divider(0)).bounds().center(), first);
-            assert_eq!(window.find(divider(1)).bounds().center().x, second.x + px(64.));
-            assert_eq!(crate::columns::load("container-files", super::FILE_WIDTHS)[1], 136.);
+            assert_eq!(
+                window.find(divider(1)).bounds().center().x,
+                second.x + px(64.)
+            );
+            assert_eq!(
+                crate::columns::load("container-files", super::FILE_WIDTHS)[1],
+                136.
+            );
         })
         .unwrap();
     }

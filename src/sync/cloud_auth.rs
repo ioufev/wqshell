@@ -23,8 +23,11 @@ impl CloudAuth {
     }
 
     fn client_id(self) -> Result<String> {
-        setting("WQSHELL_GOOGLE_CLIENT_ID", option_env!("WQSHELL_GOOGLE_CLIENT_ID"))
-            .context("This build has no OAuth client ID for this storage provider.")
+        setting(
+            "WQSHELL_GOOGLE_CLIENT_ID",
+            option_env!("WQSHELL_GOOGLE_CLIENT_ID"),
+        )
+        .context("This build has no OAuth client ID for this storage provider.")
     }
 
     fn exchange(
@@ -33,10 +36,13 @@ impl CloudAuth {
         fields: Vec<(&str, &str)>,
     ) -> Result<TokenResponse> {
         let client_id = self.client_id()?;
-        let google_desktop_secret = Zeroizing::new(setting(
-            "WQSHELL_GOOGLE_DESKTOP_CLIENT_SECRET",
-            option_env!("WQSHELL_GOOGLE_DESKTOP_CLIENT_SECRET"),
-        ).unwrap_or_default());
+        let google_desktop_secret = Zeroizing::new(
+            setting(
+                "WQSHELL_GOOGLE_DESKTOP_CLIENT_SECRET",
+                option_env!("WQSHELL_GOOGLE_DESKTOP_CLIENT_SECRET"),
+            )
+            .unwrap_or_default(),
+        );
         let fields = fields
             .into_iter()
             .chain([("client_id", client_id.as_str())])

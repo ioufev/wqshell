@@ -1,5 +1,5 @@
 //! Manual smoke test for SFTP through a jump host (ProxyJump):
-//! cargo run -p wqshell-sftp --example jump_smoke -- 127.0.0.1 2222 127.0.0.1 2223 $USER /tmp/wqshell-smoke/client_key
+//! cargo run -p wqshell-sftp --example sftp_jump_smoke -- 127.0.0.1 2222 127.0.0.1 2223 $USER /tmp/wqshell-smoke/client_key
 //!
 //! Uploads, lists and downloads a file on the target through the jump server.
 

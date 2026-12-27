@@ -146,15 +146,7 @@ pub fn apply(overrides: &BTreeMap<String, Option<String>>, cx: &mut App) {
                 .context
                 .and_then(|context| KeyBindingContextPredicate::parse(context).ok())
                 .map(Rc::new);
-            KeyBinding::load(
-                &keys,
-                (spec.action)(),
-                predicate,
-                false,
-                None,
-                cx,
-            )
-            .ok()
+            KeyBinding::load(&keys, (spec.action)(), predicate, false, None, cx).ok()
         })
         .collect::<Vec<_>>();
     cx.clear_key_bindings();

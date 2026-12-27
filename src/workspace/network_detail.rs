@@ -479,9 +479,11 @@ impl Render for Detail {
         };
         // The first network snapshot may arrive after a Docker shortcut opened this dialog.
         let resolved = if self.group.from_container {
-            let mut groups = group_network_sockets(state.network_snapshot.sockets.iter().filter(|s| {
-                s.protocol == self.group.protocol && socket_port(&s.local) == socket_port(&self.group.local)
-            }));
+            let mut groups =
+                group_network_sockets(state.network_snapshot.sockets.iter().filter(|s| {
+                    s.protocol == self.group.protocol
+                        && socket_port(&s.local) == socket_port(&self.group.local)
+                }));
             network_docker::attach(&mut groups, &self.group.bindings);
             groups.into_iter().find(|g| !g.bindings.is_empty())
         } else {

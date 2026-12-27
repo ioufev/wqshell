@@ -266,9 +266,13 @@ async fn route_probe_distinguishes_live_shell_from_silent_transport() -> anyhow:
                 keys: vec![key],
                 ..Default::default()
             });
-            let _ = server::run_stream(config, server_side, Burst(None)).await.unwrap().await;
+            let _ = server::run_stream(config, server_side, Burst(None))
+                .await
+                .unwrap()
+                .await;
         });
-        let mut handle = client::connect_stream(client_config(), client_side, Pinned(public)).await?;
+        let mut handle =
+            client::connect_stream(client_config(), client_side, Pinned(public)).await?;
         assert!(handle.authenticate_none("test").await?.success());
         let channel = handle.channel_open_session().await?;
         handle.send_ping().await?;
@@ -278,12 +282,23 @@ async fn route_probe_distinguishes_live_shell_from_silent_transport() -> anyhow:
         let route = Route::new("127.0.0.1:22".parse()?, "192.0.2.1".parse()?);
         let task = tokio::spawn(pump(
             Transport::new(handle, Vec::new(), Default::default()),
-            channel, commands, tx, Default::default(), route,
+            channel,
+            commands,
+            tx,
+            Default::default(),
+            route,
         ));
-        assert!(matches!(rx.recv().await, Some(SessionEvent::Disconnected {transport_lost:true,..})));
+        assert!(matches!(
+            rx.recv().await,
+            Some(SessionEvent::Disconnected {
+                transport_lost: true,
+                ..
+            })
+        ));
         task.await?;
         server.abort();
         relay.abort();
         Ok::<_, anyhow::Error>(())
-    }).await?
+    })
+    .await?
 }

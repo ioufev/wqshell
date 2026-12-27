@@ -55,12 +55,7 @@ fn joining_reviews_before_applying_and_rechecks_changed_versions() {
         Outcome::JoinPreview { hosts: 1, .. }
     ));
     assert!(target.hosts().unwrap().is_empty());
-    assert_eq!(
-        std::fs::read_dir(storage.path())
-            .unwrap()
-            .count(),
-        1
-    );
+    assert_eq!(std::fs::read_dir(storage.path()).unwrap().count(), 1);
 
     source
         .save_host(&Host::new("dev", "dev.example.test", "ops"))
@@ -177,8 +172,13 @@ fn gist_git_transport_rejects_a_concurrent_publish() {
     let remote_dir = tempfile::tempdir().unwrap();
     let repo = Repository::init_bare(remote_dir.path()).unwrap();
     let mut tree = repo.treebuilder(None).unwrap();
-    tree.insert("wqshell-sync.json", repo.blob(br#"{"format":"wqshell-sync","version":1}"#).unwrap(), 0o100644)
-        .unwrap();
+    tree.insert(
+        "wqshell-sync.json",
+        repo.blob(br#"{"format":"wqshell-sync","version":1}"#)
+            .unwrap(),
+        0o100644,
+    )
+    .unwrap();
     let tree = repo.find_tree(tree.write().unwrap()).unwrap();
     let sig = Signature::now("Test", "test@example.invalid").unwrap();
     repo.commit(Some("HEAD"), &sig, &sig, "initial", &tree, &[])
@@ -523,13 +523,23 @@ fn switching_sources_keeps_separate_merge_heads_and_resumes_on_manual_sync() {
     let vault = wqshell_hosts::MemorySecretStore::default();
     let sync = |location: &Location| {
         let report = super::run_for_setup(
-            &store, root, location, "test sync password",
-            &mut Zeroizing::new("token".to_owned()), Some(&vault), None, None,
-        ).unwrap();
+            &store,
+            root,
+            location,
+            "test sync password",
+            &mut Zeroizing::new("token".to_owned()),
+            Some(&vault),
+            None,
+            None,
+        )
+        .unwrap();
         assert!(matches!(report.outcome, Outcome::Updated { .. }));
     };
     let head = |location: &Location| {
-        store.sync_baseline(&config::key(location).unwrap()).unwrap().unwrap()
+        store
+            .sync_baseline(&config::key(location).unwrap())
+            .unwrap()
+            .unwrap()
     };
     let mut host = Host::new("original", "example.test", "ops");
     store.save_host(&host).unwrap();

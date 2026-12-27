@@ -1,10 +1,10 @@
 mod directory;
+mod download;
 mod journal;
 mod mutations;
-mod terminal_drop;
 mod packed_upload;
 mod profile;
-mod download;
+mod terminal_drop;
 use crate::settings::TransferMode;
 
 use crate::visual::ToolbarButton as _;
@@ -539,7 +539,16 @@ impl TransferLog {
 }
 
 pub type ChangeDownloadDirectory = Arc<dyn Fn(PathBuf, &mut Window, &mut App) + Send + Sync>;
-type DirectoryQuery = Rc<dyn Fn(&App) -> Option<(Entity<crate::terminal::Terminal>, u64, String, Entity<crate::terminal::Terminal>)>>;
+type DirectoryQuery = Rc<
+    dyn Fn(
+        &App,
+    ) -> Option<(
+        Entity<crate::terminal::Terminal>,
+        u64,
+        String,
+        Entity<crate::terminal::Terminal>,
+    )>,
+>;
 pub type OpenFolderInTerminal = Arc<dyn Fn(&str, &mut Window, &mut App) + Send + Sync>;
 
 pub(crate) const FILE_WIDTHS: [f32; 6] = [0., 72., 56., 132., 100., 120.];
@@ -554,7 +563,9 @@ struct TreeDivider(EntityId);
 
 fn tree_drag_width(pointer: f32, available: f32) -> f32 {
     // The layout also caps the visible width to half the pane after a window resize.
-    pointer.round().clamp(TREE_MIN, (available * 0.5).clamp(TREE_MIN, TREE_MAX))
+    pointer
+        .round()
+        .clamp(TREE_MIN, (available * 0.5).clamp(TREE_MIN, TREE_MAX))
 }
 
 #[derive(Clone)]
@@ -591,26 +602,33 @@ pub(crate) fn file_tree_split<V: 'static>(
         .flex_1()
         .min_h_0()
         .overflow_hidden()
-        .on_drag_move(cx.listener(move |view, event: &DragMoveEvent<TreeDivider>, _, cx| {
-            if event.drag(cx).0 != owner {
-                return;
-            }
-            let next = tree_drag_width(
-                (event.event.position.x - event.bounds.left()).as_f32(),
-                event.bounds.size.width.as_f32(),
-            );
-            let current = width(view);
-            if *current != next {
-                *current = next;
-                crate::columns::save(key, vec![next]);
-                cx.notify();
-            }
-        }))
+        .on_drag_move(
+            cx.listener(move |view, event: &DragMoveEvent<TreeDivider>, _, cx| {
+                if event.drag(cx).0 != owner {
+                    return;
+                }
+                let next = tree_drag_width(
+                    (event.event.position.x - event.bounds.left()).as_f32(),
+                    event.bounds.size.width.as_f32(),
+                );
+                let current = width(view);
+                if *current != next {
+                    *current = next;
+                    crate::columns::save(key, vec![next]);
+                    cx.notify();
+                }
+            }),
+        )
         .child(tree)
         .child(
-            div().id(divider_id).test_support()
+            div()
+                .id(divider_id)
+                .test_support()
                 .group("file-tree-resize")
-                .w(px(7.)).mx(px(-3.)).h_full().flex_none()
+                .w(px(7.))
+                .mx(px(-3.))
+                .h_full()
+                .flex_none()
                 .cursor(CursorStyle::ResizeLeftRight)
                 .on_drag(TreeDivider(owner), |_, _, _, cx| cx.new(|_| Empty))
                 .on_click(cx.listener(move |view, event: &ClickEvent, _, cx| {
@@ -620,9 +638,14 @@ pub(crate) fn file_tree_split<V: 'static>(
                         cx.notify();
                     }
                 }))
-                .child(div().ml(px(3.)).w(px(1.)).h_full()
-                    .bg(visual::divider(cx))
-                    .group_hover("file-tree-resize", |line| line.bg(cx.theme().primary))),
+                .child(
+                    div()
+                        .ml(px(3.))
+                        .w(px(1.))
+                        .h_full()
+                        .bg(visual::divider(cx))
+                        .group_hover("file-tree-resize", |line| line.bg(cx.theme().primary)),
+                ),
         )
 }
 
@@ -641,8 +664,12 @@ fn resize_file_column(widths: &mut [f32; 6], i: usize, table_width: f32, x: f32)
 }
 
 pub(crate) fn file_table_width(widths: &[f32; 6]) -> f32 {
-    FILE_GUTTERS + widths.iter().zip(FILE_MIN)
-            .map(|(&width, min)| width.max(min)).sum::<f32>()
+    FILE_GUTTERS
+        + widths
+            .iter()
+            .zip(FILE_MIN)
+            .map(|(&width, min)| width.max(min))
+            .sum::<f32>()
 }
 
 pub(crate) fn file_cell(cell: Div, widths: &[f32; 6], i: usize) -> Div {
@@ -814,7 +841,9 @@ impl SftpView {
     /// Gracefully close the SFTP connection in the background.
     pub fn close(&mut self, cx: &mut App) {
         self.closed = true;
-        if let Some(job) = &self.deleting { job.cancel.store(true, std::sync::atomic::Ordering::Relaxed); }
+        if let Some(job) = &self.deleting {
+            job.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
         if let Some(id) = self.transfer_id.take() {
             self.transfers.update(cx, |log, cx| {
                 log.cancel_active();
@@ -912,7 +941,11 @@ impl SftpView {
         window: AnyWindowHandle,
         cx: &mut Context<Self>,
     ) {
-        if self.closed || self.deleting.is_some() || self.remote.loading || self.transfers.read(cx).active.is_some() {
+        if self.closed
+            || self.deleting.is_some()
+            || self.remote.loading
+            || self.transfers.read(cx).active.is_some()
+        {
             return;
         }
         if self
@@ -1164,8 +1197,11 @@ impl SftpView {
                     parent_path(&path).ok_or_else(|| anyhow::anyhow!("Invalid file path"))?
                 };
                 let entries = list_remote(&sftp, &dir).await?;
-                anyhow::ensure!(directory || entries.iter().any(|entry| entry.path == path),
-                    "{}", t!("The mount path is missing or inaccessible."));
+                anyhow::ensure!(
+                    directory || entries.iter().any(|entry| entry.path == path),
+                    "{}",
+                    t!("The mount path is missing or inaccessible.")
+                );
                 Ok((dir, entries, (!directory).then_some(path)))
             },
             move |this, result, cx| {
@@ -1214,7 +1250,7 @@ impl SftpView {
     }
 
     fn locate_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.with_terminal_directory(window,cx,|this,path,_,cx|this.submit_path(path,cx));
+        self.with_terminal_directory(window, cx, |this, path, _, cx| this.submit_path(path, cx));
     }
 
     fn next_listing_request(&mut self) -> u64 {
@@ -1227,8 +1263,12 @@ impl SftpView {
     }
 
     fn travel(&mut self, delta: isize, cx: &mut Context<Self>) {
-        if self.remote.loading { return; }
-        let Some((index, path)) = self.navigation.target(delta) else { return };
+        if self.remote.loading {
+            return;
+        }
+        let Some((index, path)) = self.navigation.target(delta) else {
+            return;
+        };
         let path = path.to_owned();
         self.remote.loading = true;
         self.request_directory(path, false, Some(index), cx);
@@ -1239,7 +1279,13 @@ impl SftpView {
         self.request_directory(path, bookmark, None, cx);
     }
 
-    fn request_directory(&mut self, path: String, bookmark: bool, target: Option<usize>, cx: &mut Context<Self>) {
+    fn request_directory(
+        &mut self,
+        path: String,
+        bookmark: bool,
+        target: Option<usize>,
+        cx: &mut Context<Self>,
+    ) {
         let sftp = self.sftp.clone();
         let request = self.next_listing_request();
         self.listing_path = Some(path.clone());
@@ -1257,7 +1303,9 @@ impl SftpView {
                 Ok((request, path, entries))
             },
             move |this, result, cx| {
-                if request == this.listing_request { this.listing_path = None; }
+                if request == this.listing_request {
+                    this.listing_path = None;
+                }
                 if bookmark && let Err(error) = &result {
                     if request == this.listing_request {
                         this.remote.loading = false;
@@ -1317,7 +1365,7 @@ impl SftpView {
                     .as_mut()
                     .and_then(|root| tree_node_mut(root, &path))
                 {
-                    let mut fresh = TreeNode::new(node.name.clone(),path.clone());
+                    let mut fresh = TreeNode::new(node.name.clone(), path.clone());
                     fresh.children = directory_nodes(&entries);
                     fresh.loaded = true;
                     merge_tree_state(node, &mut fresh, &path);
@@ -1337,10 +1385,14 @@ impl SftpView {
                 let tree_entries = entries.clone();
                 self.remote.entries = entries;
                 self.remote.selected = self.pending_reveal.take().and_then(|archive| {
-                    self.remote.entries.iter().position(|entry| entry.path == archive)
+                    self.remote
+                        .entries
+                        .iter()
+                        .position(|entry| entry.path == archive)
                 });
                 if let Some(index) = self.remote.selected {
-                    self.remote_scroll.set_offset(point(px(0.), px(-28. * index.saturating_sub(2) as f32)));
+                    self.remote_scroll
+                        .set_offset(point(px(0.), px(-28. * index.saturating_sub(2) as f32)));
                 }
                 self.remote.error = None;
                 reveal_tree_path(&mut self.tree, &path);
@@ -1381,7 +1433,9 @@ impl SftpView {
     }
 
     fn update_bookmark_state(&mut self) {
-        self.bookmarked = self.store.directory_bookmarks(&self.host.id)
+        self.bookmarked = self
+            .store
+            .directory_bookmarks(&self.host.id)
             .is_ok_and(|paths| paths.contains(&self.remote.path));
     }
 
@@ -1391,7 +1445,9 @@ impl SftpView {
             .frequent_toolbar_icon(cx)
             .small()
             .icon(IconName::Bookmark)
-            .when(self.bookmarked, |button| button.bg(cx.theme().primary.opacity(0.16)))
+            .when(self.bookmarked, |button| {
+                button.bg(cx.theme().primary.opacity(0.16))
+            })
             .tooltip(t!("Directory bookmarks"))
             .accessibility_label(t!("Directory bookmarks"))
             .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| {
@@ -1418,13 +1474,19 @@ impl SftpView {
                 let full = !saved && paths.len() >= DIRECTORY_BOOKMARK_LIMIT;
                 let target = view.clone();
                 let path = state.remote.path.clone();
-                let menu = menu.item(PopupMenuItem::new(if saved {
-                    t!("Remove directory bookmark")
-                } else if full {
-                    t!("Directory bookmarks full (5)")
-                } else {
-                    t!("Bookmark current directory")
-                }).disabled(full || path.is_empty() || state.remote.loading || state.remote.error.is_some())
+                let menu = menu.item(
+                    PopupMenuItem::new(if saved {
+                        t!("Remove directory bookmark")
+                    } else if full {
+                        t!("Directory bookmarks full (5)")
+                    } else {
+                        t!("Bookmark current directory")
+                    })
+                    .disabled(
+                        full || path.is_empty()
+                            || state.remote.loading
+                            || state.remote.error.is_some(),
+                    )
                     .on_click(move |_, window, cx| {
                         let _ = target.update(cx, |this, cx| {
                             let result = if saved {
@@ -1438,7 +1500,8 @@ impl SftpView {
                             this.update_bookmark_state();
                             cx.notify();
                         });
-                    }));
+                    }),
+                );
                 if paths.is_empty() {
                     return menu;
                 }
@@ -1950,7 +2013,9 @@ impl SftpView {
         if self.sftp.is_elevated() || plan.mode == TransferMode::Direct {
             let mut queued = false;
             for item in items.iter() {
-                if let Some(transfer) = item.direct_transfer(&plan.directory, overwrite, self.sftp.is_elevated()) {
+                if let Some(transfer) =
+                    item.direct_transfer(&plan.directory, overwrite, self.sftp.is_elevated())
+                {
                     self.run_resumable_file(transfer, cx);
                     queued = true;
                 }
@@ -2149,7 +2214,14 @@ impl SftpView {
             files: !folders,
             directories: folders,
             multiple: true,
-            prompt: Some(if folders { t!("Select a local folder to upload") } else { t!("Select a local file to upload") }.into()),
+            prompt: Some(
+                if folders {
+                    t!("Select a local folder to upload")
+                } else {
+                    t!("Select a local file to upload")
+                }
+                .into(),
+            ),
         });
         cx.spawn(async move |this, cx| {
             let result = receiver
@@ -2229,8 +2301,17 @@ impl SftpView {
         );
     }
 
-    fn choose_folder_download(&mut self, entry: FileEntry, window: &mut Window, cx: &mut Context<Self>) {
-        if !entry.is_dir || entry.is_symlink || self.remote.loading || archive_member(&entry.name).is_err() {
+    fn choose_folder_download(
+        &mut self,
+        entry: FileEntry,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !entry.is_dir
+            || entry.is_symlink
+            || self.remote.loading
+            || archive_member(&entry.name).is_err()
+        {
             self.status = Some(t!("Cannot download this folder.").into_owned());
             cx.notify();
             return;
@@ -2240,29 +2321,49 @@ impl SftpView {
             return;
         }
         let receiver = cx.prompt_for_paths(PathPromptOptions {
-            files: false, directories: true, multiple: false,
+            files: false,
+            directories: true,
+            multiple: false,
             prompt: Some(t!("Select download directory").into()),
         });
         let handle = window.window_handle();
         let identity = self.sftp.clone();
         cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(paths))) = receiver.await else { return };
-            let Some(parent) = paths.into_iter().next() else { return };
+            let Ok(Ok(Some(paths))) = receiver.await else {
+                return;
+            };
+            let Some(parent) = paths.into_iter().next() else {
+                return;
+            };
             let _ = cx.update_window(handle, |_, window, cx| {
-                let _ = this.update(cx, |this,cx| {
+                let _ = this.update(cx, |this, cx| {
                     if !this.closed && Arc::ptr_eq(&identity, &this.sftp) {
                         this.confirm_folder_destination(entry, parent, window, cx);
                     }
                 });
             });
-        }).detach();
+        })
+        .detach();
     }
 
-    fn confirm_folder_destination(&mut self, entry: FileEntry, parent: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+    fn confirm_folder_destination(
+        &mut self,
+        entry: FileEntry,
+        parent: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         use download::Conflict;
         let local = parent.join(&entry.name);
         if !local.try_exists().unwrap_or(true) {
-            self.begin_transfer_task(entry.name, TransferSource::Folder(Conflict::New), 0, local, entry.path, cx);
+            self.begin_transfer_task(
+                entry.name,
+                TransferSource::Folder(Conflict::New),
+                0,
+                local,
+                entry.path,
+                cx,
+            );
             return;
         }
         if !std::fs::symlink_metadata(&local).is_ok_and(|m| m.is_dir()) {
@@ -2273,27 +2374,50 @@ impl SftpView {
         let view = cx.entity().downgrade();
         window.open_dialog(cx, move |dialog, _, _| {
             let path = local.display().to_string();
-            let action = |id: &'static str, policy, label: std::borrow::Cow<'static,str>| {
+            let action = |id: &'static str, policy, label: std::borrow::Cow<'static, str>| {
                 let local = local.clone();
                 let entry = entry.clone();
                 let identity = identity.clone();
                 let view = view.clone();
-                Button::new(id).outline().label(label).on_click(move |_,window,cx| {
-                    window.close_dialog(cx);
-                    let _ = view.update(cx, |this,cx| {
-                        if !this.closed && Arc::ptr_eq(&identity, &this.sftp) {
-                            this.begin_transfer_task(entry.name.clone(), TransferSource::Folder(policy), 0,
-                                local.clone(), entry.path.clone(), cx);
-                        }
-                    });
-                })
+                Button::new(id)
+                    .outline()
+                    .label(label)
+                    .on_click(move |_, window, cx| {
+                        window.close_dialog(cx);
+                        let _ = view.update(cx, |this, cx| {
+                            if !this.closed && Arc::ptr_eq(&identity, &this.sftp) {
+                                this.begin_transfer_task(
+                                    entry.name.clone(),
+                                    TransferSource::Folder(policy),
+                                    0,
+                                    local.clone(),
+                                    entry.path.clone(),
+                                    cx,
+                                );
+                            }
+                        });
+                    })
             };
-            dialog.title(t!("Merge into existing folder?"))
-                .content(move |body,_,_| body.child(div().text_sm().child(path.clone())))
-                .footer(DialogFooter::new()
-                    .child(DialogClose::new().child(Button::new("cancel").outline().label(t!("Cancel"))))
-                    .child(action("download-skip", Conflict::Skip, t!("Skip existing files")))
-                    .child(action("download-overwrite", Conflict::Overwrite, t!("Overwrite existing files"))))
+            dialog
+                .title(t!("Merge into existing folder?"))
+                .content(move |body, _, _| body.child(div().text_sm().child(path.clone())))
+                .footer(
+                    DialogFooter::new()
+                        .child(
+                            DialogClose::new()
+                                .child(Button::new("cancel").outline().label(t!("Cancel"))),
+                        )
+                        .child(action(
+                            "download-skip",
+                            Conflict::Skip,
+                            t!("Skip existing files"),
+                        ))
+                        .child(action(
+                            "download-overwrite",
+                            Conflict::Overwrite,
+                            t!("Overwrite existing files"),
+                        )),
+                )
         });
     }
 
@@ -2371,8 +2495,12 @@ impl SftpView {
                     }
                 }
             }
-            TransferSource::PackedDownload => FileCheckpoint::Archive(download::Folder::new(TransferMode::Gzip, None)),
-            TransferSource::Folder(policy) => FileCheckpoint::Archive(download::Folder::new(self.transfer_mode, Some(policy))),
+            TransferSource::PackedDownload => {
+                FileCheckpoint::Archive(download::Folder::new(TransferMode::Gzip, None))
+            }
+            TransferSource::Folder(policy) => {
+                FileCheckpoint::Archive(download::Folder::new(self.transfer_mode, Some(policy)))
+            }
         };
         self.run_resumable_file(
             PendingFileTransfer {
@@ -2414,7 +2542,11 @@ impl SftpView {
     }
 
     fn advance_queue(&mut self, cx: &mut Context<Self>) {
-        if self.closed || self.deleting.is_some() || self.switching_identity || self.transfers.read(cx).active.is_some() {
+        if self.closed
+            || self.deleting.is_some()
+            || self.switching_identity
+            || self.transfers.read(cx).active.is_some()
+        {
             return;
         }
         // A lost channel must not trigger one reconnect per waiting item.
@@ -2529,7 +2661,9 @@ impl SftpView {
                     }
                     FileCheckpoint::Archive(state) => {
                         state
-                            .run(&sftp, &transfer.remote, &transfer.local, |event| { let _ = progress.send(event); })
+                            .run(&sftp, &transfer.remote, &transfer.local, |event| {
+                                let _ = progress.send(event);
+                            })
                             .await
                     }
                     FileCheckpoint::Saved(_) => unreachable!(),
@@ -2626,7 +2760,8 @@ impl SftpView {
                             match update {
                                 TransferUpdate::Bytes(bytes) => log.progress(id, bytes),
                                 TransferUpdate::UploadSize(total) => {
-                                    if let Some(active) = log.active.as_mut().filter(|t| t.id == id) {
+                                    if let Some(active) = log.active.as_mut().filter(|t| t.id == id)
+                                    {
                                         active.total = total;
                                         active.transferred = 0;
                                         active.phase = None;
@@ -2652,12 +2787,19 @@ impl SftpView {
             }
         })
         .detach();
-        let refresh_path = retry_drop.as_ref().map(|(plan,_)|plan.directory.clone()).or_else(||{
-            let log=self.transfers.read(cx);
-            let job=log.active_job.as_ref()?;
-            let file=log.pending_files.iter().find(|p|Arc::ptr_eq(&p.job,job))?;
-            parent_path(&file.remote)
-        }).unwrap_or_else(||self.remote.path.clone());
+        let refresh_path = retry_drop
+            .as_ref()
+            .map(|(plan, _)| plan.directory.clone())
+            .or_else(|| {
+                let log = self.transfers.read(cx);
+                let job = log.active_job.as_ref()?;
+                let file = log
+                    .pending_files
+                    .iter()
+                    .find(|p| Arc::ptr_eq(&p.job, job))?;
+                parent_path(&file.remote)
+            })
+            .unwrap_or_else(|| self.remote.path.clone());
         cx.spawn(async move |this, cx| {
             let received = rx.await;
             let aborted = received.is_err();
@@ -2682,8 +2824,7 @@ impl SftpView {
                     .as_ref()
                     .err()
                     .is_some_and(|error| error.is::<packed_upload::RemoteExtractionFailed>());
-                let refresh_failed_upload =
-                    upload && result.is_err();
+                let refresh_failed_upload = upload && result.is_err();
                 if resumable
                     && this.transfer_id == Some(id)
                     && (result.is_ok()
@@ -2696,7 +2837,9 @@ impl SftpView {
                         if let Some(job) = log.active_job.take() {
                             if result.is_err() {
                                 let log = cx.entity();
-                                cx.defer(move |cx| log.update(cx, |log,cx| log.cancel_job(&job,cx)));
+                                cx.defer(move |cx| {
+                                    log.update(cx, |log, cx| log.cancel_job(&job, cx))
+                                });
                             } else {
                                 log.discard(&job);
                             }
@@ -2773,7 +2916,7 @@ impl SftpView {
                     });
                 }
                 if upload {
-                    self.refresh_changed(&refresh_path,cx);
+                    self.refresh_changed(&refresh_path, cx);
                 } else {
                     cx.notify();
                 }
@@ -2807,7 +2950,9 @@ impl SftpView {
 
     fn create_file(&mut self, path: String, cx: &mut Context<Self>) {
         let sftp = self.sftp.clone();
-        let Some(refresh) = parent_path(&path) else { return };
+        let Some(refresh) = parent_path(&path) else {
+            return;
+        };
         let created = FileEntry::created(path.clone(), false);
         self.remote.loading = true;
         self.status = None;
@@ -2833,7 +2978,9 @@ impl SftpView {
 
     fn rename_entry(&mut self, entry: FileEntry, window: &mut Window, cx: &mut Context<Self>) {
         let view = cx.entity();
-        let Some(base) = parent_path(&entry.path) else {return};
+        let Some(base) = parent_path(&entry.path) else {
+            return;
+        };
         let from = entry.path;
         open_remote_name_dialog(
             RemoteNamePrompt::Rename {
@@ -2970,7 +3117,10 @@ impl SftpView {
         let transferring = self.deleting.is_some() || self.transfers.read(cx).active.is_some();
         let idle = !self.closed && !self.remote.loading && self.remote.error.is_none();
         let can_upload = idle && self.deleting.is_none() && !self.remote.path.is_empty();
-        let selected = self.remote.selected.and_then(|index| self.remote.entries.get(index));
+        let selected = self
+            .remote
+            .selected
+            .and_then(|index| self.remote.entries.get(index));
         let can_download = idle && self.deleting.is_none() && selected.is_some();
 
         h_flex()
@@ -3224,7 +3374,9 @@ impl SftpView {
                             .icon(Icon::new(IconName::CloudDownload))
                             .disabled(blocked)
                             .on_click(move |_, window, cx| {
-                                folder_view.update(cx, |v, cx| v.choose_folder_download(folder_entry.clone(), window, cx));
+                                folder_view.update(cx, |v, cx| {
+                                    v.choose_folder_download(folder_entry.clone(), window, cx)
+                                });
                             }),
                     )
                     .item(
@@ -3378,19 +3530,36 @@ impl SftpView {
                     name: entry.name.clone(),
                 };
                 row.on_drag(drag, |drag, _, _, cx| cx.new(|_| drag.clone()))
-                    .when(entry.is_dir, |target| remote_move_target(target, entry.path.clone(), cx))
+                    .when(entry.is_dir, |target| {
+                        remote_move_target(target, entry.path.clone(), cx)
+                    })
             })
             .test_support()
             .child(
                 file_cell(h_flex(), &self.file_widths, 0)
-                    .gap_2().items_center().overflow_hidden()
+                    .gap_2()
+                    .items_center()
+                    .overflow_hidden()
                     .child(crate::file_icons::entry_icon(
-                        self.file_icon_theme, &entry.name, entry.is_dir, false, entry.is_symlink, cx,
+                        self.file_icon_theme,
+                        &entry.name,
+                        entry.is_dir,
+                        false,
+                        entry.is_symlink,
+                        cx,
                     ))
-                    .child(div().flex_1().min_w_0().truncate().text_sm().child(entry.name.clone())),
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_sm()
+                            .child(entry.name.clone()),
+                    ),
             )
             .child(
-                file_cell(div(), &self.file_widths, 1).truncate()
+                file_cell(div(), &self.file_widths, 1)
+                    .truncate()
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
                     .child(if entry.is_dir {
@@ -3400,7 +3569,8 @@ impl SftpView {
                     }),
             )
             .child(
-                file_cell(div(), &self.file_widths, 2).truncate()
+                file_cell(div(), &self.file_widths, 2)
+                    .truncate()
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
                     .child(if entry.is_symlink {
@@ -3412,7 +3582,8 @@ impl SftpView {
                     }),
             )
             .child(
-                file_cell(div(), &self.file_widths, 3).truncate()
+                file_cell(div(), &self.file_widths, 3)
+                    .truncate()
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
                     .child(
@@ -3423,14 +3594,16 @@ impl SftpView {
                     ),
             )
             .child(
-                file_cell(div(), &self.file_widths, 4).truncate()
+                file_cell(div(), &self.file_widths, 4)
+                    .truncate()
                     .font_family("monospace")
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
                     .child(entry.permissions.clone().unwrap_or_else(|| "—".into())),
             )
             .child(
-                file_cell(div(), &self.file_widths, 5).truncate()
+                file_cell(div(), &self.file_widths, 5)
+                    .truncate()
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
                     .child(format_owner_group(
@@ -3485,9 +3658,12 @@ impl SftpView {
                             .icon(Icon::new(IconName::CloudDownload))
                             .disabled(loading || folder_entry.is_symlink)
                             .on_click(move |_, window, cx| {
-                                folder_view.update(cx, |v,cx| v.choose_folder_download(folder_entry.clone(), window, cx));
+                                folder_view.update(cx, |v, cx| {
+                                    v.choose_folder_download(folder_entry.clone(), window, cx)
+                                });
                             }),
-                    ).item(
+                    )
+                    .item(
                         PopupMenuItem::new(t!("Download as Archive"))
                             .icon(Icon::new(IconName::CloudDownload))
                             .disabled(loading)
@@ -3537,12 +3713,21 @@ impl SftpView {
                             });
                         }),
                 )
-                .when(!menu_entry.is_dir && !menu_entry.is_symlink && mutations::stage_name(&menu_entry.name), |menu| {
-                    menu.item(PopupMenuItem::new(t!("Clean up upload remnants"))
-                        .icon(Icon::new(IconName::Trash))
-                        .disabled(transferring || loading)
-                        .on_click(move |_,window,cx| cleanup.update(cx,|v,cx|v.confirm_cleanup(window,cx))))
-                })
+                .when(
+                    !menu_entry.is_dir
+                        && !menu_entry.is_symlink
+                        && mutations::stage_name(&menu_entry.name),
+                    |menu| {
+                        menu.item(
+                            PopupMenuItem::new(t!("Clean up upload remnants"))
+                                .icon(Icon::new(IconName::Trash))
+                                .disabled(transferring || loading)
+                                .on_click(move |_, window, cx| {
+                                    cleanup.update(cx, |v, cx| v.confirm_cleanup(window, cx))
+                                }),
+                        )
+                    },
+                )
                 .separator()
                 .item(
                     PopupMenuItem::new(t!("Delete"))
@@ -3550,7 +3735,12 @@ impl SftpView {
                         .disabled(transferring || loading)
                         .on_click(move |_, window, cx| {
                             delete_view.update(cx, |view, cx| {
-                                view.confirm_remove(delete_entry.path.clone(), delete_entry.is_dir, window, cx)
+                                view.confirm_remove(
+                                    delete_entry.path.clone(),
+                                    delete_entry.is_dir,
+                                    window,
+                                    cx,
+                                )
                             });
                         }),
                 )
@@ -3632,11 +3822,25 @@ impl SftpView {
         let transferring = self.deleting.is_some() || self.transfers.read(cx).active.is_some();
         let loading =
             self.remote.loading || !self.remote.error.is_none() || self.remote.path.is_empty();
-        let has_stages = self.remote.entries.iter().any(|e| !e.is_dir && !e.is_symlink && mutations::stage_name(&e.name));
+        let has_stages = self
+            .remote
+            .entries
+            .iter()
+            .any(|e| !e.is_dir && !e.is_symlink && mutations::stage_name(&e.name));
         // One horizontal viewport keeps the header aligned with the independently scrolling rows.
         let min_width = file_table_width(&self.file_widths);
-        let table = v_flex().w_full().min_w(px(min_width)).h_full().flex_none()
-            .child(file_list_header("remote-files-header", "files", &self.file_widths, |v| &mut v.file_widths, cx))
+        let table = v_flex()
+            .w_full()
+            .min_w(px(min_width))
+            .h_full()
+            .flex_none()
+            .child(file_list_header(
+                "remote-files-header",
+                "files",
+                &self.file_widths,
+                |v| &mut v.file_widths,
+                cx,
+            ))
             .child(file_scroll_pane(
                 "remote-files",
                 &self.remote_scroll,
@@ -3694,8 +3898,9 @@ impl SftpView {
                                     .icon(Icon::new(IconName::FolderInput))
                                     .disabled(loading)
                                     .on_click(move |_, window, cx| {
-                                        upload_folder_view
-                                            .update(cx, |view, cx| view.select_upload_folder(window.window_handle(), cx));
+                                        upload_folder_view.update(cx, |view, cx| {
+                                            view.select_upload_folder(window.window_handle(), cx)
+                                        });
                                     }),
                             )
                             .separator()
@@ -3713,12 +3918,18 @@ impl SftpView {
                                         });
                                     }),
                             )
-                            .when(has_stages, |menu| menu.item(
-                                PopupMenuItem::new(t!("Clean up upload remnants"))
-                                    .icon(Icon::new(IconName::Trash))
-                                    .disabled(transferring || loading)
-                                    .on_click(move |_,window,cx| cleanup.update(cx,|view,cx|view.confirm_cleanup(window,cx)))
-                            ))
+                            .when(has_stages, |menu| {
+                                menu.item(
+                                    PopupMenuItem::new(t!("Clean up upload remnants"))
+                                        .icon(Icon::new(IconName::Trash))
+                                        .disabled(transferring || loading)
+                                        .on_click(move |_, window, cx| {
+                                            cleanup.update(cx, |view, cx| {
+                                                view.confirm_cleanup(window, cx)
+                                            })
+                                        }),
+                                )
+                            })
                             .item(
                                 PopupMenuItem::new(t!("Refresh"))
                                     .icon(Icon::new(IconName::RefreshCw))
@@ -3730,14 +3941,20 @@ impl SftpView {
                         }),
                 ),
             ));
-        div().id("remote-columns").flex_1().min_w_0().h_full()
+        div()
+            .id("remote-columns")
+            .flex_1()
+            .min_w_0()
+            .h_full()
             .overflow_x_scrollbar()
             .child(table)
             .into_any_element()
     }
 
     fn render_status(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        if let Some(job)=&self.deleting {return self.deletion_status(job,cx)}
+        if let Some(job) = &self.deleting {
+            return self.deletion_status(job, cx);
+        }
         let active = self.transfers.read(cx).active.clone();
         let text = match &active {
             Some(transfer) => {
@@ -3976,8 +4193,13 @@ impl Render for SftpView {
             .bg(visual::surface(cx))
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 let key = &event.keystroke;
-                if key.modifiers.alt && !key.modifiers.control && !key.modifiers.platform
-                    && !key.modifiers.shift && !this.path_input.as_ref()
+                if key.modifiers.alt
+                    && !key.modifiers.control
+                    && !key.modifiers.platform
+                    && !key.modifiers.shift
+                    && !this
+                        .path_input
+                        .as_ref()
                         .is_some_and(|input| input.read(cx).focus_handle(cx).is_focused(window))
                 {
                     let delta = match key.key.as_str() {
@@ -3999,7 +4221,7 @@ impl Render for SftpView {
                     |view: &mut Self| &mut view.tree_width,
                     cx,
                 )
-                    .child(self.render_remote_list(cx)),
+                .child(self.render_remote_list(cx)),
             )
             .child(self.render_status(window, cx))
     }
@@ -4101,7 +4323,12 @@ fn download_folder_bar(
         ))
 }
 
-fn open_download_folder_button(id: impl Into<ElementId>, folder: PathBuf, create: bool, cx: &App) -> Button {
+fn open_download_folder_button(
+    id: impl Into<ElementId>,
+    folder: PathBuf,
+    create: bool,
+    cx: &App,
+) -> Button {
     Button::new(id)
         .frequent_tool(cx)
         .xsmall()
@@ -4156,7 +4383,11 @@ impl TransferLog {
         };
         let content = v_flex()
             .id("transfer-log")
-            .children(self.cleanup_error.clone().map(|text| div().text_xs().child(text)))
+            .children(
+                self.cleanup_error
+                    .clone()
+                    .map(|text| div().text_xs().child(text)),
+            )
             .test_support()
             .when(!compact, |list| list.size_full())
             .min_h(px(0.))
@@ -4168,7 +4399,8 @@ impl TransferLog {
                         .flex_none()
                         .items_center()
                         .gap_2()
-                        .px_3().pl(px(visual::TOOL_CONTENT_LEFT))
+                        .px_3()
+                        .pl(px(visual::TOOL_CONTENT_LEFT))
                         .bg(visual::chrome(cx))
                         .border_b_1()
                         .border_color(visual::divider(cx))
@@ -4199,7 +4431,8 @@ impl TransferLog {
                     };
                     this.child(
                         v_flex()
-                            .p_3().when(!compact, |row| row.pl(px(visual::TOOL_CONTENT_LEFT)))
+                            .p_3()
+                            .when(!compact, |row| row.pl(px(visual::TOOL_CONTENT_LEFT)))
                             .gap_2()
                             .border_b_1()
                             .border_color(visual::subtle_divider(cx))
@@ -4293,23 +4526,27 @@ impl TransferLog {
             .when(!self.retryable().is_empty(), |list| {
                 let view = self.file_view.clone();
                 list.child(
-                    h_flex().px_3().when(!compact, |row| row.pl(px(visual::TOOL_CONTENT_LEFT))).py_1().child(
-                        Button::new("retry-failed-transfers")
-                            .outline()
-                            .small()
-                            .label(t!("Retry failed transfers"))
-                            .disabled(view.as_ref().and_then(WeakEntity::upgrade).is_none())
-                            .on_click(move |_, _, cx| {
-                                if let Some(view) = &view {
-                                    let _ = view.update(cx, |view, cx| {
-                                        let tasks = view.transfers.read(cx).retryable();
-                                        for task in tasks {
-                                            view.run_resumable_file(task, cx);
-                                        }
-                                    });
-                                }
-                            }),
-                    ),
+                    h_flex()
+                        .px_3()
+                        .when(!compact, |row| row.pl(px(visual::TOOL_CONTENT_LEFT)))
+                        .py_1()
+                        .child(
+                            Button::new("retry-failed-transfers")
+                                .outline()
+                                .small()
+                                .label(t!("Retry failed transfers"))
+                                .disabled(view.as_ref().and_then(WeakEntity::upgrade).is_none())
+                                .on_click(move |_, _, cx| {
+                                    if let Some(view) = &view {
+                                        let _ = view.update(cx, |view, cx| {
+                                            let tasks = view.transfers.read(cx).retryable();
+                                            for task in tasks {
+                                                view.run_resumable_file(task, cx);
+                                            }
+                                        });
+                                    }
+                                }),
+                        ),
                 )
             })
             .child(
@@ -4323,7 +4560,8 @@ impl TransferLog {
                         let cancel = resume_log.clone();
                         h_flex()
                             .flex_none()
-                            .px_3().when(!compact, |row| row.pl(px(visual::TOOL_CONTENT_LEFT)))
+                            .px_3()
+                            .when(!compact, |row| row.pl(px(visual::TOOL_CONTENT_LEFT)))
                             .py_1()
                             .gap_2()
                             .text_xs()
@@ -4366,7 +4604,8 @@ impl TransferLog {
                                 div().flex_none().child(
                                     h_flex()
                                         .gap_2()
-                                        .px_3().when(!compact, |row| row.pl(px(visual::TOOL_CONTENT_LEFT)))
+                                        .px_3()
+                                        .when(!compact, |row| row.pl(px(visual::TOOL_CONTENT_LEFT)))
                                         .py_1()
                                         .child(div().text_xs().child(if failed {
                                             t!("Failed")
@@ -4507,7 +4746,8 @@ impl TransferLog {
                                 .test_support()
                                 .items_center()
                                 .gap_2()
-                                .px_3().when(!compact, |row| row.pl(px(visual::TOOL_CONTENT_LEFT)))
+                                .px_3()
+                                .when(!compact, |row| row.pl(px(visual::TOOL_CONTENT_LEFT)))
                                 .py_1()
                                 .border_b_1()
                                 .border_color(visual::subtle_divider(cx))
@@ -4855,13 +5095,24 @@ fn archive_member(name: &str) -> anyhow::Result<&str> {
     );
     #[cfg(windows)]
     {
-        let base = name.split('.').next().unwrap_or_default().trim_end().to_ascii_uppercase();
+        let base = name
+            .split('.')
+            .next()
+            .unwrap_or_default()
+            .trim_end()
+            .to_ascii_uppercase();
         anyhow::ensure!(
-            !name.ends_with(['.', ' ']) && !name.contains(['<', '>', '"', '|', '?', '*'])
+            !name.ends_with(['.', ' '])
+                && !name.contains(['<', '>', '"', '|', '?', '*'])
                 && !name.chars().any(char::is_control)
-                && !matches!(base.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
-                && !["COM", "LPT"].iter().any(|prefix| base.strip_prefix(prefix)
-                    .is_some_and(|suffix| suffix.chars().count() == 1 && suffix.chars().all(char::is_numeric))),
+                && !matches!(
+                    base.as_str(),
+                    "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+                )
+                && !["COM", "LPT"].iter().any(|prefix| base
+                    .strip_prefix(prefix)
+                    .is_some_and(|suffix| suffix.chars().count() == 1
+                        && suffix.chars().all(char::is_numeric))),
             "unsupported Windows name: {name:?}"
         );
     }
@@ -4970,7 +5221,9 @@ fn merge_tree_state(previous: &TreeNode, current: &mut TreeNode, fresh_path: &st
         current.loading = false;
         return;
     }
-    if current.path == fresh_path { current.expanded = true; }
+    if current.path == fresh_path {
+        current.expanded = true;
+    }
     for child in &mut current.children {
         if let Some(old) = previous.children.iter().find(|n| n.path == child.path) {
             merge_tree_state(old, child, fresh_path);

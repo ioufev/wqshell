@@ -240,16 +240,16 @@ impl HostPanel {
         let id = c.id.clone();
         let count = self.key_value(c, 3);
         let usage = Button::new(SharedString::from(format!("key-usage-{id}")))
-                        .small()
-                        .ghost()
-                        .label(count)
-                        .tooltip(t!("Show linked hosts"))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.select_page(PanelPage::Hosts, window, cx);
-                            if let Some(m) = &mut this.manager {
-                                m.usage = Some(id.clone());
-                            }
-                        }));
+            .small()
+            .ghost()
+            .label(count)
+            .tooltip(t!("Show linked hosts"))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.select_page(PanelPage::Hosts, window, cx);
+                if let Some(m) = &mut this.manager {
+                    m.usage = Some(id.clone());
+                }
+            }));
         if self.grid_mode() {
             return h_flex().flex_none().child(usage);
         }
@@ -257,11 +257,7 @@ impl HostPanel {
             .flex_none()
             .child(self.cell(1, self.key_value(c, 1)))
             .child(self.cell(2, self.key_value(c, 2)))
-            .child(
-                div().w(px(self.col_width(3))).flex_none().child(
-                    usage,
-                ),
-            )
+            .child(div().w(px(self.col_width(3))).flex_none().child(usage))
             .child(
                 div()
                     .when(
@@ -390,7 +386,12 @@ impl HostPanel {
 
     pub(super) fn item_layout(&self) -> Div {
         if let Some(manager) = self.manager.as_ref().filter(|m| m.grid) {
-            div().grid().grid_cols(manager.columns).gap_2().w_full().py_1()
+            div()
+                .grid()
+                .grid_cols(manager.columns)
+                .gap_2()
+                .w_full()
+                .py_1()
         } else {
             v_flex().w_full()
         }
@@ -402,14 +403,19 @@ impl HostPanel {
             ("manager-list", false, t!("List view")),
             ("manager-grid", true, t!("Grid view")),
         ] {
-            actions = actions.child(Button::new(id).small().outline().label(label)
-                .toggled(self.grid_mode() == grid)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if let Some(manager) = &mut this.manager {
-                        manager.grid = grid;
-                        cx.notify();
-                    }
-                })));
+            actions = actions.child(
+                Button::new(id)
+                    .small()
+                    .outline()
+                    .label(label)
+                    .toggled(self.grid_mode() == grid)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(manager) = &mut this.manager {
+                            manager.grid = grid;
+                            cx.notify();
+                        }
+                    })),
+            );
         }
         if self.page == PanelPage::Hosts {
             let panel = cx.entity();

@@ -56,7 +56,11 @@ impl Workspace {
             )
         };
         let owner = cx.entity().downgrade();
-        let issue = self.quick.sync.as_ref().filter(|_| sync)
+        let issue = self
+            .quick
+            .sync
+            .as_ref()
+            .filter(|_| sync)
             .and_then(|form| form.read(cx).issue_color(cx));
         Popover::new(id)
             .anchor(Anchor::TopRight)
