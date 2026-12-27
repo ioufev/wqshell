@@ -83,6 +83,27 @@ export default {
             ["同步冲突与失败处理", "sync-errors"],
           ],
         },
+        {
+          text: "快捷键与终端操作",
+          collapsed: true,
+          items: [
+            ["键盘快捷键", "shortcuts"],
+            ["Shell 集成与工作目录", "shell"],
+            ["软件联网代理与终端代理", "proxy"],
+          ],
+        },
+        {
+          text: "帮助与排查",
+          collapsed: true,
+          items: [
+            ["常见问题", "faq"],
+            ["故障排查", "troubleshooting"],
+            ["SSH 连接、认证与重连", "ssh-errors"],
+            ["文件与传输故障", "file-errors"],
+            ["监控和容器故障", "monitor-errors"],
+            ["端口转发故障", "forward-errors"],
+          ],
+        },
       ].map((group) => ({
         ...group,
         items: group.items.map(([text, path]) => ({

@@ -8,6 +8,13 @@ WqShell 是 macOS 和 Windows 上的 SSH 客户端。连接 Linux 服务器后�
 2. [新建主机](./connect.md)，或[导入其他客户端的连接](./import.md)。
 3. 在终端运行 `pwd`，再从下方[文件面板切换工作目录](./files.md)。
 
+## 快速查找
+
+[快捷键速查](./shortcuts.md) · [常见问题](./faq.md) · [按报错排查](./troubleshooting.md)
+
+- [跟踪终端目录与命令状态](./shell.md)
+- [让远端命令临时使用本机代理](./proxy.md)
+
 ## 窗口怎么用
 
 | 区域 | 常做的操作 |
