@@ -176,6 +176,21 @@ npm run dev
 
 打开 [本地预览](http://127.0.0.1:5173/wqshell/)。开发服务器仅为下载页提供仓库根目录 `dist/` 下约定的三种 ZIP，需要提前打包。执行 `npm run build` 生成 `site/.vitepress/dist/`，正式站只链接 GitHub Releases。
 
-在 GitHub 的 Settings → Pages 中选择 GitHub Actions。工作流支持手动发布，也会在 main 分支的网站文件变更时部署。发布前请确认仓库可见性、发行版与站点路径。
+### GitHub Pages 自动部署
+
+站点按项目路径 [ioufev.github.io/wqshell/](https://ioufev.github.io/wqshell/) 构建。部署前在仓库 Settings → Pages → Build and deployment → Source 选择 **GitHub Actions**，并确认仓库允许运行 Actions。若配置了 github-pages 环境审批，发布时还需在 Actions 中批准。
+
+在 `site/` 下使用 Node.js 22 运行 `npm ci` 和 `npm run check`。检查会重新构建站点，核对首页、下载页、文档入口、404 页面、站内链接及静态资源路径，并确认下载页指向 GitHub Releases。
+
+| 触发方式 | WqShell website 工作流行为 |
+| --- | --- |
+| 向 main 提交拉取请求，涉及 site/ 或工作流自身 | 仅构建和检查 |
+| 推送到 main，涉及上述路径 | 检查通过后发布 |
+| 在 Actions → WqShell website → Run workflow 选择 main | 手动重新构建并发布 |
+| 手动选择其他分支 | 仅构建和检查 |
+
+发布任务只上传 `site/.vitepress/dist/`。首次部署后，从 Actions 的 deployment 链接打开站点，检查文档页刷新、搜索和下载入口。若发布失败，先查看 build 或 deploy 的日志。回退网站时可在 main 上还原相关改动，再由工作流重新构建。
+
+### 文档语言
 
 简体中文是根语言。中文导航和侧栏维护在 `site/.vitepress/locales/zh-CN.ts`。英文内容就绪时，添加 `site/en/` 及 `en.ts`，在 `config.mts` 的 locales 中注册 en，导航和侧栏链接使用 /en/ 前缀。其他语言沿用相同约定。桌面端翻译单独维护在 `locales/app.yml`，文档中的按钮名称应与对应语言的客户端一致。
