@@ -30,11 +30,13 @@ fn open_main_window(store: Store, secrets: Arc<EncryptedSecretStore>, cx: &mut A
                     };
                     workspace
                 });
+                wqshell::update::init(view.downgrade(), cx);
                 cx.new(|cx| Root::new(view, window, cx))
             },
         )
         .await
         .expect("failed to open window");
+        wqshell::update::acknowledge();
     })
     .detach();
 }
@@ -91,6 +93,9 @@ fn attach_cli_console() {
 }
 
 fn main() {
+    if wqshell::update::handle_helper() {
+        return;
+    }
     let mut args = std::env::args_os().skip(1).peekable();
     if args.peek().is_some() {
         #[cfg(windows)]

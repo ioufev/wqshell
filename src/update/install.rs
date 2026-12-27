@@ -1,0 +1,350 @@
+use super::*;
+use std::{
+    fs,
+    process::{Command, Stdio},
+    thread::sleep,
+};
+const TARGET: &str = if cfg!(windows) {
+    "wqshell.exe"
+} else {
+    "wqshell.app"
+};
+const HELPER: &str = if cfg!(windows) {
+    "installer.exe"
+} else {
+    "installer"
+};
+const READY: &str = "WQSHELL_UPDATE_READY";
+fn binary(target: &Path) -> PathBuf {
+    if cfg!(windows) {
+        target.to_owned()
+    } else {
+        target.join("Contents/MacOS/wqshell")
+    }
+}
+fn base() -> Result<PathBuf> {
+    let exe = std::env::current_exe()?;
+    let dir = exe
+        .ancestors()
+        .nth(if cfg!(windows) { 1 } else { 4 })
+        .context("Installation path")?;
+    ensure!(
+        binary(&dir.join(TARGET)) == exe,
+        "Install WqShell in a writable folder with its original name"
+    );
+    Ok(dir.to_owned())
+}
+pub(super) fn stage() -> Result<tempfile::TempDir> {
+    Ok(tempfile::Builder::new()
+        .prefix(".wqshell-update-")
+        .tempdir_in(base()?)?)
+}
+fn extract(dir: &Path, asset: &Asset) -> Result<()> {
+    let mut file = fs::File::open(dir.join("update.zip"))?;
+    stream(&mut file, std::io::sink(), asset, &Progress::default())?;
+    std::io::Seek::rewind(&mut file)?;
+    let mut archive = zip::ZipArchive::new(file)?;
+    let names: &[&str] = if cfg!(windows) {
+        &["wqshell.exe"]
+    } else {
+        &[
+            "wqshell.app/Contents/MacOS/wqshell",
+            "wqshell.app/Contents/Info.plist",
+            "wqshell.app/Contents/Resources/icon.icns",
+            "wqshell.app/Contents/_CodeSignature/CodeResources",
+        ]
+    };
+    let mut remaining = LIMIT;
+    for name in names {
+        let mut entry = archive.by_name(name)?;
+        let path = dir.join(name);
+        fs::create_dir_all(path.parent().unwrap())?;
+        let mut f = fs::File::create_new(&path)?;
+        let n = std::io::copy(&mut entry.by_ref().take(remaining + 1), &mut f)?;
+        ensure!(n <= remaining && n == entry.size());
+        remaining -= n;
+        f.sync_all()?;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(binary(&dir.join(TARGET)), fs::Permissions::from_mode(0o755))?;
+        ensure!(
+            Command::new("/usr/bin/codesign")
+                .args(["--verify", "--deep", "--strict"])
+                .arg(dir.join(TARGET))
+                .status()?
+                .success(),
+            "Invalid app bundle"
+        );
+    }
+    Ok(())
+}
+pub(super) fn start(dir: &Path) -> Result<()> {
+    let helper = dir.join(HELPER);
+    fs::copy(std::env::current_exe()?, &helper)?;
+    let mut child = Command::new(helper)
+        .arg("--apply-update")
+        .stdin(Stdio::piped())
+        .spawn()?;
+    // EOF follows application exit, including shutdown of the native windows.
+    std::mem::forget(child.stdin.take().unwrap());
+    Ok(())
+}
+fn swap(dir: &Path, target: &Path, launch: impl FnOnce(&Path) -> Result<()>) -> Result<()> {
+    let previous = dir.join("previous");
+    ensure!(!previous.exists());
+    for i in 0..100 {
+        match fs::rename(target, &previous) {
+            Ok(()) => break,
+            Err(e) if i == 99 => return Err(e.into()),
+            Err(_) => sleep(Duration::from_millis(100)),
+        }
+    }
+    let next = dir.join(TARGET);
+    if let Err(e) = fs::rename(&next, target) {
+        fs::rename(previous, target)?;
+        return Err(e.into());
+    }
+    if let Err(e) = launch(&binary(target)) {
+        fs::rename(target, next)?;
+        fs::rename(previous, target)?;
+        return Err(e);
+    }
+    Ok(())
+}
+fn apply(dir: &Path, target: &Path, key: &[u8]) -> Result<()> {
+    let r = verify(
+        fs::read(dir.join("latest.json"))?,
+        fs::read(dir.join("latest.json.sig"))?,
+        key,
+    )?;
+    extract(dir, &r.asset)?;
+    swap(dir, target, |exe| {
+        let mut child = Command::new(exe)
+            .env(READY, dir.file_name().unwrap())
+            .spawn()?;
+        for _ in 0..300 {
+            if child.try_wait()?.is_some() {
+                anyhow::bail!("Startup failed")
+            }
+            if dir.join("ready").is_file() {
+                return Ok(());
+            }
+            sleep(Duration::from_millis(100));
+        }
+        child.kill()?;
+        child.wait()?;
+        anyhow::bail!("Startup timed out")
+    })
+}
+fn valid(name: &str) -> bool {
+    name.strip_prefix(".wqshell-update-")
+        .is_some_and(|s| s.len() == 6 && s.bytes().all(|b| b.is_ascii_alphanumeric()))
+}
+pub fn acknowledge() {
+    if let Ok(name) = std::env::var(READY)
+        && valid(&name)
+        && let Ok(parent) = base()
+    {
+        let dir = parent.join(name);
+        if fs::File::create_new(dir.join("ready")).is_ok() {
+            std::thread::spawn(move || {
+                for _ in 0..60 {
+                    sleep(Duration::from_secs(1));
+                    if !dir.join("previous").exists() && fs::remove_file(dir.join(HELPER)).is_ok() {
+                        let _ = fs::remove_dir(dir);
+                        break;
+                    }
+                }
+            });
+        }
+    }
+}
+pub fn handle_helper() -> bool {
+    if std::env::args_os().nth(1).as_deref() != Some(std::ffi::OsStr::new("--apply-update")) {
+        return false;
+    }
+    let Ok(exe) = std::env::current_exe() else {
+        return true;
+    };
+    let dir = exe.parent().unwrap();
+    if !exe.ends_with(HELPER) || !valid(dir.file_name().and_then(|x| x.to_str()).unwrap_or("")) {
+        return true;
+    }
+    let target = dir.parent().unwrap().join(TARGET);
+    if std::io::stdin().read(&mut [0]).ok() != Some(0) {
+        return true;
+    }
+    if let Err(e) = apply(dir, &target, KEY) {
+        let _ = fs::write(dir.join("error.log"), e.to_string());
+        let _ = Command::new(binary(&target))
+            .env("WQSHELL_UPDATE_FAILED", "1")
+            .spawn();
+    } else {
+        for name in [
+            "previous",
+            "ready",
+            "latest.json",
+            "latest.json.sig",
+            "update.zip",
+        ] {
+            let p = dir.join(name);
+            if p.is_dir() {
+                let _ = fs::remove_dir_all(p);
+            } else {
+                let _ = fs::remove_file(p);
+            }
+        }
+        #[cfg(unix)]
+        {
+            let _ = fs::remove_file(exe.clone());
+            let _ = fs::remove_dir(dir);
+        }
+    }
+    true
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+    use ring::rand::SystemRandom;
+    use ring::signature::{Ed25519KeyPair, KeyPair};
+    fn mock(runs: bool) -> Result<()> {
+        let current = Version::parse(VERSION)?;
+        let next = format!("{}.{}.{}", current.major, current.minor, current.patch + 1);
+        let sandbox = tempfile::tempdir()?;
+        let target = sandbox.path().join(TARGET);
+        let stage = tempfile::Builder::new()
+            .prefix(".wqshell-update-")
+            .tempdir_in(sandbox.path())?;
+        let dir = stage.path();
+        ensure!(valid(dir.file_name().unwrap().to_str().unwrap()));
+        fs::create_dir(&target)?;
+        fs::write(target.join("version"), VERSION)?;
+        let fixture = sandbox.path().join("fixture.app");
+        let exe = binary(&fixture);
+        fs::create_dir_all(exe.parent().unwrap())?;
+        fs::create_dir_all(fixture.join("Contents/Resources"))?;
+        fs::write(fixture.join("Contents/Resources/icon.icns"), b"test")?;
+        fs::write(
+            fixture.join("Contents/Info.plist"),
+            r#"<?xml version="1.0"?><plist version="1.0"><dict><key>CFBundleExecutable</key><string>wqshell</string><key>CFBundleIdentifier</key><string>local.wqshell.fixture</string><key>CFBundleVersion</key><string>NEXT</string></dict></plist>"#.replace("NEXT",&next),
+        )?;
+        let c = sandbox.path().join("fixture.c");
+        fs::write(
+            &c,
+            if runs {
+                r#"#include <stdio.h>
+#include <stdlib.h>
+#include <unistd.h>
+#include <libgen.h>
+int main(int argc,char **argv){
+ char path[4096];
+ snprintf(path,sizeof path,"%s/../../../%s/ready",dirname(argv[0]),getenv("WQSHELL_UPDATE_READY"));
+ FILE *f=fopen(path,"w");if(!f)return 2;fputs("NEXT",f);fclose(f);sleep(1);return 0;
+}"#
+            } else {
+                "int main(){return 1;}"
+            }
+            .replace("NEXT", &next),
+        )?;
+        ensure!(
+            Command::new("cc")
+                .arg(c)
+                .arg("-o")
+                .arg(&exe)
+                .status()?
+                .success()
+        );
+        ensure!(
+            Command::new("codesign")
+                .args(["--force", "--sign", "-"])
+                .arg(&fixture)
+                .status()?
+                .success()
+        );
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        for f in [
+            "MacOS/wqshell",
+            "Info.plist",
+            "Resources/icon.icns",
+            "_CodeSignature/CodeResources",
+        ] {
+            zip.start_file(
+                format!("wqshell.app/Contents/{f}"),
+                zip::write::SimpleFileOptions::default(),
+            )?;
+            zip.write_all(&fs::read(fixture.join("Contents").join(f))?)?;
+        }
+        let bytes = zip.finish()?.into_inner();
+        let mut hash = Sha256::new();
+        hash.update(&bytes);
+        let key = Ed25519KeyPair::from_pkcs8(
+            Ed25519KeyPair::generate_pkcs8(&SystemRandom::new())
+                .unwrap()
+                .as_ref(),
+        )
+        .unwrap();
+        let manifest = |version: &str| {
+            serde_json::to_vec(&serde_json::json!({"version":version,"notes":{"zh-CN":"测试","en":"Test"},"platforms":{(platform()):{"size":bytes.len(),"sha256":hex_digest(hash.clone())}}})).unwrap()
+        };
+        let public = key.public_key().as_ref();
+        let old = manifest(VERSION);
+        assert!(verify(old.clone(), key.sign(&old).as_ref().to_vec(), public).is_err());
+        let raw = manifest(&next);
+        let sig = key.sign(&raw).as_ref().to_vec();
+        assert!(verify(raw.clone(), sig.clone(), KEY).is_err());
+        let mut altered = raw.clone();
+        altered[0] ^= 1;
+        assert!(verify(altered, sig.clone(), public).is_err());
+        let r = verify(raw, sig, public)?;
+        fs::write(dir.join("latest.json"), &r.raw)?;
+        fs::write(dir.join("latest.json.sig"), &r.sig)?;
+        let p = Progress::default();
+        let mut corrupt = bytes.clone();
+        corrupt[0] ^= 1;
+        assert!(stream(&corrupt[..], std::io::sink(), &r.asset, &p).is_err());
+        p.cancel.store(true, Ordering::Relaxed);
+        assert!(stream(&bytes[..], std::io::sink(), &r.asset, &p).is_err());
+        let server = std::net::TcpListener::bind("127.0.0.1:0")?;
+        let url = format!("http://{}/test.zip", server.local_addr()?);
+        let thread = std::thread::spawn(move || {
+            let (mut client, _) = server.accept().unwrap();
+            let _ = client.read(&mut [0; 4096]);
+            write!(
+                client,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                bytes.len()
+            )
+            .unwrap();
+            client.write_all(&bytes).unwrap();
+        });
+        let a: ureq::Agent = ureq::Agent::config_builder().proxy(None).build().into();
+        stream(
+            a.get(&url).call()?.body_mut().as_reader(),
+            fs::File::create(dir.join("update.zip"))?,
+            &r.asset,
+            &Progress::default(),
+        )?;
+        thread.join().unwrap();
+        let result = apply(dir, &target, public);
+        if runs {
+            result?;
+            assert_eq!(fs::read_to_string(dir.join("ready"))?, next);
+            assert_eq!(fs::read_to_string(dir.join("previous/version"))?, VERSION);
+        } else {
+            assert!(result.unwrap_err().to_string().contains("Startup failed"));
+            assert_eq!(fs::read_to_string(target.join("version"))?, VERSION)
+        }
+        Ok(())
+    }
+    #[test]
+    fn local_patch_upgrade() -> Result<()> {
+        mock(true)
+    }
+    #[test]
+    fn failed_launch_restores_previous() -> Result<()> {
+        mock(false)
+    }
+}

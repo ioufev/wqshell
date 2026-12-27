@@ -5470,3 +5470,13 @@ pub(crate) fn format_size(bytes: u64) -> String {
 #[cfg(test)]
 #[path = "sftp_tests.rs"]
 mod tests;
+
+impl TransferLog {
+    pub(crate) fn update_busy(&self) -> bool {
+        self.active.is_some()
+            || !self.pending_files.is_empty()
+            || !self.waiting.is_empty()
+            || !self.cleaning.is_empty()
+            || !self.reconnect_jobs.is_empty()
+    }
+}

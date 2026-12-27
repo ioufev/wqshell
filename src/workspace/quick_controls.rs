@@ -61,7 +61,8 @@ impl Workspace {
             .sync
             .as_ref()
             .filter(|_| sync)
-            .and_then(|form| form.read(cx).issue_color(cx));
+            .and_then(|form| form.read(cx).issue_color(cx))
+            .or_else(|| (!sync && crate::update::ui::available(cx)).then_some(cx.theme().primary));
         Popover::new(id)
             .anchor(Anchor::TopRight)
             .trigger(
@@ -208,7 +209,8 @@ impl Workspace {
                                 .child(title)
                                 .child(settings),
                         )
-                        .child(this.quick_preferences(&workspace, cx))
+                        .when(crate::update::ui::available(cx),|p|p.child(crate::update::ui::shortcut()))
+.child(this.quick_preferences(&workspace, cx))
                         .when_some(this.active_tab.and_then(|i|this.tabs.get(i)).and_then(|tab|match &tab.state{
                             TabState::Open(view) if view.read(cx).terminal.read(cx).is_connected()=>Some(view.clone()),
                             _=>None,

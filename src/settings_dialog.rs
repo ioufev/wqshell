@@ -1392,6 +1392,7 @@ fn about_content() -> impl IntoElement {
                         ))),
                 ),
         )
+        .child(crate::update::ui::buttons())
         .child(
             h_flex()
                 .text_sm()

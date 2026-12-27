@@ -1,0 +1,9 @@
+# 更新日志
+
+简体中文 · [English](./changelog-en.md)
+
+# WqShell 0.1.0
+
+<!--@include: ../changelog/0.1.0/zh-CN.md-->
+
+[了解更新方式](./guide/install.md#更新应用) · [下载 WqShell](./download.md)

@@ -214,3 +214,17 @@ macOS 包使用临时签名，未公证。Windows 当前提供未签名的便携
 macOS 在 Intel 构建机上分别编译 arm64 和 x86_64，Windows 在 windows-2022 上运行 PowerShell 7 脚本 `scripts/package-windows.ps1`。从运行页面的 Artifacts 下载 verified-packages，保留 7 天。分发前请另行确认 tests 任务通过。
 
 若手动构建需要云同步授权，在 Settings → Secrets and variables → Actions → Variables 中配置 `WQSHELL_GITHUB_CLIENT_ID` 和 `WQSHELL_GOOGLE_CLIENT_ID`。仓库不包含本机 .cargo/config.toml。若 Google 桌面 OAuth 客户端需要额外参数，可使用 Actions Secret `WQSHELL_GOOGLE_DESKTOP_CLIENT_SECRET`。编译进客户端的值可被提取，请勿使用服务端密钥。
+
+### 本地更新包与双语日志
+
+以根目录 `Cargo.toml` 的包版本为准。在 `changelog/<版本>/` 下维护 `zh-CN.md` 和 `en.md`，两份都需要。应用构建时按版本倒序内置日志。发布前将两份 Markdown 分别引入 `site/changelog.md` 和 `site/changelog-en.md`，在 site 目录运行 `npm run check`。
+
+维护者在 macOS 上执行 `bash scripts/package-all.sh`。脚本使用本机的 `~/.wqshell-signing/update.key` 或环境变量 `WQSHELL_UPDATE_KEY` 指定的文件。密钥为 32 字节 Ed25519 私钥，权限设为 600。请加密离线备份。仓库中仅保存 `assets/update.pub`。更换公钥前必须规划旧客户端的信任迁移。普通开发者可单独运行各平台的打包脚本和 `python3 scripts/release.py verify`，无需私钥。
+
+打包脚本只写入本地。每次改变任一 ZIP 后，需要保证三包来自同一版本，再运行 `python3 scripts/release.py sign`。正式发布时，按以下约定手工准备 GitHub Release。
+
+- 标签为 `v<版本>`，正文来自 `dist/RELEASE_NOTES.md`。预发布版使用相应的 SemVer 后缀并标记为预发布。
+- 附件包括三个原名 ZIP、`SHA256SUMS`、`latest.json` 和原始 64 字节签名 `latest.json.sig`。不要手工改写清单或重新压缩。如果尚未备齐文件，保持草稿。
+- 客户端从最近 30 条公开发布中选择符合通道的最新版本。检查签名后按当前架构下载对应 ZIP。签名只适用于应用更新流程，macOS 公证与 Windows 代码签名需另行办理。
+
+在 macOS 执行 `cargo test --locked --lib update::install::tests`。测试使用临时密钥、回环 HTTP 服务和临时签名的最小应用，覆盖校验、应用替换、启动确认与回滚，不读写已安装的 WqShell。更新失败时可在安装目录下的 `.wqshell-update-*/error.log` 查看安装错误。若自动恢复失败，请退出程序并检查该目录中的 `previous` 备份。

@@ -7,8 +7,16 @@ const base = "/wqshell/";
 const origin = "https://ioufev.github.io";
 const files = readdirSync(dist, { recursive: true });
 const pages = files.filter((file) => file.endsWith(".html"));
-for (const page of ["index.html", "download.html", "guide/index.html", "404.html"]) {
+for (const page of ["index.html", "download.html", "changelog.html", "changelog-en.html", "guide/index.html", "404.html"]) {
   assert(pages.includes(page), "Missing page: " + page);
+}
+
+const version = readFileSync(resolve("../Cargo.toml"), "utf8").match(/^version = "([^"]+)"/m)[1];
+for (const [page, lang] of [["changelog", "zh-CN"], ["changelog-en", "en"]]) {
+  const html = readFileSync(join(dist, page + ".html"), "utf8");
+  const notes = readFileSync(resolve("../changelog", version, lang + ".md"), "utf8");
+  assert(html.includes("WqShell " + version), "Missing version in " + page);
+  assert(html.includes(notes.split("\n")[0].replace(/^#+ /, "")), "Missing release notes in " + page);
 }
 
 const downloads = readFileSync(join(dist, "download.html"), "utf8");

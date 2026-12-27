@@ -42,5 +42,6 @@ pub mod workspace;
 
 mod columns;
 
+pub mod update;
 #[cfg(windows)]
 mod windows_tray;

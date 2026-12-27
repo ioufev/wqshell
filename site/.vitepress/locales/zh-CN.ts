@@ -5,6 +5,7 @@ export default {
     nav: [
       { text: "首页", link: "/" },
       { text: "使用文档", link: "/guide/", activeMatch: "^/guide/" },
+      { text: "更新日志", link: "/changelog" },
       { text: "下载", link: "/download" },
     ],
     sidebar: {

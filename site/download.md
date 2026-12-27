@@ -17,4 +17,4 @@ macOS 应用使用临时签名，尚未通过 Apple 公证。Windows 程序暂�
 
 在下载目录中打开终端，macOS 使用 `shasum -a 256 wqshell-macos-arm64.zip`（Intel 版请更换文件名），Windows PowerShell 使用 `Get-FileHash .\wqshell-windows-x64.zip -Algorithm SHA256`。
 
-[查看安装步骤](./guide/install.md) · [连接第一台服务器](./guide/connect.md)
+[更新日志](./changelog.md) · [查看安装步骤](./guide/install.md) · [连接第一台服务器](./guide/connect.md)

@@ -909,3 +909,22 @@ fn rule_matches(
     .to_lowercase()
     .contains(query)
 }
+
+impl Workspace {
+    pub(crate) fn update_blocked(&self, cx: &gpui_kit::App) -> bool {
+        !self.tabs.is_empty()
+            || self.forwarding.entries.values().any(|e| e.state.active())
+            || self.tool_states.values().any(|s| {
+                s.transfers
+                    .as_ref()
+                    .is_some_and(|t| t.read(cx).update_busy())
+            })
+            || cx.windows().iter().any(|w| {
+                w.window_id() != self.window_handle.window_id()
+                    && self
+                        .settings_window
+                        .as_ref()
+                        .is_none_or(|(h, _)| h.window_id() != w.window_id())
+            })
+    }
+}
