@@ -2154,7 +2154,14 @@ impl Workspace {
                 let forward = Self::forwarding_shortcut(tab_id, cx);
                 state.docker = Some(cx.new(|cx| {
                     let mut view = crate::docker_overview::DockerOverview::new(
-                        terminal, access, host, open_files, reveal, window, cx,
+                        terminal,
+                        access,
+                        host,
+                        self.store.clone(),
+                        open_files,
+                        reveal,
+                        window,
+                        cx,
                     );
                     view.forward = Some(forward);
                     view

@@ -341,6 +341,8 @@ fn details_command(engine: Engine, instance: &str, id: &str) -> String {
 }
 
 struct ExportDirectory {
+    store: wqshell_hosts::Store,
+    host_id: String,
     terminal: Entity<Terminal>,
     input: Entity<InputState>,
     folders: Vec<String>,
@@ -362,6 +364,18 @@ done"#,
 }
 
 impl ExportDirectory {
+    fn choose_bookmark(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self.loading {
+            return;
+        }
+        self.expanded = false;
+        self.error = None;
+        self.folders.clear();
+        self.input
+            .update(cx, |input, cx| input.set_value(path, window, cx));
+        cx.notify();
+    }
+
     fn browse(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
         if self.loading {
             return;
@@ -414,6 +428,40 @@ impl ExportDirectory {
 
 impl Render for ExportDirectory {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let picker = cx.entity().downgrade();
+        let bookmarks = Button::new("export-directory-bookmarks")
+            .frequent_toolbar_icon(cx)
+            .small()
+            .icon(IconName::Bookmark)
+            .tooltip(t!("Directory bookmarks"))
+            .accessibility_label(t!("Directory bookmarks"))
+            .disabled(self.loading)
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| {
+                let Some(entity) = picker.upgrade() else {
+                    return menu;
+                };
+                let state = entity.read(cx);
+                let paths = match state.store.directory_bookmarks(&state.host_id) {
+                    Ok(paths) => paths,
+                    Err(e) => return menu.item(PopupMenuItem::new(e.to_string()).disabled(true)),
+                };
+                if paths.is_empty() {
+                    return menu
+                        .item(PopupMenuItem::new(t!("No directory bookmarks.")).disabled(true));
+                }
+                paths.into_iter().fold(menu, |menu, path| {
+                    let target = picker.clone();
+                    menu.item(
+                        PopupMenuItem::new(path.clone())
+                            .icon(Icon::new(IconName::Folder))
+                            .on_click(move |_, window, cx| {
+                                let _ = target.update(cx, |this, cx| {
+                                    this.choose_bookmark(path.clone(), window, cx)
+                                });
+                            }),
+                    )
+                })
+            });
         let path = self.input.read(cx).value().to_string();
         let root = path.trim_end_matches('/');
         let parent = root
@@ -438,6 +486,7 @@ impl Render for ExportDirectory {
                                 Input::new(&self.input).small().disabled(self.expanded),
                             )),
                     )
+                    .child(bookmarks)
                     .child(
                         Button::new("export-browse")
                             .small()
@@ -539,6 +588,7 @@ pub(crate) struct DockerOverview {
     elevated: bool,
     system_access: Option<SystemAccess>,
     host: wqshell_hosts::Host,
+    store: wqshell_hosts::Store,
     instances: Vec<(Engine, Instance)>,
     active: usize,
     table_focus: FocusHandle,
@@ -569,6 +619,7 @@ impl DockerOverview {
         terminal: Entity<Terminal>,
         access: Entity<DockerAccess>,
         host: wqshell_hosts::Host,
+        store: wqshell_hosts::Store,
         open_files: OpenFiles,
         reveal_archive: RevealArchive,
         window: &mut Window,
@@ -603,6 +654,7 @@ impl DockerOverview {
             elevated,
             system_access: None,
             host,
+            store,
             instances: Vec::new(),
             active: 0,
             table_focus: cx.focus_handle(),
@@ -2850,6 +2902,8 @@ impl DockerOverview {
         let name = format!("{}.tar", reference.replace(['/', ':', '@', '\\'], "_"));
         let input = cx.new(|cx| InputState::new(window, cx).default_value("/tmp"));
         let picker = cx.new(|_| ExportDirectory {
+            store: self.store.clone(),
+            host_id: self.host.id.clone(),
             terminal: self.terminal.clone(),
             input: input.clone(),
             folders: Vec::new(),
@@ -4110,6 +4164,52 @@ esac
     }
 
     #[gpui_kit::test]
+    fn export_picker_uses_current_hosts_latest_bookmarks(cx: &mut TestAppContext) {
+        use wqshell_hosts::{Host, Store};
+        cx.update(gpui_kit::init);
+        let store = Store::open_in_memory().unwrap();
+        let host = Host::new("current", "current.test", "user");
+        let other = Host::new("other", "other.test", "user");
+        store.save_host(&host).unwrap();
+        store.save_host(&other).unwrap();
+        store.add_directory_bookmark(&other.id, "/other").unwrap();
+        let mut picker = None;
+        let handle = cx.open_window(size(px(600.), px(400.)), |window, cx| {
+            let input = cx.new(|cx| super::InputState::new(window, cx).default_value("/tmp"));
+            let terminal = cx.new(|_| Terminal::new(80, 24));
+            let view = cx.new(|_| super::ExportDirectory {
+                store: store.clone(),
+                host_id: host.id.clone(),
+                terminal,
+                input,
+                folders: vec!["old".into()],
+                error: None,
+                loading: false,
+                expanded: true,
+                scroll: super::ScrollHandle::new(),
+            });
+            picker = Some(view.clone());
+            Root::new(view, window, cx)
+        });
+        store
+            .add_directory_bookmark(&host.id, "/srv/镜像 备份")
+            .unwrap();
+        let picker = picker.unwrap();
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.click("export-directory-bookmarks", cx);
+            window.render_frame(cx);
+            window.press("down", cx);
+            window.press("enter", cx);
+            window.render_frame(cx);
+            let state = picker.read(cx);
+            assert_eq!(state.input.read(cx).value().as_ref(), "/srv/镜像 备份");
+            assert!(!state.expanded && state.folders.is_empty());
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
     fn docker_lists_resize_and_open_details_in_dialogs(cx: &mut TestAppContext) {
         use gpui_kit::component::WindowExt as _;
         use gpui_kit::point;
@@ -4122,7 +4222,7 @@ esac
             let terminal = cx.new(|_| Terminal::new(80, 24));
             let view = cx.new(|cx| {
                 let access = cx.new(|cx| crate::docker::DockerAccess::new(terminal.clone(), false, cx));
-                let mut view = DockerOverview::new(terminal, access, wqshell_hosts::Host::new("test", "127.0.0.1", "user"), Rc::new(move |_, instance, container,_, _, _| {
+                let mut view = DockerOverview::new(terminal, access, wqshell_hosts::Host::new("test", "127.0.0.1", "user"), wqshell_hosts::Store::open_in_memory().unwrap(), Rc::new(move |_, instance, container,_, _, _| {
                     assert_eq!(instance, "test");
                     assert_eq!(container, "container-id");
                     callback.set(true);
