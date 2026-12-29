@@ -1,4 +1,5 @@
 use super::*;
+mod disk;
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
 use std::sync::{
     Arc,
@@ -59,7 +60,7 @@ impl<T> Series<T> {
 pub(super) enum Page {
     System,
     Network(String),
-    Storage(MountUsage),
+    Storage(Option<MountUsage>),
 }
 #[derive(Clone)]
 struct Resize;
@@ -88,7 +89,7 @@ struct Detail {
     expanded: bool,
     status: String,
     path: String,
-    entries: Vec<(u64, String)>,
+    disk: disk::Browser,
     sudo: bool,
 }
 impl MonitorPanel {
@@ -101,7 +102,10 @@ impl MonitorPanel {
         let (title, path) = match &page {
             Page::System => (tr("系统监控", "System monitor"), String::new()),
             Page::Network(_) => (tr("网络监控", "Network monitor"), String::new()),
-            Page::Storage(m) => (tr("磁盘空间", "Disk space"), m.path.clone()),
+            Page::Storage(m) => (
+                tr("磁盘空间", "Disk space"),
+                m.as_ref().map(|d| d.path.clone()).unwrap_or_default(),
+            ),
         };
         let nic = if let Page::Network(n) = &page {
             let names: Vec<String> = self
@@ -117,7 +121,7 @@ impl MonitorPanel {
             None
         };
         let height = if matches!(page, Page::Storage(_)) {
-            325.
+            560.
         } else {
             555.
         };
@@ -167,9 +171,15 @@ impl MonitorPanel {
                 expanded: false,
                 status: String::new(),
                 path,
-                entries: vec![],
+                disk: Default::default(),
                 sudo: false,
             };
+            if matches!(d.page, Page::Storage(_)) {
+                cx.observe(&d.owner, |_, _, cx| cx.notify()).detach();
+                if !d.path.is_empty() {
+                    cx.defer_in(window, |d, _, cx| d.scan(cx));
+                }
+            }
             d.refresh(cx);
             d
         });
@@ -280,7 +290,11 @@ for f in operstate address mtu; do printf '%s  ' "$f"; cat "/sys/class/net/$n/$f
 ip -o addr show dev "$n" 2>/dev/null | awk '{{print $3,$4}}'"#,
                 shell_quote(n)
             ),
-            Page::Storage(m) => format!(
+            Page::Storage(None) => {
+                self.poll = None;
+                return;
+            }
+            Page::Storage(Some(m)) => format!(
                 r#"p={}
 LC_ALL=C; export LC_ALL
 if command -v findmnt >/dev/null; then
@@ -336,7 +350,7 @@ df -Pk "$p" | awk 'END{{print "bytes",$4,$2}}'"#,
                                         }
                                         continue;
                                     }
-                                    if let (Page::Storage(m), Some(nums)) =
+                                    if let (Page::Storage(Some(m)), Some(nums)) =
                                         (&mut d.page, line.strip_prefix("bytes "))
                                     {
                                         if let Some((a, t)) =
@@ -416,42 +430,6 @@ df -Pk "$p" | awk 'END{{print "bytes",$4,$2}}'"#,
         }));
     }
 }
-fn parse_du(data: &[u8], path: &str) -> (Vec<(u64, String)>, bool) {
-    let mut rows = vec![];
-    let mut complete = true;
-    let mut total = false;
-    // BusyBox du lacks --null and byte units. Keep its format explicit.
-    let (data, separator, unit) = match data.strip_prefix(b"KiB\n") {
-        Some(rest) => (rest, '\n', 1024),
-        None => (data, '\0', 1),
-    };
-    for line in data.split_inclusive(|b| *b == separator as u8) {
-        let Some((size, name)) = std::str::from_utf8(line)
-            .ok()
-            .and_then(|s| s.strip_suffix(separator))
-            .and_then(|s| s.split_once('\t'))
-            .and_then(|(s, n)| Some((s.parse::<u64>().ok()?.checked_mul(unit)?, n)))
-        else {
-            complete = false;
-            continue;
-        };
-        if name == path {
-            total = true;
-            continue;
-        }
-        if std::path::Path::new(name).parent() != Some(std::path::Path::new(path))
-            || name.chars().any(char::is_control)
-            || name.ends_with("/.")
-            || name.ends_with("/..")
-        {
-            complete = false;
-            continue;
-        }
-        rows.push((size, name.to_owned()));
-    }
-    rows.sort_unstable_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
-    (rows, complete && total)
-}
 const LIMIT: usize = 8388608;
 impl Detail {
     fn run(&mut self, cx: &mut Context<Self>) {
@@ -461,68 +439,33 @@ impl Detail {
         let Some(writer) = self.terminal.read(cx).session_writer() else {
             return;
         };
-        let scan = matches!(self.page, Page::Storage(_));
-        let path = self.path.clone();
-        let cmd = if scan {
-            format!(
-                r#"LC_ALL=C; export LC_ALL
-if du --version 2>/dev/null | grep -q GNU; then
-    {0}du -x -B1 --max-depth=1 --null -- {1}
-else
-    echo KiB
-    {0}du -x -k -d 1 -- {1}
-fi"#,
-                if self.sudo { "sudo -n -- " } else { "" },
-                shell_quote(&path)
-            )
-        } else {
-            "head -c 8388608 /dev/urandom".to_string()
-        };
-        if scan && self.status.is_empty() {
-            self.size.height = self.size.height.max(px(505.));
-            cx.refresh_windows();
-        }
-        self.entries.clear();
-        self.selected = None;
-        self.status = if scan {
-            tr("正在分析当前目录…", "Scanning directory…")
-        } else {
-            tr("正在测试下载…", "Testing download…")
-        }
-        .into();
+        let cmd = "head -c 8388608 /dev/urandom".to_string();
+        self.status = tr("正在测试下载…", "Testing download…").into();
         cx.notify();
         self.progress = Default::default();
         let progress = self.progress.clone();
-        let guard = (!scan).then(|| {
+        let guard = {
             let flag = self.owner.read(cx).probe_busy.clone();
             flag.set(flag.get() + 1);
             ProbeGuard(flag)
-        });
+        };
         self.task = Some(cx.spawn(async move |weak, cx| {
             let _guard = guard;
-            let seconds = if scan { 120 } else { 45 };
+            let seconds = 45;
             let timeout = cx.background_executor().timer(Duration::from_secs(seconds));
-            let mut data = vec![];
+
             let operation = async {
                 let start = Instant::now();
                 let mut stream = writer.stream_stdout(cmd)?;
                 let mut count = 0;
-                let limit = if scan { 4 * 1024 * 1024 } else { LIMIT };
+                let limit = LIMIT;
                 while let Some(chunk) = stream.recv().await {
                     let bytes = chunk?;
                     count += bytes.len();
                     if count > limit {
                         bail!(tr("超过数据上限", "Data limit exceeded"))
                     }
-                    if !scan {
-                        progress.store(count as u64, Ordering::Relaxed);
-                    }
-                    if scan {
-                        data.extend_from_slice(&bytes);
-                    }
-                }
-                if scan {
-                    return Ok(String::new());
+                    progress.store(count as u64, Ordering::Relaxed);
                 }
                 if count != LIMIT {
                     bail!(tr("下载不完整", "Incomplete download"))
@@ -546,19 +489,6 @@ fi"#,
             let _ = weak.update(cx, |d, cx| {
                 d.task = None;
                 d.status = result.unwrap_or_else(|e| e.to_string());
-                if scan {
-                    let (rows, ok) = parse_du(&data, &path);
-                    d.entries = rows;
-                    d.status = if ok && d.status.is_empty() {
-                        format!("{} {}", d.entries.len(), tr("个子目录", "subdirectories"))
-                    } else {
-                        let hint = tr(
-                            "结果不完整，请检查权限和 du 支持",
-                            "Partial result. Check permissions and du support.",
-                        );
-                        format!("{}  {}", hint, d.status)
-                    };
-                }
                 cx.notify();
             });
         }));
@@ -1230,313 +1160,33 @@ impl Render for Detail {
                 }
                 body = body.child(network);
             }
-            Page::Storage(mount) => {
-                let used = mount.total.saturating_sub(mount.available);
-                let p = percentage(used, mount.total);
-                top = top.child(
-                    Button::new("refresh-disk")
-                        .small()
-                        .ghost()
-                        .label(tr("刷新容量", "Refresh capacity"))
-                        .on_click(cx.listener(|d, _, _, cx| d.refresh(cx))),
-                );
-                body = body.child(
-                    visual::detail_section(cx)
-                        .gap_2()
-                        .child(
-                            h_flex()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .truncate()
-                                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                                        .child(mount.path.clone()),
-                                )
-                                .child(div().text_sm().text_color(muted).child(self.info.clone())),
-                        )
-                        .child(
-                            h_flex()
-                                .justify_between()
-                                .flex_wrap()
-                                .child(heading(tr("占用", "Usage"), format!("{p:.1}%"), 0x408aff))
-                                .child(metric(tr("总量", "Total"), format_bytes(mount.total), cx))
-                                .child(metric(
-                                    tr("已用及保留", "Used + reserved"),
-                                    format_bytes(used),
-                                    cx,
-                                ))
-                                .child(metric(
-                                    tr("可用", "Available"),
-                                    format_bytes(mount.available),
-                                    cx,
-                                )),
-                        )
-                        .child(bar(p))
-                        .when(!self.inode.is_empty(), |v| {
-                            v.child(div().text_sm().text_color(muted).child(self.inode.clone()))
-                        }),
-                );
-                let root = owner.host.as_ref().is_some_and(|h| h.username == "root");
-                let busy = self.task.is_some();
-                let tools = h_flex()
-                    .child(div().flex_1().truncate().child(self.path.clone()))
-                    .gap_2()
-                    .flex_wrap()
-                    .child(
-                        Button::new("parent")
-                            .small()
-                            .outline()
-                            .disabled(busy || self.path == mount.path)
-                            .icon(IconName::ArrowUp)
-                            .tooltip(tr("上一级", "Parent"))
-                            .on_click(cx.listener(|d, _, _, cx| {
-                                if let Some(p) = std::path::Path::new(&d.path).parent() {
-                                    d.path = p.display().to_string();
-
-                                    d.run(cx)
-                                }
-                            })),
-                    )
-                    .child(
-                        Button::new("files")
-                            .small()
-                            .outline()
-                            .icon(IconName::FolderOpen)
-                            .tooltip(tr("在文件中打开", "Open in Files"))
-                            .on_click(cx.listener(|d, _, w, cx| {
-                                let action =
-                                    ProcessAction::Files(d.terminal.entity_id(), d.path.clone());
-                                let owner = d.owner.clone();
-                                w.defer(cx, move |w, cx| {
-                                    w.close_dialog(cx);
-                                    owner.update(cx, |p, cx| p.process_action(action, w, cx));
-                                });
-                            })),
-                    )
-                    .child(if root {
-                        visual::root_identity(Button::new("disk-root").small().ghost(), cx)
-                    } else {
-                        Button::new("sudo-du")
-                            .tooltip(tr(
-                                "使用免密 sudo 分析此目录",
-                                "Analyze this directory with non-interactive sudo",
-                            ))
-                            .small()
-                            .outline()
-                            .when(self.sudo, |b| b.primary())
-                            .disabled(busy)
-                            .label(if self.sudo { "✓ sudo" } else { "sudo" })
-                            .on_click(cx.listener(|d, _, _, cx| {
-                                d.sudo = !d.sudo;
-                                cx.notify()
-                            }))
-                    });
-                let total = self
-                    .entries
-                    .iter()
-                    .map(|e| e.0)
-                    .fold(0u64, u64::saturating_add);
-                let mut list = visual::detail_section(cx)
-                    .gap_2()
-                    .child(
-                        h_flex()
-                            .justify_between()
-                            .child(tr("目录分析", "Directory analysis"))
-                            .child(self.action(tr("开始分析", "Analyze"), cx)),
-                    )
-                    .child(tools)
-                    .when(!self.status.is_empty(), |v| {
-                        v.child(div().text_sm().text_color(muted).child(
-                            if self.entries.is_empty() {
-                                self.status.clone()
-                            } else {
-                                format!(
-                                    "{} · {} {}",
-                                    self.status,
-                                    tr("子目录合计", "Subdirectory total"),
-                                    format_bytes(total)
-                                )
-                            },
-                        ))
-                    })
-                    .when(!self.entries.is_empty(), |v| {
-                        let sort = |by_name: bool, label: &'static str| {
-                            Button::new(if by_name { "sort-name" } else { "sort-size" })
-                                .small()
-                                .ghost()
-                                .label(format!(
-                                    "{} {}",
-                                    label,
-                                    if self.by_name != by_name {
-                                        ""
-                                    } else if by_name != self.reverse {
-                                        "↑"
-                                    } else {
-                                        "↓"
-                                    }
-                                ))
-                                .on_click(cx.listener(move |d, _, _, cx| {
-                                    d.reverse = d.by_name == by_name && !d.reverse;
-                                    d.by_name = by_name;
-                                    cx.notify()
-                                }))
-                        };
-                        v.child(
-                            h_flex()
-                                .text_sm()
-                                .text_color(muted)
-                                .child(h_flex().flex_1().child(sort(true, tr("目录", "Directory"))))
-                                .child(
-                                    h_flex()
-                                        .w(px(120.))
-                                        .justify_end()
-                                        .pr_3()
-                                        .child(sort(false, tr("大小", "Size"))),
-                                )
-                                .child(
-                                    div()
-                                        .w(px(180.))
-                                        .text_right()
-                                        .child(tr("子目录占比", "Share")),
-                                ),
-                        )
-                    });
-                let mut rows: Vec<_> = self.entries.iter().collect();
-                if self.by_name {
-                    rows.sort_unstable_by(|a, b| a.1.cmp(&b.1));
-                }
-                if self.reverse {
-                    rows.reverse();
-                }
-                for (i, (bytes, name)) in rows.into_iter().take(500).enumerate() {
-                    let target = name.clone();
-                    let menu_path = target.clone();
-                    let view = cx.entity().downgrade();
-                    let is_selected = self.selected.as_ref() == Some(name);
-                    let mark = visual::selected(cx);
-                    list = list.child(
-                        h_flex()
-                            .id(("dir", i))
-                            .rounded_sm()
-                            .when(is_selected, |v| v.bg(mark))
-                            .child(
-                                Icon::new(IconName::FolderOpen)
-                                    .size(px(15.))
-                                    .text_color(rgb(0xd69226)),
-                            )
-                            .gap_1()
-                            .py_1()
-                            .cursor_pointer()
-                            .hover({
-                                let bg = if is_selected { mark } else { visual::hover(cx) };
-                                move |v| v.bg(bg)
-                            })
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .truncate()
-                                    .child(name.rsplit('/').next().unwrap_or(name).to_owned()),
-                            )
-                            .child(
-                                div()
-                                    .w(px(120.))
-                                    .text_right()
-                                    .pr_3()
-                                    .child(format_bytes(*bytes)),
-                            )
-                            .child(
-                                h_flex()
-                                    .gap_2()
-                                    .w(px(180.))
-                                    .child(div().flex_1().child(bar(percentage(*bytes, total))))
-                                    .child(
-                                        div().w(px(60.)).text_right().child(share(*bytes, total)),
-                                    ),
-                            )
-                            .on_click(cx.listener(move |d, e: &gpui_kit::ClickEvent, _, cx| {
-                                d.selected = Some(target.clone());
-                                cx.notify();
-                                if e.click_count() == 2 {
-                                    d.path = target.clone();
-                                    d.run(cx)
-                                }
-                            }))
-                            .context_menu(move |mut menu, _, cx| {
-                                let _ = view.update(cx, |d, cx| {
-                                    d.selected = Some(menu_path.clone());
-                                    cx.notify()
-                                });
-                                for (i, label) in [
-                                    tr("在文件中打开", "Open in Files"),
-                                    tr("在终端进入此目录", "Open in terminal"),
-                                    tr("复制路径", "Copy path"),
-                                ]
-                                .into_iter()
-                                .enumerate()
-                                {
-                                    let path = menu_path.clone();
-                                    let weak = view.clone();
-                                    menu = menu.item(PopupMenuItem::new(label).on_click(
-                                        move |_, w, cx| {
-                                            if i == 2 {
-                                                cx.write_to_clipboard(ClipboardItem::new_string(
-                                                    path.clone(),
-                                                ));
-                                                return;
-                                            }
-                                            let path = path.clone();
-                                            let weak = weak.clone();
-                                            w.defer(cx, move |w, cx| {
-                                                let Some(d) = weak.upgrade() else { return };
-                                                let d = d.read(cx);
-                                                if !d.valid(cx) {
-                                                    return;
-                                                }
-                                                let id = d.terminal.entity_id();
-                                                let owner = d.owner.clone();
-                                                w.close_dialog(cx);
-                                                owner.update(cx, |p, cx| {
-                                                    p.process_action(
-                                                        if i == 0 {
-                                                            ProcessAction::Files(id, path)
-                                                        } else {
-                                                            ProcessAction::TerminalDir(id, path)
-                                                        },
-                                                        w,
-                                                        cx,
-                                                    )
-                                                });
-                                            });
-                                        },
-                                    ));
-                                }
-                                menu
-                            }),
-                    );
-                }
-                if self.entries.len() > 500 {
-                    list = list.child(tr("仅展示前 500 项", "Showing first 500 entries"));
-                }
-                body = body.child(list);
-            }
+            Page::Storage(_) => {}
         }
+        let content = if matches!(self.page, Page::Storage(_)) {
+            self.disk_view(cx).into_any_element()
+        } else {
+            v_flex()
+                .size_full()
+                .gap_2()
+                .child(top)
+                .child(
+                    div()
+                        .id("monitor-scroll")
+                        .test_support()
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scrollbar()
+                        .child(body),
+                )
+                .into_any_element()
+        };
         v_flex()
             .id("monitor-body")
             .test_support()
             .relative()
             .size_full()
             .gap_2()
-            .child(top)
-            .child(
-                div()
-                    .id("monitor-scroll")
-                    .test_support()
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scrollbar()
-                    .child(body),
-            )
+            .child(content)
             .child(
                 visual::resize_corner(cx)
                     .id("detail-resize")
@@ -1562,17 +1212,10 @@ impl Detail {
     fn action(&self, label: &'static str, cx: &Context<Self>) -> Div {
         h_flex().gap_2().child(
             Button::new("task")
-                .tooltip(if matches!(self.page, Page::Network(_)) {
-                    tr(
-                        "本机与 SSH 主机间双向测速，各 8 MiB，最长 45 秒",
-                        "SSH speed test, 8 MiB each way, up to 45 s",
-                    )
-                } else {
-                    tr(
-                        "统计当前文件系统的直接子目录，最长 120 秒",
-                        "Scan immediate subdirectories on this filesystem for up to 120 s",
-                    )
-                })
+                .tooltip(tr(
+                    "本机与 SSH 主机间双向测速，各 8 MiB，最长 45 秒",
+                    "SSH speed test, 8 MiB each way, up to 45 s",
+                ))
                 .small()
                 .primary()
                 .disabled(self.frozen.is_some() || !self.terminal.read(cx).is_connected())
@@ -1613,21 +1256,6 @@ mod tests {
         );
         assert!(delta([1; 5], [1; 5]).is_none());
         assert!(delta([10; 5], [1; 5]).is_none());
-    }
-    #[test]
-    fn directory_output_is_scoped_and_sorted() {
-        let (busybox, ok) = parse_du(b"KiB\n4\t/tmp/name with space\n8\t/tmp\n", "/tmp");
-        assert!(ok);
-        assert_eq!(busybox, vec![(4096, "/tmp/name with space".to_string())]);
-        let (v, ok) = parse_du(b"10\t/var/a b\0Twenty\t/var/b\0\xff\0\0", "/var");
-        assert!(!ok);
-        assert_eq!(v, vec![(10, "/var/a b".to_owned())]);
-        let (v, ok) = parse_du(b"1\t/a\x0032\t/b\x0040\t/\0", "/");
-        assert!(ok);
-        assert_eq!(v[0].1, "/b");
-        let (v, ok) = parse_du(b"9\t/foo/../etc\x008\t/foo/a\x002\t/foo/c", "/foo");
-        assert!(!ok);
-        assert_eq!(v.len(), 1);
     }
     #[test]
     fn jitter_skips_missing_pairs() {

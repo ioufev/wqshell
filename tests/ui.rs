@@ -1120,7 +1120,17 @@ fn connected_workspace_has_monitoring_connections_and_split_tools(cx: &mut TestA
             gpui_kit::component::WindowExt::close_dialog(window, cx);
             window.render_frame(cx);
         }
+        window.double_click("monitor-mount-columns", cx);
+        window.render_frame(cx);
+        assert!(window.find("disk-overview").visible());
+        gpui_kit::component::WindowExt::close_dialog(window,cx);
+        window.render_frame(cx);
         window.double_click(("monitor-mount", 0usize), cx);
+        window.render_frame(cx);
+        assert!(window.try_find("disk-overview").is_none());
+        window.click("all-disks",cx);
+        window.render_frame(cx);
+        assert!(window.find("disk-overview").visible());
         window.render_frame(cx);
         assert!(window.try_find("monitor-body").is_some());
         gpui_kit::component::WindowExt::close_dialog(window, cx);
@@ -1406,6 +1416,10 @@ fn settings_offer_system_light_and_dark_appearance(cx: &mut TestAppContext) {
         window.render_frame(cx);
         assert!(window.try_find("wqshell-about-content").is_some());
         assert!(window.try_find("wqshell-about-icon").is_some());
+        assert!(window.try_find("about-project-GPUI Kit").is_none());
+        window.click("open-about-projects", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("about-project-GPUI Kit").is_some());
         window.click("open-source-licenses", cx);
         window.render_frame(cx);
         assert!(window.find("open-source-license-projects").visible());
@@ -1433,8 +1447,9 @@ fn settings_offer_system_light_and_dark_appearance(cx: &mut TestAppContext) {
         window.render_frame(cx);
         assert!(window.try_find("wqshell-about-content").is_some());
 
-        assert!(window.try_find("about-project-GPUI Kit").is_some());
         window.click("open-about-projects", cx);
+        window.render_frame(cx);
+        window.click("tech-fonts", cx);
         window.render_frame(cx);
         assert!(window.try_find("wqshell-about-projects").is_some());
         assert!(window.try_find("about-project-Nerd Fonts").is_some());

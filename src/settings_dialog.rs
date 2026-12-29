@@ -1412,6 +1412,9 @@ fn about_content(cx: &App) -> impl IntoElement + use<> {
                         .font_weight(FontWeight::BOLD)
                         .child(crate::workspace::home::home_wordmark(dark)),
                 )
+                .child(div().text_sm().text_center().px_3().child(t!(
+                    "A cross-platform SSH client with remote file and Docker management."
+                )))
                 .child(crate::update::ui::version_label(arch, cx)),
         )
         .child(crate::update::ui::buttons(cx))
@@ -1433,104 +1436,29 @@ fn about_content(cx: &App) -> impl IntoElement + use<> {
                 .child(link("privacy", t!("Privacy").into(), "guide/privacy.html")),
         )
         .child(
-            v_flex()
-                .w_full()
-                .gap_2()
-                .child(
-                    div()
-                        .text_sm()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(t!("Core technologies")),
-                )
-                .child(
-                    div()
-                        .grid()
-                        .grid_cols(3)
-                        .gap_2()
-                        .w_full()
-                        .children(CORE.iter().map(|&(name, url, mark, light, night)| {
-                            project_tile(name, url, cx)
-                                .child(
-                                    Icon::default()
-                                        .data(mark)
-                                        .size(px(23.))
-                                        .text_color(rgb(if dark { night } else { light })),
-                                )
-                                .child(div().truncate().child(name))
-                        })),
-                ),
-        )
-        .child(
-            v_flex()
-                .w_full()
-                .gap_1()
-                .child(
-                    about_entry(
-                        "open-about-projects",
-                        IconName::Palette,
-                        t!("Fonts & design credits").into(),
-                        None,
-                        cx,
-                    )
-                    .on_click(|_, w, cx| open_about_projects(w, cx)),
-                )
-                .child(
-                    about_entry(
-                        "open-source-licenses",
-                        IconName::FileText,
-                        t!("Open-source licenses").into(),
-                        Some(license_groups().iter().map(|g| g.3.len()).sum()),
-                        cx,
-                    )
-                    .on_click(|_, w, cx| open_source_licenses(w, cx)),
-                ),
-        )
-        .child(
-            div()
-                .text_xs()
+            Button::new("open-about-projects")
+                .small()
+                .ghost()
                 .text_color(muted)
-                .child("© 2026 WqShell Contributors"),
+                .label(t!("Technology & open source"))
+                .child(Icon::new(IconName::ChevronRight).small())
+                .on_click(|_, w, cx| open_technology(w, cx)),
         )
-}
-
-fn about_entry(
-    id: &'static str,
-    icon: IconName,
-    label: SharedString,
-    count: Option<usize>,
-    cx: &App,
-) -> impl StatefulInteractiveElement + IntoElement + use<> {
-    let hover = cx.theme().accent;
-    h_flex()
-        .id(id)
-        .test_support()
-        .w_full()
-        .cursor_pointer()
-        .px_2()
-        .py_1p5()
-        .rounded_md()
-        .gap_2()
-        .items_center()
-        .text_sm()
-        .hover(move |v| v.bg(hover))
         .child(
-            Icon::new(icon)
+            Button::new("project-license")
+                .ghost()
                 .small()
-                .text_color(cx.theme().muted_foreground),
-        )
-        .child(div().flex_1().child(label))
-        .when_some(count, |v, n| {
-            v.child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(n.to_string()),
-            )
-        })
-        .child(
-            Icon::new(IconName::ChevronRight)
-                .small()
-                .text_color(cx.theme().muted_foreground),
+                .text_color(muted)
+                .label(t!("Licensed under GNU GPL v3"))
+                .on_click(|_, w, cx| {
+                    open_license_notice(
+                        "WqShell",
+                        "GPL-3.0-only",
+                        include_str!("../LICENSE"),
+                        w,
+                        cx,
+                    )
+                }),
         )
 }
 
@@ -1591,7 +1519,7 @@ fn project_tile(
         .group(name)
         .w_full()
         .min_w_0()
-        .h(px(44.))
+        .h(px(62.))
         .rounded_lg()
         .px_2()
         .gap_2()
@@ -1621,7 +1549,7 @@ fn project_tile(
         )
 }
 
-fn open_about_projects(window: &mut Window, cx: &mut App) {
+fn technology_content(page: usize, cx: &App) -> Div {
     const FONTS: &[(&str, &str, &str)] = &[
         (
             "DejaVu Fonts",
@@ -1645,90 +1573,100 @@ fn open_about_projects(window: &mut Window, cx: &mut App) {
             "https://github.com/JetBrains/JetBrainsMono",
         ),
     ];
-    const REFERENCES: &[(&str, &str)] = &[
-        ("ShellRS", "https://github.com/since2006/shell-rs"),
-        ("Netcatty", "https://github.com/binaricat/Netcatty"),
-        ("FinalShell", "https://www.hostbuf.com/"),
-        ("Finallyshell", "https://github.com/TooonyChen/finallyshell"),
-        ("Tabby", "https://github.com/Eugeny/tabby"),
-        (
-            "IntelliJ IDEA",
-            "https://github.com/JetBrains/intellij-community",
-        ),
-    ];
 
-    window.open_dialog(cx, |dialog, window, _| {
-        dialog
-            .title(t!("Fonts & design credits"))
-            .width((window.viewport_size().width - px(48.)).min(px(580.)))
-            .content(|body, window, cx| {
-                let muted = cx.theme().muted_foreground;
-                body.child(
-                    v_flex()
-                        .id("wqshell-about-projects")
-                        .test_support()
-                        .gap_3()
-                        .max_h((window.viewport_size().height - px(130.)).max(px(100.)))
-                        .overflow_y_scroll()
-                        .child(
-                            div()
-                                .text_sm()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(t!("Typefaces")),
-                        )
-                        .child(
-                            div()
-                                .grid()
-                                .grid_cols(if window.viewport_size().width < px(540.) {
-                                    1
-                                } else {
-                                    2
-                                })
-                                .gap_2()
-                                .w_full()
-                                .flex_none()
-                                .children(FONTS.iter().map(|&(name, family, url)| {
-                                    project_tile(name, url, cx)
-                                        .child(
-                                            div()
-                                                .font_family(family)
-                                                .text_color(cx.theme().primary)
-                                                .text_size(px(16.))
-                                                .child("Aa 0O1l"),
-                                        )
-                                        .child(div().truncate().child(name))
-                                })),
-                        )
-                        .child(
-                            div()
-                                .mt_1()
-                                .text_sm()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(t!("Design references")),
-                        )
-                        .child(h_flex().flex_wrap().gap_1().children(REFERENCES.iter().map(
-                            |&(name, url)| {
-                                Button::new(name)
-                                    .small()
-                                    .custom(
-                                        gpui_kit::component::button::ButtonCustomVariant::new(cx)
-                                            .foreground(muted)
-                                            .hover_foreground(cx.theme().primary),
-                                    )
-                                    .label(name)
-                                    .tooltip(url)
-                                    .on_click(move |_, _, cx| cx.open_url(url))
-                            },
-                        )))
-                        .child(
-                            div()
-                                .text_sm()
-                                .text_color(muted)
-                                .child(t!("Thank you to everyone who contributes to open source.")),
-                        ),
+    let muted = cx.theme().muted_foreground;
+    let dark = cx.theme().is_dark();
+    if page == 0 {
+        return div()
+            .grid()
+            .grid_cols(2)
+            .gap_3()
+            .w_full()
+            .children(CORE.iter().map(|&(name, url, mark, light, night)| {
+                let purpose = match name {
+                    "Rust" => t!("Programming language"),
+                    "GPUI Kit" => t!("Native interface components"),
+                    "Alacritty" => t!("Terminal emulation"),
+                    "libgit2" => t!("Git operations"),
+                    "OpenSSL" => t!("TLS and cryptography"),
+                    _ => t!("Terminal color schemes"),
+                };
+                project_tile(name, url, cx)
+                    .child(
+                        Icon::default()
+                            .data(mark)
+                            .size(px(26.))
+                            .text_color(rgb(if dark { night } else { light })),
+                    )
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .child(div().font_weight(FontWeight::SEMIBOLD).child(name))
+                            .child(div().truncate().text_color(muted).child(purpose)),
+                    )
+            }));
+    }
+    v_flex()
+        .gap_2()
+        .w_full()
+        .children(FONTS.iter().map(|&(name, family, url)| {
+            project_tile(name, url, cx)
+                .child(div().w(px(176.)).truncate().child(family))
+                .child(
+                    div()
+                        .font_family(family)
+                        .flex_1()
+                        .truncate()
+                        .text_size(px(16.))
+                        .child("AaBbCc  0123456789  0O1l"),
                 )
-            })
-    });
+        }))
+        .child(
+            h_flex()
+                .items_center()
+                .gap_3()
+                .p_2()
+                .text_sm()
+                .child(t!("Host system icons"))
+                .children(
+                    [
+                        (
+                            include_bytes!("../assets/host-icons/ubuntu.svg").as_slice(),
+                            0xed602b,
+                        ),
+                        (
+                            include_bytes!("../assets/host-icons/debian-compact.svg").as_slice(),
+                            0xe94b70,
+                        ),
+                        (
+                            include_bytes!("../assets/host-icons/fedora.svg").as_slice(),
+                            0x4889d5,
+                        ),
+                    ]
+                    .into_iter()
+                    .map(|(data, color)| {
+                        Icon::default()
+                            .data(data)
+                            .size(px(21.))
+                            .text_color(rgb(color))
+                    }),
+                ),
+        )
+        .child(
+            h_flex()
+                .items_center()
+                .gap_3()
+                .p_2()
+                .text_sm()
+                .child("Nerd Fonts")
+                .child(
+                    div()
+                        .font_family("DejaVuSansM Nerd Font Mono")
+                        .text_size(px(18.))
+                        .child("            "),
+                ),
+        )
 }
 
 macro_rules! license_text {
@@ -1942,26 +1880,73 @@ fn license_groups() -> [(std::borrow::Cow<'static, str>, IconName, u32, NoticeLi
 }
 
 struct LicenseBrowser {
+    tab: usize,
     search: Entity<InputState>,
 }
 
-fn open_source_licenses(window: &mut Window, cx: &mut App) {
+fn open_technology(window: &mut Window, cx: &mut App) {
     let view = cx.new(|cx: &mut Context<LicenseBrowser>| {
         let search = cx
             .new(|cx| InputState::new(window, cx).placeholder(t!("Search projects or licenses…")));
         cx.observe(&search, |_, _, cx| cx.notify()).detach();
-        LicenseBrowser { search }
+        LicenseBrowser { search, tab: 0 }
     });
     window.open_dialog(cx, move |dialog, window, _| {
         dialog
-            .title(t!("Open-source licenses"))
-            .width((window.viewport_size().width - px(48.)).min(px(680.)))
+            .title(t!("Technology & open source"))
+            .width((window.viewport_size().width - px(48.)).min(px(720.)))
             .child(view.clone())
     });
 }
 
 impl Render for LicenseBrowser {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let height = (window.viewport_size().height - px(145.)).clamp(px(150.), px(485.));
+        let panel = v_flex()
+            .id("wqshell-about-projects")
+            .test_support()
+            .gap_3()
+            .h(height)
+            .child(
+                h_flex().flex_wrap().gap_1().children(
+                    [
+                        ("tech-stack", t!("Core technologies")),
+                        ("tech-fonts", t!("Fonts & icons")),
+                        ("open-source-licenses", t!("Open-source licenses")),
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, (id, title))| {
+                        Button::new(id)
+                            .small()
+                            .ghost()
+                            .selected(index == self.tab)
+                            .label(title)
+                            .on_click(cx.listener(move |this, _, w, cx| {
+                                w.blur(cx);
+                                this.tab = index;
+                                cx.notify()
+                            }))
+                    }),
+                ),
+            );
+        if self.tab != 2 {
+            return panel
+                .child(
+                    div()
+                        .id("technology-scroll")
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .child(technology_content(self.tab, cx)),
+                )
+                .into_any_element();
+        }
+        panel.child(self.licenses(window, cx)).into_any_element()
+    }
+}
+impl LicenseBrowser {
+    fn licenses(&self, window: &Window, cx: &App) -> impl IntoElement + use<> {
         let query = self.search.read(cx).value().trim().to_lowercase();
         let mut list = v_flex()
             .id("open-source-license-projects")
@@ -1969,7 +1954,7 @@ impl Render for LicenseBrowser {
             .gap_4()
             .pr_2()
             .pb_2()
-            .max_h((window.viewport_size().height - px(188.)).clamp(px(90.), px(490.)))
+            .max_h((window.viewport_size().height - px(246.)).clamp(px(68.), px(385.)))
             .overflow_y_scroll();
         let mut count = 0;
         for (title, icon, color, entries) in license_groups() {

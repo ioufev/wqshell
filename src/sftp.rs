@@ -763,6 +763,7 @@ pub struct SftpView {
     listing_path: Option<String>,
     deleting: Option<Arc<mutations::Deletion>>,
     pending_reveal: Option<String>,
+    initial_action: Option<(bool, AnyWindowHandle)>,
     tree_request: u64,
     change_download_directory: Option<ChangeDownloadDirectory>,
     pub(crate) directory_query: Option<DirectoryQuery>,
@@ -825,6 +826,7 @@ impl SftpView {
             listing_path: None,
             deleting: None,
             pending_reveal: None,
+            initial_action: None,
             tree_request: 0,
             change_download_directory: None,
             directory_query: None,
@@ -955,7 +957,8 @@ impl SftpView {
             }
         }
         if let Some(path) = self.pending_reveal.take() {
-            self.reveal_path(path, cx);
+            let action = self.initial_action.take();
+            self.reveal_path(path, action, cx);
         }
         cx.notify();
     }
@@ -1190,7 +1193,12 @@ impl SftpView {
         self.path_input_path = Some(path);
     }
 
-    pub(crate) fn reveal_path(&mut self, path: String, cx: &mut Context<Self>) {
+    pub(crate) fn reveal_path(
+        &mut self,
+        path: String,
+        action: Option<(bool, AnyWindowHandle)>,
+        cx: &mut Context<Self>,
+    ) {
         if self.switching_identity
             || self.deleting.is_some()
             || self.transfers.read(cx).active.is_some()
@@ -1204,6 +1212,7 @@ impl SftpView {
         }
         // Initial connection owns the view until set_initial_listing completes.
         if self.home_path.is_none() && self.remote.loading {
+            self.initial_action = action;
             self.pending_reveal = Some(path);
             return;
         }
@@ -1238,7 +1247,33 @@ impl SftpView {
                     this.pending_reveal = file;
                     (request, dir, entries)
                 });
+                let target = error_path.clone();
+                let ok = result.is_ok();
                 this.set_remote_listing(request, error_path, result, None, cx);
+                if ok
+                    && let Some((download, handle)) = action
+                    && let Some(entry) = this
+                        .remote
+                        .entries
+                        .iter()
+                        .find(|e| e.path == target && !e.is_dir && !e.is_symlink)
+                        .cloned()
+                {
+                    if download {
+                        this.choose_download_entry(entry, cx);
+                    } else {
+                        let view = cx.entity().downgrade();
+                        cx.defer(move |cx| {
+                            let _ = handle.update(cx, |_, window, cx| {
+                                let _ = view.update(cx, |this, cx| {
+                                    if this.listing_request == request {
+                                        this.open_text_entry(entry, window, cx)
+                                    }
+                                });
+                            });
+                        });
+                    }
+                }
             },
             cx,
         );

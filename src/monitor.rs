@@ -658,6 +658,7 @@ type SystemDetected = Box<dyn Fn(&Host, &str, &str, &mut App)>;
 pub(crate) enum ProcessAction {
     List,
     Files(EntityId, String),
+    DiskFile(EntityId, String, bool),
     TerminalDir(EntityId, String),
     SortByCpu(bool),
     Detail(crate::workspace::ProcessInfo, Option<EntityId>),
@@ -1413,7 +1414,7 @@ impl MonitorPanel {
             }
             Some(Selection::Disk(p)) => {
                 if let Some(x) = m.mounts.iter().find(|x| x.path == *p) {
-                    self.show_detail(detail::Page::Storage(x.clone()), w, cx)
+                    self.show_detail(detail::Page::Storage(Some(x.clone())), w, cx)
                 }
             }
             Some(Selection::Process(pid, start)) => {
@@ -2063,6 +2064,14 @@ this.pick(item.clone(),e.click_count() as usize,window,cx);
                 v_flex()
                     .id("monitor-mounts")
                     .test_support()
+                    .on_click(cx.listener(|this, e: &gpui_kit::ClickEvent, w, cx| {
+                        cx.stop_propagation();
+                        this.selection = None;
+                        cx.notify();
+                        if e.click_count() == 2 {
+                            this.show_detail(detail::Page::Storage(None), w, cx);
+                        }
+                    }))
                     .gap_1()
                     .p_2()
                     .rounded_md()
@@ -2074,6 +2083,7 @@ this.pick(item.clone(),e.click_count() as usize,window,cx);
                             .text_xs()
                             .text_color(cx.theme().muted_foreground)
                             .id("monitor-mount-columns")
+                            .test_support()
                             .items_center()
                             .on_drag_move(cx.listener(
                                 |this, drag: &DragMoveEvent<MountColumnDrag>, _, cx| {

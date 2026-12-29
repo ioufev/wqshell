@@ -747,7 +747,7 @@ struct ToolState {
     tunnels: HashMap<String, TunnelState>,
     reconnect_tunnels: Option<BTreeSet<String>>,
     reconnect_files_path: Option<String>,
-    pending_reveal: Option<String>,
+    pending_reveal: Option<(String, Option<(bool, AnyWindowHandle)>)>,
     resume_file_transfer: bool,
 }
 
@@ -1098,6 +1098,24 @@ impl Workspace {
                                     tab,
                                     &terminal_directory_command(&path),
                                     true,
+                                    window,
+                                    cx,
+                                );
+                            }
+                        }
+                        ProcessAction::DiskFile(id, path, download) => {
+                            if let Some(tab) = this.active_terminal_id()
+                                && this
+                                    .tool_states
+                                    .get(&tab)
+                                    .and_then(|state| state.terminal.as_ref())
+                                    .map(Entity::entity_id)
+                                    == Some(id)
+                            {
+                                this.reveal_host_entry(
+                                    tab,
+                                    path,
+                                    Some((download, window.window_handle())),
                                     window,
                                     cx,
                                 );
@@ -2020,13 +2038,23 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.reveal_host_entry(tab, path, None, window, cx);
+    }
+    fn reveal_host_entry(
+        &mut self,
+        tab: usize,
+        path: String,
+        action: Option<(bool, AnyWindowHandle)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.activate_tool(tab, ToolKind::Files, window, cx);
         if let Some(index) = self.files_tab_index(tab)
             && let TabState::Sftp(view) = &self.tabs[index].state
         {
-            view.update(cx, |view, cx| view.reveal_path(path, cx));
+            view.update(cx, |view, cx| view.reveal_path(path, action, cx));
         } else {
-            self.tool_states.entry(tab).or_default().pending_reveal = Some(path);
+            self.tool_states.entry(tab).or_default().pending_reveal = Some((path, action));
         }
     }
 
@@ -3446,8 +3474,8 @@ impl Workspace {
                         cx,
                     );
                 });
-                if let Some(path) = reveal {
-                    view.update(cx, |view, cx| view.reveal_path(path, cx));
+                if let Some((path, action)) = reveal {
+                    view.update(cx, |view, cx| view.reveal_path(path, action, cx));
                 }
                 Self::bind_files_workspace(&view, terminal_id, cx.entity().downgrade(), cx);
                 tab.state = TabState::Sftp(view.clone());

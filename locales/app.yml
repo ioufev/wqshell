@@ -1893,16 +1893,10 @@ _version: 2
 "Powered by {software}":
   en: "Powered by {software}"
   zh-CN: "由{software}提供支持"
-"Fonts & design credits":
-  en: "Fonts & design credits"
-  zh-CN: "字体与设计致谢"
 "Core technologies":
   en: "Core technologies"
   zh-CN: "核心技术"
 
-"Design references":
-  en: "Design references"
-  zh-CN: "设计参考"
 
 "Log":
   en: "Log"
@@ -5464,9 +5458,6 @@ _version: 2
   en: "General licenses"
   zh-CN: "通用许可证"
 
-"Thank you to everyone who contributes to open source.":
-  en: "Thank you to everyone who contributes to open source."
-  zh-CN: "感谢每一位为开源社区作出贡献的开发者。"
 
 "Sustained CPU (min:sec)":
   en: "Sustained CPU (min:sec)"
@@ -5534,3 +5525,47 @@ _version: 2
 "No matching licenses":
   en: "No matching licenses"
   zh-CN: "未找到匹配的许可证"
+
+"Technology & open source":
+  en: "Technology & open source"
+  zh-CN: "技术与开源信息"
+
+"Licensed under GNU GPL v3":
+  en: "Licensed under GNU GPL v3"
+  zh-CN: "基于 GNU GPL v3 许可证发布"
+
+"A cross-platform SSH client with remote file and Docker management.":
+  en: "A cross-platform SSH client with remote file and Docker management."
+  zh-CN: "一款集成 SSH 终端、远程文件管理和 Docker 管理的跨平台客户端。"
+
+"Programming language":
+  en: "Programming language"
+  zh-CN: "编程语言"
+
+"Native interface components":
+  en: "Native interface components"
+  zh-CN: "原生界面组件"
+
+"Terminal emulation":
+  en: "Terminal emulation"
+  zh-CN: "终端模拟"
+
+"Git operations":
+  en: "Git operations"
+  zh-CN: "Git 操作"
+
+"TLS and cryptography":
+  en: "TLS and cryptography"
+  zh-CN: "TLS 与加密支持"
+
+"Terminal color schemes":
+  en: "Terminal color schemes"
+  zh-CN: "终端配色方案"
+
+"Fonts & icons":
+  en: "Fonts & icons"
+  zh-CN: "字体与图标"
+
+"Host system icons":
+  en: "Host system icons"
+  zh-CN: "主机系统图标"
