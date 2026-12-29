@@ -122,6 +122,27 @@ pub(super) fn run_for_setup(
         }
     }
 
+    // An OAuth retry must not create another dataset under a different account.
+    if !previously_saved
+        && saved_token.is_some()
+        && config::load(path)?.is_some_and(|s| &s.location == location)
+    {
+        let exists = match location {
+            Location::Gist(id) => backend::Gist::find_owned(&token, &proxy, Some(id))?.is_some(),
+            Location::GoogleDrive => {
+                cloud::Cloud::new(cloud::Service::GoogleDrive(&token), &proxy)?
+                    .has_drive_snapshot(&token)?
+            }
+            _ => true,
+        };
+        ensure!(
+            exists,
+            "{}",
+            crate::i18n::t!(
+                "The original sync file was not found. Reauthorize the original account."
+            )
+        );
+    }
     let mut backend: Box<dyn Backend> = match location {
         #[cfg(test)]
         Location::Folder(path) => Box::new(backend::Folder(path.to_owned(), 0)),

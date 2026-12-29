@@ -550,6 +550,7 @@ impl ProcessUids {
 
 #[derive(Clone, Debug)]
 pub(crate) struct ProcessInfo {
+    pub(crate) pressure: crate::monitor::Pressure,
     pub(crate) pid: u32,
     pub(crate) user: String,
     pub(crate) uids: ProcessUids,
@@ -2647,12 +2648,14 @@ impl Workspace {
                             );
                             for process in &mut rows {
                                 if let Ok(start) = process.started.parse::<u64>()
-                                    && let Some(&(cpu, memory)) = samples.get(&(process.pid, start))
+                                    && let Some(&(cpu, memory, pressure)) =
+                                        samples.get(&(process.pid, start))
                                 {
                                     if cpu.is_finite() {
                                         process.cpu = cpu;
                                     }
                                     process.memory = memory;
+                                    process.pressure = pressure;
                                     if total > 0 {
                                         process.memory_percent =
                                             100. * memory as f32 / total as f32;
@@ -7268,7 +7271,10 @@ impl Workspace {
                                                 .overflow_hidden()
                                                 .gap_2()
                                                 .tooltip({
-                                                    let command = process.command.clone();
+                                                    let mut command = process.command.clone();
+                                                    if let Some(hint) = process.pressure.hint() {
+                                                        command.push_str(&format!(" · {hint}"));
+                                                    }
                                                     move |_, cx| {
                                                         cx.new(|_| Tooltip::new(command.clone()))
                                                             .into()
@@ -7308,7 +7314,7 @@ impl Workspace {
                                             .rounded_sm()
                                             .bg(visual::icon(cx).opacity(cpu_fill))
                                             .when(process.cpu == 0., |cell| cell.text_color(muted))
-                                            .child(format!("{:.1}%", process.cpu)),
+                                            .map(|v|crate::monitor::mark_resource(v,process.pressure.level(),process.pressure.spike[0],cx)).child(format!("{:.1}%", process.cpu)),
                                         widths,
                                     ),
                                 )
@@ -7321,7 +7327,7 @@ impl Workspace {
                                             .whitespace_nowrap()
                                             .rounded_sm()
                                             .bg(visual::usage_amber_meter().opacity(memory_fill))
-                                            .child(div().flex_none().child(memory_text))
+                                            .map(|v|crate::monitor::mark_resource(v,crate::monitor::memory_level(process.memory_percent),process.pressure.spike[1],cx)).child(div().flex_none().child(memory_text))
                                             .when_some(memory_percent, |cell, percent| {
                                                 cell.child(
                                                     div()
@@ -7817,6 +7823,7 @@ fn parse_processes(output: &str) -> Vec<ProcessInfo> {
                 let command = command.unwrap_or(name_or_command);
                 let memory = rss.parse::<u64>().ok()?.saturating_mul(1024);
                 return Some(ProcessInfo {
+                    pressure: Default::default(),
                     pid: pid.parse().ok()?,
                     user: user.to_string(),
                     uids,
@@ -7840,6 +7847,7 @@ fn parse_processes(output: &str) -> Vec<ProcessInfo> {
             let command = fields.collect::<Vec<_>>().join(" ");
             let memory = rss.saturating_mul(1024);
             Some(ProcessInfo {
+                pressure: Default::default(),
                 uids: Default::default(),
                 pid,
                 user,
@@ -9037,6 +9045,7 @@ mod tests {
     #[test]
     fn process_signal_commands_validate_identity_and_escape_quotes() {
         let process = ProcessInfo {
+            pressure: Default::default(),
             pid: 42,
             user: "deploy".into(),
             uids: Default::default(),

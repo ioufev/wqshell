@@ -262,7 +262,7 @@ fn action(id: &'static str, label: String, f: fn(&mut App)) -> Button {
 pub(crate) fn buttons(cx: &App) -> impl IntoElement + use<> {
     use gpui_kit::component::{
         ActiveTheme, Disableable,
-        menu::{DropdownMenu as _, PopupMenuItem},
+        menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem},
     };
     let state = cx.try_global::<State>();
     let busy = state.is_some_and(|s| s.checking || s.progress.is_some() || s.ready.is_some());
@@ -273,9 +273,7 @@ pub(crate) fn buttons(cx: &App) -> impl IntoElement + use<> {
         (Source::Github, "GitHub"),
     ];
     let current = channels.iter().find(|p| p.0 == source).unwrap().1;
-    let (version, build) = VERSION
-        .split_once('+')
-        .map_or((VERSION, None), |(v, b)| (v, Some(b)));
+    let version = VERSION.split('+').next().unwrap_or(VERSION);
     let row = |name: &'static str, value: &'static str| {
         h_flex()
             .justify_between()
@@ -286,10 +284,22 @@ pub(crate) fn buttons(cx: &App) -> impl IntoElement + use<> {
         .w_full()
         .gap_3()
         .text_sm()
-        .child(row(if zh() { "当前版本" } else { "Version" }, version))
-        .when_some(build, |card, b| {
-            card.child(row(if zh() { "构建编号" } else { "Build" }, b))
-        })
+        .child(
+            row(if zh() { "当前版本" } else { "Version" }, version)
+                .id("version-row")
+                .context_menu(|menu, _, _| {
+                    menu.item(
+                        PopupMenuItem::new(if zh() {
+                            "复制完整版本号"
+                        } else {
+                            "Copy full version"
+                        })
+                        .on_click(|_, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(VERSION.to_string()))
+                        }),
+                    )
+                }),
+        )
         .child(
             h_flex()
                 .justify_between()

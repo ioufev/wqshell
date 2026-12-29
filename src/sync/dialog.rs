@@ -268,6 +268,7 @@ fn build_form(
             cloud_cancel: None,
             github_code: None,
             github_attempt: 0,
+            reauthorizing: false,
             running: false,
             status: load_error.or(status),
             conflicts: Vec::new(),
@@ -321,6 +322,7 @@ pub(crate) struct SyncForm {
     cloud_cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
     github_code: Option<String>,
     github_attempt: u64,
+    reauthorizing: bool,
     running: bool,
     status: Option<(String, bool)>,
     conflicts: Vec<Conflict>,
@@ -440,8 +442,15 @@ impl SyncForm {
                         this.token.update(cx, |input, cx| {
                             input.set_value(std::mem::take(&mut *token), window, cx);
                         });
+                        if this.reauthorizing {
+                            this.reauthorizing = false;
+                            this.resume_sync(window, cx);
+                        }
                     }
-                    Err(error) => this.status = Some((error.to_string(), true)),
+                    Err(error) => {
+                        this.reauthorizing = false;
+                        this.status = Some((error.to_string(), true));
+                    }
                 }
                 cx.notify();
             });
@@ -497,8 +506,15 @@ impl SyncForm {
                         this.token.update(cx, |input, cx| {
                             input.set_value(std::mem::take(&mut *token), window, cx)
                         });
+                        if this.reauthorizing {
+                            this.reauthorizing = false;
+                            this.resume_sync(window, cx);
+                        }
                     }
-                    Err(error) => this.status = Some((error.to_string(), true)),
+                    Err(error) => {
+                        this.reauthorizing = false;
+                        this.status = Some((error.to_string(), true));
+                    }
                 }
                 cx.notify();
             });
@@ -507,6 +523,12 @@ impl SyncForm {
         cx.notify();
     }
 
+    fn resume_sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let create = self.provider == Provider::Gist
+            && self.setup != Some(Setup::Join)
+            && self.destination.read(cx).value().trim().is_empty();
+        self.submit(create, window, cx);
+    }
     fn submit(&mut self, create: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.running {
             return;
@@ -800,7 +822,7 @@ impl SyncForm {
             }) => unreachable!(),
             Err(error) => {
                 self.clear_conflicts();
-                self.status = Some((error.to_string(), true));
+                self.status = Some((issues::error_detail(&error), true));
             }
         }
     }
@@ -2077,9 +2099,20 @@ mod tests {
             window.click("quick-sync-review", cx);
             window.render_frame(cx);
             assert!(window.try_find("sync-copy-error").is_some());
+            form.update(cx, |f, cx| {
+                f.provider = super::Provider::Gist;
+                f.reauthorizing = true;
+                f.running = true;
+                f.github_code = Some("TEST-CODE".into());
+                cx.notify();
+            });
+            window.render_frame(cx);
+            assert!(window.try_find("reauth-open").is_some());
             window.click("sync-issue-cancel", cx);
             window.render_frame(cx);
             form.update(cx, |f, cx| {
+                assert!(!f.running && !f.reauthorizing && f.github_code.is_none());
+                assert_eq!(f.github_attempt, 1);
                 let items = ["host-a", "host-b"].map(|name| Conflict {
                     path: vec!["remote".into(), "hosts".into(), name.into(), "name".into()],
                     object_name: Some(name.into()),

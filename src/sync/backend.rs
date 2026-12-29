@@ -269,6 +269,14 @@ impl<'a> Gist<'a> {
     }
 
     pub fn find(token: &str, proxy: &super::proxy::Settings) -> Result<Option<String>> {
+        Self::find_owned(token, proxy, None)
+    }
+
+    pub(super) fn find_owned(
+        token: &str,
+        proxy: &super::proxy::Settings,
+        expected: Option<&str>,
+    ) -> Result<Option<String>> {
         #[derive(Deserialize)]
         struct Listed {
             id: String,
@@ -296,6 +304,12 @@ impl<'a> Gist<'a> {
             let last = items.len() < 100;
             for item in items {
                 if !item.public && item.files.contains_key(SYNC_FILE) {
+                    if let Some(id) = expected {
+                        if id == item.id {
+                            return Ok(Some(item.id));
+                        }
+                        continue;
+                    }
                     ensure!(
                         found.is_none(),
                         "{}",
@@ -370,23 +384,10 @@ fn credentials(token: &str) -> RemoteCallbacks<'_> {
 }
 
 fn gist_transport_error(stage: &str, error: git2::Error) -> anyhow::Error {
-    let advice = match error.class() {
-        git2::ErrorClass::Os | git2::ErrorClass::Net => {
-            crate::i18n::t!(
-                "Check access to gist.github.com and the proxy in Connection and network."
-            )
-        }
-        _ => std::borrow::Cow::Borrowed(""),
-    };
-    anyhow!(
-        "{stage}: {}{advice}",
-        error.message(),
-        advice = if advice.is_empty() {
-            String::new()
-        } else {
-            format!("\n{advice}")
-        }
-    )
+    if error.code() == git2::ErrorCode::Auth {
+        return anyhow!("{stage}: authentication failed ({})", error.message());
+    }
+    anyhow!("{stage}: {}", error.message())
 }
 
 impl Backend for Gist<'_> {

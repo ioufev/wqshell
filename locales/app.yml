@@ -5467,3 +5467,63 @@ _version: 2
 "Thank you to everyone who contributes to open source.":
   en: "Thank you to everyone who contributes to open source."
   zh-CN: "感谢每一位为开源社区作出贡献的开发者。"
+
+"Sustained CPU (min:sec)":
+  en: "Sustained CPU (min:sec)"
+  zh-CN: "CPU 持续高占用（分:秒）"
+
+"The original sync file was not found. Reauthorize the original account.":
+  en: "The original sync file was not found. Reauthorize the original account."
+  zh-CN: "未找到原同步文件，请使用原账号重新授权。"
+
+"Authorization is no longer valid. Reauthorize the original account to continue syncing.":
+  en: "Authorization is no longer valid. Reauthorize the original account to continue syncing."
+  zh-CN: "当前授权已失效，请使用原账号重新授权后继续同步。"
+
+"Check the S3 access key and update its secret.":
+  en: "Check the S3 access key and update its secret."
+  zh-CN: "请检查 S3 访问密钥 ID，并输入新的密钥。"
+
+"Check your WebDAV account and enter a new app password.":
+  en: "Check your WebDAV account and enter a new app password."
+  zh-CN: "请检查 WebDAV 账号，并输入新的应用密码。"
+
+"S3 denied access. Check the key and bucket permissions.":
+  en: "S3 denied access. Check the key and bucket permissions."
+  zh-CN: "S3 拒绝访问，请检查存储桶权限或输入新的访问密钥。"
+
+"Access denied. Check permissions or service restrictions.":
+  en: "Access denied. Check permissions or service restrictions."
+  zh-CN: "访问被拒绝，请检查账号权限或服务访问限制。"
+
+"Sync file not found. Check your account and storage location.":
+  en: "Sync file not found. Check your account and storage location."
+  zh-CN: "找不到同步文件，请确认账号和存储位置。"
+
+"The remote file changed. Retry to compare again.":
+  en: "The remote file changed. Retry to compare again."
+  zh-CN: "远端文件已更新，请重试以重新比较。"
+
+"Too many requests. Please try again later.":
+  en: "Too many requests. Please try again later."
+  zh-CN: "请求过于频繁，请稍后重试。"
+
+"The sync service is temporarily unavailable. Try again later.":
+  en: "The sync service is temporarily unavailable. Try again later."
+  zh-CN: "同步服务暂时不可用，请稍后重试。"
+
+"Waiting for authorization…":
+  en: "Waiting for authorization…"
+  zh-CN: "等待授权…"
+
+"Reauthorize":
+  en: "Reauthorize"
+  zh-CN: "重新授权"
+
+"Update and retry":
+  en: "Update and retry"
+  zh-CN: "更新并重试"
+
+"Authorization canceled.":
+  en: "Authorization canceled."
+  zh-CN: "已取消授权。"

@@ -31,7 +31,7 @@ use crate::visual;
 
 const LATENCY_COMMAND: &str = "printf wqshell-latency";
 const PROCESS_MEMORY_COLUMN_WIDTH: f32 = 58.;
-const PROCESS_CPU_COLUMN_WIDTH: f32 = 46.;
+const PROCESS_CPU_COLUMN_WIDTH: f32 = 56.;
 // Keep one SSH channel open. Each sample covers the entire preceding interval.
 const CPU_STREAM: &str = r#"
 while read -r tag user nice system idle wait irq soft steal rest < /proc/stat; do
@@ -292,6 +292,7 @@ struct MonitorProcess {
     memory: u64,
     cpu: f32,
     name: String,
+    pressure: Pressure,
     activity: Option<ProcessActivity>,
     counter: Option<ProcessCounter>,
     ps_identity: Option<(u32, String)>,
@@ -317,7 +318,104 @@ struct ProcessActivity {
     memory_gain: u64,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Pressure {
+    seconds: [f32; 3],
+    pub(crate) spike: [bool; 2],
+}
+impl Pressure {
+    fn advance(&mut self, cpu: f32, elapsed: f32) {
+        for (duration, limit) in self.seconds.iter_mut().zip([80., 200., 400.]) {
+            // Only apply hysteresis once this level is visible.
+            if cpu >= limit || (*duration >= 5. && cpu >= limit * 0.9) {
+                *duration += elapsed;
+            } else {
+                *duration = 0.;
+            }
+        }
+    }
+    pub(crate) fn level(self) -> usize {
+        self.seconds
+            .iter()
+            .rposition(|&d| d >= 5.)
+            .map_or(0, |i| i + 1)
+    }
+    pub(crate) fn hint(self) -> Option<String> {
+        let seconds = self.seconds[0] as u64;
+        (seconds >= 5).then(|| {
+            format!(
+                "{} {}:{:02}",
+                t!("Sustained CPU (min:sec)"),
+                seconds / 60,
+                seconds % 60
+            )
+        })
+    }
+}
+pub(crate) fn memory_level(percent: f32) -> usize {
+    if percent >= 50. {
+        2
+    } else if percent >= 25. {
+        1
+    } else {
+        0
+    }
+}
+pub(crate) fn mark_resource<T: gpui_kit::Styled>(
+    cell: T,
+    level: usize,
+    spike: bool,
+    cx: &App,
+) -> T {
+    if level == 0 {
+        return if spike {
+            cell.bg(visual::usage_amber_meter().opacity(0.20))
+        } else {
+            cell
+        };
+    }
+    let dark = cx.theme().is_dark();
+    let ink = Hsla::from(rgb(match (level, dark) {
+        (1, true) => 0xffbd65,
+        (1, false) => 0xa64b00,
+        (2, true) => 0xff9292,
+        (2, false) => 0xc62935,
+        (_, true) => 0xffb1b1,
+        (_, false) => 0x991529,
+    }));
+    let cell = cell.text_color(ink);
+    match level {
+        1 => cell,
+        2 => cell.bg(ink.opacity(0.12)),
+        _ => cell
+            .bg(ink.opacity(0.18))
+            .font_weight(gpui_kit::FontWeight::BOLD),
+    }
+}
+
 fn update_process_activity(current: &mut SystemMetrics, previous: Option<&SystemMetrics>) {
+    // ps already reports percentages. Match by PID and start time, never by row.
+    if current.process_clock.is_none()
+        && let Some(old) = previous
+    {
+        let seconds = current
+            .sampled_at
+            .saturating_duration_since(old.sampled_at)
+            .as_secs_f32();
+        if (0.5..=20.).contains(&seconds) {
+            for p in &mut current.processes {
+                if p.ps_identity.is_some()
+                    && let Some(prev) = old
+                        .processes
+                        .iter()
+                        .find(|q| q.ps_identity == p.ps_identity)
+                {
+                    p.pressure = prev.pressure;
+                    p.pressure.advance(p.cpu, seconds);
+                }
+            }
+        }
+    }
     let Some((old, now, before)) =
         previous.and_then(|old| Some((old, current.process_clock?, old.process_clock?)))
     else {
@@ -353,6 +451,9 @@ fn update_process_activity(current: &mut SystemMetrics, previous: Option<&System
         let memory_gain = process.memory.saturating_sub(previous.memory);
         let cpu_spike = previous.cpu.is_finite() && process.cpu >= 50. && cpu_gain >= 30.;
         let memory_spike = memory_gain >= memory_threshold;
+        process.pressure = previous.pressure;
+        process.pressure.advance(process.cpu, seconds as f32);
+        process.pressure.spike = [cpu_spike, memory_spike];
         if cpu_spike || memory_spike {
             let cpu_gain = if cpu_spike { cpu_gain } else { 0. };
             let memory_gain = if memory_spike { memory_gain } else { 0 };
@@ -367,6 +468,7 @@ fn update_process_activity(current: &mut SystemMetrics, previous: Option<&System
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum ProcessSort {
     #[default]
+    Auto,
     Memory,
     Cpu,
 }
@@ -378,7 +480,7 @@ fn activity_cpu(cpu: f32) -> f32 {
 fn rank_processes(processes: &[MonitorProcess], sort: ProcessSort) -> Vec<&MonitorProcess> {
     let mut ranked: Vec<_> = processes.iter().collect();
     ranked.sort_by(|left, right| match sort {
-        ProcessSort::Memory => right
+        ProcessSort::Auto | ProcessSort::Memory => right
             .memory
             .cmp(&left.memory)
             .then_with(|| activity_cpu(right.cpu).total_cmp(&activity_cpu(left.cpu))),
@@ -386,6 +488,16 @@ fn rank_processes(processes: &[MonitorProcess], sort: ProcessSort) -> Vec<&Monit
             .total_cmp(&activity_cpu(left.cpu))
             .then_with(|| right.memory.cmp(&left.memory)),
     });
+    if sort == ProcessSort::Auto
+        && ranked.len() > 4
+        && let Some((offset, _)) = ranked[3..]
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.pressure.level() > 0)
+            .max_by(|(_, a), (_, b)| a.cpu.total_cmp(&b.cpu))
+    {
+        ranked.swap(3, 3 + offset);
+    }
     ranked.truncate(4);
     ranked
 }
@@ -425,6 +537,7 @@ struct SystemMetrics {
     interfaces: Vec<NetworkInterface>,
     mounts: Vec<MountUsage>,
     processes: Vec<MonitorProcess>,
+    sampled_at: Instant,
     process_clock: Option<ProcessClock>,
 }
 
@@ -660,7 +773,7 @@ impl MonitorPanel {
         self.process_sort = if cpu {
             ProcessSort::Cpu
         } else {
-            ProcessSort::Memory
+            ProcessSort::Auto
         };
         self.open_processes = Some(Box::new(open));
     }
@@ -907,7 +1020,7 @@ impl MonitorPanel {
         &self,
         terminal: EntityId,
         generation: u64,
-    ) -> HashMap<(u32, u64), (f32, u64)> {
+    ) -> HashMap<(u32, u64), (f32, u64, Pressure)> {
         if self.terminal.as_ref().map(Entity::entity_id) != Some(terminal)
             || self.process_generation != Some(generation)
         {
@@ -918,7 +1031,10 @@ impl MonitorPanel {
             .flat_map(|metrics| &metrics.processes)
             .filter_map(|process| {
                 let counter = process.counter?;
-                Some(((counter.pid, counter.start), (process.cpu, process.memory)))
+                Some((
+                    (counter.pid, counter.start),
+                    (process.cpu, process.memory, process.pressure),
+                ))
             })
             .collect()
     }
@@ -1718,7 +1834,11 @@ impl MonitorPanel {
                                     metrics.join(" · ")
                                 });
                                 let memory = format_bytes_compact(process.memory);
-                                let info = format!("{} · {}", process.name, process.user);
+                                let mut info = format!("{} · {}", process.name, process.user);
+                                if let Some(hint) = process.pressure.hint() {
+                                    info.push_str(&format!(" · {hint}"));
+                                }
+                                let memory_level=memory_level(metrics.memory.map_or(0.,|(_,total)|100.*process.memory as f32/total.max(1) as f32));
                                 let detail =
                                     detail.map(|d| format!("{info} · {d}")).unwrap_or(info);
                                 let cpu = if process.cpu.is_finite() {
@@ -1735,6 +1855,7 @@ impl MonitorPanel {
                                 let total = metrics.memory.map_or(0, |(_, total)| total);
                                 let snapshot =
                                     identity.map(|(pid, started)| crate::workspace::ProcessInfo {
+                                        pressure: process.pressure,
                                         pid,
                                         started,
                                         user: process.user.clone(),
@@ -1755,10 +1876,6 @@ impl MonitorPanel {
                                     .px_1p5()
                                     .gap_1()
                                     .text_xs()
-                                    .when(cpu_spike || memory_spike, |row| {
-                                        row.rounded_sm()
-                                            .bg(visual::usage_amber_meter().opacity(0.19))
-                                    })
                                     .when_some(snapshot, |row, snapshot| {
 let item=Selection::Process(snapshot.pid,snapshot.started.clone());
 row.rounded_sm().cursor_pointer().when(self.selection.as_ref()==Some(&item),|v|v.bg(visual::selected(cx))).when(self.selection.as_ref()!=Some(&item),|v|v.hover(|x|x.bg(visual::hover(cx))))
@@ -1810,9 +1927,7 @@ this.pick(item.clone(),e.click_count() as usize,window,cx);
                                             .flex_none()
                                             .w(px(PROCESS_MEMORY_COLUMN_WIDTH))
                                             .text_right()
-                                            .when(memory_spike, |this| {
-                                                this.text_color(cx.theme().warning)
-                                            })
+                                            .map(|v|mark_resource(v,memory_level,memory_spike,cx))
                                             .child(if memory_spike {
                                                 format!("↑ {memory}")
                                             } else {
@@ -1828,9 +1943,7 @@ this.pick(item.clone(),e.click_count() as usize,window,cx);
                                             .flex_none()
                                             .w(px(PROCESS_CPU_COLUMN_WIDTH))
                                             .text_right()
-                                            .when(cpu_spike, |this| {
-                                                this.text_color(cx.theme().warning)
-                                            })
+                                            .map(|v|mark_resource(v,process.pressure.level(),cpu_spike,cx))
                                             .child(if cpu_spike {
                                                 format!("↑ {cpu}")
                                             } else {
@@ -2111,7 +2224,7 @@ this.pick(item.clone(),e.click_count() as usize,window,cx);
 
     fn process_sort_button(&self, sort: ProcessSort, cx: &mut Context<Self>) -> Button {
         let (id, label, tooltip, width) = match sort {
-            ProcessSort::Memory => (
+            ProcessSort::Auto | ProcessSort::Memory => (
                 "monitor-sort-memory",
                 t!("Memory"),
                 t!("Sort by memory"),
@@ -2526,6 +2639,7 @@ fn parse_metrics(output: &str) -> anyhow::Result<SystemMetrics> {
                             memory: pages.saturating_mul(clock.page_size),
                             cpu: f32::NAN,
                             name: name.to_string(),
+                            pressure: Pressure::default(),
                             activity: None,
                             ps_identity: None,
                             counter: Some(ProcessCounter { pid, start, ticks }),
@@ -2542,6 +2656,7 @@ fn parse_metrics(output: &str) -> anyhow::Result<SystemMetrics> {
                         memory: values[0].parse::<u64>()? * 1024,
                         cpu: values[1].parse::<f32>()?,
                         name: values[2].to_string(),
+                        pressure: Pressure::default(),
                         activity: None,
                         counter: None,
                         ps_identity: values
@@ -2574,6 +2689,7 @@ fn parse_metrics(output: &str) -> anyhow::Result<SystemMetrics> {
         interfaces,
         mounts,
         processes,
+        sampled_at: Instant::now(),
         process_clock: process_clock.filter(|_| !process_truncated),
     })
 }
@@ -3381,6 +3497,22 @@ mod tests {
         );
         update_process_activity(&mut latest, Some(&middle));
         assert_eq!(latest.processes[0].cpu, 100.);
+        assert_eq!(latest.processes[0].pressure.level(), 1);
+        assert_eq!(latest.processes[2].pressure.level(), 0);
+        let mut hot = latest.processes[0].clone();
+        hot.memory = 0;
+        hot.cpu = 403.;
+        hot.name = "hot".into();
+        hot.pressure.advance(403., 4.);
+        assert_eq!(hot.pressure.level(), 1);
+        hot.pressure.advance(403., 1.);
+        assert_eq!(hot.pressure.level(), 3);
+        hot.pressure.advance(390., 1.);
+        assert_eq!(hot.pressure.level(), 3);
+        let mut pool = vec![latest.processes[0].clone(); 4];
+        pool.push(hot);
+        assert_eq!(rank_processes(&pool, ProcessSort::Auto)[3].name, "hot");
+        assert_eq!(rank_processes(&pool, ProcessSort::Memory)[3].name, "steady");
         assert!(latest.processes[0].activity.is_none());
         assert_eq!(latest.processes[1].cpu, 90.);
         assert_eq!(latest.processes[1].activity.unwrap().cpu_gain, 85.);

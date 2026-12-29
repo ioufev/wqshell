@@ -3,6 +3,7 @@ use super::*;
 struct IssueDialog {
     form: Entity<SyncForm>,
     details: bool,
+    replacement: Entity<InputState>,
 }
 
 impl SyncForm {
@@ -57,17 +58,23 @@ impl SyncForm {
         let form = cx.entity();
         let content = cx.new(|cx: &mut Context<IssueDialog>| {
             cx.observe(&form, |_, _, cx| cx.notify()).detach();
+            let replacement = cx.new(|cx| InputState::new(window, cx));
+            cx.observe(&replacement, |_, _, cx| cx.notify()).detach();
             IssueDialog {
                 form,
                 details: false,
+                replacement,
             }
         });
         window.open_dialog(cx, move |dialog, window, cx| {
-            let conflict = !content.read(cx).form.read(cx).conflicts.is_empty();
+            let state = content.read(cx).form.read(cx);
+            let conflict = !state.conflicts.is_empty();
             let width = if conflict { 640. } else { 460. };
             dialog
                 .width(px(width).min(window.viewport_size().width - px(32.)))
-                .title(if conflict {
+                .title(if state.reauthorizing {
+                    t!("Reauthorize")
+                } else if conflict {
                     t!("Sync conflicts")
                 } else {
                     t!("Sync failed")
@@ -81,49 +88,148 @@ impl SyncForm {
     }
 }
 
-fn failure_summary(error: &str) -> (String, bool) {
-    let lower = error.to_lowercase();
-    if [
-        "timeout",
-        "timed out",
-        "超时",
-        "could not reach",
-        "could not connect",
-        "connection refused",
-        "无法连接",
-        "dns error",
-    ]
-    .iter()
-    .any(|key| lower.contains(key))
-    {
-        (
-            t!("Could not reach the sync service. Check your network and proxy.").into_owned(),
-            true,
-        )
-    } else if lower.contains("incorrect sync password") {
-        (
-            t!("Check the sync password. The remote file may also be damaged.").into_owned(),
-            false,
-        )
-    } else if [
-        "http 401",
-        "http 403",
-        "authentication failed",
-        "unauthorized",
-        "invalid_grant",
-    ]
-    .iter()
-    .any(|key| lower.contains(key))
-    {
-        (
-            t!("Check the account, authorization and storage permissions.").into_owned(),
-            false,
-        )
-    } else {
-        (error.to_owned(), false)
+pub(super) fn error_detail(error: &anyhow::Error) -> String {
+    if let Some(ureq::Error::StatusCode(code)) = error.downcast_ref::<ureq::Error>() {
+        return format!("HTTP {code} · {error}");
     }
+    for cause in error.chain().skip(1) {
+        if let Some(code) = http_status(&cause.to_string().to_lowercase()) {
+            return format!("HTTP {code} · {error}");
+        }
+    }
+    error.to_string()
+}
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Recovery {
+    Retry,
+    Network,
+    Authorize,
+    Credential,
+}
+fn http_status(text: &str) -> Option<u16> {
+    text.match_indices("http").find_map(|(i, _)| {
+        let rest = text[i + 4..].trim_start();
+        let rest = rest
+            .strip_prefix("status")
+            .unwrap_or(rest)
+            .trim_start_matches([' ', ':']);
+        let code = rest.split(|c: char| !c.is_ascii_digit()).next()?;
+        (code.len() == 3).then(|| code.parse().ok()).flatten()
+    })
+}
+fn failure_summary(error: &str, provider: Provider) -> (String, Recovery) {
+    use Recovery::*;
+    let lower = error.to_lowercase();
+    let status = http_status(&lower);
+    let has = |keys: &[&str]| keys.iter().any(|key| lower.contains(key));
+    let auth = error == t!("Authorization canceled.")
+        || status == Some(401)
+        || (status.is_none()
+            && (has(&[
+                "authentication failed",
+                "unauthorized",
+                "invalid_grant",
+                "oauth authorization failed",
+            ]) || error
+                == t!("The original sync file was not found. Reauthorize the original account.")));
+    if auth {
+        return match provider {
+            Provider::Gist | Provider::GoogleDrive => (
+                if error
+                    == t!("The original sync file was not found. Reauthorize the original account.")
+                {
+                    error.to_owned()
+                } else {
+                    t!("Authorization is no longer valid. Reauthorize the original account to continue syncing.").into_owned()
+                },
+                Authorize,
+            ),
+            Provider::S3 => (
+                t!("Check the S3 access key and update its secret.").into_owned(),
+                Credential,
+            ),
+            _ => (
+                t!("Check your WebDAV account and enter a new app password.").into_owned(),
+                Credential,
+            ),
+        };
+    }
+    let message = match status {
+        Some(403) if provider == Provider::S3 => {
+            return (
+                t!("S3 denied access. Check the key and bucket permissions.").into_owned(),
+                Credential,
+            );
+        }
+        Some(403) => t!("Access denied. Check permissions or service restrictions."),
+        Some(404) => t!("Sync file not found. Check your account and storage location."),
+        Some(409 | 412) => t!("The remote file changed. Retry to compare again."),
+        Some(429) => t!("Too many requests. Please try again later."),
+        Some(500..=599) => t!("The sync service is temporarily unavailable. Try again later."),
+        Some(407 | 408) => {
+            return (
+                t!("Could not reach the sync service. Check your network and proxy.").into_owned(),
+                Network,
+            );
+        }
+        Some(_) => return (error.into(), Retry),
+        None if has(&["incorrect sync password"]) => {
+            t!("Check the sync password. The remote file may also be damaged.")
+        }
+        None if has(&[
+            "timeout",
+            "timed out",
+            "超时",
+            "could not reach",
+            "could not connect",
+            "connection refused",
+            "无法连接",
+            "dns error",
+        ]) =>
+        {
+            return (
+                t!("Could not reach the sync service. Check your network and proxy.").into_owned(),
+                Network,
+            );
+        }
+        _ => return (error.to_owned(), Retry),
+    };
+    (message.into_owned(), Retry)
 }
 
+#[cfg(test)]
+#[::core::prelude::v1::test]
+fn authorization_precedes_network_prefix() {
+    use Recovery::*;
+    let wrapped = anyhow::anyhow!("HTTP 401").context("WebDAV upload failed");
+    assert_eq!(
+        failure_summary(&error_detail(&wrapped), Provider::WebDav).1,
+        Credential
+    );
+    for text in [
+        "无法连接 GitHub Gist: http status: 401",
+        "Could not connect: HTTP 401 Unauthorized",
+        "HTTP status: 401",
+    ] {
+        assert_eq!(failure_summary(text, Provider::Gist).1, Authorize);
+        assert_eq!(failure_summary(text, Provider::Jianguoyun).1, Credential);
+    }
+    assert_eq!(
+        failure_summary("invalid_grant", Provider::GoogleDrive).1,
+        Authorize
+    );
+    assert_eq!(failure_summary("HTTP 403", Provider::S3).1, Credential);
+    for code in [403, 404, 409, 412, 429, 503] {
+        assert_eq!(
+            failure_summary(&format!("无法连接 HTTP {code}"), Provider::Gist).1,
+            Retry
+        );
+    }
+    assert_eq!(
+        failure_summary("connection refused", Provider::Gist).1,
+        Network
+    );
+}
 // Atomic records (connection parameters and forwards) must be chosen as a unit,
 // but showing identical fields makes the actual conflict difficult to spot.
 fn choice_text(conflict: &Conflict, side: Side) -> String {
@@ -171,6 +277,15 @@ impl Render for IssueDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let form = self.form.read(cx);
         let busy = form.running;
+        let recovery = form
+            .status
+            .as_ref()
+            .filter(|_| form.conflicts.is_empty())
+            .map_or(Recovery::Retry, |(e, _)| {
+                failure_summary(e, form.provider).1
+            });
+        let authorizing = form.reauthorizing;
+        let replacement = self.replacement.clone();
         let conflicts = !form.conflicts.is_empty();
         let mut body = v_flex()
             .id("sync-issue-body")
@@ -290,8 +405,28 @@ impl Render for IssueDialog {
                         .child(pair),
                 );
             }
+        } else if authorizing {
+            if let Some(code) = form.github_code.clone() {
+                body = body
+                    .child(t!("Enter this code in GitHub to authorize wqshell."))
+                    .child(
+                        h_flex().gap_2().child(code.clone()).child(
+                            Button::new("reauth-open")
+                                .small()
+                                .primary()
+                                .label(t!("Copy and open GitHub"))
+                                .on_click(move |_, _, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(code.clone()));
+                                    cx.open_url("https://github.com/login/device");
+                                }),
+                        ),
+                    );
+            } else {
+                body = body.child(t!("Waiting for authorization…"));
+            }
         } else if let Some((error, _)) = &form.status {
-            let (summary, network) = failure_summary(error);
+            let (summary, action) = failure_summary(error, form.provider);
+            let network = action == Recovery::Network;
             let raw = error.clone();
             body = body
                 .child(div().child(summary.clone()))
@@ -328,7 +463,17 @@ impl Render for IssueDialog {
                             .child(error.clone()),
                     )
                 });
-            if let Some(open) = form.preferences.clone() {
+            if action == Recovery::Credential {
+                body = body.child(crate::dialog_input::form_input(
+                    &self.replacement,
+                    window,
+                    cx,
+                    |input| input.content_type(InputContentType::Password),
+                ));
+            }
+            if action != Recovery::Authorize
+                && let Some(open) = form.preferences.clone()
+            {
                 footer = footer.child(
                     Button::new("sync-failure-settings")
                         .small()
@@ -356,7 +501,7 @@ impl Render for IssueDialog {
                     .small()
                     .outline()
                     .label(t!("Cancel"))
-                    .disabled(busy)
+                    .disabled(busy && !authorizing)
                     .on_click(cx.listener(|this, _, window, cx| this.dismiss(window, cx))),
             )
             .child(
@@ -364,8 +509,18 @@ impl Render for IssueDialog {
                     .small()
                     .primary()
                     .loading(busy)
-                    .disabled(busy || !ready)
-                    .label(if busy {
+                    .disabled(
+                        busy || !ready
+                            || (recovery == Recovery::Credential
+                                && replacement.read(cx).value().trim().is_empty()),
+                    )
+                    .label(if authorizing {
+                        t!("Waiting for authorization…")
+                    } else if recovery == Recovery::Authorize {
+                        t!("Reauthorize")
+                    } else if recovery == Recovery::Credential {
+                        t!("Update and retry")
+                    } else if busy {
                         t!("Synchronizing…")
                     } else if conflicts && form.setup == Some(Setup::Join) {
                         t!("Preview merge")
@@ -374,13 +529,29 @@ impl Render for IssueDialog {
                     } else {
                         t!("Retry sync")
                     })
-                    .on_click(cx.listener(|this, _, window, cx| {
+                    .on_click(cx.listener(move |this, _, window, cx| {
                         this.details = false;
                         this.form.update(cx, |form, cx| {
-                            let create = form.provider == Provider::Gist
-                                && form.setup != Some(Setup::Join)
-                                && form.destination.read(cx).value().trim().is_empty();
-                            form.submit(create, window, cx);
+                            if recovery == Recovery::Authorize {
+                                form.reauthorizing = true;
+                                if form.provider == Provider::Gist {
+                                    form.authorize_github(window, cx)
+                                } else {
+                                    form.authorize_cloud(window, cx)
+                                }
+                                form.reauthorizing = form.running;
+                                return;
+                            }
+                            if recovery == Recovery::Credential {
+                                let value = replacement.read(cx).value();
+                                if value.trim().is_empty() {
+                                    return;
+                                }
+                                form.token
+                                    .update(cx, |input, cx| input.set_value(value, window, cx));
+                                replacement.update(cx, |input, cx| input.set_value("", window, cx));
+                            }
+                            form.resume_sync(window, cx);
                         });
                     })),
             );
@@ -402,6 +573,16 @@ impl Render for IssueDialog {
 impl IssueDialog {
     fn dismiss(&self, window: &mut Window, cx: &mut App) {
         self.form.update(cx, |form, cx| {
+            if form.reauthorizing {
+                form.github_attempt = form.github_attempt.wrapping_add(1);
+                form.github_code = None;
+                if let Some(cancel) = form.cloud_cancel.take() {
+                    cancel.store(true, std::sync::atomic::Ordering::Release);
+                }
+                form.reauthorizing = false;
+                form.running = false;
+                form.status = Some((t!("Authorization canceled.").into_owned(), true));
+            }
             form.issue_open = false;
             if !form.compact && form.conflicts.is_empty() {
                 form.status = None;

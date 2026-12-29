@@ -106,6 +106,9 @@ impl<'a> Cloud<'a> {
         list()?.map_err(http_error)
     }
 
+    pub(super) fn has_drive_snapshot(&self, token: &str) -> Result<bool> {
+        Ok(self.drive_file(token)?.is_some())
+    }
     fn drive_file(&self, token: &str) -> Result<Option<DriveFile>> {
         let mut uri = Url::parse("https://www.googleapis.com/drive/v3/files")?;
         uri.query_pairs_mut()

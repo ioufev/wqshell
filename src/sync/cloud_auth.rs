@@ -60,7 +60,13 @@ impl CloudAuth {
             .post("https://oauth2.googleapis.com/token")
             .header("Accept", "application/json")
             .send_form(fields)
-            .map_err(|_| anyhow!("OAuth authorization failed. Reconnect the storage account."))?
+            .map_err(|e| match e {
+                ureq::Error::StatusCode(400 | 401) => {
+                    anyhow!("OAuth authorization failed. Reconnect the storage account.")
+                }
+                ureq::Error::StatusCode(code) => anyhow!("OAuth HTTP {code}"),
+                _ => anyhow!("Could not reach Google OAuth service"),
+            })?
             .body_mut()
             .read_json()
             .map_err(|_| anyhow!("OAuth provider returned an invalid token response."))?;
