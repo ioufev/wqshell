@@ -1854,6 +1854,7 @@ fn conflict_title(conflict: &Conflict) -> String {
         Some("icon_override") => t!("Host icon"),
         _ => match conflict.path.get(1).map(String::as_str) {
             Some("groups") => t!("Group"),
+            Some("favorites") => t!("Favorite commands"),
             Some("shared_keys") => t!("Shared key"),
             Some("forwards") => t!("Port forwarding"),
             _ => t!("Host"),
@@ -1877,7 +1878,20 @@ fn conflict_value(value: Option<&serde_json::Value>) -> String {
             .collect::<Vec<_>>()
             .join("\n"),
         Some(value @ Value::Object(_)) => {
-            if let Some(address) = value.get("address").and_then(Value::as_str) {
+            if let Some(command) = value.get("command").and_then(Value::as_str) {
+                format!(
+                    "{} · {}\n{}",
+                    value
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default(),
+                    value
+                        .get("host_id")
+                        .and_then(Value::as_str)
+                        .unwrap_or(&t!("All hosts")),
+                    command
+                )
+            } else if let Some(address) = value.get("address").and_then(Value::as_str) {
                 let username = value
                     .get("username")
                     .and_then(Value::as_str)

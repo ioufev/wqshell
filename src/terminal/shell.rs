@@ -103,6 +103,7 @@ pub struct ShellState {
 
 #[derive(Default)]
 pub(super) struct Reports {
+    pub recent: Vec<String>,
     pub state: ShellState,
     pub commands: Commands,
     pub markers: Vec<(usize, u8)>,
@@ -150,7 +151,26 @@ impl Reports {
     fn finish(&mut self, offset: usize) {
         self.collecting = false;
         let data = &self.payload[..];
-        if let Some(raw) = data.strip_prefix(b"7;") {
+        if let Some(raw) = data.strip_prefix(b"633;WqHistory;") {
+            // Untrusted terminal messages stay in this session only.
+            if self.state.phase == ShellPhase::Running
+                && let Some(line) = decode_property(raw).and_then(|v| String::from_utf8(v).ok())
+                && let Some((number, command)) = line.trim_start().split_once(char::is_whitespace)
+                && number.trim_end_matches('*').parse::<u64>().is_ok()
+            {
+                let command = command.trim();
+                if !command.is_empty()
+                    && !crate::command_store::sensitive(command)
+                    && !command
+                        .chars()
+                        .any(|c| c.is_control() && !matches!(c, '\n' | '\t'))
+                {
+                    self.recent.retain(|c| c != command);
+                    self.recent.insert(0, command.to_owned());
+                    self.recent.truncate(100);
+                }
+            }
+        } else if let Some(raw) = data.strip_prefix(b"7;") {
             self.directory = parse_directory(raw);
         } else if let Some(raw) = data.strip_prefix(b"1337;CurrentDir=") {
             self.directory = property_directory(raw);
@@ -399,4 +419,18 @@ mod tests {
         assert!(r.directory.is_none());
         assert_eq!(r.state, ShellState::default());
     }
+}
+
+#[test]
+fn command_history_requires_running_shell_and_filters_secrets() {
+    let mut reports = Reports::default();
+    let msg = b"\x1b]633;WqHistory;  32  df\\x20-h\x07";
+    reports.feed(msg);
+    assert!(reports.recent.is_empty());
+    reports.feed(b"\x1b]133;C\x07");
+    for part in msg.chunks(2) {
+        reports.feed(part);
+    }
+    reports.feed(b"\x1b]633;WqHistory;  33  export TOKEN=x\x07");
+    assert_eq!(reports.recent, ["df -h"]);
 }

@@ -5576,3 +5576,66 @@ _version: 2
 "Monitoring timed out. Retrying automatically…":
   en: Monitoring timed out. Retrying automatically…
   zh-CN: 监控采集超时，正在自动重试…
+"Add favorite":
+  en: "Add favorite"
+  zh-CN: "添加到常用命令"
+"All hosts":
+  en: "All hosts"
+  zh-CN: "所有主机"
+"Already saved in this scope.":
+  en: "Already saved in this scope."
+  zh-CN: "该范围内已有相同命令。"
+"Could not read remote shell history.":
+  en: "Could not read remote shell history."
+  zh-CN: "无法读取远端 Shell 历史。"
+"Could not save favorites. Check the list and retry.":
+  en: "Could not save favorites. Check the list and retry."
+  zh-CN: "常用命令保存失败，请核对列表后重试。"
+"Current host":
+  en: "Current host"
+  zh-CN: "当前主机"
+"Edit favorite":
+  en: "Edit favorite"
+  zh-CN: "编辑常用命令"
+"Enable Shell integration for live Bash and Zsh history.":
+  en: "Enable Shell integration for live Bash and Zsh history."
+  zh-CN: "启用 Shell 集成可实时查看 Bash 和 Zsh 命令。"
+"Favorite commands":
+  en: "Favorite commands"
+  zh-CN: "常用命令"
+"Favorites are stored locally and included in encrypted sync.":
+  en: "Favorites are stored locally and included in encrypted sync."
+  zh-CN: "常用命令保存在本机，并参与加密同步。"
+"Favorites changed. Reopen the editor.":
+  en: "Favorites changed. Reopen the editor."
+  zh-CN: "常用命令已变更，请重新打开编辑窗口。"
+"Insert in terminal":
+  en: "Insert in terminal"
+  zh-CN: "填入终端"
+"Name (optional)":
+  en: "Name (optional)"
+  zh-CN: "名称（可选）"
+"New favorite":
+  en: "New favorite"
+  zh-CN: "新建常用命令"
+"Possible secret. Remove it before saving. Favorites are stored locally and included in encrypted sync.":
+  en: "Possible secret. Remove it before saving. Favorites are stored locally and included in encrypted sync."
+  zh-CN: "可能包含敏感信息，请移除后再保存。常用命令保存在本机，并参与加密同步。"
+"Recent commands":
+  en: "Recent commands"
+  zh-CN: "最近使用"
+"Remove favorite":
+  en: "Remove favorite"
+  zh-CN: "取消收藏"
+"Save as favorite":
+  en: "Save as favorite"
+  zh-CN: "另存为常用命令"
+"Star a recent command to keep it here.":
+  en: "Star a recent command to keep it here."
+  zh-CN: "点击最近使用中的星标，即可将命令收藏到这里。"
+"Search names or commands":
+  en: "Search names or commands"
+  zh-CN: "搜索名称或命令"
+"Live shell history":
+  en: Live shell history
+  zh-CN: 正在实时记录当前 Shell 历史

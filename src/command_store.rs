@@ -126,7 +126,81 @@ pub(crate) fn merge_history(local: Vec<String>, remote: &str, query: &str) -> Ve
         .collect()
 }
 
+pub(crate) const HISTORY_COMMAND: &str = r#"sh -c 'f=$HOME/.bash_history; kind=; case "${SHELL##*/}" in zsh) f=$HOME/.zsh_history; kind=zsh-;; esac
+if test -r "$f" && test -f "$f"; then
+ n=$(wc -c < "$f") || exit 1
+ if test "$n" -gt 65536;then echo "${kind}truncated";else echo "${kind}full";fi
+ tail -c 65536 "$f"
+else echo full;fi'"#;
+
+pub(crate) fn sensitive(text: &str) -> bool {
+    let s = text.to_ascii_lowercase();
+    [
+        "password",
+        "passwd",
+        "secret",
+        "token",
+        "api_key",
+        "api-key",
+        "apikey",
+        "authorization:",
+        "bearer ",
+        "private key",
+        "ghp_",
+        "github_pat_",
+        "akia",
+        "sshpass",
+        "sudo -s ",
+        "curl -u ",
+        "docker login ",
+        "mysql -p",
+    ]
+    .iter()
+    .any(|key| s.contains(key))
+        || s.split_whitespace().any(|part| {
+            part.split_once("://").is_some_and(|(_, rest)| {
+                rest.split('/')
+                    .next()
+                    .is_some_and(|v| v.contains('@') && v.contains(':'))
+            })
+        })
+}
+
+fn parse_zsh(body: &str, truncated: bool) -> Vec<String> {
+    let mut skip = truncated;
+    let mut out = Vec::new();
+    let mut current = String::new();
+    for mut line in body.split_terminator('\n') {
+        if skip {
+            skip = line.ends_with('\\');
+            continue;
+        }
+        if current.is_empty()
+            && let Some((stamp, cmd)) = line.strip_prefix(": ").and_then(|s| s.split_once(';'))
+            && let Some((start, duration)) = stamp.split_once(':')
+            && start.parse::<u64>().is_ok()
+            && duration.parse::<u64>().is_ok()
+        {
+            line = cmd;
+        }
+        if let Some(prefix) = line.strip_suffix('\\') {
+            current.push_str(prefix);
+            current.push('\n');
+        } else {
+            current.push_str(line);
+            out.push(std::mem::take(&mut current));
+        }
+    }
+    out
+}
 fn parse_bash_history(output: &str) -> Vec<String> {
+    if let Some(body) = output.strip_prefix("zsh-full\n") {
+        return parse_zsh(body, false);
+    }
+    if let Some(body) = output.strip_prefix("zsh-truncated\n") {
+        return parse_zsh(body, true);
+    }
+
     let Some((header, mut body)) = output.split_once('\n') else {
         return Vec::new();
     };
@@ -245,4 +319,22 @@ mod tests {
         assert_eq!(decoded.history, library.history);
         assert_eq!(decoded.quick_commands, library.quick_commands);
     }
+}
+
+#[test]
+fn zsh_history_accepts_extended_and_multiline_records() {
+    assert_eq!(
+        merge_history(
+            vec![],
+            "zsh-full\n: 17000:0;ls\n: 17001:2;echo a\\\necho b\n",
+            ""
+        ),
+        ["echo a\necho b", "ls"]
+    );
+    assert_eq!(
+        merge_history(vec![], "zsh-truncated\npartial\\\nsecond\npwd\n", ""),
+        ["pwd"]
+    );
+    assert!(sensitive("curl -H 'Authorization: Bearer ABC'"));
+    assert!(!sensitive("docker ps -a"));
 }

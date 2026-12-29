@@ -31,3 +31,7 @@ SSH passwords, private key files and local authentication bindings stay on the o
 3. Clearing recent connections only clears the recent list. Before handing over a computer, review saved hosts, keys, downloads, logs and backups. Avoid clearing the SSH directory shared by other clients.
 
 Read the [security reporting instructions](https://github.com/ioufev/wqshell/blob/main/SECURITY.md) before reporting an issue. Keep passwords, keys, authorization codes and unredacted logs out of public reports.
+
+## Favorite commands
+
+Ordinary command history stays out of cloud sync. Favorite names, command text, scope and order are stored as plaintext in local SQLite and encrypted for manual sync. Review commands before saving them. Warnings cannot detect every password or token. Upgrade other devices to a version supporting favorites before syncing them.

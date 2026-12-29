@@ -2661,6 +2661,21 @@ ENGINE current local
         assert!(window.try_find(("command-history-run", 0usize)).is_some());
         assert!(window.try_find(("command-history-run", 3usize)).is_none());
         assert!(window.try_find("command-history-item-3").is_some());
+        window.click(("command-star", 0usize), cx);
+        window.click("show-favorites", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("command-history-item-0").is_some());
+        assert!(window.try_find("command-history-item-1").is_none());
+        window.click("new-favorite", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("favorite-editor").is_some());
+        window.click("favorite-cancel", cx);
+        window.render_frame(cx);
+        window.click(("command-star", 0usize), cx);
+        window.render_frame(cx);
+        assert!(window.try_find("command-history-item-0").is_none());
+        window.click("show-recent", cx);
+        window.click("command-history-search", cx);
     })
     .unwrap();
 

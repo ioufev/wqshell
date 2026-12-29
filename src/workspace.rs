@@ -1,3 +1,4 @@
+mod commands;
 mod quick_controls;
 mod recovery;
 use crate::terminal::view::ReconnectAction;
@@ -163,6 +164,7 @@ pub struct Workspace {
     tool_states: HashMap<usize, ToolState>,
     terminal_splits: Vec<TerminalSplit>,
     command_library: CommandLibrary,
+    favorites: wqshell_hosts::sync::Favorites,
     next_tab_id: usize,
     dragged_tab: Rc<Cell<Option<usize>>>,
     tab_drop_layout: Rc<RefCell<TabDropLayout>>,
@@ -723,6 +725,7 @@ struct ToolState {
     processes: RemoteToolOutput,
     network: RemoteToolOutput,
     command: RemoteToolOutput,
+    favorites_only: bool,
     history_filter: Option<Entity<InputState>>,
     history_subscription: Option<Subscription>,
     process_rows: Vec<ProcessInfo>,
@@ -1194,6 +1197,9 @@ impl Workspace {
         subscriptions.push(
             cx.observe_global::<crate::sync::ConnectionsChanged>(|this, cx| {
                 this.host_panel.update(cx, |panel, cx| panel.reload(cx));
+                if let Ok(f) = this.store.favorites() {
+                    this.favorites = f;
+                }
                 cx.notify();
             }),
         );
@@ -1216,6 +1222,7 @@ impl Workspace {
         }));
         let download_directory = settings.effective_download_directory();
         Self {
+            favorites: store.favorites().unwrap_or_default(),
             recent_hosts: store.recent_host_ids().unwrap_or_default(),
             forwarding: Default::default(),
             show_forwarding_button: settings.show_forwarding_button,
@@ -2267,9 +2274,14 @@ impl Workspace {
                     );
                 state.network_filter = Some(input);
             }
+            if kind == ToolKind::Command
+                && let Ok(items) = self.store.favorites()
+            {
+                self.favorites = items;
+            }
             if kind == ToolKind::Command && state.history_filter.is_none() {
                 let input = cx.new(|cx| {
-                    InputState::new(window, cx).placeholder(t!("Search command history"))
+                    InputState::new(window, cx).placeholder(t!("Search names or commands"))
                 });
                 state.history_subscription =
                     Some(
@@ -2566,14 +2578,14 @@ impl Workspace {
             view.enter_history_command(command, run, window, cx)
         });
         match result {
-            Ok(true) => {
+            Ok(true) if !crate::command_store::sensitive(command) => {
                 self.command_library.record(&tab.host.id, command);
                 if let Err(err) = self.command_library.save() {
                     crate::logging::warn("commands", format!("cannot save history: {err:#}"));
                 }
                 cx.notify();
             }
-            Ok(false) => {}
+            Ok(_) => {}
             Err(message) => window.push_notification(message, cx),
         }
     }
@@ -3344,6 +3356,7 @@ impl Workspace {
                     tools_hidden: state.tools_hidden,
                     session_split: state.session_split.take(),
                     transfers: state.transfers.take(),
+                    favorites_only: state.favorites_only,
                     history_filter: state.history_filter.take(),
                     history_subscription: state.history_subscription.take(),
                     route_trace: state.route_trace.take(),
@@ -6240,189 +6253,6 @@ impl Workspace {
             .into_any_element()
     }
 
-    fn render_command_history(
-        &self,
-        tab_id: usize,
-        host: &Host,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let state = self.tool_states.get(&tab_id);
-        let filter = state.and_then(|state| state.history_filter.as_ref());
-        let query = filter
-            .map(|input| input.read(cx).value().to_string())
-            .unwrap_or_default();
-        let output = state.map(|state| &state.command);
-        let loading = output.is_some_and(|output| output.loading);
-        let connected = state
-            .and_then(|state| state.terminal.as_ref())
-            .is_some_and(|terminal| terminal.read(cx).is_connected());
-        let commands = crate::command_store::merge_history(
-            self.command_library.history_for(&host.id),
-            output.map_or("", |output| output.text.as_str()),
-            &query,
-        );
-        let empty = if query.trim().is_empty() {
-            t!("No command history yet.")
-        } else {
-            t!("No matching commands.")
-        };
-        let command = self
-            .tabs
-            .iter()
-            .find(|tab| tab.id == tab_id)
-            .and_then(|tab| Self::tab_command(tab, cx));
-        let timing_hint = t!("Bash history may update when the remote shell exits.");
-        let failed = output.is_some_and(|output| output.error.is_some()) && connected;
-        let status = if loading {
-            Some(t!("Refreshing…"))
-        } else if !connected {
-            Some(t!("Connect a terminal to use this tool."))
-        } else if failed {
-            Some(t!("Could not read remote Bash history."))
-        } else {
-            None
-        };
-        v_flex()
-            .id("command-panel")
-            .test_support()
-            .w_full()
-            .max_w(px(720.))
-            .h_full()
-            .min_h_0()
-            .pr_3()
-            .pl(px(visual::TOOL_CONTENT_LEFT))
-            .py_2()
-            .gap_2()
-            .child(
-                h_flex()
-                    .flex_none()
-                    .gap_2()
-                    .items_center()
-                    .children(
-                        filter.map(|input| {
-                            tool_search(input, "command-history-search", cx).w(px(320.))
-                        }),
-                    )
-                    .child(
-                        Button::new("command-history-refresh")
-                            .tool()
-                            .size(px(28.))
-                            .small()
-                            .icon(IconName::RefreshCw)
-                            .tooltip(format!("{} · {}", t!("Refresh"), timing_hint))
-                            .disabled(!connected || loading)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.refresh_remote_tool(tab_id, ToolKind::Command, cx);
-                            })),
-                    ),
-            )
-            .when_some(command, |panel, status| {
-                panel.child(
-                    div()
-                        .text_xs()
-                        .text_color(status.color(cx))
-                        .child(status.label()),
-                )
-            })
-            .when_some(status, |panel, message| {
-                panel.child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(message)
-                        .when(failed, |note| note.child(div().child(timing_hint.clone()))),
-                )
-            })
-            .child(
-                div()
-                    .id("command-history-list")
-                    .test_support()
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .when(commands.is_empty() && !loading, |list| {
-                        list.child(
-                            div()
-                                .pr_2()
-                                .py_1()
-                                .text_sm()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(empty)
-                                .when(connected && !failed, |note| {
-                                    note.child(div().pt_1().text_xs().child(timing_hint.clone()))
-                                }),
-                        )
-                    })
-                    .children(commands.into_iter().enumerate().map(|(index, command)| {
-                        let to_insert = command.clone();
-                        let full_command = command.clone();
-                        let single_line = !command.contains(['\n', '\r']);
-                        h_flex()
-                            .id(("command-history-row", index))
-                            .test_support()
-                            .h(px(30.))
-                            .pr_2()
-                            .gap_2()
-                            .items_center()
-                            .border_b_1()
-                            .border_color(visual::subtle_divider(cx))
-                            .hover(|row| row.bg(visual::hover(cx)))
-                            .child(
-                                div()
-                                    .id(ElementId::Name(
-                                        format!("command-history-item-{index}").into(),
-                                    ))
-                                    .test_support()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .h_full()
-                                    .flex()
-                                    .items_center()
-                                    .text_sm()
-                                    .font(font(cx.theme().mono_font_family.clone()))
-                                    .whitespace_nowrap()
-                                    .text_ellipsis()
-                                    .cursor_pointer()
-                                    .tooltip(move |_, cx| {
-                                        cx.new(|_| Tooltip::new(full_command.clone())).into()
-                                    })
-                                    .child(
-                                        div()
-                                            .min_w_0()
-                                            .overflow_hidden()
-                                            .whitespace_nowrap()
-                                            .text_ellipsis()
-                                            .child(command.replace('\n', " ↵ ")),
-                                    )
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.use_history_command(
-                                            tab_id, &to_insert, false, window, cx,
-                                        );
-                                    })),
-                            )
-                            .child(div().w(px(76.)).flex_none().when(single_line, |actions| {
-                                actions.child(
-                                    Button::new(("command-history-run", index))
-                                        .small()
-                                        .frequent_tool(cx)
-                                        .icon(IconName::Play)
-                                        .label(t!("Run"))
-                                        .w_full()
-                                        .tooltip(t!("Run in terminal"))
-                                        .accessibility_label(t!("Run in terminal"))
-                                        .disabled(!connected)
-                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                            this.use_history_command(
-                                                tab_id, &command, true, window, cx,
-                                            );
-                                        })),
-                                )
-                            }))
-                    })),
-            )
-            .into_any_element()
-    }
-
     fn render_remote_tool_panel(
         &self,
         tab_id: usize,
@@ -8128,7 +7958,7 @@ fi
 
 fn remote_tool_command(kind: ToolKind) -> String {
     match kind {
-        ToolKind::Command => r#"sh -c 'f=$HOME/.bash_history; if test -f "$f" && test -r "$f"; then n=$(wc -c < "$f") || exit 1; if test "$n" -gt 65536; then printf "truncated\n"; else printf "full\n"; fi; tail -c 65536 "$f"; else printf "full\n"; fi'"#.into(),
+        ToolKind::Command => crate::command_store::HISTORY_COMMAND.into(),
         ToolKind::Processes => process_snapshot_command(None),
         ToolKind::Network => r#"export LC_ALL=C
 m() { printf '%s\n' "---WQSHELL-$1---"; }

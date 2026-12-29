@@ -403,6 +403,19 @@ fn object_name(snapshot: &wqshell_hosts::sync::Snapshot, path: &[String]) -> Opt
     let id = path.get(1)?;
     match path.first()?.as_str() {
         "hosts" => snapshot.hosts.get(id).map(|host| host.name.clone()),
+        "favorites" => snapshot.favorites.get(id).map(|v| {
+            if v.name.is_empty() {
+                v.command
+                    .lines()
+                    .next()
+                    .unwrap_or_default()
+                    .chars()
+                    .take(48)
+                    .collect()
+            } else {
+                v.name.clone()
+            }
+        }),
         "shared_keys" => snapshot.shared_keys.get(id).map(|key| key.name.clone()),
         "groups" => snapshot.groups.get(id).map(|group| group.name.clone()),
         "forwards" => {

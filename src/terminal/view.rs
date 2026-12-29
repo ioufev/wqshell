@@ -213,6 +213,13 @@ impl TerminalView {
         }
     }
 
+    pub(crate) fn recent_commands<'a>(&'a self, cx: &'a App) -> &'a [String] {
+        if !self.integration_active() {
+            return &[];
+        }
+        let visible = self.proxy_shell.as_ref().map_or(self, |s| s.view.read(cx));
+        &visible.terminal.read(cx).reports.recent
+    }
     pub(crate) fn command_status(&self, cx: &App) -> Option<super::CommandStatus> {
         let visible = self.proxy_shell.as_ref().map_or(self, |s| s.view.read(cx));
         let terminal = visible.terminal.read(cx);

@@ -198,7 +198,11 @@ impl Store {
                  credential_id TEXT PRIMARY KEY REFERENCES credentials(id) ON DELETE CASCADE,
                  position INTEGER NOT NULL
              );
-             CREATE TABLE IF NOT EXISTS local_recent_hosts (
+             CREATE TABLE IF NOT EXISTS favorite_commands (
+ id TEXT PRIMARY KEY, name TEXT NOT NULL, command TEXT NOT NULL,
+ host_id TEXT REFERENCES hosts(id) ON DELETE CASCADE, sort_order INTEGER NOT NULL
+ );
+ CREATE TABLE IF NOT EXISTS local_recent_hosts (
                  sequence INTEGER PRIMARY KEY AUTOINCREMENT,
                  host_id TEXT UNIQUE NOT NULL
              );
@@ -690,13 +694,63 @@ impl Store {
             .collect())
     }
 
+    fn read_favorites(conn: &Connection) -> Result<crate::sync::Favorites> {
+        let mut stmt =
+            conn.prepare("SELECT id,name,command,host_id,sort_order FROM favorite_commands")?;
+        Ok(stmt
+            .query_map([], |row| {
+                Ok((
+                    row.get(0)?,
+                    crate::sync::Favorite {
+                        name: row.get(1)?,
+                        command: row.get(2)?,
+                        host_id: row.get(3)?,
+                        sort_order: row.get(4)?,
+                    },
+                ))
+            })?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+    pub fn favorites(&self) -> Result<crate::sync::Favorites> {
+        Self::read_favorites(&self.conn())
+    }
+    fn write_favorites(conn: &Connection, items: &crate::sync::Favorites) -> Result<()> {
+        conn.execute("DELETE FROM favorite_commands", [])?;
+        let mut stmt=conn.prepare("INSERT INTO favorite_commands(id,name,command,host_id,sort_order) VALUES (?1,?2,?3,?4,?5)")?;
+        for (id, item) in items {
+            item.validate(id)?;
+            stmt.execute(rusqlite::params![
+                id,
+                item.name,
+                item.command,
+                item.host_id,
+                item.sort_order
+            ])?;
+        }
+        Ok(())
+    }
+    pub fn save_favorites(
+        &self,
+        expected: &crate::sync::Favorites,
+        next: &crate::sync::Favorites,
+    ) -> Result<()> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        anyhow::ensure!(Self::read_favorites(&tx)? == *expected, "favorites changed");
+        Self::write_favorites(&tx, next)?;
+        tx.commit()?;
+        Ok(())
+    }
     pub fn sync_snapshot(&self) -> Result<crate::sync::Snapshot> {
         Self::read_sync_snapshot(&self.conn())
     }
 
     fn read_sync_snapshot(conn: &Connection) -> Result<crate::sync::Snapshot> {
         use crate::sync;
-        let mut snapshot = sync::Snapshot::default();
+        let mut snapshot = sync::Snapshot {
+            favorites: Self::read_favorites(conn)?,
+            ..Default::default()
+        };
         for group in Self::read_groups(conn)? {
             snapshot.groups.insert(group.id.clone(), group);
         }
@@ -956,6 +1010,7 @@ impl Store {
                 WHERE configured.sync_key_id=credentials.sync_key_id AND configured.key_path<>'')",
             [],
         )?;
+        Self::write_favorites(&tx, &next.favorites)?;
         Self::bind_available_shared_keys(&tx)?;
         tx.commit()?;
         Ok(true)

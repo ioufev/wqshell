@@ -58,6 +58,40 @@ pub struct Forward {
     pub target_port: u16,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Favorite {
+    pub name: String,
+    pub command: String,
+    pub host_id: Option<String>,
+    pub sort_order: i64,
+}
+impl Favorite {
+    pub fn validate(&self, id: &str) -> Result<()> {
+        ensure!(
+            !id.is_empty()
+                && id.len() <= 128
+                && id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')),
+            "invalid command ID"
+        );
+        ensure!(
+            self.name.len() <= 512
+                && !self.name.chars().any(char::is_control)
+                && !self.command.trim().is_empty()
+                && self.command.len() <= 16384
+                && !self
+                    .command
+                    .chars()
+                    .any(|c| c.is_control() && !matches!(c, '\n' | '\t')),
+            "invalid favorite command"
+        );
+        Ok(())
+    }
+}
+pub type Favorites = BTreeMap<String, Favorite>;
+
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Snapshot {
@@ -66,6 +100,8 @@ pub struct Snapshot {
     pub forwards: BTreeMap<String, Forward>,
     #[serde(default)]
     pub shared_keys: BTreeMap<String, SharedKey>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub favorites: Favorites,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -83,6 +119,15 @@ pub(crate) fn valid_key_id(id: &str) -> bool {
 
 impl Snapshot {
     pub fn validate(&self) -> Result<()> {
+        for (id, item) in &self.favorites {
+            item.validate(id)?;
+            ensure!(
+                item.host_id
+                    .as_ref()
+                    .is_none_or(|h| self.hosts.contains_key(h)),
+                "command references missing host"
+            );
+        }
         for (id, key) in &self.shared_keys {
             ensure!(
                 valid_key_id(id) && !key.name.trim().is_empty(),
@@ -198,9 +243,18 @@ pub fn merge(
     remote: &Snapshot,
     resolutions: &BTreeMap<Vec<String>, Side>,
 ) -> Result<Merge> {
-    let base_value = serde_json::to_value(base)?;
-    let local_value = serde_json::to_value(local)?;
-    let remote_value = serde_json::to_value(remote)?;
+    // Keep empty wire snapshots readable by clients predating favorites.
+    // Merging always needs an object so independent first additions combine.
+    fn merge_input(snapshot: &Snapshot) -> Result<Value> {
+        let mut value = serde_json::to_value(snapshot)?;
+        if snapshot.favorites.is_empty() {
+            value["favorites"] = serde_json::json!({});
+        }
+        Ok(value)
+    }
+    let base_value = merge_input(base)?;
+    let local_value = merge_input(local)?;
+    let remote_value = merge_input(remote)?;
     let mut conflicts = Vec::new();
     let result = merge_value(
         Some(&base_value),
@@ -319,7 +373,7 @@ fn merge_value(
     {
         return remote.cloned();
     }
-    let atomic = matches!(path.as_slice(), [kind, _] if kind == "forwards")
+    let atomic = matches!(path.as_slice(), [kind, _] if kind == "forwards" || kind == "favorites")
         || matches!(path.as_slice(), [kind, _, field] if kind == "hosts" && field == "connection");
     if !atomic
         && let (Some(Value::Object(base)), Some(Value::Object(local)), Some(Value::Object(remote))) =

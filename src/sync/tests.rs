@@ -641,3 +641,93 @@ fn stale_snapshot_or_baseline_cannot_advance_sync() {
     assert_eq!(store.sync_snapshot().unwrap(), local);
     assert_eq!(store.sync_baseline("source").unwrap().unwrap(), b"saved");
 }
+
+#[test]
+fn favorite_commands_sync_with_conflict_resolution_and_removal() {
+    use wqshell_hosts::sync::Favorite;
+    let shared = tempfile::tempdir().unwrap();
+    let state_a = tempfile::tempdir().unwrap();
+    let state_b = tempfile::tempdir().unwrap();
+    let location = Location::Folder(shared.path().to_owned());
+    let a = Store::open_in_memory().unwrap();
+    let b = Store::open_in_memory().unwrap();
+    let host = Host::new("test", "example.test", "ops");
+    a.save_host(&host).unwrap();
+    let original = BTreeMap::from([(
+        "fav".to_owned(),
+        Favorite {
+            name: "Disk".into(),
+            command: "df -h".into(),
+            host_id: Some(host.id.clone()),
+            sort_order: 2,
+        },
+    )]);
+    a.save_favorites(&Default::default(), &original).unwrap();
+    synchronize(&a, state_a.path(), &location, None);
+    synchronize(&b, state_b.path(), &location, None);
+    assert_eq!(b.favorites().unwrap(), original);
+    for (store, text) in [(&a, "df -k"), (&b, "df -i")] {
+        let mut edited = original.clone();
+        edited.get_mut("fav").unwrap().command = text.into();
+        store.save_favorites(&original, &edited).unwrap();
+        assert!(store.save_favorites(&original, &original).is_err());
+    }
+    synchronize(&b, state_b.path(), &location, None);
+    let report = synchronize(&a, state_a.path(), &location, None);
+    let Outcome::Conflict(Merge::Conflicts(conflicts)) = report.outcome else {
+        panic!("expected conflict")
+    };
+    let choices = BTreeMap::from([(conflicts[0].path.clone(), Side::Remote)]);
+    synchronize(
+        &a,
+        state_a.path(),
+        &location,
+        Some(Resolution {
+            versions: report.versions,
+            choices,
+        }),
+    );
+    assert_eq!(a.favorites().unwrap()["fav"].command, "df -i");
+    a.save_favorites(&a.favorites().unwrap(), &Default::default())
+        .unwrap();
+    synchronize(&a, state_a.path(), &location, None);
+    synchronize(&b, state_b.path(), &location, None);
+    assert!(b.favorites().unwrap().is_empty());
+}
+
+#[test]
+fn independent_first_favorites_merge_and_host_removal_is_scoped() {
+    use wqshell_hosts::sync::{Favorite, Snapshot, merge};
+    let db = Store::open_in_memory().unwrap();
+    let host = Host::new("one", "example.test", "ops");
+    db.save_host(&host).unwrap();
+    let base = db.sync_snapshot().unwrap();
+    let wire = serde_json::to_value(&base).unwrap();
+    assert!(wire.get("favorites").is_none());
+    assert_eq!(serde_json::from_value::<Snapshot>(wire).unwrap(), base);
+    let mut local = base.clone();
+    let mut remote = base.clone();
+    let global = Favorite {
+        name: "disk".into(),
+        command: "df -h".into(),
+        sort_order: 0,
+        host_id: None,
+    };
+    local.favorites.insert("global".into(), global.clone());
+    remote.favorites.insert(
+        "local".into(),
+        Favorite {
+            host_id: Some(host.id.clone()),
+            command: "pwd".into(),
+            ..global
+        },
+    );
+    let Merge::Clean(combined) = merge(&base, &local, &remote, &BTreeMap::new()).unwrap() else {
+        panic!("independent additions should merge")
+    };
+    assert_eq!(combined.favorites.len(), 2);
+    db.save_favorites(&base.favorites, &combined.favorites)
+        .unwrap();
+    db.delete_host(&host.id).unwrap();
+    assert_eq!(db.favorites().unwrap(), local.favorites);
+}

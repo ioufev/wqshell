@@ -35,6 +35,17 @@ _wq_host=$(hostname 2>/dev/null || uname -n)
 _wq_seen=0
 _wq_prompt() {
     local rc=$? uri
+    # Only use shell history, never terminal keystrokes or password prompts.
+    local _wq_line
+    if [[ -n ${ZSH_VERSION-} ]]; then
+        _wq_line=$(builtin fc -l -1 2>/dev/null)
+    else
+        _wq_line=$(HISTTIMEFORMAT= builtin history 1 2>/dev/null)
+    fi
+    if [[ $_wq_seen == 1 && -n $_wq_line && $_wq_line != "${_wq_last-}" && ${#_wq_line} -lt 2048 ]]; then
+        printf '\033]633;WqHistory;%s\007' "$(printf '%s' "$_wq_line" | LC_ALL=C od -An -v -tx1 | LC_ALL=C awk '{for(i=1;i<=NF;i++) printf "\\x%s",$i}')"
+    fi
+    _wq_last=$_wq_line
     if [[ $_wq_seen == 1 ]]; then printf '\033]133;D;%d\007' "$rc"; fi
     _wq_seen=1
     uri=$(printf '%s' "$PWD" | LC_ALL=C od -An -v -tx1 | LC_ALL=C awk '{for(i=1;i<=NF;i++) printf "%%%s",$i}')
