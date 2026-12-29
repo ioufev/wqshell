@@ -15,7 +15,7 @@ SSH connections do not require a WqShell account. Hosts and connection settings 
 | Action | Destination and data |
 | --- | --- |
 | Server access | Your configured hosts, jump hosts or proxies. SSH sessions carry authentication exchanges and commands. Monitoring, file and Docker tools query the server as needed. |
-| Updates | The desktop app checks GitHub and CNB daily by default. CNB serves a signed manifest on each check. GitHub serves a release list and a signed manifest for eligible updates. You can choose just one source. Package downloads require confirmation. Checks do not send your host list, SSH passwords or private keys. Disable daily checks in **Settings → About**. |
+| Updates | At startup, the desktop app checks for stable updates if at least 24 hours have passed since the last check. It retrieves release information and signed manifests and caches update notices locally. The default sources are GitHub and CNB. Choose a single source using the arrow beside the update button in **Settings → About**. Checks do not send your host list, SSH passwords or private keys. Package downloads require confirmation. |
 | Website and downloads | GitHub Pages serves this site. The download page uses a local index and queries GitHub Releases. Download links lead to CNB and GitHub. Providers can see network metadata such as your IP address and request time. |
 
 ## Cloud sync

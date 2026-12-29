@@ -92,6 +92,11 @@ fn verified_manifest(raw: Vec<u8>, sig: Vec<u8>, key: &[u8]) -> Result<Release> 
         .verify(&raw, &sig)
         .map_err(|_| anyhow::anyhow!("Invalid update signature"))?;
     let mut m: Manifest = serde_json::from_slice(&raw)?;
+    let v = Version::parse(&m.version)?;
+    ensure!(
+        v.pre.is_empty() && v.build.is_empty(),
+        "Expected stable release"
+    );
     let asset = m
         .platforms
         .remove(platform())
@@ -134,20 +139,15 @@ const REQUIRED: [&str; 6] = [
 ];
 
 impl Tag {
-    fn candidate(&self, previews: bool) -> Option<Version> {
-        if self.draft || (self.prerelease && !previews) {
+    fn candidate(&self) -> Option<Version> {
+        if self.draft || self.prerelease {
             return None;
         }
         let v = Version::parse(self.tag_name.strip_prefix('v')?).ok()?;
         if !v.build.is_empty() {
             return None;
         }
-        if self.prerelease {
-            let (channel, number) = v.pre.as_str().split_once('.')?;
-            if !matches!(channel, "alpha" | "beta" | "rc") || number.parse::<u64>().is_err() {
-                return None;
-            }
-        } else if !v.pre.is_empty() {
+        if !v.pre.is_empty() {
             return None;
         }
         for name in REQUIRED {
@@ -168,9 +168,9 @@ impl Tag {
     }
 }
 
-fn newest(tags: &[Tag], previews: bool, current: &Version) -> Option<Version> {
+fn newest(tags: &[Tag], current: &Version) -> Option<Version> {
     tags.iter()
-        .filter_map(|tag| tag.candidate(previews))
+        .filter_map(|tag| tag.candidate())
         .filter(|v| v.cmp_precedence(current).is_gt())
         .max()
 }
@@ -247,13 +247,13 @@ fn select(
     ensure!(valid, "{}", errors.join(" · "));
     Ok(best.map(|(_, r)| r))
 }
-fn check(beta: bool, source: Source) -> Result<Option<Release>> {
+fn check(source: Source) -> Result<Option<Release>> {
     let (tx, rx) = std::sync::mpsc::channel();
     for &provider in source.order() {
         let tx = tx.clone();
         std::thread::spawn(move || {
             let result = match provider {
-                Source::Github => check_github(beta),
+                Source::Github => check_github(),
                 Source::Cnb => check_cnb(),
                 Source::Auto => unreachable!(),
             };
@@ -298,14 +298,14 @@ fn retry<T>(
     }
 }
 
-fn check_github(beta: bool) -> Result<Option<Release>> {
+fn check_github() -> Result<Option<Release>> {
     let a = agent(30)?;
     let tags: Vec<Tag> = serde_json::from_slice(&get(
         &a,
         "https://api.github.com/repos/ioufev/wqshell/releases?per_page=100",
         16 * 1024 * 1024,
     )?)?;
-    let Some(v) = newest(&tags, beta, &Version::parse(VERSION)?) else {
+    let Some(v) = newest(&tags, &Version::parse(VERSION)?) else {
         return Ok(None);
     };
     let url = format!("{RELEASES}/download/v{v}/latest.json");
@@ -385,8 +385,7 @@ mod selection_tests {
             serde_json::from_str(include_str!("../../site/scripts/release-cases.json")).unwrap();
         for (name, preview, valid) in cases {
             let t = tag(&name, preview);
-            assert_eq!(t.candidate(true).is_some(), valid, "{name}");
-            assert_eq!(t.candidate(false).is_some(), valid && !preview, "{name}");
+            assert_eq!(t.candidate().is_some(), valid && !preview, "{name}");
         }
     }
     #[test]
@@ -402,11 +401,7 @@ mod selection_tests {
                     2 => incomplete.assets[i].size = 0,
                     _ => incomplete.assets[i].size = LIMIT + 1,
                 }
-                let actual = newest(
-                    &[incomplete, tag("v1.0.0", false)],
-                    false,
-                    &Version::new(0, 1, 0),
-                );
+                let actual = newest(&[incomplete, tag("v1.0.0", false)], &Version::new(0, 1, 0));
                 assert_eq!(actual, Some(Version::new(1, 0, 0)));
             }
         }
@@ -423,12 +418,8 @@ mod selection_tests {
             tag("v1.0.0-beta.10", true),
         ];
         let current = Version::new(0, 1, 0);
-        assert_eq!(newest(&tags, false, &current), Some(Version::new(0, 10, 0)));
-        assert_eq!(
-            newest(&tags, true, &current).unwrap().to_string(),
-            "1.0.0-beta.10"
-        );
-        assert!(newest(&tags, true, &Version::new(1, 0, 0)).is_none());
+        assert_eq!(newest(&tags, &current), Some(Version::new(0, 10, 0)));
+        assert!(newest(&tags, &Version::new(1, 0, 0)).is_none());
     }
 }
 
@@ -513,7 +504,7 @@ fn parallel_selection_uses_version_then_arrival_order() {
 #[ignore = "contacts the two public release services"]
 fn check_public_mirrors() -> Result<()> {
     for source in [Source::Cnb, Source::Github, Source::Auto] {
-        let result = check(false, source)?;
+        let result = check(source)?;
         if let Some(r) = result {
             ensure!(
                 Version::parse(&r.version)?

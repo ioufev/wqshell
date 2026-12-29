@@ -8,11 +8,11 @@ The Mac build is ad hoc signed and the Windows build is unsigned. Confirm the so
 
 ## Updates
 
-The download page shows the highest complete version in each channel. With prereleases enabled, the app considers both channels and offers the highest version newer than your installation. A failed check clears stale offers and preserves skipped versions. A successful manual check lets you reconsider a skipped version.
+The app checks only stable releases. Background failures are silent. A successful manual check lets you reconsider a skipped version.
 
-In **Settings → About**, select Auto, CNB (China) or GitHub. Auto checks both sources and retries failed stable downloads from the other source using the same version and checksum. CNB supports stable releases only.
+In **Settings → About**, use the arrow beside the update button to choose Automatic, CNB or GitHub. Automatic checks both sources and retries downloads from the other source using the same version and checksum.
 
-In **Settings → About**, choose whether to check daily or include prereleases. Select **Check for updates** to check now. You can review the release notes before downloading. WqShell verifies the signed manifest, archive size and SHA-256 digest.
+At startup, WqShell checks quietly if at least 24 hours have passed since the last check. A blue dot beside Settings and About indicates an update. Select **Check for updates** at any time or **Update to** to review release notes. Downloads require confirmation. WqShell verifies the signed manifest, archive size and SHA-256 digest.
 
 Before restarting, save edits, finish file transfers, close sessions and stop forwarding rules. Keep the application in a writable folder. If installation fails, download the matching ZIP and fully exit the app before replacing it. On Windows, check the system tray.
 

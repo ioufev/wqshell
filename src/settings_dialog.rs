@@ -966,7 +966,11 @@ fn navigation_button(
                             )
                         }),
                 )
-                .child(div().min_w_0().truncate().child(label)),
+                .child(div().min_w_0().truncate().child(label))
+                .when(
+                    id == "settings-about" && crate::update::ui::available(cx),
+                    |row| row.child(div().size(px(6.)).rounded_full().bg(rgb(0x317afa))),
+                ),
         )
 }
 
@@ -1405,9 +1409,8 @@ fn about_content(cx: &App) -> impl IntoElement + use<> {
                     env!("WQSHELL_VERSION"),
                     arch
                 )))
-                .child(div().mt_2().child(crate::update::ui::buttons())),
+                .child(div().mt_2().child(crate::update::ui::buttons(cx))),
         )
-        .child(crate::update::ui::preferences(cx))
         .child(
             h_flex()
                 .items_center()

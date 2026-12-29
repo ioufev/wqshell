@@ -1,6 +1,5 @@
 use super::*;
 use crate::workspace::Workspace;
-use gpui_kit::component::Disableable;
 use gpui_kit::component::{
     Sizable, WindowExt,
     button::{Button, ButtonVariants as _},
@@ -18,11 +17,32 @@ use crate::i18n::t;
 #[derive(Default, serde::Serialize, Deserialize)]
 #[serde(default)]
 struct Prefs {
-    disabled: bool,
-    beta: bool,
+    cached: Option<CachedOffer>,
     source: Source,
     last: u64,
     skip: String,
+}
+// Restore a verified offer across restarts without making another request.
+#[derive(serde::Serialize, Deserialize)]
+struct CachedOffer {
+    manifest: String,
+    signature: Vec<u8>,
+    source: Source,
+}
+impl Prefs {
+    fn offer(&self) -> Option<Release> {
+        let c = self.cached.as_ref()?;
+        if !self.source.order().contains(&c.source) {
+            return None;
+        }
+        let mut r = verify(c.manifest.as_bytes().to_vec(), c.signature.clone(), KEY).ok()?;
+        r.source = c.source;
+        r.fallback = self.source == Source::Auto;
+        (r.version != self.skip).then_some(r)
+    }
+    fn due(&self, time: u64) -> bool {
+        self.last == 0 || time < self.last || time - self.last >= 86400
+    }
 }
 struct State {
     owner: WeakEntity<Workspace>,
@@ -51,16 +71,17 @@ fn save(s: &mut State) {
     }
 }
 pub fn init(owner: WeakEntity<Workspace>, cx: &mut App) {
-    let prefs = std::fs::read(root().join("updates.json"))
+    let prefs: Prefs = std::fs::read(root().join("updates.json"))
         .ok()
         .and_then(|b| serde_json::from_slice(&b).ok())
         .unwrap_or_default();
     let failed = std::env::var_os("WQSHELL_UPDATE_FAILED").is_some();
+    let remote = if failed { None } else { prefs.offer() };
     cx.set_global(State {
         owner,
         prefs,
         checking: false,
-        remote: None,
+        remote,
         progress: None,
         ready: None,
         msg: if failed {
@@ -77,17 +98,12 @@ pub fn init(owner: WeakEntity<Workspace>, cx: &mut App) {
         cx.background_executor()
             .timer(Duration::from_secs(15))
             .await;
-        loop {
-            cx.update(|cx| {
-                let s = cx.global::<State>();
-                if !s.failed && !s.prefs.disabled && now().saturating_sub(s.prefs.last) >= 86400 {
-                    run(cx, false)
-                }
-            });
-            cx.background_executor()
-                .timer(Duration::from_secs(1800))
-                .await;
-        }
+        cx.update(|cx| {
+            let s = cx.global::<State>();
+            if !s.failed && s.prefs.due(now()) {
+                run(cx, false)
+            }
+        });
     })
     .detach();
 }
@@ -100,7 +116,9 @@ fn run(cx: &mut App, manual: bool) {
     if s.checking || s.progress.is_some() || s.ready.is_some() {
         return;
     }
-    let beta = s.prefs.beta;
+    s.prefs.last = now();
+    s.prefs.cached = None;
+    save(s);
     let source = s.prefs.source;
     s.checking = true;
     // A previous offer must not survive a failed or pending recheck.
@@ -108,9 +126,7 @@ fn run(cx: &mut App, manual: bool) {
     s.msg.clear();
     s.failed = false;
 
-    let task = cx
-        .background_executor()
-        .spawn(async move { check(beta, source) });
+    let task = cx.background_executor().spawn(async move { check(source) });
     cx.spawn(async move |cx| {
         let result = task.await;
         cx.update(|cx| {
@@ -121,14 +137,22 @@ fn run(cx: &mut App, manual: bool) {
                     if manual {
                         s.prefs.skip.clear();
                     }
-                    s.prefs.last = now();
+                    let r = r.filter(|r| r.version != s.prefs.skip);
+                    s.prefs.cached = r.as_ref().and_then(|r| {
+                        Some(CachedOffer {
+                            manifest: String::from_utf8(r.raw.clone()).ok()?,
+                            signature: r.sig.clone(),
+                            source: r.source,
+                        })
+                    });
                     save(s);
                     s.remote = r;
-                    if s.remote.is_none() {
+                    if manual && s.remote.is_none() {
                         s.msg = t!("Up to date").into_owned()
                     }
                 }
-                Err(e) => s.msg = format!("{} · {e}", t!("Check failed").into_owned()),
+                Err(e) if manual => s.msg = format!("{} · {e}", t!("Check failed").into_owned()),
+                Err(_) => {}
             }
             cx.refresh_windows();
         })
@@ -223,129 +247,75 @@ fn action(id: &'static str, label: String, f: fn(&mut App)) -> Button {
             cx.refresh_windows()
         })
 }
-pub(crate) fn preferences(cx: &App) -> impl IntoElement + use<> {
-    use gpui_kit::component::{ActiveTheme, switch::Switch};
-    let Some(s) = cx.try_global::<State>() else {
-        return div().into_any_element();
-    };
-    let mut panel = v_flex()
-        .w_full()
-        .rounded_lg()
-        .bg(cx.theme().muted)
-        .p_3()
-        .gap_2()
-        .text_sm()
-        .child(
-            h_flex()
-                .items_center()
-                .justify_between()
-                .child(t!("Check daily for updates"))
-                .child(
-                    Switch::new("update-daily")
-                        .small()
-                        .checked(!s.prefs.disabled)
-                        .on_click(|on, _, cx| {
-                            let s = cx.global_mut::<State>();
-                            s.prefs.disabled = !*on;
-                            save(s);
-                            cx.refresh_windows()
-                        }),
-                ),
-        )
-        .child(
-            h_flex()
-                .items_center()
-                .justify_between()
-                .child(if zh() {
-                    "更新来源"
-                } else {
-                    "Update source"
-                })
-                .child(
-                    h_flex().gap_1().children(
-                        [
-                            (Source::Auto, if zh() { "自动" } else { "Auto" }),
-                            (Source::Cnb, if zh() { "CNB 国内" } else { "CNB" }),
-                            (Source::Github, "GitHub"),
-                        ]
-                        .into_iter()
-                        .map(|(source, label)| {
-                            Button::new(label)
-                                .small()
-                                .label(label)
-                                .when(source == s.prefs.source, |b| b.primary())
-                                .disabled(s.checking || s.progress.is_some() || s.ready.is_some())
-                                .on_click(move |_, _, cx| {
-                                    let s = cx.global_mut::<State>();
-                                    if s.prefs.source == source {
-                                        return;
-                                    }
-                                    s.prefs.source = source;
-                                    s.remote = None;
-                                    s.msg.clear();
-                                    s.prefs.skip.clear();
-                                    s.prefs.last = 0;
-                                    s.failed = false;
-                                    save(s);
-                                    cx.refresh_windows();
-                                })
-                        }),
-                    ),
-                ),
-        )
-        .when(s.prefs.source == Source::Cnb, |panel| {
-            panel.child(if zh() {
-                "CNB 仅提供正式版"
-            } else {
-                "CNB provides stable releases only"
-            })
-        })
-        .when(s.prefs.source != Source::Cnb, |panel| {
-            panel.child(
-                h_flex()
-                    .items_center()
-                    .justify_between()
-                    .child(t!("Include prereleases"))
-                    .child(
-                        Switch::new("update-preview")
-                            .small()
-                            .checked(s.prefs.beta)
-                            .disabled(s.checking || s.progress.is_some() || s.ready.is_some())
-                            .on_click(|on, _, cx| {
-                                let s = cx.global_mut::<State>();
-                                s.prefs.beta = *on;
-                                s.remote = None;
-                                s.prefs.skip.clear();
-                                s.msg.clear();
-                                s.prefs.last = 0;
-                                save(s);
-                                cx.refresh_windows()
-                            }),
-                    ),
-            )
-        });
-    if s.checking {
-        panel = panel.child(t!("Checking for updates…"))
-    } else if let Some(r) = &s.remote
-        && r.version != s.prefs.skip
+pub(crate) fn buttons(cx: &App) -> impl IntoElement + use<> {
+    use gpui_kit::component::{button::DropdownButton, menu::PopupMenuItem};
+    let state = cx.try_global::<State>();
+    let source = state.map(|s| s.prefs.source).unwrap_or_default();
+    let busy = state.is_some_and(|s| s.checking || s.progress.is_some() || s.ready.is_some());
+    let label = if let Some(s) = state
+        && s.checking
     {
-        panel = panel.child(format!("{}  {}", t!("New version available"), r.version))
-    } else if !s.msg.is_empty() {
-        panel = panel.child(s.msg.clone())
-    }
-    panel.into_any_element()
-}
-pub(crate) fn buttons() -> impl IntoElement {
+        t!("Checking…").into_owned()
+    } else if let Some(r) = state.and_then(|s| s.remote.as_ref()) {
+        format!(
+            "{} {}",
+            if zh() { "更新至" } else { "Update to" },
+            r.version
+        )
+    } else {
+        t!("Check for updates").into_owned()
+    };
+    let title = if zh() {
+        "下载渠道"
+    } else {
+        "Download channel"
+    };
     h_flex()
         .gap_2()
         .child(
-            Button::new("updates")
+            DropdownButton::new("update-source")
                 .small()
                 .primary()
-                .label(t!("Check for updates").into_owned())
-                .on_click(|_, w, cx| {
-                    run(cx, true);
+                .menu_accessibility_label(title)
+                .button(Button::new("updates").label(label).on_click(|_, w, cx| {
+                    let Some(s) = cx.try_global::<State>() else {
+                        return;
+                    };
+                    if s.remote.is_none() && !s.failed {
+                        run(cx, true);
+                    }
                     open(w, cx, false)
+                }))
+                .dropdown_menu(move |menu, _, _| {
+                    let mut menu = menu.label(title);
+                    for (value, label) in [
+                        (Source::Auto, if zh() { "自动选择" } else { "Automatic" }),
+                        (Source::Cnb, "CNB"),
+                        (Source::Github, "GitHub"),
+                    ] {
+                        menu = menu.item(
+                            PopupMenuItem::new(label)
+                                .checked(value == source)
+                                .disabled(busy)
+                                .on_click(move |_, _, cx| {
+                                    let s = cx.global_mut::<State>();
+                                    if value == s.prefs.source
+                                        || s.checking
+                                        || s.ready.is_some()
+                                        || s.progress.is_some()
+                                    {
+                                        return;
+                                    }
+                                    s.prefs.source = value;
+                                    s.prefs.cached = None;
+                                    s.remote = None;
+                                    s.msg.clear();
+                                    save(s);
+                                    cx.refresh_windows();
+                                }),
+                        );
+                    }
+                    menu
                 }),
         )
         .child(
@@ -359,7 +329,7 @@ pub(crate) fn buttons() -> impl IntoElement {
 pub(crate) fn shortcut() -> Button {
     Button::new("new-version")
         .small()
-        .primary()
+        .ghost()
         .label(t!("View software update").into_owned())
         .on_click(|_, w, cx| open(w, cx, false))
 }
@@ -484,6 +454,7 @@ fn panel(cx: &App, history: bool) -> impl IntoElement {
                         .child(action("skip", t!("Skip version").into_owned(), |cx| {
                             let s = cx.global_mut::<State>();
                             if let Some(r) = s.remote.take() {
+                                s.prefs.cached = None;
                                 s.prefs.skip = r.version;
                                 save(s);
                                 s.msg = t!("Version skipped").into_owned()
@@ -518,12 +489,28 @@ fn panel(cx: &App, history: bool) -> impl IntoElement {
 mod settings_tests {
     use super::{Prefs, Source};
     #[test]
+    fn invalid_cached_offer_is_ignored() {
+        let prefs = Prefs {
+            cached: Some(super::CachedOffer {
+                manifest: "{}".into(),
+                signature: vec![0; 64],
+                source: Source::Github,
+            }),
+            ..Default::default()
+        };
+        assert!(prefs.offer().is_none());
+        assert!(prefs.due(1));
+    }
+    #[test]
     fn old_preferences_default_to_auto() {
         let mut prefs: Prefs =
             serde_json::from_str(r#"{"disabled":true,"beta":true,"last":50,"skip":"0.1.1"}"#)
                 .unwrap();
         assert_eq!(prefs.source, Source::Auto);
-        assert!(prefs.disabled && prefs.beta);
+        assert!(!prefs.due(50 + 86399));
+        assert!(prefs.due(50 + 86400));
+        let saved = serde_json::to_string(&prefs).unwrap();
+        assert!(!saved.contains("beta") && !saved.contains("disabled"));
         prefs.source = Source::Cnb;
         let stored: Prefs = serde_json::from_slice(&serde_json::to_vec(&prefs).unwrap()).unwrap();
         assert_eq!(stored.source, Source::Cnb);

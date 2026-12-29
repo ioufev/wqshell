@@ -5356,14 +5356,6 @@ _version: 2
   en: "Privacy"
   zh-CN: "隐私说明"
 
-"Check daily for updates":
-  en: "Check daily for updates"
-  zh-CN: "每天自动检查更新"
-
-"Include prereleases":
-  en: "Include prereleases"
-  zh-CN: "接收预发布版本"
-
 "Checking for updates\u2026":
   en: "Checking for updates\u2026"
   zh-CN: "正在检查更新…"

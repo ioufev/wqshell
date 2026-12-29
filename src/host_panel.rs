@@ -2254,6 +2254,17 @@ impl Render for HostPanel {
                                 .small()
                                 .size(px(24.))
                                 .icon(IconName::Settings)
+                                .when(crate::update::ui::available(cx), |b| {
+                                    b.relative().child(
+                                        div()
+                                            .absolute()
+                                            .top(px(1.))
+                                            .right(px(1.))
+                                            .size(px(6.))
+                                            .rounded_full()
+                                            .bg(gpui_kit::rgb(0x317afa)),
+                                    )
+                                })
                                 .accessibility_label(t!("Settings"))
                                 .tooltip(t!("Settings"))
                                 .on_click(cx.listener(|_, _, _, cx| {
