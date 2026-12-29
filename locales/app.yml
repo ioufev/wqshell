@@ -1893,12 +1893,12 @@ _version: 2
 "Powered by {software}":
   en: "Powered by {software}"
   zh-CN: "由{software}提供支持"
-"Open-source software":
-  en: "Open-source software"
-  zh-CN: "开源软件"
-"Open-source projects":
-  en: "Open-source projects"
-  zh-CN: "开源项目"
+"Technology & credits":
+  en: "Technology & credits"
+  zh-CN: "技术栈与致谢"
+"Core technologies":
+  en: "Core technologies"
+  zh-CN: "核心技术"
 
 "Design references":
   en: "Design references"
@@ -5443,3 +5443,27 @@ _version: 2
 "Remove record only":
   en: "Remove record only"
   zh-CN: "仅移除记录"
+
+"Application and core components":
+  en: "Application and core components"
+  zh-CN: "应用与核心组件"
+
+"Terminal and libraries":
+  en: "Terminal and libraries"
+  zh-CN: "终端与基础库"
+
+"Typefaces":
+  en: "Typefaces"
+  zh-CN: "字体"
+
+"Icons and resources":
+  en: "Icons and resources"
+  zh-CN: "图标与资源"
+
+"General licenses":
+  en: "General licenses"
+  zh-CN: "通用许可证"
+
+"Thank you to everyone who contributes to open source.":
+  en: "Thank you to everyone who contributes to open source."
+  zh-CN: "感谢每一位为开源社区作出贡献的开发者。"

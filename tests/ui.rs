@@ -1414,6 +1414,13 @@ fn settings_offer_system_light_and_dark_appearance(cx: &mut TestAppContext) {
         window.render_frame(cx);
         assert!(window.find("open-source-notices").visible());
         assert!(window.find("copy-open-source-notices").visible());
+        window.click("copy-open-source-notices", cx);
+        assert_eq!(
+            cx.read_from_clipboard()
+                .and_then(|item| item.text())
+                .as_deref(),
+            Some(include_str!("../vendor/gpui/LICENSE-APACHE"))
+        );
         window.press("escape", cx);
         window.render_frame(cx);
         assert!(window.try_find("open-source-notices").is_none());
