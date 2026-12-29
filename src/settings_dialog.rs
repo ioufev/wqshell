@@ -1402,7 +1402,7 @@ fn about_content(cx: &App) -> impl IntoElement + use<> {
                 )
                 .child(div().text_sm().text_color(muted).child(format!(
                     "{}   ·   {}",
-                    env!("CARGO_PKG_VERSION"),
+                    env!("WQSHELL_VERSION"),
                     arch
                 )))
                 .child(div().mt_2().child(crate::update::ui::buttons())),

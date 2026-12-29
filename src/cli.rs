@@ -149,7 +149,7 @@ async fn mcp_response(message: Value) -> Option<Value> {
                 _ => "2025-11-25",
             };
             json!({"protocolVersion": version, "capabilities": {"tools": {}},
-                "serverInfo": {"name": "wqshell", "version": env!("CARGO_PKG_VERSION")}})
+                "serverInfo": {"name": "wqshell", "version": env!("WQSHELL_VERSION")}})
         }
         Some("ping") => json!({}),
         Some("tools/list") => json!({"tools": [tool()]}),

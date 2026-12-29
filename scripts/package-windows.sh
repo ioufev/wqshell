@@ -9,8 +9,10 @@ export PATH="$HOME/.cargo/bin:$PATH"
 TARGET=x86_64-pc-windows-msvc
 cargo xwin build --release --locked --target-dir "$ROOT/target" --target "$TARGET" --bin wqshell
 
-mkdir -p dist
-python3 - "target/$TARGET/release/wqshell.exe" <<'PY'
+dest=dist
+if [[ ${WQSHELL_RELEASE:-0} != 1 ]]; then dest=dist/dev; fi
+mkdir -p "$dest"
+python3 - "target/$TARGET/release/wqshell.exe" "$dest" <<'PY'
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from zipfile import ZIP_DEFLATED, ZipFile
@@ -22,7 +24,7 @@ kind = subprocess.check_output(["file", str(binary)], text=True)
 if not all(marker in kind for marker in ("PE32+", "GUI", "x86-64")):
     raise SystemExit(f"Unexpected Windows executable: {kind}")
 
-destination = Path("dist/wqshell-windows-x64.zip")
+destination = Path(sys.argv[2]) / "wqshell-windows-x64.zip"
 with TemporaryDirectory(dir=destination.parent) as directory:
     archive = Path(directory) / destination.name
     with ZipFile(archive, "w", ZIP_DEFLATED) as package:

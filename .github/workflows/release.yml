@@ -93,6 +93,7 @@ jobs:
           Get-Command perl, cmake
       - name: Build native package
         env:
+          WQSHELL_RELEASE: '1'
           WQSHELL_GITHUB_CLIENT_ID: ${{ vars.WQSHELL_GITHUB_CLIENT_ID }}
           WQSHELL_GOOGLE_CLIENT_ID: ${{ vars.WQSHELL_GOOGLE_CLIENT_ID }}
           WQSHELL_GOOGLE_DESKTOP_CLIENT_SECRET: ${{ secrets.WQSHELL_GOOGLE_DESKTOP_CLIENT_SECRET }}

@@ -14,7 +14,7 @@ use std::{
 };
 pub use ui::init;
 
-const VERSION: &str = env!("CARGO_PKG_VERSION");
+const VERSION: &str = env!("WQSHELL_VERSION");
 const KEY: &[u8; 32] = include_bytes!("../../assets/update.pub");
 const RELEASES: &str = "https://github.com/ioufev/wqshell/releases";
 const LIMIT: u64 = 512 * 1024 * 1024;

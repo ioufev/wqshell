@@ -1,4 +1,44 @@
+use std::process::Command;
+
+fn git(args: &[&str]) -> Option<String> {
+    let output = Command::new("git").args(args).output().ok()?;
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+}
+
+fn build_version() -> String {
+    println!("cargo:rerun-if-env-changed=WQSHELL_RELEASE");
+    let base = env!("CARGO_PKG_VERSION");
+    if std::env::var("WQSHELL_RELEASE").as_deref() == Ok("1") {
+        return base.to_owned();
+    }
+    // Track both branch changes and commits, including in linked worktrees.
+    let mut refs = vec!["HEAD".to_owned(), format!("refs/tags/v{base}")];
+    if let Some(branch) = git(&["symbolic-ref", "-q", "HEAD"]) {
+        refs.push(branch);
+    }
+    refs.push("packed-refs".into());
+    for name in refs {
+        if let Some(path) = git(&["rev-parse", "--git-path", &name]) {
+            if std::path::Path::new(&path).exists() {
+                println!("cargo:rerun-if-changed={path}");
+            }
+        }
+    }
+    let mut v = semver::Version::parse(base).unwrap();
+    v.patch += 1;
+    let sha = git(&["rev-parse", "--short=7", "HEAD"]).unwrap_or_else(|| "unknown".into());
+    let count = git(&["rev-list", "--count", &format!("v{base}..HEAD")])
+        .and_then(|n| n.parse::<u64>().ok())
+        .unwrap_or(0);
+    format!("{}.{}.{}-dev.{count}+{sha}", v.major, v.minor, v.patch)
+}
+
 fn main() {
+    let version = build_version();
+    println!("cargo:rustc-env=WQSHELL_VERSION={version}");
     println!("cargo:rerun-if-changed=changelog");
     let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
     let mut versions: Vec<_> = std::fs::read_dir("changelog")
@@ -45,8 +85,39 @@ fn main() {
     let resource =
         std::path::PathBuf::from(std::env::var_os("OUT_DIR").expect("Cargo output directory"))
             .join("wqshell.rc");
-    std::fs::write(&resource, format!("1 ICON \"{icon}\"\n"))
-        .expect("write the Windows icon resource");
+    let v = semver::Version::parse(&version).unwrap();
+    let build = v
+        .pre
+        .as_str()
+        .strip_prefix("dev.")
+        .and_then(|n| n.parse::<u16>().ok())
+        .unwrap_or(0);
+    let numeric = format!("{},{},{},{}", v.major, v.minor, v.patch, build);
+    std::fs::write(
+        &resource,
+        format!(
+            r#"1 ICON "{icon}"
+1 VERSIONINFO
+FILEVERSION {numeric}
+PRODUCTVERSION {numeric}
+BEGIN
+ BLOCK "StringFileInfo"
+ BEGIN
+  BLOCK "040904b0"
+  BEGIN
+   VALUE "FileVersion", "{version}\0"
+   VALUE "ProductVersion", "{version}\0"
+  END
+ END
+ BLOCK "VarFileInfo"
+ BEGIN
+  VALUE "Translation", 0x409, 1200
+ END
+END
+"#
+        ),
+    )
+    .expect("write the Windows icon resource");
 
     embed_resource::compile_for(&resource, ["wqshell"], embed_resource::NONE)
         .manifest_required()

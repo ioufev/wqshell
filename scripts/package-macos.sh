@@ -36,6 +36,7 @@ done
 VERSION="$(sed -n 's/^version = "\([^"]*\)"/\1/p' "$ROOT/Cargo.toml" | head -n 1)"
 BUNDLE_ID="${WQSHELL_BUNDLE_ID:-local.wqshell.desktop}"
 DIST_DIR="$ROOT/dist"
+if [[ ${WQSHELL_RELEASE:-0} != 1 ]]; then DIST_DIR="$DIST_DIR/dev"; fi
 PACKAGE="wqshell-macos-$ARCH"
 OUTPUT_DIR="$DIST_DIR/$PACKAGE"
 PLIST="$ROOT/packaging/macos/Info.plist"
@@ -53,6 +54,9 @@ MACOSX_DEPLOYMENT_TARGET="$MIN_MACOS" cargo build \
     --target "$TARGET" --release --locked --bin wqshell
 
 BINARY="$TARGET_DIR/$TARGET/release/wqshell"
+if [[ ${WQSHELL_RELEASE:-0} != 1 ]]; then
+    VERSION="$(python3 scripts/dev-artifacts.py "$BINARY")"
+fi
 if [[ "$(xcrun lipo -archs "$BINARY")" != "$ARCH" ]]; then
     printf 'error: binary architecture does not match %s.\n' "$ARCH" >&2
     exit 1
@@ -72,6 +76,7 @@ cp "$PLIST" "$APP/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $BUNDLE_ID" "$APP/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${VERSION%%-*}" "$APP/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${VERSION%%-*}" "$APP/Contents/Info.plist"
+/usr/libexec/PlistBuddy -c "Add :WqShellVersion string $VERSION" "$APP/Contents/Info.plist"
 plutil -lint "$APP/Contents/Info.plist"
 
 codesign --force --sign - --identifier "$BUNDLE_ID" "$APP/Contents/MacOS/wqshell"

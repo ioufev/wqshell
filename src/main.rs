@@ -94,7 +94,7 @@ fn attach_cli_console() {
 
 // Read from the packaged executable before signing a multi-platform release.
 #[used]
-static RELEASE_ID: &str = concat!("WQSHELL_VERSION[", env!("CARGO_PKG_VERSION"), "]");
+static RELEASE_ID: &str = concat!("WQSHELL_VERSION[", env!("WQSHELL_VERSION"), "]");
 fn main() {
     std::hint::black_box(RELEASE_ID);
     if wqshell::update::handle_helper() {

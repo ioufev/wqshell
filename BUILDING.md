@@ -4,8 +4,8 @@
 
 | 平台 | Rust 目标 | 当前验证范围 | 发布产物 |
 | --- | --- | --- | --- |
-| macOS Apple Silicon | `aarch64-apple-darwin` | 发布构建、打包和签名已验证 | `dist/wqshell-macos-arm64.zip` |
-| macOS Intel | `x86_64-apple-darwin` | 已验证交叉构建、打包和临时签名，Intel 实机待验证 | `dist/wqshell-macos-x86_64.zip` |
+| macOS Apple Silicon | `aarch64-apple-darwin` | 发布构建、打包和签名已验证 | `dist/dev/wqshell-macos-arm64.zip` |
+| macOS Intel | `x86_64-apple-darwin` | 已验证交叉构建、打包和临时签名，Intel 实机待验证 | `dist/dev/wqshell-macos-x86_64.zip` |
 | Windows x64 | `x86_64-pc-windows-msvc` | 已验证交叉编译及 ZIP 完整性，Windows 实机升级待验证 | `wqshell.exe`，可制成 ZIP |
 | Linux ARM64 | `aarch64-unknown-linux-gnu` | 引入同步依赖前在 Debian 13 ARM64 容器中通过 `cargo check`，当前版本和桌面运行待验证 | ELF 可执行文件，可制成 `.tar.gz` |
 | Linux x64 | `x86_64-unknown-linux-gnu` | 依赖解析通过，原生编译和运行待验证 | ELF 可执行文件，可制成 `.tar.gz` |
@@ -30,15 +30,15 @@ rustup target add aarch64-apple-darwin x86_64-apple-darwin
 
 | 架构 | 应用包 | ZIP |
 | --- | --- | --- |
-| Apple Silicon | `dist/wqshell-macos-arm64/wqshell.app` | `dist/wqshell-macos-arm64.zip` |
-| Intel | `dist/wqshell-macos-x86_64/wqshell.app` | `dist/wqshell-macos-x86_64.zip` |
+| Apple Silicon | `dist/dev/wqshell-macos-arm64/wqshell.app` | `dist/dev/wqshell-macos-arm64.zip` |
+| Intel | `dist/dev/wqshell-macos-x86_64/wqshell.app` | `dist/dev/wqshell-macos-x86_64.zip` |
 
 脚本根据 `Info.plist` 声明设定构建的最低 macOS 版本（当前为 11.0），核对二进制架构和最低系统版本，并做临时签名和签名检查。声明版本上的实际运行仍需验证。在对应机器上打开应用前，可执行以下检查（将 `arm64` 换成相应架构）。
 
 ```sh
-codesign --verify --deep --strict dist/wqshell-macos-arm64/wqshell.app
-unzip -t dist/wqshell-macos-arm64.zip
-open dist/wqshell-macos-arm64/wqshell.app
+codesign --verify --deep --strict dist/dev/wqshell-macos-arm64/wqshell.app
+unzip -t dist/dev/wqshell-macos-arm64.zip
+open dist/dev/wqshell-macos-arm64/wqshell.app
 ```
 
 可用 `WQSHELL_BUNDLE_ID=com.example.wqshell ./scripts/package-macos.sh arm64` 指定 Bundle ID。
@@ -58,8 +58,8 @@ cargo +stable-x86_64-pc-windows-msvc build --release --locked --bin wqshell
 启动检查完成并关闭程序后，生成 ZIP：
 
 ```powershell
-New-Item -ItemType Directory -Force dist | Out-Null
-Compress-Archive -Path .\target\release\wqshell.exe -DestinationPath .\dist\wqshell-windows-x64.zip -Force
+New-Item -ItemType Directory -Force dist/dev | Out-Null
+Compress-Archive -Path .\target\release\wqshell.exe -DestinationPath .\dist\dev\wqshell-windows-x64.zip -Force
 ```
 
 在 macOS 上已配置 `cargo-xwin` 时，可运行 `bash scripts/package-windows.sh` 交叉构建同名 ZIP。
@@ -203,7 +203,7 @@ npm run dev
 bash scripts/package-all.sh
 ```
 
-脚本依次构建 Apple Silicon、Intel 和 Windows x64 三个 ZIP，再检查目录布局、二进制架构及压缩包完整性，生成 `dist/SHA256SUMS`。单独重打某个平台后，可在三个 ZIP 齐全时执行 `python3 scripts/release.py verify` 更新校验值。分发前确认三个安装包来自相同版本，并在目标系统试运行。
+本地默认构建 Git 开发版，三个 ZIP、VERSION 和 SHA256SUMS 位于 `dist/dev/`。开发包不会改写正式更新清单。正式打包使用 `bash scripts/package-all.sh --release`，详见[发布规则](docs/releasing.md)。
 
 macOS 包使用临时签名，未公证。Windows 当前提供未签名的便携程序。打包不会上传文件或创建 Release。官网下载页从 GitHub Releases 读取已公开的正式版和预览版，按固定的 ZIP 文件名匹配安装包。
 
@@ -219,7 +219,7 @@ macOS 在 Intel 构建机上分别编译 arm64 和 x86_64，Windows 在 windows-
 
 以根目录 `Cargo.toml` 的包版本为准。在 `changelog/<版本>/` 下维护 `zh-CN.md` 和 `en.md`，两份都需要。应用构建时按版本倒序内置日志。发布前将两份 Markdown 分别引入 `site/changelog.md` 和 `site/en/changelog.md`，在 site 目录运行 `npm run check`。
 
-维护者在 macOS 上执行 `bash scripts/package-all.sh`。脚本使用本机的 `~/.wqshell-signing/update.key` 或环境变量 `WQSHELL_UPDATE_KEY` 指定的文件。密钥为 32 字节 Ed25519 私钥，权限设为 600。请加密离线备份。仓库中仅保存 `assets/update.pub`。更换公钥前必须规划旧客户端的信任迁移。普通开发者可单独运行各平台的打包脚本和 `python3 scripts/release.py verify`，无需私钥。
+维护者在 macOS 上执行 `bash scripts/package-all.sh --release`。脚本使用本机的 `~/.wqshell-signing/update.key` 或环境变量 `WQSHELL_UPDATE_KEY` 指定的文件。密钥为 32 字节 Ed25519 私钥，权限设为 600。请加密离线备份。仓库中仅保存 `assets/update.pub`。更换公钥前必须规划旧客户端的信任迁移。普通开发者可直接运行默认打包脚本，无需私钥。
 
 打包脚本只写入本地。每次改变任一 ZIP 后，需要保证三包来自同一版本，再运行 `python3 scripts/release.py sign`。正式发布时，按以下约定手工准备 GitHub Release。
 
@@ -235,5 +235,5 @@ macOS 在 Intel 构建机上分别编译 arm64 和 x86_64，Windows 在 windows-
 
 1. 执行 `cargo test --locked --workspace --no-fail-fast`、`cargo clippy --locked --workspace --all-targets` 和 `python3 scripts/release_test.py`，检查 SSH 私钥、Gist 代理、更新回滚和混装拒绝测试。
 2. 使用 `cargo audit` 检查依赖，使用 `gitleaks git . --log-opts=HEAD --redact` 扫描当前分支历史。先核对未维护依赖及其来源，再决定是否替换。不要将包含匹配原文的报告提交到仓库。
-3. 在 site 目录运行 `npm run check`。仓库根目录执行 `bash scripts/package-all.sh`。打包检查会拒绝版本、公钥、架构不一致的程序，检查本机路径和额外文件，并在签名前重新解压验证两个 macOS 应用。
+3. 在 site 目录运行 `npm run check`。仓库根目录执行 `bash scripts/package-all.sh --release`。打包检查会拒绝版本、公钥、架构不一致的程序，检查本机路径和额外文件，并在签名前重新解压验证两个 macOS 应用。
 4. 实机检查 Windows 文件占用、取消下载和重启回滚，检查 Intel Mac 启动与 SSH 登录。若任何步骤失败，先停止分发，修正后重新打包并核对签名。
