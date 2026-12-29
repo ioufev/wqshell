@@ -1,7 +1,7 @@
 use super::*;
 use crate::workspace::Workspace;
 use gpui_kit::component::{
-    Sizable, WindowExt,
+    Icon, Sizable, WindowExt,
     button::{Button, ButtonVariants as _},
     h_flex,
     scroll::ScrollableElement as _,
@@ -54,6 +54,7 @@ struct State {
     msg: String,
     chinese: bool,
     failed: bool,
+    download_failed: bool,
 }
 impl Global for State {}
 fn now() -> u64 {
@@ -93,6 +94,7 @@ pub fn init(owner: WeakEntity<Workspace>, cx: &mut App) {
         },
         chinese: zh(),
         failed,
+        download_failed: false,
     });
     cx.spawn(async move |cx| {
         cx.background_executor()
@@ -124,6 +126,7 @@ fn run(cx: &mut App, manual: bool) {
     // A previous offer must not survive a failed or pending recheck.
     s.remote = None;
     s.msg.clear();
+    s.download_failed = false;
     s.failed = false;
 
     let task = cx.background_executor().spawn(async move { check(source) });
@@ -148,10 +151,17 @@ fn run(cx: &mut App, manual: bool) {
                     save(s);
                     s.remote = r;
                     if manual && s.remote.is_none() {
-                        s.msg = t!("Up to date").into_owned()
+                        s.msg = format!("✓ {}", t!("Up to date"))
                     }
                 }
-                Err(e) if manual => s.msg = format!("{} · {e}", t!("Check failed").into_owned()),
+                Err(_) if manual => {
+                    s.msg = if zh() {
+                        "检查失败，请重试或切换下载渠道。"
+                    } else {
+                        "Check failed. Retry or change the download channel."
+                    }
+                    .into()
+                }
                 Err(_) => {}
             }
             cx.refresh_windows();
@@ -169,6 +179,7 @@ fn begin(cx: &mut App) {
     let p = Arc::new(Progress::default());
     s.progress = Some(p.clone());
     s.msg.clear();
+    s.download_failed = false;
     let worker = p.clone();
     let task = cx
         .background_executor()
@@ -189,6 +200,7 @@ fn begin(cx: &mut App) {
             match result {
                 Ok(dir) => s.ready = Some(dir),
                 Err(e) => {
+                    s.download_failed = true;
                     s.msg = format!(
                         "{} · {e}",
                         t!("Download or verification failed").into_owned()
@@ -248,83 +260,126 @@ fn action(id: &'static str, label: String, f: fn(&mut App)) -> Button {
         })
 }
 pub(crate) fn buttons(cx: &App) -> impl IntoElement + use<> {
-    use gpui_kit::component::{button::DropdownButton, menu::PopupMenuItem};
+    use gpui_kit::component::{
+        ActiveTheme, Disableable,
+        menu::{DropdownMenu as _, PopupMenuItem},
+    };
     let state = cx.try_global::<State>();
-    let source = state.map(|s| s.prefs.source).unwrap_or_default();
     let busy = state.is_some_and(|s| s.checking || s.progress.is_some() || s.ready.is_some());
-    let label = if let Some(s) = state
-        && s.checking
+    let source = state.map_or(Source::Auto, |s| s.prefs.source);
+    let channels = [
+        (Source::Auto, if zh() { "自动选择" } else { "Automatic" }),
+        (Source::Cnb, "CNB"),
+        (Source::Github, "GitHub"),
+    ];
+    let current = channels.iter().find(|p| p.0 == source).unwrap().1;
+    let (version, build) = VERSION
+        .split_once('+')
+        .map_or((VERSION, None), |(v, b)| (v, Some(b)));
+    let row = |name: &'static str, value: &'static str| {
+        h_flex()
+            .justify_between()
+            .child(div().text_color(cx.theme().muted_foreground).child(name))
+            .child(value)
+    };
+    let mut card = crate::visual::detail_section(cx)
+        .w_full()
+        .gap_3()
+        .text_sm()
+        .child(row(if zh() { "当前版本" } else { "Version" }, version))
+        .when_some(build, |card, b| {
+            card.child(row(if zh() { "构建编号" } else { "Build" }, b))
+        })
+        .child(
+            h_flex()
+                .justify_between()
+                .child(
+                    div()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(if zh() {
+                            "下载渠道"
+                        } else {
+                            "Download channel"
+                        }),
+                )
+                .child(
+                    Button::new("update-source")
+                        .small()
+                        .outline()
+                        .disabled(busy || state.is_none())
+                        .label(current)
+                        .child(Icon::new(gpui_kit::assets::IconName::ChevronDown).size(px(12.)))
+                        .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, _, _| {
+                            for (value, label) in channels {
+                                menu = menu.item(
+                                    PopupMenuItem::new(label).checked(source == value).on_click(
+                                        move |_, _, cx| {
+                                            let s = cx.global_mut::<State>();
+                                            if s.prefs.source == value
+                                                || s.checking
+                                                || s.ready.is_some()
+                                                || s.progress.is_some()
+                                            {
+                                                return;
+                                            }
+                                            s.prefs.source = value;
+                                            s.prefs.cached = None;
+                                            s.remote = None;
+                                            s.msg.clear();
+                                            s.download_failed = false;
+                                            save(s);
+                                            cx.refresh_windows();
+                                        },
+                                    ),
+                                );
+                            }
+                            menu
+                        }),
+                ),
+        )
+        .child(
+            h_flex()
+                .gap_2()
+                .flex_wrap()
+                .child(
+                    Button::new("updates")
+                        .icon(gpui_kit::assets::IconName::RefreshCw)
+                        .small()
+                        .outline()
+                        .disabled(busy || state.is_none())
+                        .label(if state.is_some_and(|s| s.checking) {
+                            t!("Checking…").into_owned()
+                        } else {
+                            t!("Check for updates").into_owned()
+                        })
+                        .on_click(|_, _, cx| run(cx, true)),
+                )
+                .child(
+                    Button::new("notes")
+                        .icon(gpui_kit::assets::IconName::FileText)
+                        .small()
+                        .outline()
+                        .disabled(state.is_none())
+                        .label(t!("Release notes").into_owned())
+                        .on_click(|_, w, cx| open(w, cx, true)),
+                )
+                .when_some(
+                    state.filter(|s| s.remote.is_none() && !s.msg.is_empty() && !s.failed),
+                    |row, s| {
+                        row.child(
+                            div()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(s.msg.clone()),
+                        )
+                    },
+                ),
+        );
+    if let Some(s) = state
+        && (s.remote.is_some() || s.failed)
     {
-        t!("Checking…").into_owned()
-    } else if let Some(r) = state.and_then(|s| s.remote.as_ref()) {
-        format!(
-            "{} {}",
-            if zh() { "更新至" } else { "Update to" },
-            r.version
-        )
-    } else {
-        t!("Check for updates").into_owned()
-    };
-    let title = if zh() {
-        "下载渠道"
-    } else {
-        "Download channel"
-    };
-    h_flex()
-        .gap_2()
-        .child(
-            DropdownButton::new("update-source")
-                .small()
-                .primary()
-                .menu_accessibility_label(title)
-                .button(Button::new("updates").label(label).on_click(|_, w, cx| {
-                    let Some(s) = cx.try_global::<State>() else {
-                        return;
-                    };
-                    if s.remote.is_none() && !s.failed {
-                        run(cx, true);
-                    }
-                    open(w, cx, false)
-                }))
-                .dropdown_menu(move |menu, _, _| {
-                    let mut menu = menu.label(title);
-                    for (value, label) in [
-                        (Source::Auto, if zh() { "自动选择" } else { "Automatic" }),
-                        (Source::Cnb, "CNB"),
-                        (Source::Github, "GitHub"),
-                    ] {
-                        menu = menu.item(
-                            PopupMenuItem::new(label)
-                                .checked(value == source)
-                                .disabled(busy)
-                                .on_click(move |_, _, cx| {
-                                    let s = cx.global_mut::<State>();
-                                    if value == s.prefs.source
-                                        || s.checking
-                                        || s.ready.is_some()
-                                        || s.progress.is_some()
-                                    {
-                                        return;
-                                    }
-                                    s.prefs.source = value;
-                                    s.prefs.cached = None;
-                                    s.remote = None;
-                                    s.msg.clear();
-                                    save(s);
-                                    cx.refresh_windows();
-                                }),
-                        );
-                    }
-                    menu
-                }),
-        )
-        .child(
-            Button::new("notes")
-                .small()
-                .outline()
-                .label(t!("Release notes").into_owned())
-                .on_click(|_, w, cx| open(w, cx, true)),
-        )
+        card = card.child(offer(s, cx, true));
+    }
+    card
 }
 pub(crate) fn shortcut() -> Button {
     Button::new("new-version")
@@ -347,24 +402,7 @@ fn open(w: &mut Window, cx: &mut App, history: bool) {
 }
 fn panel(cx: &App, history: bool) -> impl IntoElement {
     let s = cx.global::<State>();
-    let busy = s.checking || s.progress.is_some() || s.ready.is_some();
-    let mut b = v_flex()
-        .gap_3()
-        .text_sm()
-        .child(format!("WqShell {VERSION}"));
-    if !history {
-        if !busy {
-            b = b.child(action("check", t!("Check again").into_owned(), |cx| {
-                run(cx, true)
-            }));
-        }
-        if s.checking {
-            b = b.child(t!("Checking…").into_owned())
-        }
-        if !s.msg.is_empty() {
-            b = b.child(s.msg.clone())
-        }
-    }
+    let mut b = v_flex().gap_3().text_sm();
     let notes = if history {
         Some(if s.chinese {
             include_str!(concat!(env!("OUT_DIR"), "/changes-zh-CN.md"))
@@ -386,9 +424,9 @@ fn panel(cx: &App, history: bool) -> impl IntoElement {
                 h_flex()
                     .justify_between()
                     .child(if history {
-                        VERSION.into()
+                        "WqShell".to_owned()
                     } else {
-                        format!("→ {}", s.remote.as_ref().unwrap().version)
+                        format!("WqShell {}", s.remote.as_ref().unwrap().version)
                     })
                     .child(action(
                         "lang",
@@ -415,6 +453,40 @@ fn panel(cx: &App, history: bool) -> impl IntoElement {
             );
     }
     if !history {
+        b = b.child(offer(s, cx, false));
+    }
+    b
+}
+fn offer(s: &State, cx: &App, inline: bool) -> impl IntoElement + use<> {
+    use gpui_kit::component::ActiveTheme;
+    let mut b = v_flex()
+        .gap_2()
+        .rounded_md()
+        .p_2()
+        .bg(cx.theme().primary.opacity(0.08));
+    if !s.msg.is_empty() {
+        b = b.child(s.msg.clone());
+    }
+    if inline && let Some(r) = &s.remote {
+        b = b.child(
+            h_flex()
+                .gap_2()
+                .flex_wrap()
+                .child(format!("{}  {}", t!("New version available"), r.version))
+                .child(
+                    Button::new("review")
+                        .small()
+                        .ghost()
+                        .label(if zh() {
+                            "更新说明"
+                        } else {
+                            "Release details"
+                        })
+                        .on_click(|_, w, cx| open(w, cx, false)),
+                ),
+        );
+    }
+    {
         if let Some(r) = &s.remote
             && !s.checking
         {
@@ -441,8 +513,10 @@ fn panel(cx: &App, history: bool) -> impl IntoElement {
                             .into_owned(),
                     )
                     .child(
-                        action("restart", t!("Restart and install").into_owned(), restart)
-                            .primary(),
+                        h_flex().child(
+                            action("restart", t!("Restart and install").into_owned(), restart)
+                                .primary(),
+                        ),
                     );
             } else {
                 b = b.child(
@@ -455,6 +529,7 @@ fn panel(cx: &App, history: bool) -> impl IntoElement {
                             let s = cx.global_mut::<State>();
                             if let Some(r) = s.remote.take() {
                                 s.prefs.cached = None;
+                                s.download_failed = false;
                                 s.prefs.skip = r.version;
                                 save(s);
                                 s.msg = t!("Version skipped").into_owned()
@@ -463,23 +538,22 @@ fn panel(cx: &App, history: bool) -> impl IntoElement {
                 );
             }
         }
-        if s.prefs.source != Source::Github {
-            b = b.child(action(
-                "manual-cnb",
-                if zh() {
-                    "从 CNB 下载".into()
-                } else {
-                    "Download on CNB".into()
-                },
-                |cx| cx.open_url(CNB),
-            ));
-        }
-        if s.prefs.source != Source::Cnb {
-            b = b.child(action(
-                "manual",
-                t!("Download on GitHub").into_owned(),
-                |cx| cx.open_url(RELEASES),
-            ));
+        if s.download_failed || s.failed {
+            b = b.child(
+                h_flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .when(s.prefs.source != Source::Github, |row| {
+                        row.child(action("manual-cnb", "CNB ↗".into(), |cx| {
+                            cx.open_url(CNB)
+                        }))
+                    })
+                    .when(s.prefs.source != Source::Cnb, |row| {
+                        row.child(action("manual", "GitHub ↗".into(), |cx| {
+                            cx.open_url(RELEASES)
+                        }))
+                    }),
+            );
         }
     }
     b

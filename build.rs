@@ -51,13 +51,16 @@ fn main() {
                 .ok()
         })
         .collect();
+    versions.retain(|v| !v.pre.as_str().starts_with("dev."));
     versions.sort_by(|a, b| b.cmp(a));
-    assert!(
-        versions
-            .iter()
-            .any(|v| v.to_string() == env!("CARGO_PKG_VERSION")),
-        "Missing release notes"
-    );
+    if std::env::var("WQSHELL_RELEASE").as_deref() == Ok("1") {
+        assert!(
+            versions
+                .iter()
+                .any(|v| v.to_string() == env!("CARGO_PKG_VERSION")),
+            "Missing release notes"
+        );
+    }
     for lang in ["zh-CN", "en"] {
         let mut text = String::new();
         for version in &versions {

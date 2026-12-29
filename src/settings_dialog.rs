@@ -1404,13 +1404,9 @@ fn about_content(cx: &App) -> impl IntoElement + use<> {
                         .font_weight(FontWeight::BOLD)
                         .child(crate::workspace::home::home_wordmark(dark)),
                 )
-                .child(div().text_sm().text_color(muted).child(format!(
-                    "{}   ·   {}",
-                    env!("WQSHELL_VERSION"),
-                    arch
-                )))
-                .child(div().mt_2().child(crate::update::ui::buttons(cx))),
+                .child(div().text_sm().text_color(muted).child(arch)),
         )
+        .child(crate::update::ui::buttons(cx))
         .child(
             h_flex()
                 .items_center()

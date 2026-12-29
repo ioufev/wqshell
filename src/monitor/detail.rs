@@ -61,6 +61,9 @@ struct Detail {
     poll: Option<Task<()>>,
     task: Option<Task<()>>,
     info: String,
+    extra: HashMap<String, String>,
+    nic: Option<Entity<SelectState<Vec<String>>>>,
+    _nic_listener: Option<Subscription>,
     previous: HashMap<String, [u64; 5]>,
     cores: Vec<String>,
     expanded: bool,
@@ -78,24 +81,55 @@ impl MonitorPanel {
         let owner = cx.entity();
         let (title, path) = match &page {
             Page::System => (tr("系统监控", "System monitor"), String::new()),
-            Page::Network(_) => (tr("网络与延迟", "Network and latency"), String::new()),
-            Page::Storage(m) => (
-                tr("文件系统与目录占用", "Filesystem and directory usage"),
-                m.path.clone(),
-            ),
+            Page::Network(_) => (tr("网络监控", "Network monitor"), String::new()),
+            Page::Storage(m) => (tr("磁盘空间", "Disk space"), m.path.clone()),
+        };
+        let nic = if let Page::Network(n) = &page {
+            let names: Vec<String> = self
+                .metrics
+                .iter()
+                .flat_map(|m| m.interfaces.iter().map(|i| i.name.clone()))
+                .collect();
+            let initial = names.iter().position(|x| x == n).map(IndexPath::new);
+            Some(crate::dialog_input::new_select(window, cx, |w, cx| {
+                SelectState::new(names, initial, w, cx).searchable(true)
+            }))
+        } else {
+            None
+        };
+        let height = if matches!(page, Page::Storage(_)) {
+            290.
+        } else {
+            490.
         };
         let detail = cx.new(|cx| {
+            let listener = nic.as_ref().map(|select| {
+                cx.subscribe_in(select, window, |d: &mut Detail, select, event, w, cx| {
+                    if matches!(event, SelectEvent::Confirm(_))
+                        && let Some(n) = select.read(cx).selected_value().cloned()
+                    {
+                        w.blur(cx);
+                        d.page = Page::Network(n);
+                        d.info.clear();
+                        d.refresh(cx);
+                        cx.notify();
+                    }
+                })
+            });
             let mut d = Detail {
                 owner,
                 terminal,
                 generation,
                 page,
-                size: size(px(750.), px(520.)),
+                size: size(px(750.), px(height)),
                 span: 60,
                 frozen: None,
                 poll: None,
                 task: None,
                 info: String::new(),
+                extra: HashMap::new(),
+                nic,
+                _nic_listener: listener,
                 previous: HashMap::new(),
                 cores: vec![],
                 expanded: false,
@@ -157,6 +191,7 @@ impl Detail {
     }
     fn system(&mut self, text: &str) {
         let mut stats = vec![];
+        self.extra.clear();
         self.cores.clear();
         for line in text.lines() {
             let mut words = line.split_whitespace();
@@ -191,23 +226,14 @@ impl Detail {
                     }
                 }
             } else if let Some(v) = words.next() {
-                stats.push(match k {
-                    "Threads" => format!(
-                        "{} {}",
-                        tr("运行线程 / 总线程", "Running / total threads"),
-                        v
-                    ),
-                    "Processes" => format!("{} {}", tr("进程", "Processes"), v),
-                    _ => format!(
-                        "{} {}",
-                        match k {
-                            "Cached:" => tr("缓存", "Cached"),
-                            "Buffers:" => tr("缓冲", "Buffers"),
-                            _ => tr("可用", "Available"),
-                        },
+                self.extra.insert(
+                    k.to_owned(),
+                    if k.ends_with(':') {
                         format_bytes(v.parse::<u64>().unwrap_or(0).saturating_mul(1024))
-                    ),
-                });
+                    } else {
+                        v.to_owned()
+                    },
+                );
             }
         }
         self.info = stats.join("     ");
@@ -273,23 +299,41 @@ df -Pk "$p" | awk 'END{{print "bytes",$4,$2}}'"#,
                                         }
                                     } else {
                                         let value = match line.split_once("  ") {
+                                            _ if line.starts_with("inet ") => {
+                                                line.replacen("inet ", "IPv4  ", 1)
+                                            }
+                                            _ if line.starts_with("inet6 ") => {
+                                                line.replacen("inet6 ", "IPv6  ", 1)
+                                            }
                                             Some(("operstate", v)) => {
                                                 format!("{}  {v}", tr("状态", "State"))
                                             }
                                             Some(("address", v)) => format!("MAC  {v}"),
                                             Some(("mtu", v)) => format!("MTU  {v}"),
                                             _ if line.ends_with(" ro") => {
-                                                format!("{}  {}", line, tr("只读", "Read only"))
+                                                format!(
+                                                    "{}  {}",
+                                                    line.trim_end_matches(" ro"),
+                                                    tr("只读", "Read only")
+                                                )
                                             }
                                             _ if line.ends_with(" rw") => {
-                                                format!("{}  {}", line, tr("可读写", "Read/write"))
+                                                format!(
+                                                    "{}  {}",
+                                                    line.trim_end_matches(" rw"),
+                                                    tr("可读写", "Read/write")
+                                                )
                                             }
                                             _ => line.to_string(),
                                         };
                                         lines.push(value);
                                     }
                                 }
-                                d.info = lines.join("     ");
+                                d.info = lines.join(if matches!(d.page, Page::Network(_)) {
+                                    "\n"
+                                } else {
+                                    "    "
+                                });
                             }
                             Err(e) => d.info = e.to_string(),
                         }
@@ -381,6 +425,10 @@ fi"#,
         } else {
             "head -c 8388608 /dev/urandom".to_string()
         };
+        if scan && self.status.is_empty() {
+            self.size.height = self.size.height.max(px(505.));
+            cx.refresh_windows();
+        }
         self.entries.clear();
         self.status = if scan {
             tr("正在分析当前目录…", "Scanning directory…")
@@ -451,6 +499,29 @@ fi"#,
         }));
     }
 }
+fn metric(label: &'static str, value: String, cx: &App) -> Div {
+    v_flex()
+        .gap_1()
+        .child(
+            div()
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child(label),
+        )
+        .child(value)
+}
+fn heading(label: &'static str, value: String, color: u32) -> Div {
+    h_flex()
+        .gap_2()
+        .child(div().rounded_full().size(px(7.)).bg(rgb(color)))
+        .child(label)
+        .child(
+            div()
+                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                .text_size(px(18.))
+                .child(value),
+        )
+}
 fn chart(
     key: &'static str,
     values: Vec<(f32, Option<f32>)>,
@@ -458,11 +529,16 @@ fn chart(
     unit: &'static str,
     color: u32,
     now: Instant,
+    upload: Option<Vec<f32>>,
 ) -> Div {
     let peak = if unit == "%" {
         100.
     } else {
-        values.iter().filter_map(|x| x.1).fold(1., f32::max)
+        values
+            .iter()
+            .filter_map(|x| x.1)
+            .chain(upload.iter().flatten().copied())
+            .fold(1., f32::max)
     };
     let fmt = move |n: f32| {
         if unit == "B/s" {
@@ -475,10 +551,15 @@ fn chart(
     let mut points = vec![];
     let stamp =
         chrono::Local::now() - chrono::Duration::from_std(now.elapsed()).unwrap_or_default();
-    for (age, v) in values {
+    let mut sent = vec![];
+    for (i, (age, v)) in values.into_iter().enumerate() {
         let x = (1. - age / span as f32).clamp(0., 1.);
         points.push(v.map(|n| (x, (n / peak).clamp(0., 1.))));
-        let label = v.map(fmt).unwrap_or_else(|| "—".into());
+        let mut label = v.map(fmt).unwrap_or_else(|| "—".into());
+        if let Some(u) = upload.as_ref().and_then(|v| v.get(i)) {
+            sent.push(Some((x, u / peak)));
+            label = format!("↓ {label}   ↑ {}", fmt(*u));
+        }
         bins[(x * 89.).round() as usize] = Some(format!(
             "{}   {}",
             (stamp - chrono::Duration::milliseconds((age * 1000.) as i64)).format("%H:%M:%S"),
@@ -500,37 +581,80 @@ fn chart(
     div()
         .relative()
         .w_full()
-        .h(px(68.))
+        .h(px(78.))
         .bg(Hsla::from(rgb(color)).opacity(0.06))
         .rounded_md()
         .child(
             canvas(
                 |_, _, _| (),
                 move |b, (), window, _| {
-                    let mut path = PathBuilder::stroke(px(1.6));
-                    let mut prev = None;
-                    for p in points {
-                        if let Some((x, y)) = p {
-                            let pos = point(
-                                b.left() + b.size.width * x,
-                                b.bottom() - px(2.) - (b.size.height - px(4.)) * y,
-                            );
-                            if prev.is_none_or(|v| (x - v) * span as f32 > 12.) {
-                                path.move_to(pos);
-                                path.line_to(point(pos.x - px(1.), pos.y));
-                            }
-                            path.line_to(pos);
-                            prev = Some(x);
-                        } else {
-                            prev = None
+                    for fraction in [0.25, 0.5, 0.75] {
+                        let y = b.top() + b.size.height * fraction;
+                        let mut grid = PathBuilder::stroke(px(1.));
+                        grid.move_to(point(b.left(), y));
+                        grid.line_to(point(b.right(), y));
+                        if let Ok(path) = grid.build() {
+                            window.paint_path(path, Hsla::from(rgb(color)).opacity(0.12));
                         }
                     }
-                    if let Ok(p) = path.build() {
-                        window.paint_path(p, rgb(color));
+                    for (line, tint) in [(points, color), (sent, 0x10b981)] {
+                        let mut stroke = PathBuilder::stroke(px(1.6));
+                        let mut area = PathBuilder::fill();
+                        let mut last: Option<f32> = None;
+                        for p in line.into_iter().chain([None]) {
+                            if let Some(x) = last
+                                && p.is_none_or(|(next, _)| (next - x) * span as f32 > 12.)
+                            {
+                                area.line_to(point(b.left() + b.size.width * x, b.bottom()));
+                                area.close();
+                                last = None;
+                            }
+                            if let Some((x, y)) = p {
+                                let pos = point(
+                                    b.left() + b.size.width * x,
+                                    b.bottom() - px(2.) - (b.size.height - px(4.)) * y,
+                                );
+                                if last.is_none() {
+                                    stroke.move_to(point(pos.x - px(1.), pos.y));
+                                    area.move_to(point(pos.x, b.bottom()));
+                                }
+                                stroke.line_to(pos);
+                                area.line_to(pos);
+                                last = Some(x);
+                            }
+                        }
+                        if let Ok(path) = area.build() {
+                            window.paint_path(
+                                path,
+                                gpui_kit::linear_gradient(
+                                    180.,
+                                    gpui_kit::linear_color_stop(
+                                        Hsla::from(rgb(tint)).opacity(0.24),
+                                        0.,
+                                    ),
+                                    gpui_kit::linear_color_stop(
+                                        Hsla::from(rgb(tint)).opacity(0.02),
+                                        1.,
+                                    ),
+                                ),
+                            );
+                        }
+                        if let Ok(path) = stroke.build() {
+                            window.paint_path(path, rgb(tint));
+                        }
                     }
                 },
             )
             .size_full(),
+        )
+        .child(
+            div()
+                .absolute()
+                .top_0()
+                .left_1()
+                .text_xs()
+                .text_color(Hsla::from(rgb(color)).opacity(0.85))
+                .child(fmt(peak)),
         )
         .child(
             h_flex()
@@ -619,7 +743,11 @@ impl Render for Detail {
         let mut body = v_flex().gap_2().pb_4();
         let span = self.span;
         if !matches!(self.page, Page::Storage(_)) {
-            for (s, label) in [(60, "60 s"), (300, "5 min"), (900, "15 min")] {
+            for (s, label) in [
+                (60, tr("1 分钟", "1 min")),
+                (300, tr("5 分钟", "5 min")),
+                (900, tr("15 分钟", "15 min")),
+            ] {
                 top = top.child(
                     Button::new(label)
                         .small()
@@ -635,8 +763,13 @@ impl Render for Detail {
             top = top.child(
                 Button::new("pause-monitor")
                     .small()
-                    .outline()
-                    .label(if self.frozen.is_some() {
+                    .ghost()
+                    .icon(if self.frozen.is_some() {
+                        IconName::Play
+                    } else {
+                        IconName::Pause
+                    })
+                    .tooltip(if self.frozen.is_some() {
                         tr("继续", "Resume")
                     } else {
                         tr("暂停", "Pause")
@@ -658,22 +791,68 @@ impl Render for Detail {
                     })),
             );
         }
+        let muted = cx.theme().muted_foreground;
         match &self.page {
             Page::System => {
                 let [a, b, c] = m.load;
+                let field = |key: &str| self.extra.get(key).cloned().unwrap_or_else(|| "—".into());
+                body = body.child(
+                    visual::detail_section(cx).child(
+                        h_flex()
+                            .justify_between()
+                            .gap_2()
+                            .flex_wrap()
+                            .child(metric(
+                                tr("运行时间", "Uptime"),
+                                format_uptime(m.uptime, &rust_i18n::locale()),
+                                cx,
+                            ))
+                            .child(metric(
+                                tr("负载 · 1 / 5 / 15 分钟", "Load · 1 / 5 / 15 min"),
+                                format!("{a:.2}  {b:.2}  {c:.2}"),
+                                cx,
+                            ))
+                            .child(metric(tr("进程", "Processes"), field("Processes"), cx))
+                            .child(metric(
+                                tr("运行 / 总线程", "Running / threads"),
+                                field("Threads"),
+                                cx,
+                            )),
+                    ),
+                );
                 body = body.child(
                     visual::detail_section(cx)
                         .gap_2()
-                        .child(format!(
-                            "{}  {}        {}  {a:.2}   {b:.2}   {c:.2}",
-                            tr("运行时间", "Uptime"),
-                            format_uptime(m.uptime, &rust_i18n::locale()),
-                            tr("负载 (1 / 5 / 15 分钟)", "Load (1 / 5 / 15 min)")
-                        ))
-                        .child(format!(
-                            "CPU   {}",
-                            m.cpu.map_or("—".into(), |p| format!("{p:.1}%"))
-                        ))
+                        .child(
+                            h_flex()
+                                .justify_between()
+                                .child(heading(
+                                    "CPU",
+                                    m.cpu.map_or("—".into(), |p| format!("{p:.1}%")),
+                                    0x408aff,
+                                ))
+                                .when(!self.cores.is_empty(), |v| {
+                                    v.child(
+                                        Button::new("cores")
+                                            .small()
+                                            .ghost()
+                                            .label(format!(
+                                                "{} {}",
+                                                tr("逻辑处理器", "Logical processors"),
+                                                self.cores.len()
+                                            ))
+                                            .icon(if self.expanded {
+                                                IconName::ChevronDown
+                                            } else {
+                                                IconName::ChevronRight
+                                            })
+                                            .on_click(cx.listener(|d, _, _, cx| {
+                                                d.expanded = !d.expanded;
+                                                cx.notify()
+                                            })),
+                                    )
+                                }),
+                        )
                         .child(chart(
                             "cpu",
                             h.cpu.recent(now, span).map(|(t, x)| (t, *x)).collect(),
@@ -681,25 +860,9 @@ impl Render for Detail {
                             "%",
                             0x408aff,
                             now,
+                            None,
                         ))
-                        .child(self.info.clone())
-                        .when(!self.cores.is_empty(), |v| {
-                            v.child(
-                                Button::new("cores")
-                                    .small()
-                                    .outline()
-                                    .label(format!(
-                                        "{}  {}  {}",
-                                        if self.expanded { "▾" } else { "▸" },
-                                        tr("逻辑处理器", "Logical processors"),
-                                        self.cores.len()
-                                    ))
-                                    .on_click(cx.listener(|d, _, _, cx| {
-                                        d.expanded = !d.expanded;
-                                        cx.notify()
-                                    })),
-                            )
-                        })
+                        .child(div().text_sm().text_color(muted).child(self.info.clone()))
                         .when(self.expanded, |v| {
                             v.children(self.cores.chunks(4).map(|row| {
                                 h_flex().children(
@@ -708,127 +871,171 @@ impl Render for Detail {
                             }))
                         }),
                 );
+                let mut cards = h_flex().items_stretch().gap_2().flex_wrap();
                 for (i, key, name, val, color) in [
                     (0, "memory", tr("内存", "Memory"), m.memory, 0x9565eb),
                     (1, "swap", tr("交换", "Swap"), m.swap, 0xee9942),
                 ] {
                     if let Some((used, total)) = val {
-                        body = body.child(
-                            visual::detail_section(cx)
-                                .gap_2()
-                                .child(format!(
-                                    "{name}     {} / {}     {:.1}%",
-                                    format_bytes(used),
-                                    format_bytes(total),
-                                    percentage(used, total)
+                        let mut card = visual::detail_section(cx)
+                            .flex_1()
+                            .min_w(px(245.))
+                            .gap_2()
+                            .child(heading(
+                                name,
+                                format!("{:.1}%", percentage(used, total)),
+                                color,
+                            ))
+                            .child(format!("{} / {}", format_bytes(used), format_bytes(total)))
+                            .when(total > 0, |v| {
+                                v.child(chart(
+                                    key,
+                                    h.ram.recent(now, span).map(|(t, x)| (t, x[i])).collect(),
+                                    span,
+                                    "%",
+                                    color,
+                                    now,
+                                    None,
                                 ))
-                                .when(total > 0, |v| {
-                                    v.child(chart(
-                                        key,
-                                        h.ram.recent(now, span).map(|(t, x)| (t, x[i])).collect(),
-                                        span,
-                                        "%",
-                                        color,
-                                        now,
-                                    ))
-                                }),
-                        );
+                            });
+                        let foot = if i == 0 {
+                            format!(
+                                "{} {}   {} {}   {} {}",
+                                tr("可用", "Available"),
+                                field("MemAvailable:"),
+                                tr("缓存", "Cache"),
+                                field("Cached:"),
+                                tr("缓冲", "Buffers"),
+                                field("Buffers:")
+                            )
+                        } else {
+                            format!(
+                                "{} {}",
+                                tr("可用", "Available"),
+                                format_bytes(total.saturating_sub(used))
+                            )
+                        };
+                        card = card.child(div().text_sm().text_color(muted).child(foot));
+                        cards = cards.child(card);
                     }
                 }
+                body = body.child(cards);
             }
             Page::Network(n) => {
-                let mut picker = h_flex().flex_wrap().gap_1();
-                for (i, nic) in m.interfaces.iter().enumerate() {
-                    let name = nic.name.clone();
-                    picker = picker.child(
-                        Button::new(("nic", i))
-                            .small()
-                            .outline()
-                            .when(&name == n, |b| b.primary())
-                            .label(name.clone())
-                            .disabled(self.frozen.is_some())
-                            .on_click(cx.listener(move |d, _, _, cx| {
-                                d.page = Page::Network(name.clone());
-                                d.info.clear();
-                                d.refresh(cx);
-                                cx.notify()
-                            })),
-                    );
-                }
-                body = body.child(
-                    visual::detail_section(cx)
-                        .gap_2()
-                        .child(picker)
-                        .child(self.info.clone()),
-                );
-                if let Some(net) = h.net.get(n) {
-                    let samples: Vec<_> = net.recent(now, span).collect();
-                    body = body.child(
-                        visual::detail_section(cx)
-                            .gap_2()
-                            .child(format!(
-                                "{}    {}",
+                let samples: Vec<_> = h
+                    .net
+                    .get(n)
+                    .into_iter()
+                    .flat_map(|net| net.recent(now, span))
+                    .collect();
+                let latency_values = samples.iter().map(|(_, x)| x.latency).collect::<Vec<_>>();
+                let mut ssh = visual::detail_section(cx)
+                    .gap_2()
+                    .child(
+                        h_flex()
+                            .justify_between()
+                            .child(heading(
                                 tr("SSH 往返延迟", "SSH round trip"),
-                                m.latency.map_or("—".into(), |l| format!("{l:.1} ms"))
-                            ))
-                            .child(chart(
-                                "rtt",
-                                samples.iter().map(|(t, x)| (*t, x.latency)).collect(),
-                                span,
-                                "ms",
+                                m.latency.map_or("—".into(), |l| format!("{l:.1} ms")),
                                 0x9565eb,
-                                now,
                             ))
-                            .child(latency(
-                                &samples.iter().map(|(_, x)| x.latency).collect::<Vec<_>>(),
-                            )),
+                            .child(self.action(tr("测速", "Speed test"), cx)),
+                    )
+                    .child(chart(
+                        "rtt",
+                        samples.iter().map(|(t, x)| (*t, x.latency)).collect(),
+                        span,
+                        "ms",
+                        0x9565eb,
+                        now,
+                        None,
+                    ))
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(muted)
+                            .child(latency(&latency_values)),
                     );
-                    if let Some(nic) = m.interfaces.iter().find(|i| &i.name == n) {
-                        for (key, title, total, color, down) in [
-                            (
-                                "rx",
-                                tr("↓ 接收", "↓ Receive"),
-                                nic.received,
-                                0x279ae5,
-                                true,
-                            ),
-                            ("tx", tr("↑ 发送", "↑ Send"), nic.sent, 0x10b981, false),
-                        ] {
-                            let rate = |x: &NetworkSample| if down { x.down } else { x.up };
-                            body = body.child(
-                                visual::detail_section(cx)
-                                    .gap_1()
-                                    .child(format!(
-                                        "{title}   {}/s      {} {}",
-                                        format_bytes(samples.last().map_or(0, |(_, x)| rate(x))),
-                                        tr("累计", "Total"),
-                                        format_bytes(total)
-                                    ))
-                                    .child(chart(
-                                        key,
-                                        samples
-                                            .iter()
-                                            .map(|(t, x)| (*t, Some(rate(x) as f32)))
-                                            .collect(),
-                                        span,
-                                        "B/s",
-                                        color,
-                                        now,
-                                    )),
-                            );
-                        }
-                    }
+                if !self.status.is_empty() {
+                    ssh = ssh.child(
+                        h_flex()
+                            .flex_wrap()
+                            .gap_2()
+                            .child(self.status.clone())
+                            .child(div().text_sm().text_color(muted).child(tr(
+                                "本机 ↔ SSH 主机 · 双向各 8 MiB · 最长 45 秒",
+                                "Local ↔ SSH host · 8 MiB each way · 45 s limit",
+                            ))),
+                    );
                 }
-                let hint = tr(
-                    "本机 ↔ 当前 SSH 主机，每个方向 8 MiB，最长 45 秒。测速和延迟均与所选网卡无关。",
-                    "Local ↔ SSH host, 8 MiB each way, 45 s limit. Speed and latency are independent of the selected interface.",
+                body = body.child(ssh);
+                let mut network =
+                    visual::detail_section(cx).gap_2().child(
+                        h_flex()
+                            .justify_between()
+                            .child(tr("网络接口", "Network interface"))
+                            .when_some(self.nic.as_ref(), |v, picker| {
+                                v.child(div().w(px(210.)).child(
+                                    Select::new(picker).small().disabled(self.frozen.is_some()),
+                                ))
+                            }),
+                    );
+                network = network.child(
+                    h_flex().flex_wrap().gap_3().children(
+                        self.info
+                            .lines()
+                            .map(|s| div().text_sm().text_color(muted).child(s.to_owned())),
+                    ),
                 );
-                body = body.child(
-                    visual::detail_section(cx)
-                        .gap_2()
-                        .child(self.action(tr("SSH 测速", "SSH speed test"), cx))
-                        .child(hint),
-                );
+                if let Some(nic) = m.interfaces.iter().find(|i| &i.name == n) {
+                    let rx = samples.last().map_or(0, |(_, x)| x.down);
+                    let tx = samples.last().map_or(0, |(_, x)| x.up);
+                    network = network
+                        .child(
+                            h_flex()
+                                .justify_between()
+                                .flex_wrap()
+                                .child(heading(
+                                    tr("↓ 接收", "↓ Receive"),
+                                    format!("{}/s", format_bytes(rx)),
+                                    0x279ae5,
+                                ))
+                                .child(heading(
+                                    tr("↑ 发送", "↑ Send"),
+                                    format!("{}/s", format_bytes(tx)),
+                                    0x10b981,
+                                )),
+                        )
+                        .child(chart(
+                            "traffic",
+                            samples
+                                .iter()
+                                .map(|(t, x)| (*t, Some(x.down as f32)))
+                                .collect(),
+                            span,
+                            "B/s",
+                            0x279ae5,
+                            now,
+                            Some(samples.iter().map(|(_, x)| x.up as f32).collect()),
+                        ))
+                        .child(
+                            h_flex()
+                                .justify_between()
+                                .text_sm()
+                                .text_color(muted)
+                                .child(format!(
+                                    "{}  {}",
+                                    tr("累计接收", "Received"),
+                                    format_bytes(nic.received)
+                                ))
+                                .child(format!(
+                                    "{}  {}",
+                                    tr("累计发送", "Sent"),
+                                    format_bytes(nic.sent)
+                                )),
+                        );
+                }
+                body = body.child(network);
             }
             Page::Storage(mount) => {
                 let used = mount.total.saturating_sub(mount.available);
@@ -836,28 +1043,47 @@ impl Render for Detail {
                 top = top.child(
                     Button::new("refresh-disk")
                         .small()
-                        .outline()
+                        .ghost()
                         .label(tr("刷新容量", "Refresh capacity"))
                         .on_click(cx.listener(|d, _, _, cx| d.refresh(cx))),
                 );
                 body = body.child(
                     visual::detail_section(cx)
                         .gap_2()
-                        .child(mount.path.clone())
-                        .child(self.info.clone())
-                        .child(format!(
-                            "{} {}    {} {}    {} {}    {p:.1}%",
-                            tr("总量", "Total"),
-                            format_bytes(mount.total),
-                            tr("已用及保留", "Used + reserved"),
-                            format_bytes(used),
-                            tr("可用", "Available"),
-                            format_bytes(mount.available)
-                        ))
+                        .child(
+                            h_flex()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .truncate()
+                                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                                        .child(mount.path.clone()),
+                                )
+                                .child(div().text_sm().text_color(muted).child(self.info.clone())),
+                        )
+                        .child(
+                            h_flex()
+                                .justify_between()
+                                .flex_wrap()
+                                .child(heading(tr("占用", "Usage"), format!("{p:.1}%"), 0x408aff))
+                                .child(metric(tr("总量", "Total"), format_bytes(mount.total), cx))
+                                .child(metric(
+                                    tr("已用及保留", "Used + reserved"),
+                                    format_bytes(used),
+                                    cx,
+                                ))
+                                .child(metric(
+                                    tr("可用", "Available"),
+                                    format_bytes(mount.available),
+                                    cx,
+                                )),
+                        )
                         .child(bar(p)),
                 );
                 let busy = self.task.is_some();
                 let tools = h_flex()
+                    .child(div().flex_1().truncate().child(self.path.clone()))
                     .gap_2()
                     .flex_wrap()
                     .child(
@@ -865,7 +1091,8 @@ impl Render for Detail {
                             .small()
                             .outline()
                             .disabled(busy || self.path == mount.path)
-                            .label(tr("上一级", "Parent"))
+                            .icon(IconName::ArrowUp)
+                            .tooltip(tr("上一级", "Parent"))
                             .on_click(cx.listener(|d, _, _, cx| {
                                 if let Some(p) = std::path::Path::new(&d.path).parent() {
                                     d.path = p.display().to_string();
@@ -878,7 +1105,8 @@ impl Render for Detail {
                         Button::new("files")
                             .small()
                             .outline()
-                            .label(tr("在文件中打开", "Open in Files"))
+                            .icon(IconName::FolderOpen)
+                            .tooltip(tr("在文件中打开", "Open in Files"))
                             .on_click(cx.listener(|d, _, w, cx| {
                                 let action =
                                     ProcessAction::Files(d.terminal.entity_id(), d.path.clone());
@@ -891,41 +1119,84 @@ impl Render for Detail {
                     )
                     .child(
                         Button::new("sudo-du")
+                            .tooltip(tr(
+                                "使用免密 sudo 分析此目录",
+                                "Analyze this directory with non-interactive sudo",
+                            ))
                             .small()
                             .outline()
                             .when(self.sudo, |b| b.primary())
                             .disabled(busy)
-                            .label(if self.sudo { "✓ sudo -n" } else { "sudo -n" })
+                            .label(if self.sudo { "✓ sudo" } else { "sudo" })
                             .on_click(cx.listener(|d, _, _, cx| {
                                 d.sudo = !d.sudo;
                                 cx.notify()
                             })),
                     );
-                let hint = tr(
-                    "仅列出同一文件系统的直接子目录，按占用排序。双击深入，最长分析 120 秒。",
-                    "Immediate subdirectories on this filesystem, largest first. Double-click to drill down. 120 s limit.",
-                );
+                let total = self
+                    .entries
+                    .iter()
+                    .map(|e| e.0)
+                    .fold(0u64, u64::saturating_add);
                 let mut list = visual::detail_section(cx)
                     .gap_2()
-                    .child(self.path.clone())
+                    .child(
+                        h_flex()
+                            .justify_between()
+                            .child(tr("目录分析", "Directory analysis"))
+                            .child(self.action(tr("开始分析", "Analyze"), cx)),
+                    )
                     .child(tools)
-                    .child(self.action(tr("分析目录", "Analyze directory"), cx))
-                    .child(hint);
-                let max = self.entries.first().map_or(1, |e| e.0);
+                    .when(!self.status.is_empty(), |v| {
+                        v.child(div().text_sm().text_color(muted).child(self.status.clone()))
+                    })
+                    .when(total > 0, |v| {
+                        v.child(
+                            h_flex()
+                                .text_sm()
+                                .text_color(muted)
+                                .child(div().flex_1().child(tr(
+                                    "目录 · 双击进入",
+                                    "Directory · double-click to open",
+                                )))
+                                .child(div().w(px(120.)).child(tr("占用空间", "Size")))
+                                .child(
+                                    div()
+                                        .w(px(180.))
+                                        .child(tr("子目录占比", "Share of subdirectories")),
+                                ),
+                        )
+                    });
                 for (i, (bytes, name)) in self.entries.iter().take(500).enumerate() {
                     let target = name.clone();
                     list = list.child(
-                        v_flex()
+                        h_flex()
                             .id(("dir", i))
-                            .gap_1()
+                            .py_1()
                             .cursor_pointer()
+                            .hover({
+                                let bg = visual::selected(cx);
+                                move |v| v.bg(bg)
+                            })
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .truncate()
+                                    .child(name.rsplit('/').next().unwrap_or(name).to_owned()),
+                            )
+                            .child(div().w(px(120.)).child(format_bytes(*bytes)))
                             .child(
                                 h_flex()
                                     .gap_2()
-                                    .child(div().flex_1().truncate().child(name.clone()))
-                                    .child(format_bytes(*bytes)),
+                                    .w(px(180.))
+                                    .child(div().flex_1().child(bar(percentage(*bytes, total))))
+                                    .child(
+                                        div()
+                                            .w(px(60.))
+                                            .text_right()
+                                            .child(format!("{:.1}%", percentage(*bytes, total))),
+                                    ),
                             )
-                            .child(bar(percentage(*bytes, max)))
                             .on_click(cx.listener(move |d, e: &gpui_kit::ClickEvent, _, cx| {
                                 if e.click_count() == 2 {
                                     d.path = target.clone();
@@ -979,29 +1250,37 @@ impl Render for Detail {
     }
 }
 impl Detail {
-    fn action(&self, label: &'static str, cx: &mut Context<Self>) -> Div {
-        h_flex()
-            .gap_2()
-            .child(
-                Button::new("task")
-                    .small()
-                    .primary()
-                    .disabled(self.frozen.is_some() || !self.terminal.read(cx).is_connected())
-                    .label(if self.task.is_some() {
-                        tr("取消", "Cancel")
+    fn action(&self, label: &'static str, cx: &Context<Self>) -> Div {
+        h_flex().gap_2().child(
+            Button::new("task")
+                .tooltip(if matches!(self.page, Page::Network(_)) {
+                    tr(
+                        "本机与 SSH 主机间双向测速，各 8 MiB，最长 45 秒",
+                        "SSH speed test, 8 MiB each way, up to 45 s",
+                    )
+                } else {
+                    tr(
+                        "统计当前文件系统的直接子目录，最长 120 秒",
+                        "Scan immediate subdirectories on this filesystem for up to 120 s",
+                    )
+                })
+                .small()
+                .primary()
+                .disabled(self.frozen.is_some() || !self.terminal.read(cx).is_connected())
+                .label(if self.task.is_some() {
+                    tr("取消", "Cancel")
+                } else {
+                    label
+                })
+                .on_click(cx.listener(|d, _, _, cx| {
+                    if d.task.take().is_some() {
+                        d.status = tr("已取消", "Canceled").into();
+                        cx.notify()
                     } else {
-                        label
-                    })
-                    .on_click(cx.listener(|d, _, _, cx| {
-                        if d.task.take().is_some() {
-                            d.status = tr("已取消", "Canceled").into();
-                            cx.notify()
-                        } else {
-                            d.run(cx)
-                        }
-                    })),
-            )
-            .child(div().flex_1().child(self.status.clone()))
+                        d.run(cx)
+                    }
+                })),
+        )
     }
 }
 
