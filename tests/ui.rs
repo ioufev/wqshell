@@ -933,6 +933,7 @@ fn connected_workspace_has_monitoring_connections_and_split_tools(cx: &mut TestA
     store.save_host(&host).unwrap();
     let terminal = cx.new(|_| Terminal::new(80, 24));
     terminal.update(cx, |terminal, _| {
+        terminal.status = wqshell::terminal::TerminalStatus::Connected;
         terminal.feed(b"\x1b]0;remote-hostname\x07wqshell split terminal ready\r\n");
     });
     let terminal_view = cx.new(|cx| TerminalView::new(host.clone(), terminal.clone(), cx));
@@ -1109,6 +1110,18 @@ fn connected_workspace_has_monitoring_connections_and_split_tools(cx: &mut TestA
         );
 
         Language::English.apply();
+        for card in ["monitor-resource-card", "network-history"] {
+            window.click(card, cx);
+            window.render_frame(cx);
+            assert!(window.try_find("monitor-body").is_some(), "{card}");
+            gpui_kit::component::WindowExt::close_dialog(window, cx);
+            window.render_frame(cx);
+        }
+        window.click(("monitor-mount", 0usize), cx);
+        window.render_frame(cx);
+        assert!(window.try_find("monitor-body").is_some());
+        gpui_kit::component::WindowExt::close_dialog(window, cx);
+        window.render_frame(cx);
         window.click("show-system-info", cx);
         window.render_frame(cx);
         assert!(window.try_find("system-info-preview").is_some());

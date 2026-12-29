@@ -1,3 +1,4 @@
+mod detail;
 use crate::visual::ToolbarButton as _;
 use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
@@ -543,6 +544,7 @@ type SystemDetected = Box<dyn Fn(&Host, &str, &str, &mut App)>;
 
 pub(crate) enum ProcessAction {
     List,
+    Files(EntityId, String),
     SortByCpu(bool),
     Detail(crate::workspace::ProcessInfo, Option<EntityId>),
 }
@@ -564,6 +566,7 @@ pub struct MonitorPanel {
     process_generation: Option<u64>,
     error: Option<String>,
     request: u64,
+    trends: detail::Trends,
     last_network: HashMap<String, (Instant, u64, u64)>,
     network_history: HashMap<String, VecDeque<NetworkSample>>,
     resource_history: VecDeque<[Option<f32>; 2]>,
@@ -590,6 +593,7 @@ impl MonitorPanel {
             process_generation: None,
             error: None,
             request: 0,
+            trends: Default::default(),
             last_network: HashMap::new(),
             network_history: HashMap::new(),
             resource_history: VecDeque::new(),
@@ -798,6 +802,7 @@ impl MonitorPanel {
         self.process_generation = None;
         self.error = None;
         self.last_network.clear();
+        self.trends = Default::default();
         self.network_history.clear();
         self.resource_history.clear();
         self.cpu_history.clear();
@@ -815,6 +820,7 @@ impl MonitorPanel {
     }
 
     fn record_cpu(&mut self, cpu: Option<f32>) {
+        self.trends.cpu.push(cpu);
         self.cpu_history.push_back(cpu);
         if self.cpu_history.len() > 40 {
             self.cpu_history.pop_front();
@@ -867,6 +873,9 @@ impl MonitorPanel {
                 .filter(|(_, total)| *total > 0)
                 .map(|(used, total)| percentage(used, total))
         };
+        self.trends
+            .ram
+            .push([usage(metrics.memory), usage(metrics.swap)]);
         self.resource_history
             .push_back([usage(metrics.memory), usage(metrics.swap)]);
         if self.resource_history.len() > 40 {
@@ -1067,6 +1076,11 @@ impl MonitorPanel {
     }
 
     fn record_network_sample(&mut self, name: String, sample: NetworkSample) {
+        self.trends
+            .net
+            .entry(name.clone())
+            .or_default()
+            .push(sample);
         let history = self.network_history.entry(name).or_default();
         history.push_back(sample);
         while history.len() > 40 {
@@ -1148,6 +1162,9 @@ impl MonitorPanel {
                                 (now, interface.received, interface.sent),
                             );
                         }
+                        this.trends
+                            .net
+                            .retain(|name, _| next_last_network.contains_key(name));
                         this.network_history.retain(|name, _| {
                             metrics.interfaces.iter().any(|item| &item.name == name)
                         });
@@ -1510,6 +1527,10 @@ impl MonitorPanel {
         let mut children = vec![
             v_flex()
                 .id("monitor-resource-card")
+                .cursor_pointer()
+                .on_click(
+                    cx.listener(|this, _, w, cx| this.show_detail(detail::Page::System, w, cx)),
+                )
                 .test_support()
                 .gap_2()
                 .p_2()
@@ -1797,13 +1818,22 @@ impl MonitorPanel {
                         .child(interface.name.clone()),
                 );
             }
+            let nic = interface.name.clone();
             children.push(
                 card.child(header)
-                    .child(render_network_history(
-                        self.network_history.get(&interface.name),
-                        metrics.latency,
-                        cx,
-                    ))
+                    .child(
+                        div()
+                            .id("network-trends")
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this, _, w, cx| {
+                                this.show_detail(detail::Page::Network(nic.clone()), w, cx)
+                            }))
+                            .child(render_network_history(
+                                self.network_history.get(&interface.name),
+                                metrics.latency,
+                                cx,
+                            )),
+                    )
                     .into_any_element(),
             );
         }
@@ -1870,9 +1900,14 @@ impl MonitorPanel {
                             percentage(mount.total.saturating_sub(mount.available), mount.total);
                         let (track, fill, text) =
                             usage_palette(UsageResource::Cpu, cx.theme().is_dark());
+                        let storage = mount.clone();
                         let path = mount.path.clone();
                         h_flex()
                             .id(("monitor-mount", index))
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this, _, w, cx| {
+                                this.show_detail(detail::Page::Storage(storage.clone()), w, cx)
+                            }))
                             .test_support()
                             .items_center()
                             .gap_2()

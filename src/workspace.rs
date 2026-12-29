@@ -1084,6 +1084,18 @@ impl Workspace {
                                 }
                             }
                         }
+                        ProcessAction::Files(id, path) => {
+                            if let Some(tab) = this.active_terminal_id()
+                                && this
+                                    .tool_states
+                                    .get(&tab)
+                                    .and_then(|state| state.terminal.as_ref())
+                                    .map(Entity::entity_id)
+                                    == Some(id)
+                            {
+                                this.reveal_host_path(tab, path, window, cx);
+                            }
+                        }
                         ProcessAction::List => {
                             if let Some(tab_id) = this.active_terminal_id() {
                                 this.tool_states.entry(tab_id).or_default().tools_hidden = false;

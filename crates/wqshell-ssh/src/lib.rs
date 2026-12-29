@@ -153,6 +153,7 @@ enum Command {
         command: String,
         reply: oneshot::Sender<anyhow::Result<Session>>,
     },
+    ProbeUpload(oneshot::Sender<anyhow::Result<()>>),
     ExecWithFile {
         command: String,
         input: PathBuf,
@@ -342,6 +343,15 @@ impl SessionWriter {
             .send(Command::ExecPty { command, reply })
             .map_err(|_| anyhow!("the session is closed"))?;
         Ok(receiver)
+    }
+
+    /// Send one bounded, incompressible SSH test payload without writing a file.
+    pub fn probe_upload(&self) -> anyhow::Result<oneshot::Receiver<anyhow::Result<()>>> {
+        let (reply, rx) = oneshot::channel();
+        self.cmd_tx
+            .send(Command::ProbeUpload(reply))
+            .map_err(|_| anyhow!("the session is closed"))?;
+        Ok(rx)
     }
 
     pub fn exec_with_file(
@@ -1478,6 +1488,45 @@ enum RunningForward {
     Remote { host: String, port: u32 },
 }
 
+async fn probe_upload<H: client::Handler<Error = anyhow::Error> + 'static>(
+    handle: Arc<Handle<H>>,
+    mut reply: oneshot::Sender<anyhow::Result<()>>,
+) {
+    let work = async {
+        let mut channel = handle.channel_open_session().await?;
+        let send = async {
+            channel.exec(true, "test \"$(wc -c)\" -eq 8388608").await?;
+            let mut buf = vec![0u8; 65536];
+            for _ in 0..128 {
+                getrandom::fill(&mut buf).map_err(|_| anyhow!("Random data unavailable"))?;
+                channel.data(&buf[..]).await?;
+            }
+            channel.eof().await?;
+            while let Some(msg) = channel.wait().await {
+                match msg {
+                    ChannelMsg::ExitStatus { exit_status: 0 } => return Ok(()),
+                    ChannelMsg::ExitStatus { .. } | ChannelMsg::Failure | ChannelMsg::Close => {
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            bail!("Incomplete SSH upload probe")
+        };
+        let result = tokio::select! {
+            _=reply.closed()=>Ok(()),
+            r=tokio::time::timeout(Duration::from_secs(20),send)=>r.context("Upload timeout")?,
+        };
+        let _ = channel.close().await;
+        result
+    };
+    let result = tokio::time::timeout(Duration::from_secs(25), work)
+        .await
+        .context("SSH timeout")
+        .and_then(|v| v);
+    let _ = reply.send(result);
+}
+
 async fn pump<H: client::Handler<Error = anyhow::Error> + 'static>(
     transport: Arc<Transport<H>>,
     mut channel: russh::Channel<client::Msg>,
@@ -1556,6 +1605,9 @@ async fn pump<H: client::Handler<Error = anyhow::Error> + 'static>(
                             .await.context("SSH shell channel timed out").and_then(|result| result);
                         let _ = reply.send(result);
                     });
+                }
+                Some(Command::ProbeUpload(reply)) => {
+                    tokio::spawn(probe_upload(Arc::clone(&handle), reply));
                 }
                 Some(Command::ExecWithFile { command, input, reply }) => {
                     let handle = Arc::clone(&handle);
