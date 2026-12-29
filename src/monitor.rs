@@ -87,6 +87,30 @@ impl CpuSampler {
     }
 }
 
+const MOUNT_COMMAND: &str = r#"
+export LC_ALL=C
+{
+  if [ -r /proc/self/mountinfo ] && command -v timeout >/dev/null 2>&1; then
+    timeout -k 1 1 df -kP / 2>/dev/null
+    timeout -k 1 2 df -kP -x tmpfs -x devtmpfs -x overlay -x squashfs -x efivarfs 2>/dev/null ||
+      timeout 2 df -lkP 2>/dev/null
+  else
+  df -kP / 2>/dev/null
+  df -kP -x tmpfs -x devtmpfs -x overlay -x squashfs -x efivarfs 2>/dev/null || df -kP 2>/dev/null
+  fi
+} | awk '
+  $2 ~ /^[0-9]+$/ && $2 > 0 && $4 ~ /^-?[0-9]+$/ && NF >= 6 &&
+    $1 !~ /^(tmpfs|devtmpfs|devfs|squashfs|overlay)$/ {
+    path=$0
+    sub(/^[[:space:]]*/, "", path)
+    for (i=1; i<=5; i++) sub(/^[^[:space:]]+[[:space:]]+/, "", path)
+    if (!seen[path]++) printf "mount=%.0f\t%.0f\t%s\n", ($4 < 0 ? 0 : $4 * 1024), $2 * 1024, path
+  }
+  $1 == "overlay" && $6 == "/" && $2 > 0 && !seen["/"]++ {
+    printf "mount=%.0f\t%.0f\t/\n", ($4 < 0 ? 0 : $4 * 1024), $2 * 1024
+  }'
+"#;
+
 const MONITOR_COMMAND: &str = concat!(
     r#"
 export LC_ALL=C
@@ -199,20 +223,6 @@ if [ -r /proc/net/dev ]; then
 elif command -v netstat >/dev/null 2>&1; then
   netstat -ibn 2>/dev/null | awk '$3 ~ /^<Link#/ && $1 != "lo0" {printf "interface=%s %.0f %.0f\n", $1, $7, $10}'
 fi
-{
-  df -kP / 2>/dev/null
-  df -kP -x tmpfs -x devtmpfs -x overlay -x squashfs -x efivarfs 2>/dev/null || df -kP 2>/dev/null
-} | awk '
-  $2 ~ /^[0-9]+$/ && $2 > 0 && $4 ~ /^-?[0-9]+$/ && NF >= 6 &&
-    $1 !~ /^(tmpfs|devtmpfs|devfs|squashfs|overlay)$/ {
-    path=$0
-    sub(/^[[:space:]]*/, "", path)
-    for (i=1; i<=5; i++) sub(/^[^[:space:]]+[[:space:]]+/, "", path)
-    if (!seen[path]++) printf "mount=%.0f\t%.0f\t%s\n", ($4 < 0 ? 0 : $4 * 1024), $2 * 1024, path
-  }
-  $1 == "overlay" && $6 == "/" && $2 > 0 && !seen["/"]++ {
-    printf "mount=%.0f\t%.0f\t/\n", ($4 < 0 ? 0 : $4 * 1024), $2 * 1024
-  }'
 if [ -r /proc/self/stat ] && [ -r /proc/uptime ] &&
    hz=$(getconf CLK_TCK 2>/dev/null) && pagesize=$(getconf PAGESIZE 2>/dev/null); then
   read -r up rest < /proc/uptime
@@ -687,6 +697,7 @@ pub struct MonitorPanel {
     try_windows_version: bool,
     host: Option<Host>,
     terminal: Option<Entity<Terminal>>,
+    mount_task: Option<Task<()>>,
     metrics: Option<SystemMetrics>,
     process_sort: ProcessSort,
     process_generation: Option<u64>,
@@ -717,6 +728,7 @@ impl MonitorPanel {
             try_windows_version: true,
             host: None,
             terminal: None,
+            mount_task: None,
             metrics: None,
             sidebar_width: 270.,
             process_sort: ProcessSort::default(),
@@ -929,6 +941,7 @@ impl MonitorPanel {
         self.host = host;
         self.terminal = terminal.clone();
         self.try_windows_version = true;
+        self.mount_task = None;
         self.metrics = None;
         self.process_generation = None;
         self.error = None;
@@ -1225,10 +1238,37 @@ impl MonitorPanel {
         }
     }
 
+    // A stalled NAS mount must not block CPU, memory, process or network samples.
+    fn refresh_mounts(&mut self, generation: u64, cx: &mut Context<Self>) {
+        if self.mount_task.is_some() {
+            return;
+        }
+        let Some(terminal) = self.terminal.clone() else {
+            return;
+        };
+        let Some(reply) = terminal.read(cx).exec(MOUNT_COMMAND.to_owned()) else {
+            return;
+        };
+        let timer = cx.background_executor().timer(Duration::from_secs(12));
+        self.mount_task=Some(cx.spawn(async move |this,cx|{
+            let mounts=tokio::select!{
+                result=reply=>result.ok().and_then(Result::ok).map(|text|parse_mounts(&text)).unwrap_or_default(),
+                _=timer=>Vec::new(),
+            };
+            let _=this.update(cx,|this,cx|{
+                this.mount_task=None;
+                if !mounts.is_empty() && terminal.read(cx).session_generation()==generation
+                    && let Some(metrics)=this.metrics.as_mut(){
+                    metrics.mounts=mounts;
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
     fn refresh(&mut self, terminal: &Entity<Terminal>, cx: &mut Context<Self>) {
         self.request += 1;
         let request = self.request;
-        self.error = None;
         cx.notify();
         if !terminal.read(cx).is_connected() {
             self.error =
@@ -1333,7 +1373,11 @@ impl MonitorPanel {
                         this.process_generation = Some(generation);
                         this.record_resource_sample(&metrics);
                         this.report_metrics_system(&metrics, cx);
+                        if let Some(old) = this.metrics.as_mut() {
+                            metrics.mounts = std::mem::take(&mut old.mounts);
+                        }
                         this.metrics = Some(metrics);
+                        this.refresh_mounts(generation, cx);
                         this.error = None;
                     }
                     Err(err) => {
@@ -1364,7 +1408,12 @@ impl MonitorPanel {
                             .detach();
                         }
                         this.process_generation = None;
-                        this.error = Some(format!("{err:#}"));
+                        let message = format!("{err:#}");
+                        this.error = Some(if message.contains("timed out") {
+                            t!("Monitoring timed out. Retrying automatically…").into_owned()
+                        } else {
+                            message
+                        });
                     }
                 }
                 cx.notify();
@@ -1571,7 +1620,11 @@ impl MonitorPanel {
                     div()
                         .text_sm()
                         .text_color(cx.theme().muted_foreground)
-                        .child(t!("Connect a terminal to view system metrics.")),
+                        .child(if self.terminal.is_some() {
+                            t!("Collecting system metrics…")
+                        } else {
+                            t!("Connect a terminal to view system metrics.")
+                        }),
                 ),
             })
             .into_any_element()
@@ -2513,6 +2566,36 @@ fn process_user(value: Option<&&str>) -> String {
         .to_owned()
 }
 
+fn parse_mount(value: &str) -> anyhow::Result<Option<MountUsage>> {
+    let mut values = value.splitn(3, '\t');
+    let available = values
+        .next()
+        .context("missing available space")?
+        .parse::<u64>()?;
+    let total = values
+        .next()
+        .context("missing filesystem size")?
+        .parse::<u64>()?;
+    let path = values.next().context("missing mount path")?;
+    // Filter kernel trees even when df does not support filesystem exclusions.
+    if path == "/sys" || path.starts_with("/sys/") || path == "/proc" || path.starts_with("/proc/")
+    {
+        return Ok(None);
+    }
+    Ok(Some(MountUsage {
+        path: path.into(),
+        available,
+        total,
+    }))
+}
+
+fn parse_mounts(output: &str) -> Vec<MountUsage> {
+    output
+        .lines()
+        .filter_map(|line| parse_mount(line.strip_prefix("mount=")?).ok().flatten())
+        .collect()
+}
+
 fn parse_metrics(output: &str) -> anyhow::Result<SystemMetrics> {
     let mut hostname = None;
     let mut os = None;
@@ -2587,31 +2670,7 @@ fn parse_metrics(output: &str) -> anyhow::Result<SystemMetrics> {
                     sent,
                 });
             }
-            "mount" => {
-                let mut values = value.splitn(3, '\t');
-                let available = values
-                    .next()
-                    .context("missing available space")?
-                    .parse::<u64>()?;
-                let total = values
-                    .next()
-                    .context("missing filesystem size")?
-                    .parse::<u64>()?;
-                let path = values.next().context("missing mount path")?;
-                // Filter kernel trees even when df does not support filesystem exclusions.
-                if path == "/sys"
-                    || path.starts_with("/sys/")
-                    || path == "/proc"
-                    || path.starts_with("/proc/")
-                {
-                    continue;
-                }
-                mounts.push(MountUsage {
-                    path: path.into(),
-                    available,
-                    total,
-                });
-            }
+            "mount" => mounts.extend(parse_mount(value)?),
             "process_clock" => {
                 let mut fields = value.split_whitespace();
                 if let (Some(up), Some(hz), Some(page_size)) =
@@ -3597,6 +3656,14 @@ mod tests {
     }
 
     #[test]
+    fn slow_mounts_are_isolated_from_system_metrics() {
+        assert!(!MONITOR_COMMAND.contains("df "));
+        let mounts = parse_mounts("mount=bad\nmount=10\t20\t/vol 1\nmount=30\t40\t/sys/fs\n");
+        assert_eq!(mounts.len(), 1);
+        assert_eq!(mounts[0].path, "/vol 1");
+    }
+
+    #[test]
     fn rejects_incomplete_monitor_output() {
         assert!(parse_metrics("hostname=web-1\n").is_err());
         assert!(
@@ -3617,7 +3684,13 @@ mod tests {
         assert!(metrics.cpu.is_some());
         assert!(metrics.memory.is_some());
         assert!(!metrics.interfaces.is_empty());
-        assert!(!metrics.mounts.is_empty());
+        assert!(metrics.mounts.is_empty());
+        let disks = std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg(MOUNT_COMMAND)
+            .output()
+            .unwrap();
+        assert!(!parse_mounts(&String::from_utf8_lossy(&disks.stdout)).is_empty());
         assert!(metrics.mounts.iter().all(|mount| mount.total > 0));
         assert!(!metrics.processes.is_empty());
         assert!(metrics.load.iter().all(|value| value.is_finite()));
