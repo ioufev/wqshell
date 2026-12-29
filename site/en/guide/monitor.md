@@ -7,3 +7,15 @@ Compare CPU, memory and load over several samples. Choose the network interface 
 Use the process list to inspect memory consumers. If the sidebar is hidden, find the active server address in the bottom status bar.
 
 [Inspect processes](./processes.md)
+
+## Explore a resource
+
+Click to select a sidebar item and double-click for details. In the system window, choose a time range, pause sampling or expand logical processors. The sidebar highlights sustained high resource usage. Double-click a process to inspect it.
+
+Double-click the network panel to see SSH latency and traffic trends. The interface selector affects traffic graphs only. A manual speed test transfers data over the current SSH connection in both directions.
+
+## Find large files
+
+Double-click the disk heading or empty space for an overview. Double-click a mount to compare its files and folders by size. Open a folder with a double-click and use the breadcrumb to go back. Right-click an entry to copy its path or locate it in Files.
+
+Scanning stays within the current filesystem. You can cancel a scan. Permission errors and interrupted scans can leave totals incomplete.

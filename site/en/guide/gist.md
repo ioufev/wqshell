@@ -7,3 +7,7 @@ Return to WqShell. Creating sync creates a secret Gist automatically. Joining di
 If multiple matches exist, back them up and check which one is current. Keep only one matching Gist before retrying.
 
 [Sync connections](./sync.md)
+
+## Renew GitHub access
+
+For a 401 response, use the reauthorization action in the sync error dialog. Sign in with the original GitHub account and retry the sync. Keep your existing sync password and Gist.
