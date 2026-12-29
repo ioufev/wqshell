@@ -259,10 +259,33 @@ fn action(id: &'static str, label: String, f: fn(&mut App)) -> Button {
             cx.refresh_windows()
         })
 }
+pub(crate) fn version_label(arch: String, cx: &App) -> impl IntoElement + use<> {
+    use gpui_kit::component::ActiveTheme;
+    use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
+    let version = VERSION.split('+').next().unwrap_or(VERSION);
+    div()
+        .text_sm()
+        .text_color(cx.theme().muted_foreground)
+        .child(format!("{version}   ·   {arch}"))
+        .id("version-row")
+        .context_menu(|menu, _, _| {
+            menu.item(
+                PopupMenuItem::new(if zh() {
+                    "复制完整版本号"
+                } else {
+                    "Copy full version"
+                })
+                .on_click(|_, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(VERSION.to_string()))
+                }),
+            )
+        })
+}
+
 pub(crate) fn buttons(cx: &App) -> impl IntoElement + use<> {
     use gpui_kit::component::{
         ActiveTheme, Disableable,
-        menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem},
+        menu::{DropdownMenu as _, PopupMenuItem},
     };
     let state = cx.try_global::<State>();
     let busy = state.is_some_and(|s| s.checking || s.progress.is_some() || s.ready.is_some());
@@ -273,117 +296,84 @@ pub(crate) fn buttons(cx: &App) -> impl IntoElement + use<> {
         (Source::Github, "GitHub"),
     ];
     let current = channels.iter().find(|p| p.0 == source).unwrap().1;
-    let version = VERSION.split('+').next().unwrap_or(VERSION);
-    let row = |name: &'static str, value: &'static str| {
+    let mut card = v_flex().w_full().gap_2().text_sm().child(
         h_flex()
-            .justify_between()
-            .child(div().text_color(cx.theme().muted_foreground).child(name))
-            .child(value)
-    };
-    let mut card = crate::visual::detail_section(cx)
-        .w_full()
-        .gap_3()
-        .text_sm()
-        .child(
-            row(if zh() { "当前版本" } else { "Version" }, version)
-                .id("version-row")
-                .context_menu(|menu, _, _| {
-                    menu.item(
-                        PopupMenuItem::new(if zh() {
-                            "复制完整版本号"
-                        } else {
-                            "Copy full version"
-                        })
-                        .on_click(|_, _, cx| {
-                            cx.write_to_clipboard(ClipboardItem::new_string(VERSION.to_string()))
-                        }),
+            .items_center()
+            .justify_center()
+            .gap_2()
+            .flex_wrap()
+            .child(
+                Button::new("updates")
+                    .icon(gpui_kit::assets::IconName::RefreshCw)
+                    .small()
+                    .outline()
+                    .disabled(busy || state.is_none())
+                    .label(if state.is_some_and(|s| s.checking) {
+                        t!("Checking…").into_owned()
+                    } else {
+                        t!("Check for updates").into_owned()
+                    })
+                    .on_click(|_, _, cx| run(cx, true)),
+            )
+            .child(
+                Button::new("notes")
+                    .icon(gpui_kit::assets::IconName::FileText)
+                    .small()
+                    .outline()
+                    .disabled(state.is_none())
+                    .label(t!("Release notes").into_owned())
+                    .on_click(|_, w, cx| open(w, cx, true)),
+            )
+            .child(
+                Button::new("update-source")
+                    .small()
+                    .outline()
+                    .disabled(busy || state.is_none())
+                    .tooltip(if zh() {
+                        "下载渠道"
+                    } else {
+                        "Download channel"
+                    })
+                    .label(current)
+                    .child(Icon::new(gpui_kit::assets::IconName::ChevronDown).size(px(12.)))
+                    .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, _, _| {
+                        for (value, label) in channels {
+                            menu = menu.item(
+                                PopupMenuItem::new(label).checked(source == value).on_click(
+                                    move |_, _, cx| {
+                                        let s = cx.global_mut::<State>();
+                                        if s.prefs.source == value
+                                            || s.checking
+                                            || s.ready.is_some()
+                                            || s.progress.is_some()
+                                        {
+                                            return;
+                                        }
+                                        s.prefs.source = value;
+                                        s.prefs.cached = None;
+                                        s.remote = None;
+                                        s.msg.clear();
+                                        s.download_failed = false;
+                                        save(s);
+                                        cx.refresh_windows();
+                                    },
+                                ),
+                            );
+                        }
+                        menu
+                    }),
+            )
+            .when_some(
+                state.filter(|s| s.remote.is_none() && !s.msg.is_empty() && !s.failed),
+                |row, s| {
+                    row.child(
+                        div()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(s.msg.clone()),
                     )
-                }),
-        )
-        .child(
-            h_flex()
-                .justify_between()
-                .child(
-                    div()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(if zh() {
-                            "下载渠道"
-                        } else {
-                            "Download channel"
-                        }),
-                )
-                .child(
-                    Button::new("update-source")
-                        .small()
-                        .outline()
-                        .disabled(busy || state.is_none())
-                        .label(current)
-                        .child(Icon::new(gpui_kit::assets::IconName::ChevronDown).size(px(12.)))
-                        .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, _, _| {
-                            for (value, label) in channels {
-                                menu = menu.item(
-                                    PopupMenuItem::new(label).checked(source == value).on_click(
-                                        move |_, _, cx| {
-                                            let s = cx.global_mut::<State>();
-                                            if s.prefs.source == value
-                                                || s.checking
-                                                || s.ready.is_some()
-                                                || s.progress.is_some()
-                                            {
-                                                return;
-                                            }
-                                            s.prefs.source = value;
-                                            s.prefs.cached = None;
-                                            s.remote = None;
-                                            s.msg.clear();
-                                            s.download_failed = false;
-                                            save(s);
-                                            cx.refresh_windows();
-                                        },
-                                    ),
-                                );
-                            }
-                            menu
-                        }),
-                ),
-        )
-        .child(
-            h_flex()
-                .gap_2()
-                .flex_wrap()
-                .child(
-                    Button::new("updates")
-                        .icon(gpui_kit::assets::IconName::RefreshCw)
-                        .small()
-                        .outline()
-                        .disabled(busy || state.is_none())
-                        .label(if state.is_some_and(|s| s.checking) {
-                            t!("Checking…").into_owned()
-                        } else {
-                            t!("Check for updates").into_owned()
-                        })
-                        .on_click(|_, _, cx| run(cx, true)),
-                )
-                .child(
-                    Button::new("notes")
-                        .icon(gpui_kit::assets::IconName::FileText)
-                        .small()
-                        .outline()
-                        .disabled(state.is_none())
-                        .label(t!("Release notes").into_owned())
-                        .on_click(|_, w, cx| open(w, cx, true)),
-                )
-                .when_some(
-                    state.filter(|s| s.remote.is_none() && !s.msg.is_empty() && !s.failed),
-                    |row, s| {
-                        row.child(
-                            div()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(s.msg.clone()),
-                        )
-                    },
-                ),
-        );
+                },
+            ),
+    );
     if let Some(s) = state
         && (s.remote.is_some() || s.failed)
     {

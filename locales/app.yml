@@ -1893,9 +1893,9 @@ _version: 2
 "Powered by {software}":
   en: "Powered by {software}"
   zh-CN: "由{software}提供支持"
-"Technology & credits":
-  en: "Technology & credits"
-  zh-CN: "技术栈与致谢"
+"Fonts & design credits":
+  en: "Fonts & design credits"
+  zh-CN: "字体与设计致谢"
 "Core technologies":
   en: "Core technologies"
   zh-CN: "核心技术"
@@ -5527,3 +5527,10 @@ _version: 2
 "Authorization canceled.":
   en: "Authorization canceled."
   zh-CN: "已取消授权。"
+
+"Search projects or licenses…":
+  en: "Search projects or licenses…"
+  zh-CN: "搜索项目或许可证…"
+"No matching licenses":
+  en: "No matching licenses"
+  zh-CN: "未找到匹配的许可证"

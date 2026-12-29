@@ -8,7 +8,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{
     ActiveTheme, FocusableExt as _, Icon, IndexPath, Root, Selectable as _, Sizable, WindowExt,
-    button::{Button, ButtonCustomVariant, ButtonGroup, ButtonVariants as _},
+    button::{Button, ButtonGroup, ButtonVariants as _},
     h_flex,
     input::{Input, InputEvent, InputState},
     select::{Select, SelectEvent, SelectItem, SelectState},
@@ -1327,11 +1327,19 @@ fn general_page(
 #[cfg(target_os = "macos")]
 pub(crate) fn open_about(window: &mut Window, cx: &mut App) {
     window.open_dialog(cx, |dialog, window, _| {
-        let width = (window.viewport_size().width - px(48.)).min(px(420.));
+        let width = (window.viewport_size().width - px(48.)).min(px(570.));
         dialog
             .title(t!("About wqshell"))
             .width(width)
-            .content(|body, _, cx| body.child(about_content(cx)))
+            .content(|body, window, cx| {
+                body.child(
+                    div()
+                        .id("about-scroll")
+                        .max_h((window.viewport_size().height - px(120.)).max(px(100.)))
+                        .overflow_y_scroll()
+                        .child(about_content(cx)),
+                )
+            })
     });
 }
 
@@ -1395,16 +1403,16 @@ fn about_content(cx: &App) -> impl IntoElement + use<> {
                     div()
                         .id("wqshell-about-icon")
                         .test_support()
-                        .size(px(82.))
+                        .size(px(66.))
                         .child(img(app_icon()).size_full().object_fit(ObjectFit::Contain)),
                 )
                 .child(
                     div()
-                        .text_size(px(29.))
+                        .text_size(px(26.))
                         .font_weight(FontWeight::BOLD)
                         .child(crate::workspace::home::home_wordmark(dark)),
                 )
-                .child(div().text_sm().text_color(muted).child(arch)),
+                .child(crate::update::ui::version_label(arch, cx)),
         )
         .child(crate::update::ui::buttons(cx))
         .child(
@@ -1425,59 +1433,215 @@ fn about_content(cx: &App) -> impl IntoElement + use<> {
                 .child(link("privacy", t!("Privacy").into(), "guide/privacy.html")),
         )
         .child(
-            h_flex()
-                .items_center()
-                .justify_center()
-                .flex_wrap()
-                .gap_1()
-                .text_color(muted)
+            v_flex()
+                .w_full()
+                .gap_2()
                 .child(
-                    div().id("open-about-projects").test_support().child(
-                        Button::new("projects-link")
-                            .small()
-                            .ghost()
-                            .label(t!("Technology & credits"))
-                            .on_click(|_, w, cx| open_about_projects(w, cx)),
-                    ),
+                    div()
+                        .text_sm()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(t!("Core technologies")),
                 )
                 .child(
-                    Button::new("open-source-licenses")
-                        .small()
-                        .ghost()
-                        .label(t!("Open-source licenses"))
-                        .on_click(|_, w, cx| open_source_licenses(w, cx)),
+                    div()
+                        .grid()
+                        .grid_cols(3)
+                        .gap_2()
+                        .w_full()
+                        .children(CORE.iter().map(|&(name, url, mark, light, night)| {
+                            project_tile(name, url, cx)
+                                .child(
+                                    Icon::default()
+                                        .data(mark)
+                                        .size(px(23.))
+                                        .text_color(rgb(if dark { night } else { light })),
+                                )
+                                .child(div().truncate().child(name))
+                        })),
+                ),
+        )
+        .child(
+            v_flex()
+                .w_full()
+                .gap_1()
+                .child(
+                    about_entry(
+                        "open-about-projects",
+                        IconName::Palette,
+                        t!("Fonts & design credits").into(),
+                        None,
+                        cx,
+                    )
+                    .on_click(|_, w, cx| open_about_projects(w, cx)),
+                )
+                .child(
+                    about_entry(
+                        "open-source-licenses",
+                        IconName::FileText,
+                        t!("Open-source licenses").into(),
+                        Some(license_groups().iter().map(|g| g.3.len()).sum()),
+                        cx,
+                    )
+                    .on_click(|_, w, cx| open_source_licenses(w, cx)),
                 ),
         )
         .child(
             div()
                 .text_xs()
                 .text_color(muted)
-                .child("Rust + GPUI   ·   © 2026 WqShell Contributors"),
+                .child("© 2026 WqShell Contributors"),
+        )
+}
+
+fn about_entry(
+    id: &'static str,
+    icon: IconName,
+    label: SharedString,
+    count: Option<usize>,
+    cx: &App,
+) -> impl StatefulInteractiveElement + IntoElement + use<> {
+    let hover = cx.theme().accent;
+    h_flex()
+        .id(id)
+        .test_support()
+        .w_full()
+        .cursor_pointer()
+        .px_2()
+        .py_1p5()
+        .rounded_md()
+        .gap_2()
+        .items_center()
+        .text_sm()
+        .hover(move |v| v.bg(hover))
+        .child(
+            Icon::new(icon)
+                .small()
+                .text_color(cx.theme().muted_foreground),
+        )
+        .child(div().flex_1().child(label))
+        .when_some(count, |v, n| {
+            v.child(
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(n.to_string()),
+            )
+        })
+        .child(
+            Icon::new(IconName::ChevronRight)
+                .small()
+                .text_color(cx.theme().muted_foreground),
+        )
+}
+
+const CORE: &[(&str, &str, &[u8], u32, u32)] = &[
+    (
+        "Rust",
+        "https://www.rust-lang.org/",
+        include_bytes!("../assets/tech/rust.svg"),
+        0xa34520,
+        0xffab82,
+    ),
+    (
+        "GPUI Kit",
+        "https://github.com/longbridge/gpui-kit",
+        include_bytes!("../assets/tech/gpui.svg"),
+        0x345de0,
+        0x8ab4ff,
+    ),
+    (
+        "Alacritty",
+        "https://github.com/alacritty/alacritty",
+        include_bytes!("../assets/tech/alacritty.svg"),
+        0xce4936,
+        0xff9884,
+    ),
+    (
+        "libgit2",
+        "https://github.com/libgit2/libgit2",
+        include_bytes!("../assets/tech/git.svg"),
+        0xd44521,
+        0xff9569,
+    ),
+    (
+        "OpenSSL",
+        "https://github.com/openssl/openssl",
+        include_bytes!("../assets/tech/ssl.svg"),
+        0x058273,
+        0x56dfc7,
+    ),
+    (
+        "Ghostty",
+        "https://github.com/ghostty-org/ghostty",
+        include_bytes!("../assets/tech/ghost.svg"),
+        0x6357d5,
+        0xb4aaff,
+    ),
+];
+fn project_tile(
+    name: &'static str,
+    url: &'static str,
+    cx: &App,
+) -> impl ParentElement + IntoElement + use<> {
+    let hover = crate::visual::selected(cx);
+    let color = cx.theme().primary;
+    h_flex()
+        .id(SharedString::from(format!("about-project-{name}")))
+        .test_support()
+        .group(name)
+        .w_full()
+        .min_w_0()
+        .h(px(44.))
+        .rounded_lg()
+        .px_2()
+        .gap_2()
+        .items_center()
+        .relative()
+        .text_sm()
+        .bg(cx.theme().muted.opacity(0.58))
+        .cursor_pointer()
+        .hover(move |v| v.bg(hover).text_color(color))
+        .tooltip(move |_, cx| {
+            cx.new(|_| gpui_kit::component::tooltip::Tooltip::new(url))
+                .into()
+        })
+        .on_click(move |_, _, cx| cx.open_url(url))
+        .child(
+            div()
+                .absolute()
+                .right_1()
+                .top_1()
+                .opacity(0.)
+                .group_hover(name, |v| v.opacity(1.))
+                .child(
+                    Icon::new(IconName::ExternalLink)
+                        .size(px(10.))
+                        .text_color(color),
+                ),
         )
 }
 
 fn open_about_projects(window: &mut Window, cx: &mut App) {
-    const CORE: &[(&str, &str)] = &[
-        ("Rust", "https://www.rust-lang.org/"),
-        ("GPUI Kit", "https://github.com/longbridge/gpui-kit"),
-        ("Alacritty", "https://github.com/alacritty/alacritty"),
-        ("libgit2", "https://github.com/libgit2/libgit2"),
-        ("OpenSSL", "https://github.com/openssl/openssl"),
-        ("Ghostty", "https://github.com/ghostty-org/ghostty"),
-    ];
-    const FONTS: &[(&str, &str)] = &[
+    const FONTS: &[(&str, &str, &str)] = &[
         (
             "DejaVu Fonts",
+            "DejaVu Sans Mono",
             "https://github.com/dejavu-fonts/dejavu-fonts",
         ),
-        ("Nerd Fonts", "https://github.com/ryanoasis/nerd-fonts"),
+        (
+            "Nerd Fonts",
+            "DejaVuSansM Nerd Font Mono",
+            "https://github.com/ryanoasis/nerd-fonts",
+        ),
         (
             "Cascadia Code",
+            "Cascadia Mono",
             "https://github.com/microsoft/cascadia-code",
         ),
-        ("IBM Plex", "https://github.com/IBM/plex"),
+        ("IBM Plex", "IBM Plex Mono", "https://github.com/IBM/plex"),
         (
             "JetBrains Mono",
+            "JetBrains Mono NL",
             "https://github.com/JetBrains/JetBrainsMono",
         ),
     ];
@@ -1495,102 +1659,76 @@ fn open_about_projects(window: &mut Window, cx: &mut App) {
 
     window.open_dialog(cx, |dialog, window, _| {
         dialog
-            .title(t!("Technology & credits"))
+            .title(t!("Fonts & design credits"))
             .width((window.viewport_size().width - px(48.)).min(px(580.)))
             .content(|body, window, cx| {
-                let mut list = badge_list("wqshell-about-projects", window);
-                for (title, entries) in [
-                    (t!("Core technologies"), CORE),
-                    (t!("Typefaces"), FONTS),
-                    (t!("Design references"), REFERENCES),
-                ] {
-                    list = list.child(badge_group(
-                        title,
-                        entries.iter().map(|&(name, url)| {
-                            let tone = match name {
-                                "Rust" => Tone::Amber,
-                                "GPUI Kit" | "Ghostty" | "Cascadia Code" | "IBM Plex" => Tone::Blue,
-                                "Alacritty" | "Nerd Fonts" | "JetBrains Mono" => Tone::Purple,
-                                "libgit2" | "DejaVu Fonts" => Tone::Teal,
-                                "OpenSSL" => Tone::Rose,
-                                _ => Tone::Slate,
-                            };
-                            badge(format!("about-project-{name}"), name, tone, cx)
-                                .tooltip(url)
-                                .on_click(move |_, _, cx| cx.open_url(url))
-                        }),
-                    ));
-                }
+                let muted = cx.theme().muted_foreground;
                 body.child(
-                    list.child(
-                        div()
-                            .text_sm()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(t!("Thank you to everyone who contributes to open source.")),
-                    ),
+                    v_flex()
+                        .id("wqshell-about-projects")
+                        .test_support()
+                        .gap_3()
+                        .max_h((window.viewport_size().height - px(130.)).max(px(100.)))
+                        .overflow_y_scroll()
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(t!("Typefaces")),
+                        )
+                        .child(
+                            div()
+                                .grid()
+                                .grid_cols(if window.viewport_size().width < px(540.) {
+                                    1
+                                } else {
+                                    2
+                                })
+                                .gap_2()
+                                .w_full()
+                                .flex_none()
+                                .children(FONTS.iter().map(|&(name, family, url)| {
+                                    project_tile(name, url, cx)
+                                        .child(
+                                            div()
+                                                .font_family(family)
+                                                .text_color(cx.theme().primary)
+                                                .text_size(px(16.))
+                                                .child("Aa 0O1l"),
+                                        )
+                                        .child(div().truncate().child(name))
+                                })),
+                        )
+                        .child(
+                            div()
+                                .mt_1()
+                                .text_sm()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(t!("Design references")),
+                        )
+                        .child(h_flex().flex_wrap().gap_1().children(REFERENCES.iter().map(
+                            |&(name, url)| {
+                                Button::new(name)
+                                    .small()
+                                    .custom(
+                                        gpui_kit::component::button::ButtonCustomVariant::new(cx)
+                                            .foreground(muted)
+                                            .hover_foreground(cx.theme().primary),
+                                    )
+                                    .label(name)
+                                    .tooltip(url)
+                                    .on_click(move |_, _, cx| cx.open_url(url))
+                            },
+                        )))
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_color(muted)
+                                .child(t!("Thank you to everyone who contributes to open source.")),
+                        ),
                 )
             })
     });
-}
-
-#[derive(Clone, Copy)]
-enum Tone {
-    Purple,
-    Blue,
-    Teal,
-    Amber,
-    Slate,
-    Rose,
-}
-
-fn badge(id: String, label: &'static str, tone: Tone, cx: &App) -> Button {
-    let (light, dark) = match tone {
-        Tone::Purple => (0x6238ad, 0xcdb3ff),
-        Tone::Blue => (0x174fa6, 0x91c5ff),
-        Tone::Teal => (0x00675d, 0x76dfcb),
-        Tone::Amber => (0x914600, 0xffc483),
-        Tone::Slate => (0x475569, 0xc2cede),
-        Tone::Rose => (0xa1294a, 0xffa2bb),
-    };
-    let ink = Hsla::from(rgb(if cx.theme().is_dark() { dark } else { light }));
-    Button::new(SharedString::from(id))
-        .small()
-        .rounded(px(14.))
-        .px_2()
-        .custom(
-            ButtonCustomVariant::new(cx)
-                .color(ink.opacity(0.55))
-                .foreground(ink)
-                .hover(ink.opacity(0.18))
-                .active(ink.opacity(0.24)),
-        )
-        .border_1()
-        .border_color(ink.opacity(0.22))
-        .label(label)
-}
-
-fn badge_list(id: &'static str, window: &Window) -> impl IntoElement + ParentElement + use<> {
-    v_flex()
-        .id(id)
-        .test_support()
-        .gap_4()
-        .pr_2()
-        .pb_2()
-        .max_h((window.viewport_size().height - px(150.)).clamp(px(90.), px(500.)))
-        .overflow_y_scroll()
-}
-
-fn badge_group(title: impl Into<SharedString>, items: impl IntoIterator<Item = Button>) -> Div {
-    v_flex()
-        .flex_none()
-        .gap_2()
-        .child(
-            div()
-                .text_sm()
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(title.into()),
-        )
-        .child(h_flex().flex_wrap().gap_2().children(items))
 }
 
 macro_rules! license_text {
@@ -1599,189 +1737,350 @@ macro_rules! license_text {
     };
 }
 
-type NoticeList = &'static [(&'static str, &'static str)];
+type NoticeList = &'static [(&'static str, &'static str, &'static str)];
+fn license_groups() -> [(std::borrow::Cow<'static, str>, IconName, u32, NoticeList); 5] {
+    [
+        (
+            t!("Application and core components"),
+            IconName::Boxes,
+            0x8756df,
+            &[
+                ("WqShell", "GPL-3.0", license_text!("LICENSE")),
+                (
+                    "Rust dependencies",
+                    "MIT · Apache-2.0 · …",
+                    license_text!("assets/licenses/rust-dependencies.txt"),
+                ),
+                (
+                    "wqshell-hosts",
+                    "MIT",
+                    license_text!("crates/wqshell-hosts/LICENSE"),
+                ),
+                (
+                    "wqshell-ssh",
+                    "MIT",
+                    license_text!("crates/wqshell-ssh/LICENSE"),
+                ),
+                (
+                    "wqshell-sftp",
+                    "MIT",
+                    license_text!("crates/wqshell-sftp/LICENSE"),
+                ),
+            ],
+        ),
+        (
+            t!("Terminal and libraries"),
+            IconName::Terminal,
+            0x367ce6,
+            &[
+                (
+                    "GPUI",
+                    "Apache-2.0",
+                    license_text!("vendor/gpui/LICENSE-APACHE"),
+                ),
+                (
+                    "russh-sftp",
+                    "Apache-2.0",
+                    license_text!("vendor/russh-sftp/LICENSE"),
+                ),
+                (
+                    "libgit2",
+                    "GPL-2.0 + linking exception",
+                    license_text!("assets/licenses/libgit2-GPL2-linking-exception.txt"),
+                ),
+                (
+                    "OpenSSL",
+                    "Apache-2.0",
+                    license_text!("assets/licenses/openssl-Apache-2.0.txt"),
+                ),
+                (
+                    "Tree-sitter Nginx",
+                    "MIT",
+                    license_text!("assets/licenses/tree-sitter-nginx-MIT.txt"),
+                ),
+            ],
+        ),
+        (
+            t!("Typefaces"),
+            IconName::FileText,
+            0x099b8c,
+            &[
+                (
+                    "Bundled fonts",
+                    "OFL · Bitstream Vera · …",
+                    license_text!("assets/fonts/licenses/README.md"),
+                ),
+                (
+                    "Cascadia Mono",
+                    "SIL OFL 1.1",
+                    license_text!("assets/fonts/licenses/CascadiaMono-OFL.txt"),
+                ),
+                (
+                    "DejaVu Sans Mono",
+                    "Bitstream Vera · Public Domain",
+                    license_text!("assets/fonts/licenses/DejaVu-LICENSE.txt"),
+                ),
+                (
+                    "IBM Plex Mono",
+                    "SIL OFL 1.1",
+                    license_text!("assets/fonts/licenses/IBMPlexMono-OFL.txt"),
+                ),
+                (
+                    "JetBrains Mono NL",
+                    "SIL OFL 1.1",
+                    license_text!("assets/fonts/licenses/JetBrainsMonoNL-OFL.txt"),
+                ),
+                (
+                    "Nerd Fonts",
+                    "Bitstream Vera · MIT · OFL · …",
+                    concat!(
+                        license_text!("assets/fonts/licenses/NerdFonts-DejaVu-LICENSE.txt"),
+                        "\n\n",
+                        license_text!("assets/fonts/licenses/NerdFonts-DejaVu-README.md"),
+                        "\n\n",
+                        license_text!("assets/fonts/licenses/NerdFonts-Glyph-Sources.md"),
+                        "\n\n",
+                        license_text!("assets/fonts/licenses/NerdFonts-License-Audit.md"),
+                    ),
+                ),
+                (
+                    "Hack",
+                    "MIT · Bitstream Vera",
+                    license_text!("assets/fonts/licenses/Hack.txt"),
+                ),
+            ],
+        ),
+        (
+            t!("Icons and resources"),
+            IconName::Image,
+            0xdc801b,
+            &[
+                (
+                    "Host system icons",
+                    "CC BY-SA 3.0 · CC0 · …",
+                    concat!(
+                        license_text!("ACKNOWLEDGMENTS.md"),
+                        "\n\n",
+                        license_text!("assets/licenses/CC-BY-SA-3.0.txt"),
+                        "\n\n",
+                        license_text!("assets/licenses/CC0-1.0.txt"),
+                    ),
+                ),
+                (
+                    "Codicons",
+                    "CC BY 4.0",
+                    license_text!("assets/fonts/licenses/Codicons.txt"),
+                ),
+                (
+                    "Devicon",
+                    "MIT",
+                    license_text!("assets/fonts/licenses/Devicon.txt"),
+                ),
+                (
+                    "Font Awesome",
+                    "CC BY 4.0 · OFL · MIT",
+                    license_text!("assets/fonts/licenses/Font-Awesome.txt"),
+                ),
+                (
+                    "Font Logos",
+                    "Unlicense",
+                    license_text!("assets/fonts/licenses/Font-Logos.txt"),
+                ),
+                (
+                    "IEC Power Symbols",
+                    "MIT",
+                    license_text!("assets/fonts/licenses/IEC-Power-Symbols.txt"),
+                ),
+                (
+                    "Material Design",
+                    "Pictogrammers Free License",
+                    license_text!("assets/fonts/licenses/Material-Design.txt"),
+                ),
+                (
+                    "Octicons",
+                    "MIT",
+                    license_text!("assets/fonts/licenses/Octicons.txt"),
+                ),
+                (
+                    "Pomicons",
+                    "SIL OFL 1.1",
+                    license_text!("assets/fonts/licenses/Pomicons.txt"),
+                ),
+                (
+                    "Powerline",
+                    "MIT",
+                    license_text!("assets/fonts/licenses/Powerline.txt"),
+                ),
+                (
+                    "Powerline Extra",
+                    "MIT",
+                    license_text!("assets/fonts/licenses/Powerline-Extra.txt"),
+                ),
+                (
+                    "Seti UI",
+                    "MIT",
+                    license_text!("assets/fonts/licenses/Seti-UI.txt"),
+                ),
+                (
+                    "Weather Icons",
+                    "SIL OFL 1.1",
+                    license_text!("assets/fonts/licenses/Weather-Icons.txt"),
+                ),
+            ],
+        ),
+        (
+            t!("General licenses"),
+            IconName::File,
+            0x7888a1,
+            &[(
+                "Apache 2.0",
+                "Apache-2.0",
+                license_text!("assets/fonts/licenses/Apache-2.0.txt"),
+            )],
+        ),
+    ]
+}
+
+struct LicenseBrowser {
+    search: Entity<InputState>,
+}
+
 fn open_source_licenses(window: &mut Window, cx: &mut App) {
-    window.open_dialog(cx, |dialog, window, _| {
+    let view = cx.new(|cx: &mut Context<LicenseBrowser>| {
+        let search = cx
+            .new(|cx| InputState::new(window, cx).placeholder(t!("Search projects or licenses…")));
+        cx.observe(&search, |_, _, cx| cx.notify()).detach();
+        LicenseBrowser { search }
+    });
+    window.open_dialog(cx, move |dialog, window, _| {
         dialog
             .title(t!("Open-source licenses"))
             .width((window.viewport_size().width - px(48.)).min(px(680.)))
-            .content(|body, window, cx| {
-                let groups: [(_, Tone, NoticeList); 5] = [
-                    (
-                        t!("Application and core components"),
-                        Tone::Purple,
-                        &[
-                            ("WqShell", license_text!("LICENSE")),
-                            (
-                                "Rust dependencies",
-                                license_text!("assets/licenses/rust-dependencies.txt"),
-                            ),
-                            (
-                                "wqshell-hosts",
-                                license_text!("crates/wqshell-hosts/LICENSE"),
-                            ),
-                            ("wqshell-ssh", license_text!("crates/wqshell-ssh/LICENSE")),
-                            ("wqshell-sftp", license_text!("crates/wqshell-sftp/LICENSE")),
-                        ],
-                    ),
-                    (
-                        t!("Terminal and libraries"),
-                        Tone::Blue,
-                        &[
-                            ("GPUI", license_text!("vendor/gpui/LICENSE-APACHE")),
-                            ("russh-sftp", license_text!("vendor/russh-sftp/LICENSE")),
-                            (
-                                "libgit2",
-                                license_text!("assets/licenses/libgit2-GPL2-linking-exception.txt"),
-                            ),
-                            (
-                                "OpenSSL",
-                                license_text!("assets/licenses/openssl-Apache-2.0.txt"),
-                            ),
-                            (
-                                "Tree-sitter Nginx",
-                                license_text!("assets/licenses/tree-sitter-nginx-MIT.txt"),
-                            ),
-                        ],
-                    ),
-                    (
-                        t!("Typefaces"),
-                        Tone::Teal,
-                        &[
-                            (
-                                "Bundled fonts",
-                                license_text!("assets/fonts/licenses/README.md"),
-                            ),
-                            (
-                                "Cascadia Mono",
-                                license_text!("assets/fonts/licenses/CascadiaMono-OFL.txt"),
-                            ),
-                            (
-                                "DejaVu Sans Mono",
-                                license_text!("assets/fonts/licenses/DejaVu-LICENSE.txt"),
-                            ),
-                            (
-                                "IBM Plex Mono",
-                                license_text!("assets/fonts/licenses/IBMPlexMono-OFL.txt"),
-                            ),
-                            (
-                                "JetBrains Mono NL",
-                                license_text!("assets/fonts/licenses/JetBrainsMonoNL-OFL.txt"),
-                            ),
-                            (
-                                "Nerd Fonts",
-                                concat!(
-                                    license_text!(
-                                        "assets/fonts/licenses/NerdFonts-DejaVu-LICENSE.txt"
-                                    ),
-                                    "\n\n",
-                                    license_text!(
-                                        "assets/fonts/licenses/NerdFonts-DejaVu-README.md"
-                                    ),
-                                    "\n\n",
-                                    license_text!(
-                                        "assets/fonts/licenses/NerdFonts-Glyph-Sources.md"
-                                    ),
-                                    "\n\n",
-                                    license_text!(
-                                        "assets/fonts/licenses/NerdFonts-License-Audit.md"
-                                    ),
-                                ),
-                            ),
-                            ("Hack", license_text!("assets/fonts/licenses/Hack.txt")),
-                        ],
-                    ),
-                    (
-                        t!("Icons and resources"),
-                        Tone::Amber,
-                        &[
-                            (
-                                "Host system icons",
-                                concat!(
-                                    license_text!("ACKNOWLEDGMENTS.md"),
-                                    "\n\n",
-                                    license_text!("assets/licenses/CC-BY-SA-3.0.txt"),
-                                    "\n\n",
-                                    license_text!("assets/licenses/CC0-1.0.txt"),
-                                ),
-                            ),
-                            (
-                                "Codicons",
-                                license_text!("assets/fonts/licenses/Codicons.txt"),
-                            ),
-                            (
-                                "Devicon",
-                                license_text!("assets/fonts/licenses/Devicon.txt"),
-                            ),
-                            (
-                                "Font Awesome",
-                                license_text!("assets/fonts/licenses/Font-Awesome.txt"),
-                            ),
-                            (
-                                "Font Logos",
-                                license_text!("assets/fonts/licenses/Font-Logos.txt"),
-                            ),
-                            (
-                                "IEC Power Symbols",
-                                license_text!("assets/fonts/licenses/IEC-Power-Symbols.txt"),
-                            ),
-                            (
-                                "Material Design",
-                                license_text!("assets/fonts/licenses/Material-Design.txt"),
-                            ),
-                            (
-                                "Octicons",
-                                license_text!("assets/fonts/licenses/Octicons.txt"),
-                            ),
-                            (
-                                "Pomicons",
-                                license_text!("assets/fonts/licenses/Pomicons.txt"),
-                            ),
-                            (
-                                "Powerline",
-                                license_text!("assets/fonts/licenses/Powerline.txt"),
-                            ),
-                            (
-                                "Powerline Extra",
-                                license_text!("assets/fonts/licenses/Powerline-Extra.txt"),
-                            ),
-                            (
-                                "Seti UI",
-                                license_text!("assets/fonts/licenses/Seti-UI.txt"),
-                            ),
-                            (
-                                "Weather Icons",
-                                license_text!("assets/fonts/licenses/Weather-Icons.txt"),
-                            ),
-                        ],
-                    ),
-                    (
-                        t!("General licenses"),
-                        Tone::Slate,
-                        &[(
-                            "Apache 2.0",
-                            license_text!("assets/fonts/licenses/Apache-2.0.txt"),
-                        )],
-                    ),
-                ];
-                let mut list = badge_list("open-source-license-projects", window);
-                for (title, tone, entries) in groups {
-                    list = list.child(badge_group(
-                        title,
-                        entries.iter().map(|&(project, text)| {
-                            badge(format!("license-project-{project}"), project, tone, cx).on_click(
-                                move |_, window, cx| open_license_notice(project, text, window, cx),
-                            )
-                        }),
-                    ));
-                }
-                body.child(list)
-            })
+            .child(view.clone())
     });
+}
+
+impl Render for LicenseBrowser {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let query = self.search.read(cx).value().trim().to_lowercase();
+        let mut list = v_flex()
+            .id("open-source-license-projects")
+            .test_support()
+            .gap_4()
+            .pr_2()
+            .pb_2()
+            .max_h((window.viewport_size().height - px(188.)).clamp(px(90.), px(490.)))
+            .overflow_y_scroll();
+        let mut count = 0;
+        for (title, icon, color, entries) in license_groups() {
+            let items = entries
+                .iter()
+                .filter(|(name, kind, _)| {
+                    name.to_lowercase().contains(&query)
+                        || kind
+                            .to_lowercase()
+                            .replace('-', " ")
+                            .contains(&query.replace('-', " "))
+                })
+                .collect::<Vec<_>>();
+            if items.is_empty() {
+                continue;
+            }
+            count += items.len();
+            let ink = Hsla::from(rgb(color));
+            let muted = cx.theme().muted_foreground;
+            let selected = visual::selected(cx);
+            let primary = cx.theme().primary;
+            list = list.child(
+                v_flex()
+                    .flex_none()
+                    .gap_2()
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .items_center()
+                            .child(
+                                h_flex()
+                                    .size(px(24.))
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded_md()
+                                    .bg(ink.opacity(0.13))
+                                    .child(Icon::new(icon).small().text_color(ink)),
+                            )
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(title),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(muted)
+                                    .child(items.len().to_string()),
+                            ),
+                    )
+                    .child(h_flex().flex_wrap().gap_2().children(items.into_iter().map(
+                        |&(name, kind, text)| {
+                            Button::new(SharedString::from(format!("license-project-{name}")))
+                                .small()
+                                .rounded(px(6.))
+                                .h(px(28.))
+                                .label(name)
+                                .tooltip(kind)
+                                .custom(
+                                    gpui_kit::component::button::ButtonCustomVariant::new(cx)
+                                        .color(muted.opacity(0.65))
+                                        .hover(selected)
+                                        .hover_foreground(primary)
+                                        .active(selected),
+                                )
+                                .on_click(move |_, w, cx| {
+                                    open_license_notice(name, kind, text, w, cx)
+                                })
+                        },
+                    ))),
+            );
+        }
+        v_flex()
+            .gap_3()
+            .child(
+                h_flex()
+                    .items_center()
+                    .gap_3()
+                    .child(
+                        div().flex_1().child(crate::dialog_input::field_input(
+                            &self.search,
+                            cx,
+                            Input::new(&self.search)
+                                .id("license-search")
+                                .cleanable(true)
+                                .prefix(Icon::new(IconName::Search).small()),
+                        )),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(count.to_string()),
+                    ),
+            )
+            .child(list)
+            .when(count == 0, |v| {
+                v.child(
+                    div()
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(t!("No matching licenses")),
+                )
+            })
+    }
 }
 
 fn open_license_notice(
     project: &'static str,
+    kind: &'static str,
     text: &'static str,
     window: &mut Window,
     cx: &mut App,
@@ -1791,13 +2090,14 @@ fn open_license_notice(
         let width = (viewport.width - px(48.)).min(px(680.));
         let height = (viewport.height - px(175.)).clamp(px(48.), px(440.));
         dialog
-            .title(project)
+            .title(format!("{project}  ·  {kind}"))
             .width(width)
             .content(move |body, _, cx| {
                 body.child(
                     div()
                         .bg(cx.theme().muted)
                         .rounded_lg()
+                        .font_family(cx.theme().mono_font_family.clone())
                         .line_height(px(21.))
                         .id("open-source-notices")
                         .test_support()

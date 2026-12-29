@@ -1410,6 +1410,10 @@ fn settings_offer_system_light_and_dark_appearance(cx: &mut TestAppContext) {
         window.render_frame(cx);
         assert!(window.find("open-source-license-projects").visible());
         assert!(window.try_find("open-source-notices").is_none());
+        window.click("license-search", cx);
+        window.input("apache", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("license-project-Cascadia Mono").is_none());
         window.click("license-project-GPUI", cx);
         window.render_frame(cx);
         assert!(window.find("open-source-notices").visible());
@@ -1429,11 +1433,11 @@ fn settings_offer_system_light_and_dark_appearance(cx: &mut TestAppContext) {
         window.render_frame(cx);
         assert!(window.try_find("wqshell-about-content").is_some());
 
-        assert!(window.try_find("about-project-GPUI Kit").is_none());
+        assert!(window.try_find("about-project-GPUI Kit").is_some());
         window.click("open-about-projects", cx);
         window.render_frame(cx);
         assert!(window.try_find("wqshell-about-projects").is_some());
-        assert!(window.try_find("about-project-GPUI Kit").is_some());
+        assert!(window.try_find("about-project-Nerd Fonts").is_some());
         window.press("escape", cx);
         window.render_frame(cx);
         assert!(window.try_find("wqshell-about-projects").is_none());
