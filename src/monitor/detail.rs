@@ -1,9 +1,21 @@
 use super::*;
+use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
+use std::sync::{
+    Arc,
+    atomic::{AtomicU64, Ordering},
+};
+struct ProbeGuard(std::rc::Rc<std::cell::Cell<u64>>);
+impl Drop for ProbeGuard {
+    fn drop(&mut self) {
+        self.0.set(self.0.get() + 1);
+    }
+}
+
 use crate::workspace::shell_quote;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::{Div, PathBuilder, Pixels, Size, canvas, point, size};
 
-fn tr(a: &'static str, b: &'static str) -> &'static str {
+pub(super) fn tr(a: &'static str, b: &'static str) -> &'static str {
     if rust_i18n::locale().starts_with("zh") {
         a
     } else {
@@ -12,6 +24,7 @@ fn tr(a: &'static str, b: &'static str) -> &'static str {
 }
 #[derive(Clone, Default)]
 pub(super) struct Trends {
+    pub(super) rtt: Series<Option<f32>>,
     pub(super) cpu: Series<Option<f32>>,
     pub(super) ram: Series<[Option<f32>; 2]>,
     pub(super) net: HashMap<String, Series<NetworkSample>>,
@@ -65,7 +78,13 @@ struct Detail {
     nic: Option<Entity<SelectState<Vec<String>>>>,
     _nic_listener: Option<Subscription>,
     previous: HashMap<String, [u64; 5]>,
-    cores: Vec<String>,
+    cores: Vec<(String, f32)>,
+    cpu: Option<f32>,
+    progress: Arc<AtomicU64>,
+    selected: Option<String>,
+    by_name: bool,
+    reverse: bool,
+    inode: String,
     expanded: bool,
     status: String,
     path: String,
@@ -98,10 +117,17 @@ impl MonitorPanel {
             None
         };
         let height = if matches!(page, Page::Storage(_)) {
-            290.
+            325.
         } else {
-            490.
+            555.
         };
+        let title = format!(
+            "{title}  ·  {}",
+            self.metrics
+                .as_ref()
+                .map(|m| m.hostname.as_str())
+                .unwrap_or_default()
+        );
         let detail = cx.new(|cx| {
             let listener = nic.as_ref().map(|select| {
                 cx.subscribe_in(select, window, |d: &mut Detail, select, event, w, cx| {
@@ -132,6 +158,12 @@ impl MonitorPanel {
                 _nic_listener: listener,
                 previous: HashMap::new(),
                 cores: vec![],
+                cpu: None,
+                progress: Default::default(),
+                selected: None,
+                by_name: false,
+                reverse: false,
+                inode: String::new(),
                 expanded: false,
                 status: String::new(),
                 path,
@@ -146,7 +178,7 @@ impl MonitorPanel {
             let view = detail.clone();
             let close = view.clone();
             dialog
-                .title(title)
+                .title(title.clone())
                 .centered()
                 .width(
                     dim.width
@@ -193,6 +225,7 @@ impl Detail {
         let mut stats = vec![];
         self.extra.clear();
         self.cores.clear();
+        self.cpu = None;
         for line in text.lines() {
             let mut words = line.split_whitespace();
             let Some(k) = words.next() else { continue };
@@ -209,6 +242,7 @@ impl Detail {
                     .and_then(|v| delta(v, values))
                 {
                     if k == "cpu" {
+                        self.cpu = Some(100. - p[2]);
                         stats.push(format!(
                             "{} {:.1}%    {} {:.1}%    I/O {:.1}%    {} {:.1}%    Steal {:.1}%",
                             tr("用户", "User"),
@@ -221,8 +255,7 @@ impl Detail {
                             p[4]
                         ));
                     } else {
-                        self.cores
-                            .push(format!("{}  {:.1}%", k, 100. - p[2] - p[3]));
+                        self.cores.push((format!("CPU {}", &k[3..]), 100. - p[2]));
                     }
                 }
             } else if let Some(v) = words.next() {
@@ -255,7 +288,7 @@ if command -v findmnt >/dev/null; then
 else
   df -PT "$p" | awk 'END{{print $1,"  ",$2}}'
 fi
-df -Pi "$p" | awk 'END{{print "Inodes  "$3" / "$2"   "$5}}'
+df -Pi "$p" | awk 'END{{print "Inodes "$3" "$2}}'
 df -Pk "$p" | awk 'END{{print "bytes",$4,$2}}'"#,
                 shell_quote(&m.path)
             ),
@@ -282,7 +315,27 @@ df -Pk "$p" | awk 'END{{print "bytes",$4,$2}}'"#,
                             Ok(s) if system => d.system(&s),
                             Ok(s) => {
                                 let mut lines = vec![];
+                                d.inode.clear();
                                 for line in s.lines() {
+                                    if let Some(nums) = line.strip_prefix("Inodes ") {
+                                        if let Some((used, total)) =
+                                            nums.split_once(' ').and_then(|(a, b)| {
+                                                Some((
+                                                    a.parse::<u64>().ok()?,
+                                                    b.parse::<u64>().ok()?,
+                                                ))
+                                            })
+                                            && total > 0
+                                        {
+                                            d.inode = format!(
+                                                "Inode   {:.1}%     {} / {}",
+                                                percentage(used, total),
+                                                group_digits(used),
+                                                group_digits(total)
+                                            );
+                                        }
+                                        continue;
+                                    }
                                     if let (Page::Storage(m), Some(nums)) =
                                         (&mut d.page, line.strip_prefix("bytes "))
                                     {
@@ -430,6 +483,7 @@ fi"#,
             cx.refresh_windows();
         }
         self.entries.clear();
+        self.selected = None;
         self.status = if scan {
             tr("正在分析当前目录…", "Scanning directory…")
         } else {
@@ -437,7 +491,15 @@ fi"#,
         }
         .into();
         cx.notify();
+        self.progress = Default::default();
+        let progress = self.progress.clone();
+        let guard = (!scan).then(|| {
+            let flag = self.owner.read(cx).probe_busy.clone();
+            flag.set(flag.get() + 1);
+            ProbeGuard(flag)
+        });
         self.task = Some(cx.spawn(async move |weak, cx| {
+            let _guard = guard;
             let seconds = if scan { 120 } else { 45 };
             let timeout = cx.background_executor().timer(Duration::from_secs(seconds));
             let mut data = vec![];
@@ -451,6 +513,9 @@ fi"#,
                     count += bytes.len();
                     if count > limit {
                         bail!(tr("超过数据上限", "Data limit exceeded"))
+                    }
+                    if !scan {
+                        progress.store(count as u64, Ordering::Relaxed);
                     }
                     if scan {
                         data.extend_from_slice(&bytes);
@@ -471,7 +536,7 @@ fi"#,
                     cx.notify();
                 })?;
                 let start = Instant::now();
-                writer.probe_upload()?.await??;
+                writer.probe_upload(progress.clone())?.await??;
                 Ok(format!("↓ {down:.2} Mbps     ↑ {:.2} Mbps", speed(start)))
             };
             let result: anyhow::Result<String> = tokio::select! {
@@ -522,6 +587,18 @@ fn heading(label: &'static str, value: String, color: u32) -> Div {
                 .child(value),
         )
 }
+fn axis_peak(raw: f32, unit: &str) -> f32 {
+    if unit == "%" {
+        return 100.;
+    }
+    let scale = if unit == "B/s" {
+        1024f32.powi((raw.max(1.).log(1024.)).floor() as i32)
+    } else {
+        1.
+    };
+    let step = 10f32.powf((raw.max(1.) / scale).log10().floor()) * scale;
+    (raw / step).ceil().max(1.) * step
+}
 fn chart(
     key: &'static str,
     values: Vec<(f32, Option<f32>)>,
@@ -540,6 +617,8 @@ fn chart(
             .chain(upload.iter().flatten().copied())
             .fold(1., f32::max)
     };
+    let peak = axis_peak(peak, unit);
+    let width = values.first().map_or(span as f32, |x| x.0.max(1.));
     let fmt = move |n: f32| {
         if unit == "B/s" {
             format!("{}/s", format_bytes(n as u64))
@@ -553,7 +632,7 @@ fn chart(
         chrono::Local::now() - chrono::Duration::from_std(now.elapsed()).unwrap_or_default();
     let mut sent = vec![];
     for (i, (age, v)) in values.into_iter().enumerate() {
-        let x = (1. - age / span as f32).clamp(0., 1.);
+        let x = (1. - age / width).clamp(0., 1.);
         points.push(v.map(|n| (x, (n / peak).clamp(0., 1.))));
         let mut label = v.map(fmt).unwrap_or_else(|| "—".into());
         if let Some(u) = upload.as_ref().and_then(|v| v.get(i)) {
@@ -567,7 +646,7 @@ fn chart(
         ));
     }
     // Sparse samples still need a usable hover target within half a sample interval.
-    let radius = (225 / span).min(4) as usize;
+    let radius = (225. / width).clamp(1., 45.) as usize;
     let samples = bins.clone();
     for (i, bin) in bins.iter_mut().enumerate() {
         if bin.is_none() {
@@ -578,98 +657,146 @@ fn chart(
             });
         }
     }
-    div()
-        .relative()
-        .w_full()
-        .h(px(78.))
-        .bg(Hsla::from(rgb(color)).opacity(0.06))
-        .rounded_md()
-        .child(
-            canvas(
-                |_, _, _| (),
-                move |b, (), window, _| {
-                    for fraction in [0.25, 0.5, 0.75] {
-                        let y = b.top() + b.size.height * fraction;
-                        let mut grid = PathBuilder::stroke(px(1.));
-                        grid.move_to(point(b.left(), y));
-                        grid.line_to(point(b.right(), y));
-                        if let Ok(path) = grid.build() {
-                            window.paint_path(path, Hsla::from(rgb(color)).opacity(0.12));
-                        }
-                    }
-                    for (line, tint) in [(points, color), (sent, 0x10b981)] {
-                        let mut stroke = PathBuilder::stroke(px(1.6));
-                        let mut area = PathBuilder::fill();
-                        let mut last: Option<f32> = None;
-                        for p in line.into_iter().chain([None]) {
-                            if let Some(x) = last
-                                && p.is_none_or(|(next, _)| (next - x) * span as f32 > 12.)
-                            {
-                                area.line_to(point(b.left() + b.size.width * x, b.bottom()));
-                                area.close();
-                                last = None;
-                            }
-                            if let Some((x, y)) = p {
-                                let pos = point(
-                                    b.left() + b.size.width * x,
-                                    b.bottom() - px(2.) - (b.size.height - px(4.)) * y,
-                                );
-                                if last.is_none() {
-                                    stroke.move_to(point(pos.x - px(1.), pos.y));
-                                    area.move_to(point(pos.x, b.bottom()));
-                                }
-                                stroke.line_to(pos);
-                                area.line_to(pos);
-                                last = Some(x);
-                            }
-                        }
-                        if let Ok(path) = area.build() {
-                            window.paint_path(
-                                path,
-                                gpui_kit::linear_gradient(
-                                    180.,
-                                    gpui_kit::linear_color_stop(
-                                        Hsla::from(rgb(tint)).opacity(0.24),
-                                        0.,
-                                    ),
-                                    gpui_kit::linear_color_stop(
-                                        Hsla::from(rgb(tint)).opacity(0.02),
-                                        1.,
-                                    ),
-                                ),
-                            );
-                        }
-                        if let Ok(path) = stroke.build() {
-                            window.paint_path(path, rgb(tint));
-                        }
-                    }
-                },
-            )
-            .size_full(),
-        )
+    let time = |f: f32| {
+        (stamp - chrono::Duration::milliseconds((width * f * 1000.) as i64))
+            .format("%H:%M:%S")
+            .to_string()
+    };
+    v_flex()
+        .gap_1()
         .child(
             div()
-                .absolute()
-                .top_0()
-                .left_1()
-                .text_xs()
-                .text_color(Hsla::from(rgb(color)).opacity(0.85))
-                .child(fmt(peak)),
+                .relative()
+                .w_full()
+                .h(px(66.))
+                .bg(Hsla::from(rgb(color)).opacity(0.06))
+                .rounded_md()
+                .child(
+                    canvas(
+                        |_, _, _| (),
+                        move |b, (), window, _| {
+                            for fraction in [0.25, 0.5, 0.75] {
+                                let y = b.top() + b.size.height * fraction;
+                                let mut grid = PathBuilder::stroke(px(1.));
+                                grid.move_to(point(b.left(), y));
+                                grid.line_to(point(b.right(), y));
+                                if let Ok(path) = grid.build() {
+                                    window.paint_path(path, Hsla::from(rgb(color)).opacity(0.12));
+                                }
+                            }
+                            for (line, tint) in [(points, color), (sent, 0x10b981)] {
+                                let mut stroke = PathBuilder::stroke(px(1.6));
+                                let mut area = PathBuilder::fill();
+                                let mut last: Option<f32> = None;
+                                for p in line.into_iter().chain([None]) {
+                                    if let Some(x) = last
+                                        && p.is_none_or(|(next, _)| (next - x) * width > 12.)
+                                    {
+                                        area.line_to(point(
+                                            b.left() + b.size.width * x,
+                                            b.bottom(),
+                                        ));
+                                        area.close();
+                                        last = None;
+                                    }
+                                    if let Some((x, y)) = p {
+                                        let pos = point(
+                                            b.left() + b.size.width * x,
+                                            b.bottom() - px(2.) - (b.size.height - px(4.)) * y,
+                                        );
+                                        if last.is_none() {
+                                            stroke.move_to(point(pos.x - px(1.), pos.y));
+                                            area.move_to(point(pos.x, b.bottom()));
+                                        }
+                                        stroke.line_to(pos);
+                                        area.line_to(pos);
+                                        last = Some(x);
+                                    }
+                                }
+                                if let Ok(path) = area.build() {
+                                    window.paint_path(
+                                        path,
+                                        gpui_kit::linear_gradient(
+                                            180.,
+                                            gpui_kit::linear_color_stop(
+                                                Hsla::from(rgb(tint)).opacity(0.24),
+                                                0.,
+                                            ),
+                                            gpui_kit::linear_color_stop(
+                                                Hsla::from(rgb(tint)).opacity(0.02),
+                                                1.,
+                                            ),
+                                        ),
+                                    );
+                                }
+                                if let Ok(path) = stroke.build() {
+                                    window.paint_path(path, rgb(tint));
+                                }
+                            }
+                        },
+                    )
+                    .size_full(),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_1()
+                        .text_xs()
+                        .text_color(Hsla::from(rgb(color)).opacity(0.85))
+                        .child(if unit == "%" {
+                            "100%".into()
+                        } else {
+                            fmt(peak)
+                        }),
+                )
+                .child(
+                    h_flex()
+                        .absolute()
+                        .inset_0()
+                        .children(bins.into_iter().enumerate().map(|(i, label)| {
+                            div()
+                                .id((key, i))
+                                .flex_1()
+                                .h_full()
+                                .when_some(label, |d, l| {
+                                    d.tooltip(move |_, cx| {
+                                        cx.new(|_| Tooltip::new(l.clone())).into()
+                                    })
+                                })
+                        })),
+                ),
         )
         .child(
             h_flex()
-                .absolute()
-                .inset_0()
-                .children(bins.into_iter().enumerate().map(|(i, label)| {
-                    div()
-                        .id((key, i))
-                        .flex_1()
-                        .h_full()
-                        .when_some(label, |d, l| {
-                            d.tooltip(move |_, cx| cx.new(|_| Tooltip::new(l.clone())).into())
-                        })
-                })),
+                .text_xs()
+                .text_color(Hsla::from(rgb(0x8591a3)))
+                .justify_between()
+                .child(time(1.))
+                .child(time(0.5))
+                .child(time(0.)),
         )
+}
+fn group_digits(n: u64) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, ch) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    out
+}
+fn share(n: u64, total: u64) -> String {
+    let p = percentage(n, total);
+    if n == 0 {
+        "0%".into()
+    } else if p < 0.1 {
+        "<0.1%".into()
+    } else {
+        format!("{p:.1}%")
+    }
 }
 fn bar(p: f32) -> Div {
     div()
@@ -735,9 +862,9 @@ impl Render for Detail {
         ));
         let mut top = h_flex().gap_2().child(div().flex_1().truncate().child(
             if self.terminal.read(cx).is_connected() {
-                m.hostname.clone()
+                String::new()
             } else {
-                format!("{} · {}", m.hostname, tr("离线快照", "Offline snapshot"))
+                tr("离线快照", "Offline snapshot").to_string()
             },
         ));
         let mut body = v_flex().gap_2().pb_4();
@@ -828,7 +955,9 @@ impl Render for Detail {
                                 .justify_between()
                                 .child(heading(
                                     "CPU",
-                                    m.cpu.map_or("—".into(), |p| format!("{p:.1}%")),
+                                    self.cpu
+                                        .or(m.cpu)
+                                        .map_or("—".into(), |p| format!("{p:.1}%")),
                                     0x408aff,
                                 ))
                                 .when(!self.cores.is_empty(), |v| {
@@ -864,11 +993,31 @@ impl Render for Detail {
                         ))
                         .child(div().text_sm().text_color(muted).child(self.info.clone()))
                         .when(self.expanded, |v| {
-                            v.children(self.cores.chunks(4).map(|row| {
-                                h_flex().children(
-                                    row.iter().map(|s| div().w(relative(0.25)).child(s.clone())),
-                                )
-                            }))
+                            let cols = if self.size.width >= px(700.) { 4 } else { 2 };
+                            v.child(
+                                v_flex()
+                                    .id("cpu-cores")
+                                    .max_h(px(148.))
+                                    .gap_2()
+                                    .overflow_y_scrollbar()
+                                    .children(self.cores.chunks(cols).map(|row| {
+                                        h_flex().children(row.iter().map(|(name, p)| {
+                                            h_flex()
+                                                .w(relative(1. / cols as f32))
+                                                .pr_3()
+                                                .gap_1()
+                                                .text_sm()
+                                                .child(name.clone())
+                                                .child(div().flex_1().child(bar(*p)))
+                                                .child(
+                                                    div()
+                                                        .w(px(52.))
+                                                        .text_right()
+                                                        .child(format!("{p:.1}%")),
+                                                )
+                                        }))
+                                    })),
+                            )
                         }),
                 );
                 let mut cards = h_flex().items_stretch().gap_2().flex_wrap();
@@ -898,24 +1047,27 @@ impl Render for Detail {
                                     None,
                                 ))
                             });
-                        let foot = if i == 0 {
-                            format!(
-                                "{} {}   {} {}   {} {}",
-                                tr("可用", "Available"),
-                                field("MemAvailable:"),
-                                tr("缓存", "Cache"),
-                                field("Cached:"),
-                                tr("缓冲", "Buffers"),
-                                field("Buffers:")
-                            )
+                        let fields = if i == 0 {
+                            vec![
+                                (tr("可用", "Available"), field("MemAvailable:")),
+                                (tr("缓存", "Cache"), field("Cached:")),
+                                (tr("缓冲区", "Buffers"), field("Buffers:")),
+                            ]
                         } else {
-                            format!(
-                                "{} {}",
+                            vec![(
                                 tr("可用", "Available"),
-                                format_bytes(total.saturating_sub(used))
-                            )
+                                format_bytes(total.saturating_sub(used)),
+                            )]
                         };
-                        card = card.child(div().text_sm().text_color(muted).child(foot));
+                        for (k, value) in fields {
+                            card = card.child(
+                                h_flex()
+                                    .justify_between()
+                                    .text_sm()
+                                    .child(div().text_color(muted).child(k))
+                                    .child(div().whitespace_nowrap().child(value)),
+                            );
+                        }
                         cards = cards.child(card);
                     }
                 }
@@ -928,7 +1080,24 @@ impl Render for Detail {
                     .into_iter()
                     .flat_map(|net| net.recent(now, span))
                     .collect();
-                let latency_values = samples.iter().map(|(_, x)| x.latency).collect::<Vec<_>>();
+                let rtt: Vec<_> = h.rtt.recent(now, span).map(|(t, v)| (t, *v)).collect();
+                let latency_values: Vec<_> = rtt.iter().map(|(_, v)| *v).collect();
+                let missing = latency_values
+                    .iter()
+                    .rev()
+                    .take_while(|v| v.is_none())
+                    .count();
+                let last = h.rtt.0.iter().rev().find_map(|(_, v)| *v);
+                let display = match (self.task.is_some(), missing, last) {
+                    (true, _, v) => format!(
+                        "{} · {}",
+                        v.map_or("—".into(), |n| format!("{n:.1} ms")),
+                        tr("测速中 · 上次值", "Testing · last value")
+                    ),
+                    (_, 3.., _) => tr("无响应", "No response").into(),
+                    (_, 1.., Some(n)) => format!("{n:.1} ms · {}", tr("已过期", "Stale")),
+                    (_, _, v) => v.map_or("—".into(), |n| format!("{n:.1} ms")),
+                };
                 let mut ssh = visual::detail_section(cx)
                     .gap_2()
                     .child(
@@ -936,20 +1105,12 @@ impl Render for Detail {
                             .justify_between()
                             .child(heading(
                                 tr("SSH 往返延迟", "SSH round trip"),
-                                m.latency.map_or("—".into(), |l| format!("{l:.1} ms")),
+                                display,
                                 0x9565eb,
                             ))
                             .child(self.action(tr("测速", "Speed test"), cx)),
                     )
-                    .child(chart(
-                        "rtt",
-                        samples.iter().map(|(t, x)| (*t, x.latency)).collect(),
-                        span,
-                        "ms",
-                        0x9565eb,
-                        now,
-                        None,
-                    ))
+                    .child(chart("rtt", rtt, span, "ms", 0x9565eb, now, None))
                     .child(
                         div()
                             .text_sm()
@@ -968,6 +1129,17 @@ impl Render for Detail {
                             ))),
                     );
                 }
+                if self.task.is_some() {
+                    let bytes = self.progress.load(Ordering::Relaxed) as usize;
+                    let ratio = percentage((bytes.min(LIMIT * 2)) as u64, (LIMIT * 2) as u64);
+                    ssh = ssh
+                        .child(bar(ratio))
+                        .child(div().text_sm().text_color(muted).child(format!(
+                            "↓ {:.1} / 8 MiB      ↑ {:.1} / 8 MiB     {ratio:.0}%",
+                            bytes.min(LIMIT) as f32 / 1048576.,
+                            bytes.saturating_sub(LIMIT) as f32 / 1048576.
+                        )));
+                }
                 body = body.child(ssh);
                 let mut network =
                     visual::detail_section(cx).gap_2().child(
@@ -980,13 +1152,34 @@ impl Render for Detail {
                                 ))
                             }),
                     );
-                network = network.child(
-                    h_flex().flex_wrap().gap_3().children(
-                        self.info
-                            .lines()
-                            .map(|s| div().text_sm().text_color(muted).child(s.to_owned())),
-                    ),
-                );
+                let mut fields: Vec<_> = self.info.lines().collect();
+                fields.sort_by_key(|v| {
+                    if v.starts_with("IPv4") {
+                        0
+                    } else if v.starts_with("IPv6") {
+                        2
+                    } else if v.starts_with("MAC") {
+                        4
+                    } else if v.starts_with("MTU") {
+                        3
+                    } else {
+                        1
+                    }
+                });
+                for (i, pair) in fields.chunks(2).enumerate() {
+                    network = network.child(h_flex().gap_2().flex_wrap().children(
+                        pair.iter().enumerate().map(|(j, s)| {
+                            div()
+                                .w(relative(if j == 0 { 0.62 } else { 0.34 }))
+                                .min_w(px(145.))
+                                .text_sm()
+                                .child(crate::dialog_input::selectable_text(
+                                    ("nic-field", i * 2 + j),
+                                    s,
+                                ))
+                        }),
+                    ));
+                }
                 if let Some(nic) = m.interfaces.iter().find(|i| &i.name == n) {
                     let rx = samples.last().map_or(0, |(_, x)| x.down);
                     let tx = samples.last().map_or(0, |(_, x)| x.up);
@@ -1079,8 +1272,12 @@ impl Render for Detail {
                                     cx,
                                 )),
                         )
-                        .child(bar(p)),
+                        .child(bar(p))
+                        .when(!self.inode.is_empty(), |v| {
+                            v.child(div().text_sm().text_color(muted).child(self.inode.clone()))
+                        }),
                 );
+                let root = owner.host.as_ref().is_some_and(|h| h.username == "root");
                 let busy = self.task.is_some();
                 let tools = h_flex()
                     .child(div().flex_1().truncate().child(self.path.clone()))
@@ -1096,7 +1293,7 @@ impl Render for Detail {
                             .on_click(cx.listener(|d, _, _, cx| {
                                 if let Some(p) = std::path::Path::new(&d.path).parent() {
                                     d.path = p.display().to_string();
-                                    d.sudo = false;
+
                                     d.run(cx)
                                 }
                             })),
@@ -1117,7 +1314,9 @@ impl Render for Detail {
                                 });
                             })),
                     )
-                    .child(
+                    .child(if root {
+                        visual::root_identity(Button::new("disk-root").small().ghost(), cx)
+                    } else {
                         Button::new("sudo-du")
                             .tooltip(tr(
                                 "使用免密 sudo 分析此目录",
@@ -1131,8 +1330,8 @@ impl Render for Detail {
                             .on_click(cx.listener(|d, _, _, cx| {
                                 d.sudo = !d.sudo;
                                 cx.notify()
-                            })),
-                    );
+                            }))
+                    });
                 let total = self
                     .entries
                     .iter()
@@ -1148,34 +1347,89 @@ impl Render for Detail {
                     )
                     .child(tools)
                     .when(!self.status.is_empty(), |v| {
-                        v.child(div().text_sm().text_color(muted).child(self.status.clone()))
+                        v.child(div().text_sm().text_color(muted).child(
+                            if self.entries.is_empty() {
+                                self.status.clone()
+                            } else {
+                                format!(
+                                    "{} · {} {}",
+                                    self.status,
+                                    tr("子目录合计", "Subdirectory total"),
+                                    format_bytes(total)
+                                )
+                            },
+                        ))
                     })
-                    .when(total > 0, |v| {
+                    .when(!self.entries.is_empty(), |v| {
+                        let sort = |by_name: bool, label: &'static str| {
+                            Button::new(if by_name { "sort-name" } else { "sort-size" })
+                                .small()
+                                .ghost()
+                                .label(format!(
+                                    "{} {}",
+                                    label,
+                                    if self.by_name != by_name {
+                                        ""
+                                    } else if by_name != self.reverse {
+                                        "↑"
+                                    } else {
+                                        "↓"
+                                    }
+                                ))
+                                .on_click(cx.listener(move |d, _, _, cx| {
+                                    d.reverse = d.by_name == by_name && !d.reverse;
+                                    d.by_name = by_name;
+                                    cx.notify()
+                                }))
+                        };
                         v.child(
                             h_flex()
                                 .text_sm()
                                 .text_color(muted)
-                                .child(div().flex_1().child(tr(
-                                    "目录 · 双击进入",
-                                    "Directory · double-click to open",
-                                )))
-                                .child(div().w(px(120.)).child(tr("占用空间", "Size")))
+                                .child(h_flex().flex_1().child(sort(true, tr("目录", "Directory"))))
+                                .child(
+                                    h_flex()
+                                        .w(px(120.))
+                                        .justify_end()
+                                        .pr_3()
+                                        .child(sort(false, tr("大小", "Size"))),
+                                )
                                 .child(
                                     div()
                                         .w(px(180.))
-                                        .child(tr("子目录占比", "Share of subdirectories")),
+                                        .text_right()
+                                        .child(tr("子目录占比", "Share")),
                                 ),
                         )
                     });
-                for (i, (bytes, name)) in self.entries.iter().take(500).enumerate() {
+                let mut rows: Vec<_> = self.entries.iter().collect();
+                if self.by_name {
+                    rows.sort_unstable_by(|a, b| a.1.cmp(&b.1));
+                }
+                if self.reverse {
+                    rows.reverse();
+                }
+                for (i, (bytes, name)) in rows.into_iter().take(500).enumerate() {
                     let target = name.clone();
+                    let menu_path = target.clone();
+                    let view = cx.entity().downgrade();
+                    let is_selected = self.selected.as_ref() == Some(name);
+                    let mark = visual::selected(cx);
                     list = list.child(
                         h_flex()
                             .id(("dir", i))
+                            .rounded_sm()
+                            .when(is_selected, |v| v.bg(mark))
+                            .child(
+                                Icon::new(IconName::FolderOpen)
+                                    .size(px(15.))
+                                    .text_color(rgb(0xd69226)),
+                            )
+                            .gap_1()
                             .py_1()
                             .cursor_pointer()
                             .hover({
-                                let bg = visual::selected(cx);
+                                let bg = if is_selected { mark } else { visual::hover(cx) };
                                 move |v| v.bg(bg)
                             })
                             .child(
@@ -1184,30 +1438,85 @@ impl Render for Detail {
                                     .truncate()
                                     .child(name.rsplit('/').next().unwrap_or(name).to_owned()),
                             )
-                            .child(div().w(px(120.)).child(format_bytes(*bytes)))
+                            .child(
+                                div()
+                                    .w(px(120.))
+                                    .text_right()
+                                    .pr_3()
+                                    .child(format_bytes(*bytes)),
+                            )
                             .child(
                                 h_flex()
                                     .gap_2()
                                     .w(px(180.))
                                     .child(div().flex_1().child(bar(percentage(*bytes, total))))
                                     .child(
-                                        div()
-                                            .w(px(60.))
-                                            .text_right()
-                                            .child(format!("{:.1}%", percentage(*bytes, total))),
+                                        div().w(px(60.)).text_right().child(share(*bytes, total)),
                                     ),
                             )
                             .on_click(cx.listener(move |d, e: &gpui_kit::ClickEvent, _, cx| {
+                                d.selected = Some(target.clone());
+                                cx.notify();
                                 if e.click_count() == 2 {
                                     d.path = target.clone();
-                                    d.sudo = false;
                                     d.run(cx)
                                 }
-                            })),
+                            }))
+                            .context_menu(move |mut menu, _, cx| {
+                                let _ = view.update(cx, |d, cx| {
+                                    d.selected = Some(menu_path.clone());
+                                    cx.notify()
+                                });
+                                for (i, label) in [
+                                    tr("在文件中打开", "Open in Files"),
+                                    tr("在终端进入此目录", "Open in terminal"),
+                                    tr("复制路径", "Copy path"),
+                                ]
+                                .into_iter()
+                                .enumerate()
+                                {
+                                    let path = menu_path.clone();
+                                    let weak = view.clone();
+                                    menu = menu.item(PopupMenuItem::new(label).on_click(
+                                        move |_, w, cx| {
+                                            if i == 2 {
+                                                cx.write_to_clipboard(ClipboardItem::new_string(
+                                                    path.clone(),
+                                                ));
+                                                return;
+                                            }
+                                            let path = path.clone();
+                                            let weak = weak.clone();
+                                            w.defer(cx, move |w, cx| {
+                                                let Some(d) = weak.upgrade() else { return };
+                                                let d = d.read(cx);
+                                                if !d.valid(cx) {
+                                                    return;
+                                                }
+                                                let id = d.terminal.entity_id();
+                                                let owner = d.owner.clone();
+                                                w.close_dialog(cx);
+                                                owner.update(cx, |p, cx| {
+                                                    p.process_action(
+                                                        if i == 0 {
+                                                            ProcessAction::Files(id, path)
+                                                        } else {
+                                                            ProcessAction::TerminalDir(id, path)
+                                                        },
+                                                        w,
+                                                        cx,
+                                                    )
+                                                });
+                                            });
+                                        },
+                                    ));
+                                }
+                                menu
+                            }),
                     );
                 }
                 if self.entries.len() > 500 {
-                    list = list.child(tr("仅展示最大的 500 项", "Showing 500 largest entries"));
+                    list = list.child(tr("仅展示前 500 项", "Showing first 500 entries"));
                 }
                 body = body.child(list);
             }
@@ -1287,6 +1596,15 @@ impl Detail {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn labels_and_axes() {
+        assert_eq!(group_digits(3237696), "3,237,696");
+        assert_eq!(share(1, 10001), "<0.1%");
+        assert_eq!(share(0, 10), "0%");
+        assert_eq!(axis_peak(557.8 * 1024., "B/s"), 600. * 1024.);
+        assert_eq!(axis_peak(56.5, "ms"), 60.);
+        assert_eq!(axis_peak(1.73 * 1048576., "B/s"), 2. * 1048576.);
+    }
     #[test]
     fn cpu_handles_resets_and_stalls() {
         assert_eq!(

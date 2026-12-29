@@ -1087,7 +1087,7 @@ fn connected_workspace_has_monitoring_connections_and_split_tools(cx: &mut TestA
         assert!(window.try_find("processes-panel").is_none());
         window.click("terminal-tools-toggle", cx);
         assert!(window.try_find("tools-panel").is_none());
-        window.click(("monitor-process-name", 0usize), cx);
+        window.double_click(("monitor-process-name", 0usize), cx);
         window.render_frame(cx);
         assert!(window.find("process-details").visible());
         assert!(window.try_find("tools-panel").is_none());
@@ -1113,11 +1113,14 @@ fn connected_workspace_has_monitoring_connections_and_split_tools(cx: &mut TestA
         for card in ["monitor-resource-card", "network-history"] {
             window.click(card, cx);
             window.render_frame(cx);
+            assert!(window.try_find("monitor-body").is_none());
+            window.press("enter", cx);
+            window.render_frame(cx);
             assert!(window.try_find("monitor-body").is_some(), "{card}");
             gpui_kit::component::WindowExt::close_dialog(window, cx);
             window.render_frame(cx);
         }
-        window.click(("monitor-mount", 0usize), cx);
+        window.double_click(("monitor-mount", 0usize), cx);
         window.render_frame(cx);
         assert!(window.try_find("monitor-body").is_some());
         gpui_kit::component::WindowExt::close_dialog(window, cx);

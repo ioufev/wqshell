@@ -1084,6 +1084,24 @@ impl Workspace {
                                 }
                             }
                         }
+                        ProcessAction::TerminalDir(id, path) => {
+                            if let Some(tab) = this.active_terminal_id()
+                                && this
+                                    .tool_states
+                                    .get(&tab)
+                                    .and_then(|s| s.terminal.as_ref())
+                                    .map(Entity::entity_id)
+                                    == Some(id)
+                            {
+                                this.use_history_command(
+                                    tab,
+                                    &terminal_directory_command(&path),
+                                    true,
+                                    window,
+                                    cx,
+                                );
+                            }
+                        }
                         ProcessAction::Files(id, path) => {
                             if let Some(tab) = this.active_terminal_id()
                                 && this

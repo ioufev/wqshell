@@ -153,7 +153,7 @@ enum Command {
         command: String,
         reply: oneshot::Sender<anyhow::Result<Session>>,
     },
-    ProbeUpload(oneshot::Sender<anyhow::Result<()>>),
+    ProbeUpload(Arc<AtomicU64>, oneshot::Sender<anyhow::Result<()>>),
     ExecWithFile {
         command: String,
         input: PathBuf,
@@ -346,10 +346,13 @@ impl SessionWriter {
     }
 
     /// Send one bounded, incompressible SSH test payload without writing a file.
-    pub fn probe_upload(&self) -> anyhow::Result<oneshot::Receiver<anyhow::Result<()>>> {
+    pub fn probe_upload(
+        &self,
+        progress: Arc<AtomicU64>,
+    ) -> anyhow::Result<oneshot::Receiver<anyhow::Result<()>>> {
         let (reply, rx) = oneshot::channel();
         self.cmd_tx
-            .send(Command::ProbeUpload(reply))
+            .send(Command::ProbeUpload(progress, reply))
             .map_err(|_| anyhow!("the session is closed"))?;
         Ok(rx)
     }
@@ -1490,6 +1493,7 @@ enum RunningForward {
 
 async fn probe_upload<H: client::Handler<Error = anyhow::Error> + 'static>(
     handle: Arc<Handle<H>>,
+    progress: Arc<AtomicU64>,
     mut reply: oneshot::Sender<anyhow::Result<()>>,
 ) {
     let work = async {
@@ -1500,6 +1504,7 @@ async fn probe_upload<H: client::Handler<Error = anyhow::Error> + 'static>(
             for _ in 0..128 {
                 getrandom::fill(&mut buf).map_err(|_| anyhow!("Random data unavailable"))?;
                 channel.data(&buf[..]).await?;
+                progress.fetch_add(buf.len() as u64, Ordering::Relaxed);
             }
             channel.eof().await?;
             while let Some(msg) = channel.wait().await {
@@ -1606,8 +1611,8 @@ async fn pump<H: client::Handler<Error = anyhow::Error> + 'static>(
                         let _ = reply.send(result);
                     });
                 }
-                Some(Command::ProbeUpload(reply)) => {
-                    tokio::spawn(probe_upload(Arc::clone(&handle), reply));
+                Some(Command::ProbeUpload(progress,reply)) => {
+                    tokio::spawn(probe_upload(Arc::clone(&handle),progress,reply));
                 }
                 Some(Command::ExecWithFile { command, input, reply }) => {
                     let handle = Arc::clone(&handle);

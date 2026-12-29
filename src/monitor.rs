@@ -545,6 +545,7 @@ type SystemDetected = Box<dyn Fn(&Host, &str, &str, &mut App)>;
 pub(crate) enum ProcessAction {
     List,
     Files(EntityId, String),
+    TerminalDir(EntityId, String),
     SortByCpu(bool),
     Detail(crate::workspace::ProcessInfo, Option<EntityId>),
 }
@@ -553,7 +554,18 @@ type OpenProcesses = Box<dyn Fn(ProcessAction, &mut Window, &mut App)>;
 
 struct MountColumnDrag;
 
+#[derive(Clone, PartialEq)]
+enum Selection {
+    System,
+    Network(String),
+    Disk(String),
+    Process(u32, String),
+}
 pub struct MonitorPanel {
+    selection: Option<Selection>,
+    selected_process: Option<crate::workspace::ProcessInfo>,
+    selection_focus: FocusHandle,
+    probe_busy: std::rc::Rc<std::cell::Cell<u64>>,
     pub(crate) sidebar_width: f32,
     mount_path_fraction: f32,
     open_processes: Option<OpenProcesses>,
@@ -580,8 +592,12 @@ pub struct MonitorPanel {
 }
 
 impl MonitorPanel {
-    pub fn new(_: &mut Context<Self>) -> Self {
+    pub fn new(cx: &mut Context<Self>) -> Self {
         Self {
+            selection: None,
+            selected_process: None,
+            selection_focus: cx.focus_handle(),
+            probe_busy: Default::default(),
             open_processes: None,
             system_detected: None,
             try_windows_version: true,
@@ -626,6 +642,7 @@ impl MonitorPanel {
                     },
                 );
             }
+            self.trends.rtt.push(metrics.latency);
             self.record_cpu(metrics.cpu);
             self.record_resource_sample(&metrics);
             self.report_metrics_system(&metrics, cx);
@@ -803,6 +820,9 @@ impl MonitorPanel {
         self.error = None;
         self.last_network.clear();
         self.trends = Default::default();
+        self.selection = None;
+        self.selected_process = None;
+        self.probe_busy = Default::default();
         self.network_history.clear();
         self.resource_history.clear();
         self.cpu_history.clear();
@@ -1100,6 +1120,7 @@ impl MonitorPanel {
             return;
         }
         let generation = terminal.read(cx).session_generation();
+        let probe_epoch = self.probe_busy.get();
         let latency_started = Instant::now();
         let latency_receiver =
             terminal.update(cx, |terminal, _| terminal.exec(LATENCY_COMMAND.to_string()));
@@ -1127,7 +1148,12 @@ impl MonitorPanel {
                 match result {
                     Ok(mut metrics) => {
                         this.try_windows_version = false;
-                        metrics.latency = latency.or(metrics.latency);
+                        if probe_epoch % 2 == 0 && this.probe_busy.get() == probe_epoch {
+                            metrics.latency = latency.or(metrics.latency);
+                            this.trends.rtt.push(metrics.latency);
+                        } else {
+                            metrics.latency = this.metrics.as_ref().and_then(|m| m.latency);
+                        }
                         let now = Instant::now();
                         let mut next_last_network = HashMap::new();
                         for interface in &metrics.interfaces {
@@ -1252,6 +1278,51 @@ impl MonitorPanel {
         <circle cx="8" cy="4.4" r=".9" fill="currentColor" stroke="none"/>
     </svg>"#;
 
+    fn pick(&mut self, item: Selection, count: usize, w: &mut Window, cx: &mut Context<Self>) {
+        let same = self.selection.as_ref() == Some(&item);
+        self.selection = Some(item);
+        w.focus(&self.selection_focus, cx);
+        cx.stop_propagation();
+        cx.notify();
+        if same && count == 2 {
+            self.open_selected(w, cx);
+        }
+    }
+    fn open_selected(&self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(m) = &self.metrics else { return };
+        match &self.selection {
+            Some(Selection::System) => self.show_detail(detail::Page::System, w, cx),
+            Some(Selection::Network(n)) if m.interfaces.iter().any(|i| i.name == *n) => {
+                self.show_detail(detail::Page::Network(n.clone()), w, cx)
+            }
+            Some(Selection::Disk(p)) => {
+                if let Some(x) = m.mounts.iter().find(|x| x.path == *p) {
+                    self.show_detail(detail::Page::Storage(x.clone()), w, cx)
+                }
+            }
+            Some(Selection::Process(pid, start)) => {
+                if let Some(proc) = &self.selected_process
+                    && m.processes.iter().any(|p| {
+                        p.counter
+                            .map(|c| (c.pid, c.start.to_string()))
+                            .or_else(|| p.ps_identity.clone())
+                            .as_ref()
+                            == Some(&(*pid, start.clone()))
+                    })
+                {
+                    self.process_action(
+                        ProcessAction::Detail(
+                            proc.clone(),
+                            self.terminal.as_ref().map(Entity::entity_id),
+                        ),
+                        w,
+                        cx,
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
     fn render_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let interface_names = self
             .metrics
@@ -1278,6 +1349,17 @@ impl MonitorPanel {
         let show_system_info = system_info.clone();
         v_flex()
             .id("system-monitor")
+            .track_focus(&self.selection_focus)
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.selection = None;
+                cx.notify()
+            }))
+            .on_key_down(cx.listener(|this, event: &gpui_kit::KeyDownEvent, w, cx| {
+                if event.keystroke.key == "enter" && this.selection.is_some() {
+                    this.open_selected(w, cx);
+                    cx.stop_propagation();
+                }
+            }))
             .test_support()
             .size_full()
             .gap_2()
@@ -1528,9 +1610,9 @@ impl MonitorPanel {
             v_flex()
                 .id("monitor-resource-card")
                 .cursor_pointer()
-                .on_click(
-                    cx.listener(|this, _, w, cx| this.show_detail(detail::Page::System, w, cx)),
-                )
+                .on_click(cx.listener(|this, e: &gpui_kit::ClickEvent, w, cx| {
+                    this.pick(Selection::System, e.click_count() as usize, w, cx)
+                }))
                 .test_support()
                 .gap_2()
                 .p_2()
@@ -1538,6 +1620,16 @@ impl MonitorPanel {
                 .border_1()
                 .border_color(visual::divider(cx))
                 .bg(visual::surface(cx))
+                .when(self.selection == Some(Selection::System), |v| {
+                    v.bg(visual::selected(cx))
+                })
+                .when(self.selection != Some(Selection::System), |v| {
+                    v.hover(|x| x.bg(visual::hover(cx)))
+                })
+                .tooltip(|_, cx| {
+                    cx.new(|_| Tooltip::new(detail::tr("双击查看详情", "Double-click for details")))
+                        .into()
+                })
                 .children(resources)
                 .into_any_element(),
         ];
@@ -1668,10 +1760,9 @@ impl MonitorPanel {
                                             .bg(visual::usage_amber_meter().opacity(0.19))
                                     })
                                     .when_some(snapshot, |row, snapshot| {
-                                        row.rounded_sm()
-                                            .cursor_pointer()
-                                            .hover(|row| row.bg(visual::hover(cx)))
-                                            .on_click(cx.listener(move |this, _, window, cx| {
+let item=Selection::Process(snapshot.pid,snapshot.started.clone());
+row.rounded_sm().cursor_pointer().when(self.selection.as_ref()==Some(&item),|v|v.bg(visual::selected(cx))).when(self.selection.as_ref()!=Some(&item),|v|v.hover(|x|x.bg(visual::hover(cx))))
+.on_click(cx.listener(move|this,e:&gpui_kit::ClickEvent,window,cx|{
                                                 if this.terminal.as_ref().map(Entity::entity_id)
                                                     != terminal
                                                     || this.terminal.as_ref().is_some_and(|t| {
@@ -1681,18 +1772,12 @@ impl MonitorPanel {
                                                 {
                                                     return;
                                                 }
-                                                this.process_action(
-                                                    ProcessAction::Detail(
-                                                        snapshot.clone(),
-                                                        terminal,
-                                                    ),
-                                                    window,
-                                                    cx,
-                                                );
+this.selected_process=Some(snapshot.clone());
+this.pick(item.clone(),e.click_count() as usize,window,cx);
                                             }))
                                     })
                                     .tooltip(move |_, cx| {
-                                        cx.new(|_| Tooltip::new(detail.clone())).into()
+                                        cx.new(|_| Tooltip::new(format!("{} · {}",detail,detail::tr("双击查看详情","Double-click for details")))).into()
                                     })
                                     .child(
                                         div()
@@ -1825,8 +1910,31 @@ impl MonitorPanel {
                         div()
                             .id("network-trends")
                             .cursor_pointer()
-                            .on_click(cx.listener(move |this, _, w, cx| {
-                                this.show_detail(detail::Page::Network(nic.clone()), w, cx)
+                            .rounded_sm()
+                            .when(
+                                self.selection == Some(Selection::Network(nic.clone())),
+                                |v| v.bg(visual::selected(cx)),
+                            )
+                            .when(
+                                self.selection != Some(Selection::Network(nic.clone())),
+                                |v| v.hover(|x| x.bg(visual::hover(cx))),
+                            )
+                            .tooltip(|_, cx| {
+                                cx.new(|_| {
+                                    Tooltip::new(detail::tr(
+                                        "双击查看详情",
+                                        "Double-click for details",
+                                    ))
+                                })
+                                .into()
+                            })
+                            .on_click(cx.listener(move |this, e: &gpui_kit::ClickEvent, w, cx| {
+                                this.pick(
+                                    Selection::Network(nic.clone()),
+                                    e.click_count() as usize,
+                                    w,
+                                    cx,
+                                )
                             }))
                             .child(render_network_history(
                                 self.network_history.get(&interface.name),
@@ -1905,8 +2013,31 @@ impl MonitorPanel {
                         h_flex()
                             .id(("monitor-mount", index))
                             .cursor_pointer()
-                            .on_click(cx.listener(move |this, _, w, cx| {
-                                this.show_detail(detail::Page::Storage(storage.clone()), w, cx)
+                            .rounded_sm()
+                            .when(
+                                self.selection == Some(Selection::Disk(storage.path.clone())),
+                                |v| v.bg(visual::selected(cx)),
+                            )
+                            .when(
+                                self.selection != Some(Selection::Disk(storage.path.clone())),
+                                |v| v.hover(|x| x.bg(visual::hover(cx))),
+                            )
+                            .tooltip(|_, cx| {
+                                cx.new(|_| {
+                                    Tooltip::new(detail::tr(
+                                        "双击查看详情",
+                                        "Double-click for details",
+                                    ))
+                                })
+                                .into()
+                            })
+                            .on_click(cx.listener(move |this, e: &gpui_kit::ClickEvent, w, cx| {
+                                this.pick(
+                                    Selection::Disk(storage.path.clone()),
+                                    e.click_count() as usize,
+                                    w,
+                                    cx,
+                                )
                             }))
                             .test_support()
                             .items_center()
