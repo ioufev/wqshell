@@ -10281,6 +10281,7 @@ dependencies = [
  "wqshell-hosts",
  "wqshell-sftp",
  "wqshell-ssh",
+ "wqshell-updater",
  "zeroize",
  "zip",
 ]
@@ -10332,6 +10333,17 @@ dependencies = [
  "tempfile",
  "tokio",
  "zeroize",
+]
+
+[[package]]
+name = "wqshell-updater"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "libc",
+ "semver",
+ "sha2",
+ "tempfile",
 ]
 
 [[package]]

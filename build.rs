@@ -37,6 +37,16 @@ fn build_version() -> String {
 }
 
 fn main() {
+    println!("cargo:rustc-check-cfg=cfg(embedded_updater)");
+    println!("cargo:rerun-if-env-changed=WQSHELL_UPDATER_EXE");
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        if let Ok(path) = std::env::var("WQSHELL_UPDATER_EXE") {
+            println!("cargo:rerun-if-changed={path}");
+            println!("cargo:rustc-cfg=embedded_updater");
+        } else if std::env::var("WQSHELL_RELEASE").as_deref() == Ok("1") {
+            panic!("Use the Windows packaging script to embed the updater")
+        }
+    }
     let version = build_version();
     println!("cargo:rustc-env=WQSHELL_VERSION={version}");
     println!("cargo:rerun-if-changed=changelog");

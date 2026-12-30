@@ -5658,3 +5658,67 @@ _version: 2
 "Unsupported or damaged sync data. Update WqShell on all devices and retry. No data was overwritten.":
   en: "Unsupported or damaged sync data. Update WqShell on all devices and retry. No data was overwritten."
   zh-CN: "同步数据格式不受支持或文件已损坏。请将所有设备升级至最新版后重试。本次未覆盖数据。"
+
+"Unable to start updater":
+  en: "Unable to start updater"
+  zh-CN: "无法启动更新程序"
+
+"Finish syncing and transfers and close other windows first.":
+  en: "Finish syncing and transfers and close other windows first."
+  zh-CN: "请先完成同步和文件传输，并关闭其他工作窗口。"
+
+"Preparing update…":
+  en: "Preparing update…"
+  zh-CN: "正在校验并准备更新…"
+
+"Sessions to disconnect":
+  en: "Sessions to disconnect"
+  zh-CN: "将断开的会话数"
+
+"Forwards to stop":
+  en: "Forwards to stop"
+  zh-CN: "将停止的转发数"
+
+"Disconnect and restart":
+  en: "Disconnect and restart"
+  zh-CN: "断开并重启"
+
+"Will install on quit. Minimizing does not quit.":
+  en: "Will install on quit. Minimizing does not quit."
+  zh-CN: "将在退出时安装，最小化到托盘不会触发安装。"
+
+"Update verified and ready.":
+  en: "Update verified and ready."
+  zh-CN: "更新已校验，可随时安装。"
+
+"Cancel scheduled install":
+  en: "Cancel scheduled install"
+  zh-CN: "取消退出时安装"
+
+"Install on quit":
+  en: "Install on quit"
+  zh-CN: "退出时安装"
+
+"Updated to WqShell":
+  en: "Updated to WqShell"
+  zh-CN: "已更新至 WqShell"
+
+"Update failed. Check for updates to try again.":
+  en: "Update failed. Check for updates to try again."
+  zh-CN: "安装更新失败，请重新检查更新后重试。"
+
+"Could not download or prepare the update":
+  en: "Could not download or prepare the update"
+  zh-CN: "下载或准备更新失败"
+
+"Keep the original app name and use a writable installation folder.":
+  en: "Keep the original app name and use a writable installation folder."
+  zh-CN: "请保留原始程序名称，并将程序解压到可写目录。"
+
+"Check available disk space and download again.":
+  en: "Check available disk space and download again."
+  zh-CN: "请检查可用磁盘空间并重新下载。"
+
+"Installation was skipped on quit. Download again when tasks have finished.":
+  en: "Installation was skipped on quit. Download again when tasks have finished."
+  zh-CN: "上次退出时未能安装更新。请在任务结束后重新下载。"

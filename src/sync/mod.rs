@@ -429,3 +429,20 @@ fn object_name(snapshot: &wqshell_hosts::sync::Snapshot, path: &[String]) -> Opt
 
 #[cfg(test)]
 mod tests;
+
+static ACTIVE_SYNCS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+pub(crate) fn busy() -> bool {
+    ACTIVE_SYNCS.load(std::sync::atomic::Ordering::SeqCst) > 0
+}
+struct SyncGuard;
+impl SyncGuard {
+    fn begin() -> Self {
+        ACTIVE_SYNCS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Self
+    }
+}
+impl Drop for SyncGuard {
+    fn drop(&mut self) {
+        ACTIVE_SYNCS.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}

@@ -227,6 +227,10 @@ macOS 在 Intel 构建机上分别编译 arm64 和 x86_64，Windows 在 windows-
 - 附件包括三个原名 ZIP、`SHA256SUMS`、`latest.json` 和原始 64 字节签名 `latest.json.sig`。不要手工改写清单或重新压缩。如果尚未备齐文件，保持草稿。
 - 官网和客户端检查最近 100 条发布记录，跳过草稿和附件不全的版本，按语义版本号选择最高版本。正式版使用 vX.Y.Z，预发布版仅支持 -alpha.N、-beta.N、-rc.N，且 GitHub 的预发布标记必须匹配。官网分别展示两个通道，客户端开启预发布后同时考虑两个通道，只提示比已安装版本新的版本。检查签名后按当前架构下载对应 ZIP。签名只适用于应用更新流程，macOS 公证与 Windows 代码签名需另行办理。
 
+Windows 打包脚本先构建独立更新程序，再将其嵌入主程序。ZIP 只分发 `wqshell.exe`。请将它解压到可写目录并保留文件名。选择立即重启时，更新程序等待旧进程退出，替换后等待新窗口确认启动，启动失败则尝试恢复原文件。选择退出时安装后，最小化到托盘不会触发安装。正常退出时只替换，下次成功启动后清理备份。
+
+本地跨版本演练使用独立目录和临时签名密钥，保持正式版公钥不变。当前版放在 `dist/`，下一版目录包含独立的 `assets/update.pub` 和 `dist/`。设置 `WQSHELL_RELEASE=1`、`WQSHELL_TEST_BUILD`（下一版目录），在 Windows 另指定 `WQSHELL_UPDATER_EXE`（打包时嵌入的辅助程序），运行 `cargo test --locked -p wqshell --lib packaged_exit_upgrade -- --ignored --nocapture`。
+
 在 macOS 和 Windows x64 分别执行 `cargo test --locked --lib update::`。Windows 测试需要可用的 rustc 和 MSVC 链接器。两端测试使用临时密钥、回环 HTTP 服务和独立测试程序（macOS 临时签名），覆盖校验、应用替换、启动确认与回滚，不读写已安装的 WqShell。更新失败时可在安装目录下的 `.wqshell-update-*/error.log` 查看安装错误。若自动恢复失败，请退出程序并检查该目录中的 `previous` 备份。macOS 在同一文件系统原子交换应用包，Windows 在保留旧程序副本后替换目标。若安装中断，成功启动新版本后会核对签名和版本，再清理相应的临时目录。
 
 ### 0.1.0 发布前复查

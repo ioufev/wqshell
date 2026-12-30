@@ -4,24 +4,10 @@ use std::{
     process::{Command, Stdio},
     thread::sleep,
 };
-const TARGET: &str = if cfg!(windows) {
-    "wqshell.exe"
-} else {
-    "wqshell.app"
-};
-const HELPER: &str = if cfg!(windows) {
-    "installer.exe"
-} else {
-    "installer"
-};
-const READY: &str = "WQSHELL_UPDATE_READY";
-fn binary(target: &Path) -> PathBuf {
-    if cfg!(windows) {
-        target.to_owned()
-    } else {
-        target.join("Contents/MacOS/wqshell")
-    }
-}
+pub use wqshell_updater::handle_helper;
+#[cfg(test)]
+use wqshell_updater::swap;
+use wqshell_updater::{HELPER, Plan, READY, TARGET, binary, cleanup, digest, valid};
 fn base() -> Result<PathBuf> {
     let exe = std::env::current_exe()?;
     let dir = exe
@@ -35,6 +21,12 @@ fn base() -> Result<PathBuf> {
     Ok(dir.to_owned())
 }
 pub(super) fn stage() -> Result<tempfile::TempDir> {
+    ensure!(
+        !fs::metadata(std::env::current_exe()?)?
+            .permissions()
+            .readonly(),
+        "Read-only installation"
+    );
     Ok(tempfile::Builder::new()
         .prefix(".wqshell-update-")
         .tempdir_in(base()?)?)
@@ -80,85 +72,66 @@ fn extract(dir: &Path, asset: &Asset) -> Result<()> {
     }
     Ok(())
 }
-pub(super) fn start(dir: &Path) -> Result<()> {
-    let helper = dir.join(HELPER);
-    fs::copy(std::env::current_exe()?, &helper)?;
-    let mut child = Command::new(helper)
-        .arg("--apply-update")
-        .stdin(Stdio::piped())
-        .spawn()?;
-    // EOF follows application exit, including shutdown of the native windows.
-    std::mem::forget(child.stdin.take().unwrap());
-    Ok(())
-}
-fn retry(mut operation: impl FnMut() -> std::io::Result<()>) -> std::io::Result<()> {
-    for _ in 0..99 {
-        match operation() {
-            Ok(()) => return Ok(()),
-            Err(e)
-                if matches!(
-                    e.kind(),
-                    std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::ResourceBusy
-                ) || matches!(e.raw_os_error(), Some(32 | 33)) =>
-            {
-                sleep(Duration::from_millis(100))
-            }
-            Err(e) => return Err(e),
-        }
-    }
-    operation()
+
+pub(super) struct Prepared {
+    dir: tempfile::TempDir,
+    plan: Plan,
+    helper_hash: [u8; 32],
 }
 
-// Exchange two complete bundles on the same filesystem. Neither path goes missing.
-#[cfg(target_os = "macos")]
-fn exchange(a: &Path, b: &Path) -> Result<()> {
-    use std::{ffi::CString, os::unix::ffi::OsStrExt};
-    let a = CString::new(a.as_os_str().as_bytes())?;
-    let b = CString::new(b.as_os_str().as_bytes())?;
-    retry(|| {
-        // SAFETY: both NUL-terminated strings live for the entire system call.
-        if unsafe { libc::renamex_np(a.as_ptr(), b.as_ptr(), libc::RENAME_SWAP) } == 0 {
-            Ok(())
-        } else {
-            Err(std::io::Error::last_os_error())
+pub(super) fn prepare(dir: tempfile::TempDir, r: &Release) -> Result<Prepared> {
+    let target = std::env::current_exe()?;
+    let path = dir.path();
+    extract(path, &r.asset)?;
+    let helper = path.join(HELPER);
+    #[cfg(all(windows, embedded_updater))]
+    fs::write(&helper, include_bytes!(env!("WQSHELL_UPDATER_EXE")))?;
+    #[cfg(not(all(windows, embedded_updater)))]
+    fs::copy(&target, &helper)?;
+    let plan = Plan {
+        version: r.version.clone(),
+        installed: digest(&target)?,
+        prepared: digest(&binary(&path.join(TARGET)))?,
+        restart: false,
+    };
+    let helper_hash = digest(&helper)?;
+    fs::remove_file(path.join("update.zip"))?;
+    Ok(Prepared {
+        dir,
+        plan,
+        helper_hash,
+    })
+}
+impl Prepared {
+    pub(super) fn start(&mut self, restart: bool) -> Result<()> {
+        let helper = self.dir.path().join(HELPER);
+        ensure!(
+            digest(&helper)? == self.helper_hash,
+            "Update helper changed"
+        );
+        let mut command = Command::new(helper);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x08000000);
         }
-    })?;
-    Ok(())
-}
-#[derive(Debug)]
-struct RestoreFailed;
-impl std::fmt::Display for RestoreFailed {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("Restore failed, backup retained")
+        let mut child = command
+            .arg("--apply-update")
+            .stdin(Stdio::piped())
+            .spawn()?;
+        let mut input = child.stdin.take().context("Update pipe")?;
+        self.plan.restart = restart;
+        self.plan.send(&mut input)?;
+        // The OS closes the last writer on process exit, after GPUI teardown.
+        std::mem::forget(input);
+        Ok(())
+    }
+    pub(super) fn keep(self) {
+        let _ = self.dir.keep();
     }
 }
-fn swap(dir: &Path, target: &Path, launch: impl FnOnce(&Path) -> Result<()>) -> Result<()> {
-    let previous = dir.join("previous");
-    let next = dir.join(TARGET);
-    ensure!(!previous.try_exists()?);
-    #[cfg(target_os = "macos")]
-    {
-        fs::rename(&next, &previous)?;
-        exchange(&previous, target)?;
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        // Keep the installed executable in place until its complete replacement is ready.
-        let mut backup = fs::File::create_new(&previous)?;
-        std::io::copy(&mut fs::File::open(target)?, &mut backup)?;
-        backup.sync_all()?;
-        drop(backup);
-        retry(|| fs::rename(&next, target))?;
-    }
-    if let Err(err) = launch(&binary(target)) {
-        #[cfg(target_os = "macos")]
-        exchange(&previous, target).context(RestoreFailed)?;
-        #[cfg(not(target_os = "macos"))]
-        retry(|| fs::rename(&previous, target)).context(RestoreFailed)?;
-        return Err(err);
-    }
-    Ok(())
-}
+
+#[cfg(test)]
 fn apply(dir: &Path, target: &Path, key: &[u8]) -> Result<()> {
     let r = verify(
         fs::read(dir.join("latest.json"))?,
@@ -166,58 +139,17 @@ fn apply(dir: &Path, target: &Path, key: &[u8]) -> Result<()> {
         key,
     )?;
     extract(dir, &r.asset)?;
-    // The startup marker is written before replacement. A power loss leaves
-    // either a complete original or a complete new executable at the target.
-    let mut marker = fs::File::create_new(dir.join("pending"))?;
-    marker.write_all(r.version.as_bytes())?;
-    marker.sync_all()?;
-    drop(marker);
-    swap(dir, target, |exe| {
-        let mut child = Command::new(exe)
-            .env(READY, dir.file_name().unwrap())
-            .spawn()?;
-        for _ in 0..300 {
-            if child.try_wait()?.is_some() {
-                anyhow::bail!("Startup failed")
-            }
-            if dir.join("ready").is_file() {
-                return Ok(());
-            }
-            sleep(Duration::from_millis(100));
-        }
-        child.kill()?;
-        child.wait()?;
-        anyhow::bail!("Startup timed out")
-    })
-}
-fn valid(name: &str) -> bool {
-    name.strip_prefix(".wqshell-update-")
-        .is_some_and(|s| s.len() == 6 && s.bytes().all(|b| b.is_ascii_alphanumeric()))
-}
-fn cleanup(dir: &Path) {
-    for name in [
-        "previous",
-        "ready",
-        "latest.json",
-        "latest.json.sig",
-        "update.zip",
-        TARGET,
-        "pending",
-        HELPER,
-    ] {
-        let p = dir.join(name);
-        if p.is_dir() {
-            let _ = fs::remove_dir_all(p);
-        } else {
-            let _ = fs::remove_file(p);
-        }
-    }
-    let _ = fs::remove_dir(dir);
-}
-fn recover(parent: &Path) {
-    let Ok(entries) = fs::read_dir(parent) else {
-        return;
+    let plan = Plan {
+        version: r.version,
+        installed: digest(&binary(target))?,
+        prepared: digest(&binary(&dir.join(TARGET)))?,
+        restart: true,
     };
+    wqshell_updater::apply(dir, target, &plan)
+}
+fn recover(parent: &Path) -> Option<bool> {
+    let entries = fs::read_dir(parent).ok()?;
+    let mut result = None;
     for entry in entries.flatten() {
         if !valid(&entry.file_name().to_string_lossy())
             || !entry.file_type().is_ok_and(|t| t.is_dir())
@@ -225,6 +157,13 @@ fn recover(parent: &Path) {
             continue;
         }
         let dir = entry.path();
+        if dir.join("error.log").is_file() {
+            if fs::File::create_new(dir.join("reported")).is_ok() {
+                result = Some(false);
+            }
+            let _ = fs::remove_file(dir.join(HELPER));
+            continue;
+        }
         // Only a successful launch of the intended, signed version can finish cleanup.
         if fs::read_to_string(dir.join("pending")).as_deref().ok() != Some(VERSION)
             || dir.join("error.log").exists()
@@ -243,14 +182,16 @@ fn recover(parent: &Path) {
             && serde_json::from_slice::<Manifest>(&raw).is_ok_and(|m| m.version == VERSION)
         {
             cleanup(&dir);
+            result.get_or_insert(true);
         }
     }
+    result
 }
-pub fn acknowledge() {
+pub fn acknowledge() -> Option<bool> {
     if std::env::var_os(READY).is_none()
         && let Ok(parent) = base()
     {
-        std::thread::spawn(move || recover(&parent));
+        return recover(&parent);
     }
 
     if let Ok(name) = std::env::var(READY)
@@ -258,7 +199,10 @@ pub fn acknowledge() {
         && let Ok(parent) = base()
     {
         let dir = parent.join(name);
-        if fs::File::create_new(dir.join("ready")).is_ok() {
+        if fs::File::create_new(dir.join("ready"))
+            .and_then(|mut f| f.write_all(VERSION.as_bytes()))
+            .is_ok()
+        {
             std::thread::spawn(move || {
                 for _ in 0..60 {
                     sleep(Duration::from_secs(1));
@@ -268,47 +212,11 @@ pub fn acknowledge() {
                     }
                 }
             });
+            return Some(true);
         }
     }
+    None
 }
-pub fn handle_helper() -> bool {
-    if std::env::args_os().nth(1).as_deref() != Some(std::ffi::OsStr::new("--apply-update")) {
-        return false;
-    }
-    let Ok(exe) = std::env::current_exe() else {
-        return true;
-    };
-    let dir = exe.parent().unwrap();
-    if !exe.ends_with(HELPER) || !valid(dir.file_name().and_then(|x| x.to_str()).unwrap_or("")) {
-        return true;
-    }
-    let target = dir.parent().unwrap().join(TARGET);
-    if std::io::stdin().read(&mut [0]).ok() != Some(0) {
-        return true;
-    }
-    if let Err(e) = apply(dir, &target, KEY) {
-        let _ = fs::write(dir.join("error.log"), format!("{e:#}"));
-        // Keep diagnostic information and any recovery backup, discard the ZIP.
-        let _ = fs::remove_file(dir.join("update.zip"));
-        if e.downcast_ref::<RestoreFailed>().is_none() && dir.join("pending").is_file() {
-            for item in ["previous", TARGET] {
-                let p = dir.join(item);
-                if p.is_dir() {
-                    let _ = fs::remove_dir_all(p);
-                } else {
-                    let _ = fs::remove_file(p);
-                }
-            }
-        }
-        let _ = Command::new(binary(&target))
-            .env("WQSHELL_UPDATE_FAILED", "1")
-            .spawn();
-    } else {
-        cleanup(dir);
-    }
-    true
-}
-
 #[cfg(all(test, any(target_os = "macos", windows)))]
 mod tests {
     use super::*;
@@ -385,6 +293,84 @@ mod tests {
         Ok(())
     }
 
+    // Exercise the packaged helper with a separate trust root. This test never
+    // launches the user's desktop app or writes to the installation directory.
+    #[test]
+    #[ignore = "requires local release and independently signed next build"]
+    fn packaged_exit_upgrade() -> Result<()> {
+        let sandbox = tempfile::tempdir()?;
+        let next = PathBuf::from(std::env::var("WQSHELL_TEST_BUILD")?);
+        let test_key = fs::read(next.join("assets/update.pub"))?;
+        ensure!(test_key.as_slice() != KEY);
+        let stage = tempfile::Builder::new()
+            .prefix(".wqshell-update-")
+            .tempdir_in(sandbox.path())?;
+        let dir = stage.path();
+        let read_package = |source: &Path, dest: &Path, key: &[u8]| -> Result<Release> {
+            let raw = fs::read(source.join("latest.json"))?;
+            let sig = fs::read(source.join("latest.json.sig"))?;
+            let release = if key == KEY {
+                verified_manifest(raw, sig, key)?
+            } else {
+                ensure!(verified_manifest(raw.clone(), sig.clone(), KEY).is_err());
+                verify(raw, sig, key)?
+            };
+            fs::copy(
+                source.join(format!("wqshell-{}.zip", platform())),
+                dest.join("update.zip"),
+            )?;
+            extract(dest, &release.asset)?;
+            Ok(release)
+        };
+        let old = read_package(Path::new("dist"), sandbox.path(), KEY)?;
+        ensure!(old.version == VERSION);
+        let new = read_package(&next.join("dist"), dir, &test_key)?;
+        let target = binary(&sandbox.path().join(TARGET));
+        let helper = dir.join(HELPER);
+        #[cfg(target_os = "macos")]
+        fs::copy(&target, &helper)?;
+        #[cfg(windows)]
+        {
+            let bytes = fs::read(std::env::var("WQSHELL_UPDATER_EXE")?)?;
+            ensure!(memchr::memmem::find(&fs::read(&target)?, &bytes).is_some());
+            fs::write(&helper, bytes)?;
+        }
+        let plan = Plan {
+            installed: digest(&target)?,
+            prepared: digest(&binary(&dir.join(TARGET)))?,
+            version: new.version,
+            restart: false,
+        };
+        let mut child = Command::new(helper)
+            .arg("--apply-update")
+            .stdin(Stdio::piped())
+            .spawn()?;
+        let mut pipe = child.stdin.take().unwrap();
+        plan.send(&mut pipe)?;
+        sleep(Duration::from_millis(300));
+        ensure!(child.try_wait()?.is_none() && !dir.join("pending").exists());
+        drop(pipe);
+        ensure!(child.wait()?.success());
+        ensure!(!dir.join("error.log").exists());
+        ensure!(digest(&target)? == plan.prepared);
+        ensure!(digest(&binary(&dir.join("previous")))? == plan.installed);
+        ensure!(fs::read_to_string(dir.join("pending"))? == plan.version);
+        ensure!(
+            Command::new(target)
+                .arg("--help")
+                .stdout(Stdio::null())
+                .status()?
+                .success()
+        );
+        eprintln!(
+            "Packaged exit install {} -> {} ({})",
+            old.version,
+            plan.version,
+            platform()
+        );
+        Ok(())
+    }
+
     fn mock(runs: bool) -> Result<()> {
         let current = Version::parse(VERSION)?;
         let next = format!("{}.{}.{}", current.major, current.minor, current.patch + 1);
@@ -399,6 +385,8 @@ mod tests {
         let bytes = {
             fs::create_dir(&target)?;
             fs::write(target.join("version"), VERSION)?;
+            fs::create_dir_all(binary(&target).parent().unwrap())?;
+            fs::write(binary(&target), VERSION)?;
             let fixture = sandbox.path().join("fixture.app");
             let exe = binary(&fixture);
             fs::create_dir_all(exe.parent().unwrap())?;
@@ -549,7 +537,7 @@ int main(int argc,char **argv){
             #[cfg(windows)]
             {
                 assert_eq!(fs::read_to_string(dir.join("previous"))?, VERSION);
-                retry(|| fs::remove_file(&target))?;
+                wqshell_updater::retry(|| fs::remove_file(&target))?;
             }
         } else {
             assert!(result.unwrap_err().to_string().contains("Startup failed"));

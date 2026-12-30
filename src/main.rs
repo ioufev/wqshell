@@ -12,31 +12,50 @@ fn open_main_window(store: Store, secrets: Arc<EncryptedSecretStore>, cx: &mut A
     let settings = Settings::load();
     wqshell::i18n::init(settings.language);
     cx.spawn(async move |cx| {
-        cx.open_window(
-            WindowOptions {
-                window_min_size: Some(gpui_kit::size(px(720.), px(480.))),
-                ..Workspace::window_options()
-            },
-            |window, cx| {
-                let view = cx.new(|cx| {
-                    let mut workspace =
-                        Workspace::new_with_settings(store, secrets, settings, window, cx);
-                    workspace.enable_session_history(window, cx);
-                    #[cfg(target_os = "macos")]
-                    let workspace = {
-                        let mut workspace = workspace;
-                        workspace.enable_macos_top_bar(window, cx);
+        let handle = cx
+            .open_window(
+                WindowOptions {
+                    window_min_size: Some(gpui_kit::size(px(720.), px(480.))),
+                    ..Workspace::window_options()
+                },
+                |window, cx| {
+                    let view = cx.new(|cx| {
+                        let mut workspace =
+                            Workspace::new_with_settings(store, secrets, settings, window, cx);
+                        workspace.enable_session_history(window, cx);
+                        #[cfg(target_os = "macos")]
+                        let workspace = {
+                            let mut workspace = workspace;
+                            workspace.enable_macos_top_bar(window, cx);
+                            workspace
+                        };
                         workspace
-                    };
-                    workspace
-                });
-                wqshell::update::init(view.downgrade(), cx);
-                cx.new(|cx| Root::new(view, window, cx))
-            },
-        )
-        .await
-        .expect("failed to open window");
-        wqshell::update::acknowledge();
+                    });
+                    wqshell::update::init(view.downgrade(), cx);
+                    cx.new(|cx| Root::new(view, window, cx))
+                },
+            )
+            .await
+            .expect("failed to open window");
+        if let Some(success) = cx
+            .background_executor()
+            .spawn(async { wqshell::update::acknowledge() })
+            .await
+        {
+            use gpui_kit::component::WindowExt;
+            let _ = handle.update(cx, |_, window, cx| {
+                let msg = if success {
+                    format!(
+                        "{} {}",
+                        wqshell::update::status_text(true),
+                        env!("WQSHELL_VERSION")
+                    )
+                } else {
+                    wqshell::update::status_text(false)
+                };
+                window.push_notification(msg, cx);
+            });
+        }
     })
     .detach();
 }

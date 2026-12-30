@@ -639,9 +639,11 @@ impl SyncForm {
         self.running = true;
         self.status = None;
         let executor = cx.background_executor().clone();
+        let guard = super::SyncGuard::begin();
         cx.spawn_in(window, async move |view, cx| {
             let (destination, mut token, result) = executor
                 .spawn(async move {
+                    let _guard = guard;
                     let proxy = if provider == Provider::Gist {
                         match ProxySettings::load(&root) {
                             Ok(proxy) => proxy,

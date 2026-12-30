@@ -912,20 +912,34 @@ fn rule_matches(
 }
 
 impl Workspace {
+    pub(crate) fn update_activity(&self, cx: &gpui_kit::App) -> (usize, usize) {
+        (
+            self.tabs
+                .iter()
+                .filter(|tab| match &tab.state {
+                    TabState::Failed(_) => false,
+                    TabState::Open(v) => v.read(cx).terminal.read(cx).is_connected(),
+                    _ => true,
+                })
+                .count(),
+            self.forwarding
+                .entries
+                .values()
+                .filter(|e| e.state.active())
+                .count(),
+        )
+    }
     pub(crate) fn update_blocked(&self, cx: &gpui_kit::App) -> bool {
-        !self.tabs.is_empty()
-            || self.forwarding.entries.values().any(|e| e.state.active())
-            || self.tool_states.values().any(|s| {
-                s.transfers
+        self.tool_states.values().any(|s| {
+            s.transfers
+                .as_ref()
+                .is_some_and(|t| t.read(cx).update_busy())
+        }) || cx.windows().iter().any(|w| {
+            w.window_id() != self.window_handle.window_id()
+                && self
+                    .settings_window
                     .as_ref()
-                    .is_some_and(|t| t.read(cx).update_busy())
-            })
-            || cx.windows().iter().any(|w| {
-                w.window_id() != self.window_handle.window_id()
-                    && self
-                        .settings_window
-                        .as_ref()
-                        .is_none_or(|(h, _)| h.window_id() != w.window_id())
-            })
+                    .is_none_or(|(h, _)| h.window_id() != w.window_id())
+        })
     }
 }

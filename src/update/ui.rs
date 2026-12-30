@@ -18,6 +18,7 @@ use crate::i18n::t;
 #[serde(default)]
 struct Prefs {
     cached: Option<CachedOffer>,
+    install_interrupted: bool,
     source: Source,
     last: u64,
     skip: String,
@@ -50,7 +51,9 @@ struct State {
     checking: bool,
     remote: Option<Release>,
     progress: Option<Arc<Progress>>,
-    ready: Option<tempfile::TempDir>,
+    ready: Option<install::Prepared>,
+    on_exit: bool,
+    confirm: Option<(usize, usize)>,
     msg: String,
     chinese: bool,
     failed: bool,
@@ -72,12 +75,13 @@ fn save(s: &mut State) {
     }
 }
 pub fn init(owner: WeakEntity<Workspace>, cx: &mut App) {
-    let prefs: Prefs = std::fs::read(root().join("updates.json"))
+    let mut prefs: Prefs = std::fs::read(root().join("updates.json"))
         .ok()
         .and_then(|b| serde_json::from_slice(&b).ok())
         .unwrap_or_default();
+    let interrupted = std::mem::take(&mut prefs.install_interrupted);
     let failed = std::env::var_os("WQSHELL_UPDATE_FAILED").is_some();
-    let remote = if failed { None } else { prefs.offer() };
+    let remote = prefs.offer();
     cx.set_global(State {
         owner,
         prefs,
@@ -85,10 +89,15 @@ pub fn init(owner: WeakEntity<Workspace>, cx: &mut App) {
         remote,
         progress: None,
         ready: None,
+        on_exit: false,
+        confirm: None,
         msg: if failed {
-            t!("Installation failed. Previous version restored. Download manually.")
+            t!("Update failed. Check for updates to try again.")
                 .into_owned()
                 .into()
+        } else if interrupted {
+            t!("Installation was skipped on quit. Download again when tasks have finished.")
+                .into_owned()
         } else {
             String::new()
         },
@@ -96,13 +105,25 @@ pub fn init(owner: WeakEntity<Workspace>, cx: &mut App) {
         failed,
         download_failed: false,
     });
+    if interrupted {
+        save(cx.global_mut::<State>());
+    }
+    cx.on_app_quit(|cx| {
+        if cx.global::<State>().on_exit && (blocked(cx) || !handoff(cx, false)) {
+            let s = cx.global_mut::<State>();
+            s.prefs.install_interrupted = true;
+            save(s);
+        }
+        async {}
+    })
+    .detach();
     cx.spawn(async move |cx| {
         cx.background_executor()
             .timer(Duration::from_secs(15))
             .await;
         cx.update(|cx| {
             let s = cx.global::<State>();
-            if !s.failed && s.prefs.due(now()) {
+            if !interrupted && !s.failed && s.prefs.due(now()) {
                 run(cx, false)
             }
         });
@@ -173,7 +194,7 @@ fn run(cx: &mut App, manual: bool) {
 fn begin(cx: &mut App) {
     let s = cx.global_mut::<State>();
     let Some(r) = s.remote.clone() else { return };
-    if s.progress.is_some() || s.checking {
+    if s.ready.is_some() || s.progress.is_some() || s.checking {
         return;
     }
     let p = Arc::new(Progress::default());
@@ -203,7 +224,7 @@ fn begin(cx: &mut App) {
                     s.download_failed = true;
                     s.msg = format!(
                         "{} · {e}",
-                        t!("Download or verification failed").into_owned()
+                        t!("Could not download or prepare the update").into_owned()
                     )
                 }
             }
@@ -230,22 +251,61 @@ fn begin(cx: &mut App) {
     .detach();
     cx.refresh_windows()
 }
-fn restart(cx: &mut App) {
-    let s = cx.global::<State>();
-    if s.owner
-        .upgrade()
-        .is_none_or(|o| o.read(cx).update_blocked(cx))
-    {
-        cx.global_mut::<State>().msg=t!("Save edits, close sessions and other windows, finish transfers and stop forwarding first.").into_owned();
-    } else if let Some(dir) = &s.ready {
-        match install::start(dir.path()) {
-            Ok(()) => {
-                let _ = cx.global_mut::<State>().ready.take().unwrap().keep();
-                cx.quit();
-                return;
-            }
-            Err(e) => cx.global_mut::<State>().msg = e.to_string(),
+fn blocked(cx: &App) -> bool {
+    crate::sync::busy()
+        || cx
+            .global::<State>()
+            .owner
+            .upgrade()
+            .is_some_and(|o| o.read(cx).update_blocked(cx))
+}
+fn handoff(cx: &mut App, restart: bool) -> bool {
+    let s = cx.global_mut::<State>();
+    let Some(ready) = s.ready.as_mut() else {
+        return false;
+    };
+    match ready.start(restart) {
+        Ok(()) => {
+            s.on_exit = false;
+            s.ready.take().unwrap().keep();
+            true
         }
+        Err(e) => {
+            s.msg = format!("{} · {e}", t!("Unable to start updater"));
+            false
+        }
+    }
+}
+fn schedule(cx: &mut App) {
+    let busy = blocked(cx);
+    let s = cx.global_mut::<State>();
+    s.confirm = None;
+    s.msg.clear();
+    if !s.on_exit && busy {
+        s.msg = t!("Finish syncing and transfers and close other windows first.").into_owned();
+    } else {
+        s.on_exit = !s.on_exit;
+    }
+    cx.refresh_windows();
+}
+fn restart(cx: &mut App) {
+    let activity = cx
+        .global::<State>()
+        .owner
+        .upgrade()
+        .map(|o| o.read(cx).update_activity(cx))
+        .unwrap_or_default();
+    let busy = blocked(cx);
+    let s = cx.global_mut::<State>();
+    s.msg.clear();
+    let confirmed = s.confirm.take() == Some(activity);
+    if busy {
+        s.msg = t!("Finish syncing and transfers and close other windows first.").into_owned();
+    } else if !confirmed && activity != (0, 0) {
+        s.confirm = Some(activity);
+    } else if handoff(cx, true) {
+        cx.quit();
+        return;
     }
     cx.refresh_windows()
 }
@@ -495,10 +555,17 @@ fn offer(s: &State, cx: &App, inline: bool) -> impl IntoElement + use<> {
                 b = b.child(
                     h_flex()
                         .gap_2()
-                        .child(format!(
-                            "{}%",
-                            100 * p.bytes.load(Ordering::Relaxed) / r.asset.size
-                        ))
+                        .child(if p.preparing.load(Ordering::Relaxed) {
+                            t!("Preparing update…").into_owned()
+                        } else {
+                            let n = p.bytes.load(Ordering::Relaxed);
+                            format!(
+                                "{}% · {:.1} / {:.1} MiB",
+                                100 * n / r.asset.size,
+                                n as f64 / 1048576.,
+                                r.asset.size as f64 / 1048576.
+                            )
+                        })
                         .child(action("cancel", t!("Cancel download").into_owned(), |cx| {
                             let s = cx.global_mut::<State>();
                             if let Some(p) = s.progress.take() {
@@ -508,17 +575,62 @@ fn offer(s: &State, cx: &App, inline: bool) -> impl IntoElement + use<> {
                         })),
                 );
             } else if s.ready.is_some() {
-                b = b
-                    .child(
-                        t!("Verified. Restarting will quit the app and install the update.")
+                if let Some((tabs, rules)) = s.confirm {
+                    b = b
+                        .child(format!(
+                            "{} {tabs} · {} {rules}",
+                            t!("Sessions to disconnect"),
+                            t!("Forwards to stop")
+                        ))
+                        .child(
+                            h_flex()
+                                .gap_2()
+                                .child(action("cancel-restart", t!("Cancel").into_owned(), |cx| {
+                                    cx.global_mut::<State>().confirm = None;
+                                    cx.refresh_windows()
+                                }))
+                                .child(
+                                    action(
+                                        "confirm-restart",
+                                        t!("Disconnect and restart").into_owned(),
+                                        restart,
+                                    )
+                                    .primary(),
+                                ),
+                        );
+                } else {
+                    b = b
+                        .child(
+                            if s.on_exit {
+                                t!("Will install on quit. Minimizing does not quit.")
+                            } else {
+                                t!("Update verified and ready.")
+                            }
                             .into_owned(),
-                    )
-                    .child(
-                        h_flex().child(
-                            action("restart", t!("Restart and install").into_owned(), restart)
-                                .primary(),
-                        ),
-                    );
+                        )
+                        .child(
+                            h_flex()
+                                .gap_2()
+                                .child(
+                                    action(
+                                        "restart",
+                                        t!("Restart and install").into_owned(),
+                                        restart,
+                                    )
+                                    .primary(),
+                                )
+                                .child(action(
+                                    "schedule",
+                                    if s.on_exit {
+                                        t!("Cancel scheduled install")
+                                    } else {
+                                        t!("Install on quit")
+                                    }
+                                    .into_owned(),
+                                    schedule,
+                                )),
+                        );
+                }
             } else {
                 b = b.child(
                     h_flex()

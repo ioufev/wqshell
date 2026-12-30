@@ -319,6 +319,7 @@ fn check_github() -> Result<Option<Release>> {
 }
 #[derive(Default)]
 struct Progress {
+    preparing: AtomicBool,
     bytes: AtomicU64,
     cancel: AtomicBool,
 }
@@ -344,8 +345,11 @@ fn stream(mut input: impl Read, mut out: impl Write, asset: &Asset, p: &Progress
     );
     Ok(())
 }
-fn download(r: &Release, p: &Progress) -> Result<tempfile::TempDir> {
-    let dir = install::stage()?;
+fn download(r: &Release, p: &Progress) -> Result<install::Prepared> {
+    let dir = install::stage().context(
+        rust_i18n::t!("Keep the original app name and use a writable installation folder.")
+            .into_owned(),
+    )?;
     retry(r.source, r.fallback, p, |source| {
         let url = source.url(&r.version, &format!("wqshell-{}.zip", platform()));
         let mut res = agent(900)?.get(&url).call()?;
@@ -356,7 +360,10 @@ fn download(r: &Release, p: &Progress) -> Result<tempfile::TempDir> {
     })?;
     std::fs::write(dir.path().join("latest.json"), &r.raw)?;
     std::fs::write(dir.path().join("latest.json.sig"), &r.sig)?;
-    Ok(dir)
+    p.preparing.store(true, Ordering::Relaxed);
+    ensure!(!p.cancel.load(Ordering::Relaxed));
+    install::prepare(dir, r)
+        .context(rust_i18n::t!("Check available disk space and download again.").into_owned())
 }
 fn hex_digest(hash: Sha256) -> String {
     hash.finalize().iter().map(|b| format!("{b:02x}")).collect()
@@ -514,4 +521,13 @@ fn check_public_mirrors() -> Result<()> {
         }
     }
     Ok(())
+}
+
+pub fn status_text(success: bool) -> String {
+    if success {
+        rust_i18n::t!("Updated to WqShell")
+    } else {
+        rust_i18n::t!("Update failed. Check for updates to try again.")
+    }
+    .into_owned()
 }

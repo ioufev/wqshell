@@ -15,11 +15,12 @@ name = "wqshell"
 path = "src/main.rs"
 
 [workspace]
-members = ["crates/wqshell-hosts", "crates/wqshell-ssh", "crates/wqshell-sftp"]
+members = ["crates/wqshell-updater", "crates/wqshell-hosts", "crates/wqshell-ssh", "crates/wqshell-sftp"]
 resolver = "3"
 exclude = ["vendor/gpui_renderer_d3d11", "vendor/gpui-pre-macros", "vendor/gpui-macros", "vendor/gpui", "vendor/russh-sftp"]
 
 [dependencies]
+wqshell-updater = { path = "crates/wqshell-updater" }
 rusqlite = { version = "0.44", features = ["bundled"] }
 wqshell-hosts = { path = "crates/wqshell-hosts" }
 wqshell-ssh = { path = "crates/wqshell-ssh" }

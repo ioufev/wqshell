@@ -7,6 +7,8 @@ source "$ROOT/scripts/release-env.sh"
 export PATH="$HOME/.cargo/bin:$PATH"
 
 TARGET=x86_64-pc-windows-msvc
+cargo xwin build --release --locked --target-dir "$ROOT/target" --target "$TARGET" -p wqshell-updater --bin wqshell-updater
+export WQSHELL_UPDATER_EXE="$ROOT/target/$TARGET/release/wqshell-updater.exe"
 cargo xwin build --release --locked --target-dir "$ROOT/target" --target "$TARGET" --bin wqshell
 
 dest=dist
@@ -20,6 +22,9 @@ import subprocess
 import sys
 
 binary = Path(sys.argv[1])
+helper = binary.with_name("wqshell-updater.exe").read_bytes()
+if not helper.startswith(b"MZ") or helper not in binary.read_bytes():
+    raise SystemExit("Missing embedded Windows updater")
 kind = subprocess.check_output(["file", str(binary)], text=True)
 if not all(marker in kind for marker in ("PE32+", "GUI", "x86-64")):
     raise SystemExit(f"Unexpected Windows executable: {kind}")
