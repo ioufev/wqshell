@@ -731,3 +731,49 @@ fn independent_first_favorites_merge_and_host_removal_is_scoped() {
     db.delete_host(&host.id).unwrap();
     assert_eq!(db.favorites().unwrap(), local.favorites);
 }
+
+#[test]
+fn reads_013_and_rejects_unknown_fields_before_writing() {
+    use super::{
+        backend::{Backend, Folder},
+        config,
+        crypto::Encryption,
+    };
+    let root = tempfile::tempdir().unwrap();
+    let cloud = tempfile::tempdir().unwrap();
+    let store = Store::open_in_memory().unwrap();
+    let location = Location::Folder(cloud.path().to_owned());
+    let key = config::key(&location).unwrap();
+    let file = cloud.path().join("wqshell-sync.json");
+    let cipher = Encryption::new("test sync password", None).unwrap();
+    let mut wire = serde_json::json!({"dataset":"old","snapshot":{"hosts":{},"groups":{},"forwards":{},"shared_keys":{}}});
+    let seal = |v: &serde_json::Value| {
+        let mut bytes = super::PREFIX.to_vec();
+        bytes.extend(serde_json::to_vec(v).unwrap());
+        cipher.seal(&bytes).unwrap()
+    };
+    let mut folder = Folder(cloud.path().to_owned(), 0);
+    folder.publish(&seal(&wire)).unwrap();
+    synchronize(&store, root.path(), &location, None);
+    assert!(store.favorites().unwrap().is_empty());
+    let before = store.sync_baseline(&key).unwrap().unwrap();
+    store
+        .save_host(&Host::new("test", "example.test", "ops"))
+        .unwrap();
+    let current = store.sync_snapshot().unwrap();
+    wire["snapshot"]["future"] = serde_json::json!({"v":1});
+    let future = seal(&wire);
+    std::fs::write(&file, &future).unwrap();
+    let result = super::run(
+        &store,
+        root.path(),
+        &location,
+        Zeroizing::new("test sync password".into()),
+        Zeroizing::new(String::new()),
+        None,
+    );
+    assert!(result.is_err());
+    assert_eq!(std::fs::read(file).unwrap(), future);
+    assert_eq!(store.sync_baseline(&key).unwrap().unwrap(), before);
+    assert_eq!(store.sync_snapshot().unwrap(), current);
+}

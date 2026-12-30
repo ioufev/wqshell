@@ -341,6 +341,50 @@ mod tests {
         Ok(())
     }
 
+    // Only extract signed local packages in a disposable directory. Never start
+    // the user's installed application or write to its data directory.
+    #[test]
+    #[ignore = "requires two signed local releases"]
+    fn signed_local_upgrade() -> Result<()> {
+        let sandbox = tempfile::tempdir()?;
+        let unpack = |source: &Path, dir: &Path| -> Result<Release> {
+            let release = verified_manifest(
+                fs::read(source.join("latest.json"))?,
+                fs::read(source.join("latest.json.sig"))?,
+                KEY,
+            )?;
+            fs::copy(
+                source.join(format!("wqshell-{}.zip", platform())),
+                dir.join("update.zip"),
+            )?;
+            extract(dir, &release.asset)?;
+            Ok(release)
+        };
+        let previous = PathBuf::from(std::env::var("WQSHELL_PREVIOUS_DIST")?);
+        let old = unpack(&previous, sandbox.path())?;
+        let stage = tempfile::tempdir_in(sandbox.path())?;
+        let new = unpack(Path::new("dist"), stage.path())?;
+        ensure!(new.version == env!("CARGO_PKG_VERSION"));
+        ensure!(Version::parse(&new.version)? > Version::parse(&old.version)?);
+        let check = |path: &Path, version: &str| -> Result<()> {
+            let bytes = fs::read(path)?;
+            let marker = format!("WQSHELL_VERSION[{version}]");
+            ensure!(memchr::memmem::find(&bytes, marker.as_bytes()).is_some());
+            Ok(())
+        };
+        let target = sandbox.path().join(TARGET);
+        check(&binary(&target), &old.version)?;
+        swap(stage.path(), &target, |exe| check(exe, &new.version))?;
+        check(&binary(&stage.path().join("previous")), &old.version)?;
+        eprintln!(
+            "Signed package swap {} -> {} ({})",
+            old.version,
+            new.version,
+            platform()
+        );
+        Ok(())
+    }
+
     fn mock(runs: bool) -> Result<()> {
         let current = Version::parse(VERSION)?;
         let next = format!("{}.{}.{}", current.major, current.minor, current.patch + 1);

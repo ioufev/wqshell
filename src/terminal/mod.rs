@@ -297,13 +297,11 @@ impl Terminal {
             let row = now + term.grid().cursor.point.line.0;
             self.folds
                 .mark(marker, row, term.grid().cursor.point.column.0);
-            if marker == b'A' {
-                if self.prompts.back() != Some(&row) {
-                    if self.prompts.len() == 512 {
-                        self.prompts.pop_front();
-                    }
-                    self.prompts.push_back(row);
+            if marker == b'A' && self.prompts.back() != Some(&row) {
+                if self.prompts.len() == 512 {
+                    self.prompts.pop_front();
                 }
+                self.prompts.push_back(row);
             }
         }
         if self.reports.markers.len() > 512 {
@@ -655,6 +653,37 @@ mod tests {
         t.background = true;
         t.status = TerminalStatus::Disconnected { reason: None };
         assert!(t.needs_output_notification());
+    }
+
+    #[test]
+    fn switching_many_sessions_preserves_output_and_foreground_notifications() {
+        let mut sessions: Vec<_> = (0..32)
+            .map(|_| {
+                let mut t = Terminal::new(40, 6);
+                t.status = TerminalStatus::Connected;
+                t
+            })
+            .collect();
+        for round in 0..128 {
+            let visible = round % sessions.len();
+            for (id, session) in sessions.iter_mut().enumerate() {
+                session.background = id != visible;
+                session.feed(format!("session-{id}:round-{round}\r\n").as_bytes());
+                assert_eq!(session.needs_output_notification(), id == visible);
+            }
+        }
+        for (id, session) in sessions.iter_mut().enumerate() {
+            session.background = false;
+            let grid = session.term().lock();
+            let text: String = grid
+                .renderable_content()
+                .display_iter
+                .map(|c| c.cell.c)
+                .collect();
+            for round in 123..128 {
+                assert!(text.contains(&format!("session-{id}:round-{round}")));
+            }
+        }
     }
 
     #[test]

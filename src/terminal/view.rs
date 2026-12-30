@@ -546,11 +546,7 @@ impl TerminalView {
         cx.notify();
     }
 
-    fn link_at(
-        &self,
-        pos: Point<Pixels>,
-        cx: &App,
-    ) -> Option<(i32, std::ops::Range<usize>, String)> {
+    fn link_at(&self, pos: Point<Pixels>, cx: &App) -> Option<(Range<usize>, String)> {
         if !self.paint_metrics?.0.contains(&pos) || self.find.is_some() {
             return None;
         }
@@ -564,12 +560,7 @@ impl TerminalView {
         {
             return None;
         }
-        let row = &term.grid()[point.line];
-        let (range, value) = token_at(
-            (0..term.columns()).map(|i| row[Column(i)].c).collect(),
-            point.column.0,
-        )?;
-        Some((point.line.0, range, value))
+        grid_link(term.grid(), point)
     }
     fn fold_target(&self, point: GridPoint, cx: &App) -> Option<(u64, bool)> {
         let terminal = self.terminal.read(cx);
@@ -624,7 +615,7 @@ impl TerminalView {
             return;
         };
         if link_modifier(event.modifiers)
-            && let Some((_, _, value)) = self.link_at(event.position, cx)
+            && let Some((_, value)) = self.link_at(event.position, cx)
         {
             if value.starts_with("https://") || value.starts_with("http://") {
                 cx.open_url(&value)
@@ -1516,6 +1507,8 @@ impl Element for TermElement {
 
         let terminal = self.terminal.read(cx);
         let term = terminal.term().lock();
+        let link_top = term.grid().topmost_line().0;
+        let link_columns = term.columns();
         let content = term.renderable_content();
         let display_offset = content.display_offset;
         let palette = terminal.palette();
@@ -1746,9 +1739,12 @@ impl Element for TermElement {
                         color: fg,
                         background_color: None,
                         underline: (cell.flags.intersects(Flags::ALL_UNDERLINES)
-                            || hovered.as_ref().is_some_and(|(line, range, _)| {
-                                projected.get(row_index).is_some_and(|p| p.0 == *line)
-                                    && range.contains(&column)
+                            || hovered.as_ref().is_some_and(|(range, _)| {
+                                projected.get(row_index).is_some_and(|p| {
+                                    range.contains(
+                                        &((p.0 - link_top) as usize * link_columns + column),
+                                    )
+                                })
                             }))
                         .then_some(UnderlineStyle {
                             thickness: px(1.),
@@ -2573,6 +2569,103 @@ fn link_modifier(m: Modifiers) -> bool {
         m.control
     }
 }
+// Preserve physical cell positions for hit testing and underlines. Only soft
+// wraps continue a token. Bound work on very long, unbroken output.
+fn grid_link(
+    grid: &alacritty_terminal::grid::Grid<alacritty_terminal::term::cell::Cell>,
+    point: GridPoint,
+) -> Option<(Range<usize>, String)> {
+    use alacritty_terminal::index::Line;
+    let cols = grid.columns();
+    let top = grid.topmost_line().0;
+    let wraps = |n| {
+        grid[Line(n)][Column(cols - 1)]
+            .flags
+            .contains(Flags::WRAPLINE)
+    };
+    let mut first = point.line.0;
+    let mut last = first;
+    while first > top && wraps(first - 1) {
+        first -= 1;
+        if (last - first) as usize * cols > 8192 {
+            return None;
+        }
+    }
+    while last < grid.bottommost_line().0 && wraps(last) {
+        last += 1;
+        if (last - first) as usize * cols > 8192 {
+            return None;
+        }
+    }
+    let mut chars = Vec::new();
+    let mut cells = Vec::new();
+    let mut hit = None;
+    for n in first..=last {
+        let row = &grid[Line(n)];
+        for col in 0..cols {
+            let cell = &row[Column(col)];
+            let spacer = cell.flags.contains(Flags::WIDE_CHAR_SPACER);
+            if cell.flags.contains(Flags::LEADING_WIDE_CHAR_SPACER) {
+                continue;
+            }
+            if n == point.line.0 && col == point.column.0 {
+                hit = Some(chars.len().checked_sub(usize::from(spacer))?);
+            }
+            if spacer {
+                continue;
+            }
+            let index = (n - top) as usize * cols + col;
+            chars.push(cell.c);
+            cells.push(index);
+            for &c in cell.zerowidth().unwrap_or_default() {
+                chars.push(c);
+                cells.push(index);
+            }
+        }
+    }
+    let (range, value) = token_at(chars, hit?)?;
+    Some((
+        cells[range.start]
+            ..cells
+                .get(range.end)
+                .copied()
+                .unwrap_or((last - top + 1) as usize * cols),
+        value,
+    ))
+}
+
+#[core::prelude::v1::test]
+fn wrapped_wide_links() {
+    use alacritty_terminal::{grid::Grid, index::Line, term::cell::Cell};
+    let mut grid = Grid::<Cell>::new(2, 6, 0);
+    for (n, text) in ["/数 据  ", "库 /a x"].iter().enumerate() {
+        for (i, c) in text.chars().enumerate() {
+            grid[Line(n as i32)][Column(i)].c = c;
+        }
+    }
+    for (n, i) in [(0, 2), (0, 4), (1, 1)] {
+        grid[Line(n)][Column(i)]
+            .flags
+            .insert(Flags::WIDE_CHAR_SPACER);
+    }
+    grid[Line(0)][Column(5)]
+        .flags
+        .insert(Flags::LEADING_WIDE_CHAR_SPACER | Flags::WRAPLINE);
+    for (n, i) in [(0, 2), (0, 3), (1, 1), (1, 3)] {
+        assert_eq!(
+            grid_link(&grid, GridPoint::new(Line(n), Column(i))),
+            Some((0..10, "/数据库/a".into()))
+        );
+    }
+    grid[Line(0)][Column(5)].flags = Flags::empty();
+    assert_eq!(
+        grid_link(&grid, GridPoint::new(Line(0), Column(1)))
+            .unwrap()
+            .1,
+        "/数据"
+    );
+}
+
 fn token_at(chars: Vec<char>, col: usize) -> Option<(std::ops::Range<usize>, String)> {
     let sep = |c: char| {
         c.is_whitespace()

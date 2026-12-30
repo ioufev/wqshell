@@ -231,7 +231,7 @@ impl Latest {
             bytes
                 .strip_prefix(PREFIX)
                 .context("invalid sync snapshot")?,
-        )?;
+        ).map_err(|_|anyhow::anyhow!("{}",crate::i18n::t!("Unsupported or damaged sync data. Update WqShell on all devices and retry. No data was overwritten.")))?;
         ensure!(!value.dataset.is_empty(), "missing sync dataset");
         value.snapshot.validate()?;
         Ok(value)

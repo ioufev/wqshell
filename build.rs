@@ -21,10 +21,10 @@ fn build_version() -> String {
     }
     refs.push("packed-refs".into());
     for name in refs {
-        if let Some(path) = git(&["rev-parse", "--git-path", &name]) {
-            if std::path::Path::new(&path).exists() {
-                println!("cargo:rerun-if-changed={path}");
-            }
+        if let Some(path) = git(&["rev-parse", "--git-path", &name])
+            && std::path::Path::new(&path).exists()
+        {
+            println!("cargo:rerun-if-changed={path}");
         }
     }
     let mut v = semver::Version::parse(base).unwrap();

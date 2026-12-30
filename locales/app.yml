@@ -5652,3 +5652,9 @@ _version: 2
 "Finishing transfer…":
   en: Finishing transfer…
   zh-CN: 正在完成传输…
+"Sync includes favorite commands. Update all devices to WqShell 0.1.4 or later first.":
+  en: "Sync includes favorite commands. Update all devices to WqShell 0.1.4 or later first."
+  zh-CN: "同步包含常用命令，请先将所有设备升级至 WqShell 0.1.4 或更高版本。"
+"Unsupported or damaged sync data. Update WqShell on all devices and retry. No data was overwritten.":
+  en: "Unsupported or damaged sync data. Update WqShell on all devices and retry. No data was overwritten."
+  zh-CN: "同步数据格式不受支持或文件已损坏。请将所有设备升级至最新版后重试。本次未覆盖数据。"

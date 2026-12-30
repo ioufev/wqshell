@@ -158,7 +158,7 @@ impl HighlightSet {
                 continue;
             }
             let text = joined.get_or_insert_with(|| lines.join("\n"));
-            if let Some(found) = rule.regex.find(&text) {
+            if let Some(found) = rule.regex.find(text) {
                 let line = text[..found.start()]
                     .bytes()
                     .filter(|byte| *byte == b'\n')
@@ -233,13 +233,14 @@ pub(super) struct HighlightCache {
     scans: usize,
 }
 
+type HighlightRows = Rc<Vec<Vec<Option<Rgb>>>>;
 impl HighlightCache {
     pub(super) fn render(
         &mut self,
         rules: &Rc<HighlightSet>,
         lines: Vec<String>,
         palette: &Palette,
-    ) -> (Rc<Vec<Vec<Option<Rgb>>>>, Option<String>) {
+    ) -> (HighlightRows, Option<String>) {
         if !self.rules.ptr_eq(&Rc::downgrade(rules)) {
             *self = Self {
                 rules: Rc::downgrade(rules),

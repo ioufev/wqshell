@@ -228,6 +228,7 @@ fn build_form(
             network::Editor::new(&proxy.terminal, window, cx),
         ];
         SyncForm {
+            has_favorites: store.favorites().is_ok_and(|f| !f.is_empty()),
             quick_visible: false,
             issue_open: false,
             pending_issue: false,
@@ -282,6 +283,7 @@ mod issues;
 pub(crate) type OpenPreferences = Rc<dyn Fn(bool, &mut Window, &mut App)>;
 
 pub(crate) struct SyncForm {
+    has_favorites: bool,
     quick_visible: bool,
     issue_open: bool,
     pending_issue: bool,
@@ -1042,10 +1044,22 @@ impl SyncForm {
                     this.success_timer = None;
                     this.submit(false, window, cx);
                 }));
+            if self.has_favorites && !self.running && self.status.is_none() {
+                body = body.child(favorite_notice(cx));
+            }
             body = body.child(action);
         }
         body.into_any_element()
     }
+}
+
+fn favorite_notice(cx: &App) -> Div {
+    div()
+        .text_xs()
+        .text_color(cx.theme().muted_foreground)
+        .child(t!(
+            "Sync includes favorite commands. Update all devices to WqShell 0.1.4 or later first."
+        ))
 }
 
 pub(crate) fn quick_action(id: &'static str, cx: &App) -> Button {
@@ -1805,6 +1819,7 @@ impl SyncForm {
                 .when(self.running && in_dialog, |body| {
                     body.child(div().text_sm().child(t!("Synchronizing…")))
                 })
+                .when(in_dialog && ready && self.has_favorites && !self.running, |body| body.child(favorite_notice(cx)))
                 .when_some(self.status.clone().filter(|_| !self.pending_issue && (in_dialog || !self.editing_connection)), |body, (message, error)| {
                     body.child(
                         div()
