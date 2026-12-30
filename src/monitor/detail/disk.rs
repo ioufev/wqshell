@@ -3,13 +3,38 @@ use gpui_kit::{ScrollStrategy, UniformListScrollHandle, uniform_list};
 use std::cell::RefCell;
 use std::rc::Rc;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Coverage {
+    #[default]
+    Normal,
+    Denied,
+    Partial,
+    Failed,
+    Mount,
+    Empty,
+}
 #[derive(Clone, Debug)]
 struct Entry {
     path: String,
     kind: u8,
     bytes: Option<u64>,
+    coverage: Coverage,
 }
 impl Entry {
+    fn size_label(&self, busy: bool) -> String {
+        match self.coverage {
+            Coverage::Denied => tr("无权限", "No access").into(),
+            Coverage::Mount => tr("独立挂载", "Mount point").into(),
+            Coverage::Failed => tr("获取失败", "Unavailable").into(),
+            Coverage::Empty => format_bytes(0),
+            Coverage::Partial => self
+                .bytes
+                .map(|b| format!("≥ {}", format_bytes(b)))
+                .unwrap_or_else(|| tr("统计不完整", "Incomplete").into()),
+            Coverage::Normal if busy && self.dir() => "…".into(),
+            Coverage::Normal => self.bytes.map(format_bytes).unwrap_or_else(|| "—".into()),
+        }
+    }
     fn name(&self) -> &str {
         self.path.rsplit('/').next().unwrap_or_default()
     }
@@ -23,6 +48,8 @@ struct Listing {
     index: HashMap<String, usize>,
     total: Option<u64>,
     partial: bool,
+    device: Option<String>,
+    denied: bool,
     measured: std::collections::HashSet<usize>,
     inodes: std::collections::HashSet<String>,
 }
@@ -36,9 +63,33 @@ impl Listing {
         let Ok(line) = std::str::from_utf8(record) else {
             return false;
         };
+        if line == "!started" {
+            return true;
+        }
+        if line == "!denied" {
+            self.denied = true;
+            self.partial = true;
+            return true;
+        }
+        let mut coverage = Coverage::Normal;
         let (kind, line) = if let Some(rest) = line.strip_prefix('@') {
             let Some((k, value)) = rest.split_once('\t') else {
                 return false;
+            };
+            let k = if let Some((kind, dev)) = k.split_once('/') {
+                if value
+                    .split_once('\t')
+                    .is_some_and(|(_, path)| path == parent)
+                {
+                    self.device = Some(dev.to_owned());
+                    return true;
+                }
+                if self.device.as_deref() != Some(dev) {
+                    coverage = Coverage::Mount;
+                }
+                kind
+            } else {
+                k
             };
             if let Some((_, inode)) = k.split_once(':')
                 && !self.inodes.insert(inode.to_string())
@@ -50,7 +101,20 @@ impl Listing {
                     unit,
                 );
             }
-            (k.as_bytes().first().copied(), value)
+            let kind = match k.as_bytes().first().copied() {
+                Some(b'!' | b'e' | b'm') => {
+                    if coverage != Coverage::Mount {
+                        coverage = match k.as_bytes()[0] {
+                            b'!' => Coverage::Denied,
+                            b'm' => Coverage::Mount,
+                            _ => Coverage::Empty,
+                        };
+                    }
+                    Some(b'd')
+                }
+                other => other,
+            };
+            (kind, value)
         } else {
             (None, line)
         };
@@ -84,19 +148,102 @@ impl Listing {
             if self.index.contains_key(path) {
                 return false;
             }
+            if coverage == Coverage::Denied {
+                self.partial = true;
+            }
             self.index.insert(path.to_owned(), self.rows.len());
             self.rows.push(Entry {
                 path: path.into(),
                 kind,
-                bytes: (kind != b'd').then_some(bytes),
+                bytes: (kind != b'd' && coverage != Coverage::Mount).then_some(bytes),
+                coverage,
             });
         } else if let Some(&i) = self.index.get(path) {
-            self.rows[i].bytes = Some(bytes);
+            let row = &mut self.rows[i];
+            match row.coverage {
+                Coverage::Denied | Coverage::Mount => (),
+                Coverage::Empty => row.bytes = Some(0),
+                _ => row.bytes = Some(bytes),
+            }
             self.measured.insert(i);
         } else {
             return false;
         }
         true
+    }
+    fn counted_bytes(&self) -> Option<u64> {
+        if self.partial {
+            // A failed du can include the inode of an unreadable directory in the
+            // parent total. Only add entries for which we can show a measurement.
+            self.rows
+                .iter()
+                .filter_map(|r| r.bytes)
+                .reduce(u64::saturating_add)
+        } else if self.rows.is_empty() {
+            self.total.map(|_| 0)
+        } else {
+            self.total
+        }
+    }
+    fn shares(&self, busy: bool) -> bool {
+        !busy && !self.partial && self.counted_bytes().is_some_and(|n| n > 0)
+    }
+    // GNU, BSD and BusyBox use different diagnostic prefixes. Unattributed
+    // failures must never make a directory look completely measured.
+    fn error(&mut self, parent: &str, message: &str) {
+        self.partial = true;
+        let mut unknown = message.is_empty() || message.len() >= 8192;
+        for line in message.lines() {
+            let Some((path, reason)) = line.rsplit_once(": ") else {
+                unknown = true;
+                continue;
+            };
+            let Some(start) = path.find(parent) else {
+                unknown = true;
+                continue;
+            };
+            let path = path[start..]
+                .strip_suffix('\'')
+                .filter(|_| path[..start].ends_with('\''))
+                .unwrap_or(&path[start..]);
+            let denied = matches!(reason, "Permission denied" | "Operation not permitted");
+            if path == parent {
+                self.denied |= denied;
+                unknown = true;
+                continue;
+            }
+            let Some(relative) = path
+                .strip_prefix(parent.trim_end_matches('/'))
+                .and_then(|s| s.strip_prefix('/'))
+            else {
+                unknown = true;
+                continue;
+            };
+            let direct =
+                &path[..path.len() - relative.len() + relative.split('/').next().unwrap().len()];
+            let Some(&i) = self.index.get(direct) else {
+                unknown = true;
+                continue;
+            };
+            let r = &mut self.rows[i];
+            if direct == path {
+                r.coverage = if denied {
+                    Coverage::Denied
+                } else {
+                    Coverage::Failed
+                };
+                r.bytes = None;
+            } else if r.coverage == Coverage::Normal {
+                r.coverage = Coverage::Partial;
+            }
+        }
+        if unknown {
+            for r in &mut self.rows {
+                if r.dir() && r.coverage == Coverage::Normal {
+                    r.coverage = Coverage::Partial;
+                }
+            }
+        }
     }
     fn finish(&mut self, directories_only: bool) {
         if self.total.is_none() {
@@ -106,6 +253,10 @@ impl Listing {
             if !self.measured.contains(&i) && (!directories_only || r.dir()) {
                 // du reports a hard-linked inode only once. Never count the stat estimate again.
                 r.bytes = None;
+                if r.dir() && !matches!(r.coverage, Coverage::Mount | Coverage::Denied) {
+                    r.coverage = Coverage::Failed;
+                    self.partial = true;
+                }
             }
         }
         self.inodes = Default::default();
@@ -116,14 +267,20 @@ impl Listing {
 fn command(path: &str, sudo: bool) -> String {
     // Run both phases under the same identity. Pass paths as positional arguments.
     let script = r#"export LC_ALL=C
+exec </dev/null
+printf '!started\0'
 p=$1
 if test -L "$p" || ! test -d "$p"; then exit 1; fi
+if ! test -r "$p" || ! test -x "$p"; then printf '!denied\0'; exit 0; fi
 if du --version 2>/dev/null | grep -q GNU && find --version 2>/dev/null | grep -q GNU; then
-  find "$p" -mindepth 1 -maxdepth 1 -printf '@%y\t%b\t%p\0' || exit 1
+  find "$p" -maxdepth 1 -xdev \
+    \( -type d \( ! -readable -o ! -executable \) -printf '@!/%D\t%b\t%p\0' \) -o \
+    \( -type d -empty -printf '@e/%D\t%b\t%p\0' \) -o -printf '@%y/%D\t%b\t%p\0' || exit 1
   exec du -ax -B1 --max-depth=1 --null -- "$p"
 else
   cd "$p" || exit 1
   case "$(uname -s)" in Darwin|*BSD) bsd=1;; *) bsd=0;; esac
+  if test "$bsd" = 1; then dev=$(stat -f %d .) || exit 1; else dev=$(stat -c %d .) || exit 1; fi
   for f in .[!.]* ..?* *; do
     test -e "$f" || test -L "$f" || continue
     case "$f" in *[[:cntrl:]]*) exit 1;; esac
@@ -133,6 +290,18 @@ else
     else
       b=$(stat -c "%b %d:%i" "./$f") || exit 1
     fi
+    if test "$t" = d; then
+      case "$b" in
+        *" $dev:"*) if ! test -r "./$f" || ! test -x "./$f"; then t='!'
+          else
+            t=e
+            for child in "./$f"/.[!.]* "./$f"/..?* "./$f"/*; do
+              if test -e "$child" || test -L "$child"; then t=d; break; fi
+            done
+          fi;;
+        *) t=m;;
+      esac
+    fi
     printf '@%s:%s\t%s\t%s/%s\0' "$t" "${b#* }" "${b%% *}" "${p%/}" "$f"
   done
   printf 'KiB\0'
@@ -140,7 +309,14 @@ else
 fi"#;
     format!(
         "{}sh -c {} sh {}",
-        if sudo { "sudo -n -- " } else { "" },
+        if sudo {
+            format!(
+                "exec sudo -S -p {} -u root -- ",
+                shell_quote(wqshell_ssh::SUDO_PROMPT)
+            )
+        } else {
+            String::new()
+        },
         shell_quote(script),
         shell_quote(path)
     )
@@ -212,6 +388,22 @@ impl Detail {
                 self.disk.cache.pop_front();
             }
         }
+        // Crossing into another filesystem must also change the capacity and breadcrumbs.
+        let mount = self
+            .owner
+            .read(cx)
+            .metrics
+            .as_ref()
+            .and_then(|m| m.mounts.iter().find(|m| m.path == path))
+            .cloned();
+        if let Some(mount) = mount
+            && !matches!(&self.page,Page::Storage(Some(current)) if current.path==path)
+        {
+            self.page = Page::Storage(Some(mount));
+            self.inode.clear();
+            self.info.clear();
+            self.refresh(cx);
+        }
         self.path = path;
         self.selected = None;
         self.status.clear();
@@ -233,6 +425,69 @@ impl Detail {
         cx.notify();
     }
     pub(super) fn scan(&mut self, cx: &mut Context<Self>) {
+        self.start_scan(self.sudo, None, cx)
+    }
+    fn prompt_scan(&self, window: &mut Window, cx: &mut Context<Self>) {
+        use gpui_kit::component::{
+            dialog::{DialogAction, DialogButtonProps, DialogClose},
+            input::{InputContentType, InputState},
+        };
+        let input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(tr("远程 sudo 密码", "Remote sudo password"))
+        });
+        let focus = input.clone();
+        let view = cx.weak_entity();
+        let path = self.path.clone();
+        window.open_dialog(cx, move |dialog, _, _| {
+            let input = input.clone();
+            let field = input.clone();
+            let view = view.clone();
+            let path = path.clone();
+            crate::overlay::form(dialog)
+                .title(tr("使用 sudo 分析目录", "Scan directory with sudo"))
+                .width(px(410.))
+                .content(move |body, w, cx| {
+                    body.child(tr(
+                        "输入当前登录用户的密码，仅用于本次扫描。",
+                        "Enter the login user's password for this scan only.",
+                    ))
+                    .child(crate::dialog_input::form_input(&field, w, cx, |input| {
+                        input
+                            .id("disk-password")
+                            .content_type(InputContentType::Password)
+                    }))
+                })
+                .footer(
+                    DialogFooter::new()
+                        .child(
+                            DialogClose::new()
+                                .child(Button::new("cancel").outline().label(tr("取消", "Cancel"))),
+                        )
+                        .child(
+                            DialogAction::new().child(
+                                Button::new("scan-auth")
+                                    .primary()
+                                    .label(tr("重新扫描", "Rescan")),
+                            ),
+                        ),
+                )
+                .button_props(DialogButtonProps::default().on_ok(move |_, w, cx| {
+                    if input.read(cx).value().is_empty() {
+                        return false;
+                    }
+                    let _ = view.update(cx, |d, cx| {
+                        if d.path == path && d.valid(cx) && d.task.is_none() {
+                            let password = input.read(cx).value().to_string();
+                            input.update(cx, |i, cx| i.set_value("", w, cx));
+                            d.start_scan(true, Some(password), cx);
+                        }
+                    });
+                    true
+                }))
+        });
+        crate::dialog_input::focus_name_on_open(&focus, None, window, cx);
+    }
+    fn start_scan(&mut self, elevated: bool, password: Option<String>, cx: &mut Context<Self>) {
         self.task = None;
         if !self.valid(cx) || self.path.is_empty() {
             return;
@@ -241,19 +496,29 @@ impl Detail {
             self.status = tr("连接不可用", "Disconnected").into();
             return;
         };
-        let cmd = command(&self.path, self.sudo);
+        let cmd = command(&self.path, elevated);
+        let stream = if elevated {
+            writer.stream_sudo_stdout(cmd, password)
+        } else {
+            writer.stream_stdout(cmd)
+        };
+        let authorizing = elevated && !self.sudo;
+        if !elevated {
+            self.sudo = false;
+        }
         let path = self.path.clone();
         let data = Rc::new(RefCell::new(Listing::default()));
-        if self.disk.data.borrow().rows.is_empty() {
+        if !authorizing {
             self.disk.data = data.clone();
         }
+        self.selected = None;
         self.status = tr("正在统计…", "Scanning…").into();
         cx.notify();
         self.task = Some(cx.spawn(async move |weak, cx| {
             let timeout = cx.background_executor().timer(Duration::from_secs(120));
             let mut unit = 1;
             let operation = async {
-                let mut stream = writer.stream_stdout(cmd)?;
+                let mut stream = stream?;
                 let mut pending = Vec::new();
                 let mut received = 0;
                 let mut last = None;
@@ -303,24 +568,98 @@ impl Detail {
             };
             let _ = weak.update(cx, |d, cx| {
                 d.task = None;
+                if !d.valid(cx) || path != d.path {
+                    return;
+                }
+                if elevated
+                    && result
+                        .as_ref()
+                        .is_err_and(|e| e.is::<wqshell_ssh::SudoPasswordRequired>())
+                {
+                    d.status = tr("需要 sudo 授权", "sudo authentication required").into();
+                    d.sudo = false;
+                    d.disk.cache.clear();
+                    if !authorizing {
+                        d.disk.data.borrow_mut().partial = true;
+                    }
+                    let window = d.window;
+                    let view = cx.weak_entity();
+                    cx.defer(move |cx| {
+                        let _ = cx.update_window(window, |_, window, cx| {
+                            let _ = view.update(cx, |d, cx| {
+                                if d.valid(cx) && d.path == path && d.task.is_none() {
+                                    d.prompt_scan(window, cx)
+                                }
+                            });
+                        });
+                    });
+                    cx.notify();
+                    return;
+                }
                 let mut list = data.borrow_mut();
+                if let Err(e) = &result {
+                    list.error(&path, &e.to_string());
+                }
                 list.finish(unit == 1024);
-                list.partial |= result.is_err();
                 sort(&mut list, d.by_name, d.reverse);
-                d.status = if list.partial {
-                    let hint = tr(
-                        "统计不完整，请检查权限或使用 sudo",
-                        "Incomplete scan. Check permissions or use sudo.",
-                    );
-                    format!(
-                        "{} {}",
-                        hint,
-                        result.err().map(|e| e.to_string()).unwrap_or_default()
-                    )
+                let failed = list.rows.is_empty() && list.total.is_none() && !list.denied;
+                if d.sudo != elevated || failed {
+                    d.disk.cache.clear();
+                }
+                d.sudo = elevated && !failed;
+                let restricted = list
+                    .rows
+                    .iter()
+                    .filter(|r| r.coverage == Coverage::Denied)
+                    .count();
+                let root = d
+                    .owner
+                    .read(cx)
+                    .host
+                    .as_ref()
+                    .is_some_and(|h| h.username == "root");
+                d.status = if failed {
+                    let reason = result.err().map(|e| e.to_string()).unwrap_or_default();
+                    if reason.contains("sudo rejected") || reason.contains("incorrect password") {
+                        tr(
+                            "sudo 密码错误，请重试",
+                            "Incorrect sudo password. Try again.",
+                        )
+                        .into()
+                    } else {
+                        format!("{} {reason}", tr("扫描失败", "Scan failed"))
+                    }
+                } else if list.partial {
+                    let mut text = if list.denied {
+                        tr("无权访问此目录", "Access denied").into()
+                    } else if restricted > 0 {
+                        format!(
+                            "{restricted} {}",
+                            tr(
+                                "个目录无权限，统计不完整",
+                                "inaccessible folders · Incomplete scan"
+                            )
+                        )
+                    } else {
+                        tr("统计不完整", "Incomplete scan").into()
+                    };
+                    if !elevated
+                        && !root
+                        && (list.denied
+                            || restricted > 0
+                            || result
+                                .as_ref()
+                                .is_err_and(|e| e.to_string().contains("Permission denied")))
+                    {
+                        text.push_str(tr(" · 可使用 sudo 重新扫描", " · Rescan with sudo"));
+                    } else if let Err(err) = result {
+                        text.push_str(&format!(" · {err}"));
+                    }
+                    text
                 } else {
                     String::new()
                 };
-                if !list.rows.is_empty() || !list.partial {
+                if !failed || !authorizing {
                     d.disk.data = data.clone();
                 }
                 cx.notify();
@@ -531,15 +870,17 @@ impl Detail {
                     Button::new("sudo-du")
                         .small()
                         .outline()
+                        .disabled(busy)
                         .when(self.sudo, |b| b.primary())
                         .label("sudo")
-                        .tooltip(tr("免密 sudo 扫描", "Scan with non-interactive sudo"))
+                        .tooltip(if self.sudo {
+                            tr("以登录用户重新扫描", "Rescan as login user")
+                        } else {
+                            tr("使用 sudo 重新扫描", "Rescan with sudo")
+                        })
                         .on_click(cx.listener(|d, _, _, cx| {
-                            d.sudo = !d.sudo;
                             d.disk.cache.clear();
-                            d.disk.data = Default::default();
-                            d.selected = None;
-                            d.scan(cx);
+                            d.start_scan(!d.sudo, None, cx);
                         }))
                 },
             )
@@ -564,7 +905,11 @@ impl Detail {
                                 "Canceled · Results may be incomplete",
                             )
                             .into();
-                            d.disk.data.borrow_mut().partial = true;
+                            let mut data = d.disk.data.borrow_mut();
+                            if data.total.is_none() {
+                                data.error(&d.path, "");
+                                data.finish(false);
+                            }
                         } else {
                             d.disk.cache.clear();
                             d.refresh(cx);
@@ -574,12 +919,9 @@ impl Detail {
                     })),
             );
         let data = self.disk.data.borrow();
-        let total = data.total.unwrap_or_else(|| {
-            data.rows
-                .iter()
-                .filter_map(|e| e.bytes)
-                .fold(0u64, u64::saturating_add)
-        });
+        let shares = data.shares(busy);
+        let counted = data.counted_bytes();
+        let total = counted.unwrap_or_default();
         let used = mount.total.saturating_sub(mount.available);
         let rate = percentage(used, mount.total);
         let mut summary = visual::detail_section(cx).gap_2().child(
@@ -592,7 +934,17 @@ impl Detail {
                         .font_weight(gpui_kit::FontWeight::SEMIBOLD)
                         .child(self.path.clone()),
                 )
-                .child(format_bytes(total))
+                .child(if busy {
+                    tr("正在统计…", "Scanning…").to_string()
+                } else if data.denied {
+                    tr("无权限", "No access").into()
+                } else if counted.is_none() {
+                    "—".into()
+                } else if data.partial {
+                    format!("{} {}", tr("已统计", "Counted"), format_bytes(total))
+                } else {
+                    format_bytes(total)
+                })
                 .child(
                     Button::new("disk-info")
                         .small()
@@ -620,7 +972,7 @@ impl Detail {
             )));
         }
         let mut top = Vec::new();
-        if !busy && total > 0 {
+        if shares {
             for (i, r) in data.rows.iter().enumerate() {
                 if let Some(n) = r.bytes
                     && n > 0
@@ -672,7 +1024,7 @@ impl Detail {
                     .child(tr("其他", "Other"));
             }
             summary = summary.child(segments).child(legend);
-        } else {
+        } else if !data.partial && !busy {
             summary = summary.child(meter(rate, risk(rate))).child(
                 div().text_xs().text_color(muted).child(format!(
                     "{}   {rate:.1}%   {} {}",
@@ -691,6 +1043,9 @@ impl Detail {
         .into_iter()
         .enumerate()
         {
+            if i == 2 && !shares {
+                continue;
+            }
             let active = self.by_name == (i == 0);
             let arrow = if !active {
                 ""
@@ -735,7 +1090,16 @@ impl Detail {
                         .map_or(COLORS[5], |k| COLORS[k]);
                     let name = r.name().to_owned();
                     let bytes = r.bytes;
-                    let tip = r.path.clone();
+                    let label = r.size_label(busy);
+                    let tip = if r.coverage == Coverage::Partial {
+                        format!(
+                            "{} · {}",
+                            r.path,
+                            tr("仅统计可访问的内容", "Only accessible contents counted")
+                        )
+                    } else {
+                        r.path.clone()
+                    };
                     let click = view.clone();
                     let menu_view = view.clone();
                     let menu_row = r.clone();
@@ -768,24 +1132,36 @@ impl Detail {
                         )
                         .child(div().flex_1().truncate().child(name))
                         .child(
-                            div().w(px(110.)).text_right().child(
-                                bytes
-                                    .map(format_bytes)
-                                    .unwrap_or_else(|| if busy { "…" } else { "—" }.into()),
-                            ),
+                            div()
+                                .w(px(110.))
+                                .text_right()
+                                .when(
+                                    matches!(
+                                        r.coverage,
+                                        Coverage::Denied | Coverage::Partial | Coverage::Failed
+                                    ),
+                                    |v| v.text_color(cx.theme().warning),
+                                )
+                                .child(label),
                         )
-                        .child(
-                            h_flex()
-                                .gap_2()
-                                .w(px(160.))
-                                .child(div().flex_1().child(meter(
-                                    percentage(bytes.unwrap_or_default(), total),
-                                    color,
-                                )))
-                                .child(div().text_right().w(px(62.)).child(
-                                    bytes.map(|n| share(n, total)).unwrap_or_else(|| "—".into()),
-                                )),
-                        )
+                        .when(shares, |v| {
+                            v.child(
+                                h_flex()
+                                    .gap_2()
+                                    .w(px(160.))
+                                    .child(div().flex_1().child(meter(
+                                        percentage(bytes.unwrap_or_default(), total),
+                                        color,
+                                    )))
+                                    .child(
+                                        div().text_right().w(px(62.)).child(
+                                            bytes
+                                                .map(|n| share(n, total))
+                                                .unwrap_or_else(|| "—".into()),
+                                        ),
+                                    ),
+                            )
+                        })
                         .on_click(move |e, w, cx| {
                             let _ = click
                                 .update(cx, |d, cx| d.pick_disk(&r, e.click_count() == 2, w, cx));
@@ -854,7 +1230,14 @@ impl Detail {
             .child(summary)
             .child(header)
             .child(div().flex_1().min_h_0().overflow_hidden().child(list))
-            .child(div().text_color(muted).text_xs().truncate().child(footer));
+            .child(
+                div()
+                    .when(data.partial, |v| v.text_color(cx.theme().warning))
+                    .when(!data.partial, |v| v.text_color(muted))
+                    .text_xs()
+                    .truncate()
+                    .child(footer),
+            );
         panel
     }
 }
@@ -862,6 +1245,121 @@ impl Detail {
 #[cfg(test)]
 mod tests {
     use super::{Listing, risk, sort};
+    #[test]
+    fn access_denied_is_not_an_empty_directory() {
+        let mut list = Listing::default();
+        for row in [
+            "@d/11\t8\t/home",
+            "@!/11\t8\t/home/private",
+            "@d/11\t8\t/home/team",
+            "@e/11\t8\t/home/empty",
+            "@e/12\t8\t/home/other",
+            "4096\t/home/private",
+            "8192\t/home/team",
+            "4096\t/home/empty",
+            "20480\t/home",
+        ] {
+            list.record(row.as_bytes(), "/home", 1);
+        }
+        list.error("/home","du: cannot read directory '/home/private': Permission denied\ndu: cannot read directory '/home/team/nested': Permission denied");
+        list.finish(false);
+        assert!(!list.shares(false));
+        assert_eq!(list.counted_bytes(), Some(8192));
+        assert_eq!(list.rows[0].bytes, None);
+        assert_eq!(list.rows[0].coverage, super::Coverage::Denied);
+        assert_eq!(list.rows[1].size_label(false), "≥ 8.0 KiB");
+        assert_eq!(list.rows[2].size_label(false), "0 B");
+        assert_eq!(list.rows[3].coverage, super::Coverage::Mount);
+        assert_eq!(list.rows[3].bytes, None);
+    }
+    #[test]
+    fn scan_state_never_suggests_full_coverage_after_errors() {
+        let mut l = Listing::default();
+        l.record(b"!denied", "/home", 1);
+        l.finish(false);
+        assert!(l.denied && l.partial);
+        assert_eq!(l.counted_bytes(), None);
+        let mut empty = Listing::default();
+        empty.record(b"4096\t/empty", "/empty", 1);
+        empty.finish(false);
+        assert_eq!(empty.counted_bytes(), Some(0));
+        assert!(!empty.shares(false));
+        let mut l = Listing::default();
+        for row in ["@d\t8\t/one", "@d\t8\t/two", "8192\t/one", "12288\t/"] {
+            l.record(row.as_bytes(), "/", 1);
+        }
+        assert!(!l.shares(true));
+        l.error("/", "Timed out");
+        l.finish(false);
+        assert_eq!(l.rows[0].coverage, super::Coverage::Partial);
+        assert_eq!(l.rows[1].coverage, super::Coverage::Failed);
+        assert!(!l.shares(false));
+    }
+
+    #[test]
+    #[ignore = "uses local Debian and Alpine Docker images"]
+    fn multi_user_mounts_in_containers() {
+        for image in ["debian:trixie-slim", "alpine:3.22"] {
+            for user in ["nobody", "root"] {
+                let out = std::process::Command::new("docker")
+                    .args([
+                        "run",
+                        "--rm",
+                        "--pull=never",
+                        "--tmpfs",
+                        "/home/volume",
+                        image,
+                        "sh",
+                        "-ec",
+                        r#"
+mkdir -p /home/empty /home/me /home/private /home/shared/no
+echo hi >/home/private/hidden
+echo hi >/home/me/known
+echo hi >/home/shared/test
+chmod 700 /home/private /home/shared/no
+printf '%s' "$1" >/tmp/scan
+su -s /bin/sh "$2" -c "sh /tmp/scan"
+"#,
+                        "sh",
+                        &super::command("/home", false),
+                        user,
+                    ])
+                    .output()
+                    .unwrap();
+                assert_eq!(out.status.success(), user == "root", "{out:?}");
+                let mut list = Listing::default();
+                let mut unit = 1;
+                for row in out.stdout.split(|&b| b == 0).filter(|r| !r.is_empty()) {
+                    if row == b"KiB" {
+                        unit = 1024;
+                        continue;
+                    }
+                    if unit == 1 {
+                        list.record(row, "/home", unit);
+                    } else {
+                        for line in row.split(|&b| b == b'\n').filter(|r| !r.is_empty()) {
+                            list.record(line, "/home", unit);
+                        }
+                    }
+                }
+                if !out.status.success() {
+                    list.error("/home", &String::from_utf8_lossy(&out.stderr));
+                }
+                list.finish(unit == 1024);
+                let item = |name: &str| list.rows.iter().find(|r| r.name() == name).unwrap();
+                assert_eq!(item("volume").coverage, super::Coverage::Mount);
+                assert_eq!(item("empty").size_label(false), "0 B");
+                assert!(item("me").bytes.unwrap() > 0);
+                assert_eq!(list.shares(false), user == "root");
+                if user == "root" {
+                    assert!(item("private").bytes.unwrap() > 0);
+                } else {
+                    assert_eq!(item("private").coverage, super::Coverage::Denied);
+                    assert_eq!(item("shared").coverage, super::Coverage::Partial);
+                }
+            }
+        }
+    }
     #[test]
     fn scope_and_block_accounting() {
         let mut list = Listing::default();

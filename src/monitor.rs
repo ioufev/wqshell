@@ -2278,8 +2278,8 @@ this.pick(item.clone(),e.click_count() as usize,window,cx);
                             .tooltip(|_, cx| {
                                 cx.new(|_| {
                                     Tooltip::new(detail::tr(
-                                        "双击查看详情",
-                                        "Double-click for details",
+                                        "整个文件系统的容量 · 双击分析目录占用",
+                                        "Filesystem capacity · Double-click to analyze directories",
                                     ))
                                 })
                                 .into()

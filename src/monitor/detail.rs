@@ -90,6 +90,7 @@ struct Detail {
     status: String,
     path: String,
     disk: disk::Browser,
+    window: gpui_kit::AnyWindowHandle,
     sudo: bool,
 }
 impl MonitorPanel {
@@ -172,6 +173,7 @@ impl MonitorPanel {
                 status: String::new(),
                 path,
                 disk: Default::default(),
+                window: window.window_handle(),
                 sudo: false,
             };
             if matches!(d.page, Page::Storage(_)) {

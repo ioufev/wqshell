@@ -119,6 +119,12 @@ pub enum SessionEvent {
     },
 }
 
+enum StreamMode {
+    Combined,
+    Stdout,
+    Sudo(Option<zeroize::Zeroizing<String>>),
+}
+
 enum Command {
     Write(Vec<u8>),
     Resize {
@@ -146,7 +152,7 @@ enum Command {
     },
     Stream {
         command: String,
-        stdout_only: bool,
+        mode: StreamMode,
         events: mpsc::Sender<anyhow::Result<Vec<u8>>>,
     },
     ExecPty {
@@ -307,7 +313,7 @@ impl SessionWriter {
         &self,
         command: String,
     ) -> anyhow::Result<mpsc::Receiver<anyhow::Result<Vec<u8>>>> {
-        self.open_stream(command, false)
+        self.open_stream(command, StreamMode::Combined)
     }
 
     /// Stream binary stdout without mixing remote diagnostics into the payload.
@@ -315,19 +321,32 @@ impl SessionWriter {
         &self,
         command: String,
     ) -> anyhow::Result<mpsc::Receiver<anyhow::Result<Vec<u8>>>> {
-        self.open_stream(command, true)
+        self.open_stream(command, StreamMode::Stdout)
+    }
+
+    /// Stream binary output from a sudo command using SUDO_PROMPT on stderr.
+    /// Never write a password to a non-interactive (NOPASSWD) command.
+    pub fn stream_sudo_stdout(
+        &self,
+        command: String,
+        password: Option<String>,
+    ) -> anyhow::Result<mpsc::Receiver<anyhow::Result<Vec<u8>>>> {
+        self.open_stream(
+            command,
+            StreamMode::Sudo(password.map(zeroize::Zeroizing::new)),
+        )
     }
 
     fn open_stream(
         &self,
         command: String,
-        stdout_only: bool,
+        mode: StreamMode,
     ) -> anyhow::Result<mpsc::Receiver<anyhow::Result<Vec<u8>>>> {
         let (events, receiver) = mpsc::channel(16);
         self.cmd_tx
             .send(Command::Stream {
                 command,
-                stdout_only,
+                mode,
                 events,
             })
             .map_err(|_| anyhow!("the session is closed"))?;
@@ -1252,6 +1271,27 @@ impl std::error::Error for SudoPasswordRequired {}
 
 pub const SUDO_PROMPT: &str = "wqshell-sudo-network-password:";
 
+fn sudo_response(
+    stderr: &[u8],
+    password: &mut Option<zeroize::Zeroizing<String>>,
+    sent: bool,
+) -> anyhow::Result<Option<zeroize::Zeroizing<String>>> {
+    if !stderr
+        .windows(SUDO_PROMPT.len())
+        .any(|chunk| chunk == SUDO_PROMPT.as_bytes())
+    {
+        return Ok(None);
+    }
+    anyhow::ensure!(!sent, "sudo rejected the password");
+    let mut password = password.take().ok_or(SudoPasswordRequired)?;
+    anyhow::ensure!(
+        !password.contains(['\r', '\n', '\0']),
+        "invalid sudo password"
+    );
+    password.push('\n');
+    Ok(Some(password))
+}
+
 async fn exec_sudo<H: client::Handler<Error = anyhow::Error> + 'static>(
     handle: &Handle<H>,
     command: String,
@@ -1281,17 +1321,7 @@ async fn exec_sudo<H: client::Handler<Error = anyhow::Error> + 'static>(
                         "sudo diagnostic output is too large"
                     );
                     stderr.extend_from_slice(&data);
-                    if stderr
-                        .windows(SUDO_PROMPT.len())
-                        .any(|chunk| chunk == SUDO_PROMPT.as_bytes())
-                    {
-                        anyhow::ensure!(!sent, "sudo rejected the password");
-                        let mut password = password.take().ok_or(SudoPasswordRequired)?;
-                        anyhow::ensure!(
-                            !password.contains(['\r', '\n', '\0']),
-                            "invalid sudo password"
-                        );
-                        password.push('\n');
+                    if let Some(password) = sudo_response(&stderr, &mut password, sent)? {
                         channel.data(&mut password.as_bytes()).await?;
                         sent = true;
                         stderr.clear();
@@ -1372,7 +1402,7 @@ async fn exec_with_file<H: client::Handler<Error = anyhow::Error> + 'static>(
 async fn stream_command<H: client::Handler<Error = anyhow::Error>>(
     handle: &Handle<H>,
     command: String,
-    stdout_only: bool,
+    mut mode: StreamMode,
     events: mpsc::Sender<anyhow::Result<Vec<u8>>>,
 ) -> anyhow::Result<()> {
     let mut channel = tokio::time::timeout(Duration::from_secs(10), handle.channel_open_session())
@@ -1380,7 +1410,10 @@ async fn stream_command<H: client::Handler<Error = anyhow::Error>>(
         .context("SSH channel timed out")??;
     let result = async {
         channel.exec(true, command).await?;
-        channel.eof().await?;
+        if !matches!(mode, StreamMode::Sudo(_)) {
+            channel.eof().await?;
+        }
+        let mut sent = false;
         let mut status = None;
         let mut stderr = Vec::new();
         while let Some(message) = tokio::select! {
@@ -1388,11 +1421,26 @@ async fn stream_command<H: client::Handler<Error = anyhow::Error>>(
             message = channel.wait() => message,
         } {
             match message {
-                ChannelMsg::ExtendedData { data, .. } if stdout_only => {
+                ChannelMsg::ExtendedData { data, .. } if !matches!(mode, StreamMode::Combined) => {
                     let available = (8 * 1024usize).saturating_sub(stderr.len());
                     stderr.extend_from_slice(&data[..data.len().min(available)]);
+                    if let StreamMode::Sudo(password) = &mut mode {
+                        if let Some(line) = sudo_response(&stderr, password, sent)? {
+                            channel.data(&mut line.as_bytes()).await?;
+                            sent = true;
+                            stderr.clear();
+                        } else if stderr.len() >= 8192 {
+                            bail!("sudo diagnostic output is too large");
+                        }
+                    }
                 }
                 ChannelMsg::Data { data } | ChannelMsg::ExtendedData { data, .. } => {
+                    // Once the payload starts, diagnostics can contain arbitrary filenames.
+                    if matches!(mode, StreamMode::Sudo(_)) {
+                        mode = StreamMode::Stdout;
+                        channel.eof().await?;
+                        stderr.clear();
+                    }
                     if events.send(Ok(data.to_vec())).await.is_err() {
                         return Ok(());
                     }
@@ -1595,10 +1643,10 @@ async fn pump<H: client::Handler<Error = anyhow::Error> + 'static>(
                         let _ = reply.send(exec_sudo(&handle, command, password).await);
                     });
                 }
-                Some(Command::Stream { command, stdout_only, events }) => {
+                Some(Command::Stream { command, mode, events }) => {
                     let handle = Arc::clone(&handle);
                     tokio::spawn(async move {
-                        if let Err(error) = stream_command(&handle, command, stdout_only, events.clone()).await {
+                        if let Err(error) = stream_command(&handle, command, mode, events.clone()).await {
                             let _ = events.send(Err(error)).await;
                         }
                     });
@@ -1935,6 +1983,33 @@ mod tests {
             ConnectionFailure::from_error(&error).unwrap().stage,
             ConnectionStage::Tcp
         );
+    }
+
+    #[test]
+    fn sudo_input_only_after_complete_prompt() {
+        let prompt = super::SUDO_PROMPT.as_bytes();
+        let mut input = Some(zeroize::Zeroizing::new(String::from("test")));
+        assert!(
+            super::sudo_response(&prompt[..prompt.len() - 1], &mut input, false)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            super::sudo_response(prompt, &mut None, false)
+                .unwrap_err()
+                .is::<super::SudoPasswordRequired>()
+        );
+        assert_eq!(
+            super::sudo_response(prompt, &mut input, false)
+                .unwrap()
+                .unwrap()
+                .as_str(),
+            "test\n"
+        );
+        assert!(input.is_none());
+        assert!(super::sudo_response(prompt, &mut input, true).is_err());
+        let mut multiline = Some(zeroize::Zeroizing::new(String::from("bad\ninput")));
+        assert!(super::sudo_response(prompt, &mut multiline, false).is_err());
     }
 
     #[test]
