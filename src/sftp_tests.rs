@@ -78,9 +78,15 @@ fn remote_names_reject_path_segments_and_empty_values() {
 fn transfer_log_keeps_progress_and_completion_with_the_owning_transfer() {
     let mut log = TransferLog::default();
     let id = log.begin("notes.txt".into(), "web-1".into(), true, 100, None);
-    log.progress(id + 1, 90);
+    let mut stale = log.active.clone().unwrap();
+    stale.id = id + 1;
+    stale.transferred = 90;
+    assert!(!log.publish(stale));
     assert_eq!(log.active.as_ref().unwrap().transferred, 0);
-    log.progress(id, 40);
+    log.active
+        .as_mut()
+        .unwrap()
+        .sample(40, std::time::Instant::now());
     log.finish(id + 1, Some(90), None, false);
     assert!(log.active.is_some());
     assert!(log.history.is_empty());
@@ -113,10 +119,10 @@ fn transfer_log_keeps_progress_and_completion_with_the_owning_transfer() {
 #[test]
 fn transfer_progress_calculates_percentage_speed_and_eta() {
     let mut log = TransferLog::default();
-    let id = log.begin("archive.tar".into(), "web-1".into(), false, 1000, None);
+    log.begin("archive.tar".into(), "web-1".into(), false, 1000, None);
     let active = log.active.as_mut().unwrap();
-    active.started = std::time::Instant::now() - std::time::Duration::from_secs(2);
-    log.progress(id, 250);
+    active.sample_at = std::time::Instant::now() - std::time::Duration::from_secs(2);
+    active.sample(250, std::time::Instant::now());
     let active = log.active.as_ref().unwrap();
     assert_eq!(super::transfer_percent(active), 25.);
     assert!((active.speed - 125.).abs() < 1.);
@@ -1146,6 +1152,9 @@ async fn pause_stops_worker_keeps_checkpoint_and_skips_batch_retry() {
     log.active_job = Some(task.job.clone());
     let worker = tokio::spawn(std::future::pending::<()>());
     log.set_cancel(worker.abort_handle());
+    let mut snapshot = log.active.clone().unwrap();
+    snapshot.transferred = 50;
+    assert!(log.publish(snapshot));
     log.pause(id + 1);
     assert!(!log.pausing);
     log.pause(id);
@@ -1153,6 +1162,10 @@ async fn pause_stops_worker_keeps_checkpoint_and_skips_batch_retry() {
     assert!(!log.complete_pause(id + 1));
     assert!(log.complete_pause(id));
     assert!(log.active.is_none() && log.history.is_empty());
+    assert_eq!(
+        task.job.observed.load(std::sync::atomic::Ordering::Relaxed),
+        50
+    );
     assert!(!log.scheduled(&task.job));
     assert!(std::sync::Arc::ptr_eq(
         &log.pending_files[0].checkpoint,
@@ -1249,4 +1262,63 @@ fn discard_offline_download_preserves_other_jobs(cx: &mut gpui_kit::TestAppConte
         log.discard(&job);
         assert!(log.cleanup_errors.is_empty() && log.pending_files.is_empty());
     });
+}
+
+#[test]
+fn resume_excludes_previous_bytes_and_stalls_expire_eta() {
+    use super::TransferUpdate::*;
+    use std::time::{Duration, Instant};
+    let mut log = TransferLog::default();
+    log.begin("image".into(), "server".into(), true, 10000, None);
+    let state = log.active.as_mut().unwrap();
+    let now = Instant::now();
+    state.apply(Offset(8000), now);
+    assert_eq!(super::transfer_percent(state), 80.);
+    assert_eq!(super::transfer_eta(state), None);
+    state.apply(Bytes(8500), now + Duration::from_secs(1));
+    assert_eq!(state.speed, 500.);
+    assert_eq!(super::transfer_eta(state), Some(3));
+    state.apply(Bytes(8600), now + Duration::from_secs(2));
+    assert!(state.speed > 100. && state.speed < 500.);
+    state.display_sample(now + Duration::from_secs(5));
+    assert_eq!(super::transfer_eta(state), None);
+    state.apply(UploadSize(50), now + Duration::from_secs(6));
+    assert_eq!((state.offset, state.transferred, state.total), (0, 0, 50));
+    assert_eq!(state.speed, 0.);
+}
+
+#[test]
+fn burst_progress_retains_latest_offset_and_completion() {
+    use super::TransferUpdate::*;
+    let mut log = TransferLog::default();
+    let id = log.begin("archive".into(), "server".into(), false, 10000, None);
+    let (tx, rx) = tokio::sync::watch::channel(log.active.clone().unwrap());
+    let sender = super::ProgressSender(tx);
+    sender.send(Offset(5000));
+    for n in 5001..=10000 {
+        sender.send(Bytes(n));
+    }
+    drop(sender);
+    assert!(log.publish(rx.borrow().clone()));
+    assert_eq!(log.active.as_ref().unwrap().transferred, 10000);
+    log.finish(id, Some(10000), None, false);
+    assert_eq!(log.history[0].offset, 5000);
+    assert_eq!(log.history[0].bytes, 10000);
+    assert!(!log.publish(rx.borrow().clone()));
+}
+
+#[test]
+fn cleaning_jobs_cannot_retry_and_resume_clears_cleanup_warning() {
+    let mut log = TransferLog::default();
+    let file = queue_file("file");
+    log.remember(file.clone());
+    log.failed.push(file.job.clone());
+    log.cleaning.push(file.job.clone());
+    assert!(log.retryable().is_empty());
+    log.cleaning.clear();
+    log.cleanup_failed(&file.job, "retry".into());
+    assert_eq!(log.retryable().len(), 1);
+    log.remember(file);
+    assert!(log.cleanup_errors.is_empty());
+    assert!(log.retryable().is_empty());
 }

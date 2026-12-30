@@ -50,6 +50,8 @@ impl Drop for Journal {
     }
 }
 pub(super) struct Journal {
+    // Display only. Resume always uses the verified checkpoint, never this counter.
+    pub(super) observed: std::sync::atomic::AtomicU64,
     path: Option<PathBuf>,
     closed: std::sync::Mutex<bool>,
 }
@@ -66,6 +68,7 @@ impl Journal {
         }
         Some(Arc::new(Self {
             path,
+            observed: Default::default(),
             closed: Default::default(),
         }))
     }

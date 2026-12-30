@@ -5646,3 +5646,9 @@ _version: 2
 "Save as favorite command":
   en: "Save as favorite command"
   zh-CN: "收藏为常用命令"
+"Resumed at {size}":
+  en: "Resumed at {size}"
+  zh-CN: "从 {size} 续传"
+"Finishing transfer…":
+  en: Finishing transfer…
+  zh-CN: 正在完成传输…

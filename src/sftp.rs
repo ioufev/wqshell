@@ -182,8 +182,18 @@ struct TreeRow {
 
 enum TransferUpdate {
     UploadSize(u64),
+    Offset(u64),
     Bytes(u64),
     Phase(String),
+}
+
+// One latest snapshot per task. A fast SSH stream never queues a UI message per chunk.
+struct ProgressSender(tokio::sync::watch::Sender<TransferProgress>);
+impl ProgressSender {
+    fn send(&self, event: TransferUpdate) {
+        self.0
+            .send_modify(|state| state.apply(event, Instant::now()));
+    }
 }
 
 #[derive(Clone)]
@@ -195,12 +205,97 @@ struct TransferProgress {
     transferred: u64,
     total: u64,
     started: Instant,
+    sample_at: Instant,
+    sample_bytes: u64,
+    offset: u64,
     speed: f64,
     phase: Option<String>,
     download_path: Option<PathBuf>,
 }
 
 impl TransferProgress {
+    fn apply(&mut self, event: TransferUpdate, now: Instant) {
+        match event {
+            TransferUpdate::Offset(n) => {
+                self.offset = n;
+                self.baseline(n, now);
+            }
+            TransferUpdate::UploadSize(total) => {
+                self.total = total;
+                self.offset = 0;
+                self.phase = None;
+                self.baseline(0, now);
+            }
+            TransferUpdate::Phase(phase) => {
+                self.phase = Some(phase);
+                self.baseline(self.transferred, now);
+            }
+            TransferUpdate::Bytes(n) => self.sample(n, now),
+        }
+    }
+
+    fn baseline(&mut self, bytes: u64, now: Instant) {
+        self.transferred = bytes;
+        self.sample_bytes = bytes;
+        self.sample_at = now;
+        self.speed = 0.;
+    }
+
+    fn sample(&mut self, bytes: u64, now: Instant) {
+        if bytes < self.transferred {
+            self.offset = 0;
+            self.baseline(bytes, now);
+            return;
+        }
+        self.transferred = bytes;
+        let seconds = now.duration_since(self.sample_at).as_secs_f64();
+        if seconds < 0.25 {
+            return;
+        }
+        let delta = bytes - self.sample_bytes;
+        if delta == 0 {
+            if seconds >= 3. {
+                self.baseline(bytes, now);
+            }
+            return;
+        }
+        // Time-based smoothing keeps the estimate independent of SFTP chunk size.
+        let rate = delta as f64 / seconds;
+        self.speed = if self.speed == 0. || seconds >= 3. {
+            rate
+        } else {
+            self.speed + (rate - self.speed) * (1. - (-seconds / 1.5).exp())
+        };
+        self.sample_at = now;
+        self.sample_bytes = bytes;
+    }
+
+    fn display_sample(&mut self, now: Instant) {
+        if now.duration_since(self.sample_at).as_secs_f64() >= 3. {
+            self.speed = 0.;
+        } else if self.speed == 0. {
+            self.sample(self.transferred, now);
+        }
+    }
+
+    fn rate_label(&self) -> String {
+        if self.total > 0 && self.transferred >= self.total {
+            return t!("Finishing transfer…").into_owned();
+        }
+        if self.speed < 1. {
+            return t!("Calculating…").into_owned();
+        }
+        let mut label = format!("{}/s", format_size(self.speed.round() as u64));
+        if let Some(seconds) = transfer_eta(self) {
+            label.push_str(" · ");
+            label.push_str(&t!(
+                "{value} remaining",
+                value = format_transfer_duration(seconds)
+            ));
+        }
+        label
+    }
+
     fn phase_label(&self) -> Option<String> {
         let phase = self.phase.as_ref()?;
         Some(if self.upload || self.transferred == 0 {
@@ -219,6 +314,8 @@ struct TransferRecord {
     upload: bool,
     bytes: u64,
     finished: DateTime<Local>,
+    elapsed: u64,
+    offset: u64,
     download_path: Option<PathBuf>,
     error: Option<String>,
     offer_sudo: bool,
@@ -307,7 +404,8 @@ impl TransferLog {
         self.pending_files
             .iter()
             .filter(|p| {
-                p.elevated == self.file_view_elevated
+                !self.scheduled(&p.job)
+                    && p.elevated == self.file_view_elevated
                     && self.failed.iter().any(|j| Arc::ptr_eq(j, &p.job))
             })
             .cloned()
@@ -378,6 +476,9 @@ impl TransferLog {
             transferred: 0,
             total,
             started: Instant::now(),
+            sample_at: Instant::now(),
+            sample_bytes: 0,
+            offset: 0,
             speed: 0.,
             phase: None,
             download_path,
@@ -499,6 +600,8 @@ impl TransferLog {
     }
 
     fn remember(&mut self, transfer: PendingFileTransfer) {
+        self.cleanup_errors
+            .retain(|(j, _)| !Arc::ptr_eq(j, &transfer.job));
         self.failed.retain(|j| !Arc::ptr_eq(j, &transfer.job));
         self.pending_files
             .retain(|pending| !Arc::ptr_eq(&pending.job, &transfer.job));
@@ -511,16 +614,16 @@ impl TransferLog {
         }
     }
 
-    fn progress(&mut self, id: u64, transferred: u64) {
-        if let Some(active) = &mut self.active
-            && active.id == id
-        {
-            active.transferred = transferred;
-            let elapsed = active.started.elapsed().as_secs_f64();
-            if elapsed > 0. {
-                active.speed = transferred as f64 / elapsed;
-            }
+    fn publish(&mut self, snapshot: TransferProgress) -> bool {
+        if self.active.as_ref().map(|a| a.id) != Some(snapshot.id) {
+            return false;
         }
+        if let Some(job) = &self.active_job {
+            job.observed
+                .store(snapshot.transferred, std::sync::atomic::Ordering::Relaxed);
+        }
+        self.active = Some(snapshot);
+        true
     }
 
     fn clear_history(&mut self) {
@@ -551,8 +654,10 @@ impl TransferLog {
                 name: active.name,
                 host: active.host,
                 upload: active.upload,
-                bytes: bytes.unwrap_or(0),
+                bytes: bytes.unwrap_or(active.transferred),
                 finished: Local::now(),
+                elapsed: active.started.elapsed().as_secs(),
+                offset: active.offset,
                 download_path: active.download_path.filter(|_| error.is_none()),
                 error,
                 offer_sudo,
@@ -2315,7 +2420,7 @@ impl SftpView {
                 let plan = plan.clone();
                 move |progress| async move {
                     packed_upload::upload(&sftp, &plan, &items, overwrite, |update| {
-                        let _ = progress.send(update);
+                        progress.send(update);
                     })
                     .await
                 }
@@ -2900,8 +3005,14 @@ impl SftpView {
             transfer.total,
             (!transfer.upload).then(|| transfer.local.clone()),
             move |progress| async move {
+                // Resumable copies first report the verified checkpoint, before any new I/O.
+                let mut first = true;
                 let report = |bytes| {
-                    let _ = progress.send(TransferUpdate::Bytes(bytes));
+                    progress.send(if std::mem::take(&mut first) {
+                        TransferUpdate::Offset(bytes)
+                    } else {
+                        TransferUpdate::Bytes(bytes)
+                    });
                 };
                 let mut checkpoint = transfer.checkpoint.lock().await;
                 if let FileCheckpoint::Saved(saved) = &*checkpoint {
@@ -2928,7 +3039,7 @@ impl SftpView {
                     FileCheckpoint::Archive(state) => {
                         state
                             .run(&sftp, &transfer.remote, &transfer.local, |event| {
-                                let _ = progress.send(event);
+                                progress.send(event);
                             })
                             .await
                     }
@@ -2963,7 +3074,7 @@ impl SftpView {
         upload: bool,
         total: u64,
         download_path: Option<PathBuf>,
-        transfer: impl FnOnce(tokio::sync::mpsc::UnboundedSender<TransferUpdate>) -> F + Send + 'static,
+        transfer: impl FnOnce(ProgressSender) -> F + Send + 'static,
         retry_drop: Option<(DroppedUpload, AnyWindowHandle)>,
         resumable: bool,
         cx: &mut Context<Self>,
@@ -3006,11 +3117,17 @@ impl SftpView {
         });
         self.transfer_id = Some(id);
         self.status = None;
-        let (progress_tx, mut progress_rx) =
-            tokio::sync::mpsc::unbounded_channel::<TransferUpdate>();
+        let (progress_tx, mut progress_rx) = tokio::sync::watch::channel(
+            transfers
+                .read(cx)
+                .active
+                .clone()
+                .expect("just started transfer"),
+        );
+        let final_progress = progress_rx.clone();
         let (tx, rx) = tokio::sync::oneshot::channel();
         let transfer_task = self.runtime.spawn(async move {
-            let result = transfer(progress_tx).await;
+            let result = transfer(ProgressSender(progress_tx)).await;
             let _ = tx.send(result);
         });
         transfers.update(cx, |log, cx| {
@@ -3018,38 +3135,43 @@ impl SftpView {
             cx.notify();
         });
         cx.spawn(async move |this, cx| {
-            while let Some(update) = progress_rx.recv().await {
-                let updated = this.update(cx, |this, cx| {
-                    let transfers = this.transfers.clone();
-                    if this.transfer_id == Some(id) {
-                        transfers.update(cx, |log, cx| {
-                            match update {
-                                TransferUpdate::Bytes(bytes) => log.progress(id, bytes),
-                                TransferUpdate::UploadSize(total) => {
-                                    if let Some(active) = log.active.as_mut().filter(|t| t.id == id)
-                                    {
-                                        active.total = total;
-                                        active.transferred = 0;
-                                        active.phase = None;
-                                        active.started = Instant::now();
-                                    }
-                                }
-                                TransferUpdate::Phase(phase) => {
-                                    if let Some(active) =
-                                        log.active.as_mut().filter(|active| active.id == id)
-                                    {
-                                        active.phase = Some(phase);
-                                    }
-                                }
-                            }
-                            cx.notify();
-                        });
-                    }
-                    cx.notify();
-                });
-                if updated.is_err() {
+            // Refresh at most eight times per second, sleeping once an idle rate expires.
+            let mut ticking = false;
+            loop {
+                if !ticking && progress_rx.changed().await.is_err() {
                     break;
                 }
+
+                let mut state = progress_rx.borrow_and_update().clone();
+
+                state.display_sample(Instant::now());
+                ticking = state.speed > 0.
+                    || state.sample_bytes != state.transferred
+                        && state.sample_at.elapsed().as_secs() < 3;
+                let ok = this.update(cx, |this, cx| {
+                    if this.transfer_id != Some(id) {
+                        return false;
+                    }
+                    this.transfers.update(cx, |log, cx| {
+                        let changed = log.active.as_ref().is_some_and(|a| {
+                            a.transferred != state.transferred
+                                || a.phase != state.phase
+                                || a.speed != state.speed
+                                || a.total != state.total
+                                || a.offset != state.offset
+                        });
+                        if changed && log.publish(state) {
+                            cx.notify();
+                        }
+                    });
+                    true
+                });
+                if !matches!(ok, Ok(true)) {
+                    return;
+                }
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(125))
+                    .await;
             }
         })
         .detach();
@@ -3076,6 +3198,10 @@ impl SftpView {
                 if this.transfer_id != Some(id) {
                     return;
                 }
+                // Drain even short transfers and cancellations before the final UI tick.
+                this.transfers.update(cx, |log, _| {
+                    log.publish(final_progress.borrow().clone());
+                });
                 if aborted && this.transfers.read(cx).pausing {
                     this.transfer_id = None;
                     this.transfers.update(cx, |log, cx| {
@@ -4465,11 +4591,11 @@ fn render_transfer_popover(
         };
         button
             .tooltip(format!(
-                "{}  {}  {}  {}/s",
+                "{}  {}  {}  {}",
                 active.name,
                 log.activity_label().unwrap_or_default(),
                 progress,
-                format_size(active.speed.round() as u64)
+                active.rate_label()
             ))
             .child(
                 gpui_kit::component::progress::ProgressCircle::new("transfer-ring")
@@ -4488,6 +4614,8 @@ fn render_transfer_popover(
                         .text_color(cx.theme().primary),
                     ),
             )
+    } else if !log.reconnect_jobs.is_empty() {
+        button.loading(true).tooltip(t!("Reconnecting…"))
     } else if !log.failed.is_empty()
         || !log.cleanup_errors.is_empty()
         || log.history.first().is_some_and(|r| r.error.is_some())
@@ -4503,16 +4631,23 @@ fn render_transfer_popover(
                 .size(px(16.))
                 .text_color(cx.theme().warning),
         )
-    } else if log
+    } else if let Some(record) = log
         .history
         .first()
-        .is_some_and(|r| (Local::now() - r.finished).num_seconds() < 2)
+        .filter(|r| (Local::now() - r.finished).num_seconds() < 2)
     {
-        button.tooltip(t!("Transfer list")).child(
-            Icon::new(IconName::Check)
-                .size(px(16.))
-                .text_color(visual::success_icon(cx)),
-        )
+        button
+            .tooltip(format!(
+                "{} · {} · {}",
+                t!("Transfer completed"),
+                record.name,
+                format_size(record.bytes)
+            ))
+            .child(
+                Icon::new(IconName::Check)
+                    .size(px(16.))
+                    .text_color(visual::success_icon(cx)),
+            )
     } else {
         button.icon(IconName::List).tooltip(t!("Transfer list"))
     };
@@ -4766,28 +4901,26 @@ impl TransferLog {
                                             }),
                                     ),
                             )
-                            .when(!compact, |item| {
-                                item.child(
-                                    h_flex()
-                                        .items_center()
-                                        .gap_3()
-                                        .text_xs()
-                                        .text_color(cx.theme().muted_foreground)
-                                        .child(transfer.host.clone())
-                                        .child(format!(
-                                            "{}/s",
-                                            format_size(transfer.speed.round() as u64)
-                                        ))
-                                        .child(match transfer_eta(&transfer) {
-                                            Some(seconds) => t!(
-                                                "{value} remaining",
-                                                value = format_transfer_duration(seconds)
+                            .child(
+                                h_flex()
+                                    .items_center()
+                                    .gap_3()
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .when(!compact, |row| row.child(transfer.host.clone()))
+                                    .when(transfer.offset > 0, |row| {
+                                        row.child(
+                                            t!(
+                                                "Resumed at {size}",
+                                                size = format_size(transfer.offset)
                                             )
                                             .into_owned(),
-                                            None => t!("Calculating…").into_owned(),
-                                        }),
-                                )
-                            })
+                                        )
+                                    })
+                                    .when(transfer.speed > 0. || transfer.phase.is_none(), |row| {
+                                        row.child(transfer.rate_label())
+                                    }),
+                            )
                             .child(
                                 Progress::new("active-transfer")
                                     .small()
@@ -4797,6 +4930,16 @@ impl TransferLog {
                 } else {
                     this
                 }
+            })
+            .when(!self.reconnect_jobs.is_empty(), |list| {
+                list.child(
+                    div()
+                        .px_3()
+                        .py_1()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(t!("Reconnecting…")),
+                )
             })
             .when(!self.retryable().is_empty(), |list| {
                 let view = self.file_view.clone();
@@ -4877,6 +5020,8 @@ impl TransferLog {
                                 let discard = resume_log.clone();
                                 let remove = discard.clone();
                                 let remove_job = job.clone();
+                                let observed =
+                                    job.observed.load(std::sync::atomic::Ordering::Relaxed);
                                 let paths =
                                     format!("{} ↔ {}", pending.local.display(), pending.remote);
                                 let cleanup = self
@@ -4895,6 +5040,22 @@ impl TransferLog {
                                                 row.pl(px(visual::TOOL_CONTENT_LEFT))
                                             })
                                             .py_1()
+                                            .when(observed > 0, |row| {
+                                                row.child(
+                                                    div()
+                                                        .text_xs()
+                                                        .text_color(cx.theme().muted_foreground)
+                                                        .child(if pending.total > 0 {
+                                                            format!(
+                                                                "{} / {}",
+                                                                format_size(observed),
+                                                                format_size(pending.total)
+                                                            )
+                                                        } else {
+                                                            format_size(observed)
+                                                        }),
+                                                )
+                                            })
                                             .child(div().text_xs().child(if failed {
                                                 t!("Failed")
                                             } else {
@@ -5045,9 +5206,25 @@ impl TransferLog {
                                 .map(|err| format!("{direction} · {err}"))
                                 .unwrap_or_else(|| {
                                     format!(
-                                        "{direction} · {destination} · {} · {}",
+                                        "{direction} · {destination} · {} · {} · {}{}",
                                         format_size(record.bytes),
-                                        record.finished.format("%H:%M:%S")
+                                        record.finished.format("%H:%M:%S"),
+                                        if record.elapsed == 0 {
+                                            "<1s".to_string()
+                                        } else {
+                                            format_transfer_duration(record.elapsed)
+                                        },
+                                        if record.offset > 0 {
+                                            format!(
+                                                " · {}",
+                                                t!(
+                                                    "Resumed at {size}",
+                                                    size = format_size(record.offset)
+                                                )
+                                            )
+                                        } else {
+                                            String::new()
+                                        }
                                     )
                                 });
                             let sudo_view = if record.offer_sudo && idle && !self.file_view_elevated

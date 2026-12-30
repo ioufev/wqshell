@@ -131,9 +131,14 @@ impl Folder {
         update(TransferUpdate::Phase(
             t!("Downloading with SFTP…").into_owned(),
         ));
+        let mut first = true;
         self.direct
             .run_inner(sftp, remote, local, self.conflict, |n| {
-                update(TransferUpdate::Bytes(n))
+                update(if std::mem::take(&mut first) {
+                    TransferUpdate::Offset(n)
+                } else {
+                    TransferUpdate::Bytes(n)
+                })
             })
             .await
     }
