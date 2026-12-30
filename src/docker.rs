@@ -276,6 +276,11 @@ impl DockerAccess {
         self.clear(cx);
     }
 
+    pub(crate) fn sample_key(&self, elevated: bool, cx: &App) -> Option<(u64, u64)> {
+        let t = self.terminal.read(cx);
+        (self.elevated() == elevated && t.is_connected())
+            .then(|| (t.session_generation(), self.port_epoch))
+    }
     pub(crate) fn elevated(&self) -> bool {
         self.grant.is_some()
     }

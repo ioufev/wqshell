@@ -533,7 +533,7 @@ fn heading(label: &'static str, value: String, color: u32) -> Div {
         )
 }
 fn axis_peak(raw: f32, unit: &str) -> f32 {
-    if unit == "%" {
+    if unit == "%" && raw <= 100. {
         return 100.;
     }
     let scale = if unit == "B/s" {
@@ -544,7 +544,7 @@ fn axis_peak(raw: f32, unit: &str) -> f32 {
     let step = 10f32.powf((raw.max(1.) / scale).log10().floor()) * scale;
     (raw / step).ceil().max(1.) * step
 }
-fn chart(
+pub(crate) fn chart(
     key: &'static str,
     values: Vec<(f32, Option<f32>)>,
     span: u64,
@@ -553,15 +553,12 @@ fn chart(
     now: Instant,
     upload: Option<Vec<f32>>,
 ) -> Div {
-    let peak = if unit == "%" {
-        100.
-    } else {
-        values
-            .iter()
-            .filter_map(|x| x.1)
-            .chain(upload.iter().flatten().copied())
-            .fold(1., f32::max)
-    };
+    let peak = values
+        .iter()
+        .filter_map(|x| x.1)
+        .chain(upload.iter().flatten().copied())
+        .fold(1., f32::max);
+
     let peak = axis_peak(peak, unit);
     let width = values.first().map_or(span as f32, |x| x.0.max(1.));
     let fmt = move |n: f32| {
@@ -689,7 +686,7 @@ fn chart(
                         .left_1()
                         .text_xs()
                         .text_color(Hsla::from(rgb(color)).opacity(0.85))
-                        .child(if unit == "%" {
+                        .child(if unit == "%" && peak <= 100. {
                             "100%".into()
                         } else {
                             fmt(peak)

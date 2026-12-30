@@ -552,6 +552,7 @@ impl ProcessUids {
 
 #[derive(Clone, Debug)]
 pub(crate) struct ProcessInfo {
+    pub(crate) docker_id: Option<String>,
     pub(crate) pressure: crate::monitor::Pressure,
     pub(crate) pid: u32,
     pub(crate) user: String,
@@ -2694,7 +2695,11 @@ impl Workspace {
                                 }
                             }
                         }
+                        let discover = rows.iter().any(|r| r.docker_id.is_some());
                         state.process_rows = rows;
+                        if discover {
+                            this.refresh_published(tab_id, false, cx);
+                        }
                     }
                     cx.notify();
                 }
@@ -6649,12 +6654,13 @@ impl Workspace {
     }
 
     fn open_process_detail(
-        &self,
+        &mut self,
         tab_id: usize,
         process: ProcessInfo,
         window: &mut Window,
-        cx: &mut App,
+        cx: &mut Context<Self>,
     ) {
+        let owner = cx.weak_entity();
         let query = self
             .tool_states
             .get(&tab_id)
@@ -6668,14 +6674,20 @@ impl Workspace {
         let details = cx.new(|_| if query.is_some() { None } else { Some(None) });
         if let Some(receiver) = query {
             let details = details.downgrade();
+            let source = owner.clone();
             let handle = window.window_handle();
             let timer = cx.background_executor().timer(Duration::from_secs(10));
-            cx.spawn(async move |cx| {
+            cx.spawn(async move |_, cx| {
                 let result = await_remote_output(receiver, timer)
                     .await
                     .ok()
                     .and_then(|output| ProcessDetail::parse(&output));
                 let _ = cx.update(|cx| {
+                    if result.as_ref().is_some_and(|d| d.docker_id.is_some())
+                        && details.upgrade().is_some()
+                    {
+                        let _ = source.update(cx, |ws, cx| ws.refresh_published(tab_id, false, cx));
+                    }
                     if details
                         .update(cx, |details, cx| {
                             *details = Some(result);
@@ -6693,6 +6705,7 @@ impl Workspace {
         window.open_dialog(cx, move |dialog, window, cx| {
             let dialog = crate::overlay::panel(dialog);
             let process = process.clone();
+            let owner=owner.clone();
             let details = details.clone();
             let expanded = expanded.clone();
             let width = (window.viewport_size().width - px(56.)).clamp(px(0.), px(700.));
@@ -6958,6 +6971,9 @@ impl Workspace {
                                             ))
                                             .child(grid("runtime", &fields)),
                                     )
+                                    .when_some(detail.and_then(|d| d.docker_id.as_ref()), |body, id| {
+                                        body.child(process_container_section(&owner, tab_id, id, detail.and_then(|d| d.inner_pid), cx))
+                                    })
                                     .when(mapped, |body| {
                                         body.child(
                                             visual::detail_section(cx)
@@ -7289,6 +7305,12 @@ impl Workspace {
                                                 .gap_2()
                                                 .tooltip({
                                                     let mut command = process.command.clone();
+                                                    if let Some(id) = &process.docker_id {
+                                                        let label = state.published.lookup(id, cx, state)
+                                                            .map(|r| format!(" · {} · {}", r.mode, r.item.name))
+                                                            .unwrap_or_else(|| format!(" · Docker · {}", &id[..12]));
+                                                        command.push_str(&label);
+                                                    }
                                                     if let Some(hint) = process.pressure.hint() {
                                                         command.push_str(&format!(" · {hint}"));
                                                     }
@@ -7297,6 +7319,7 @@ impl Workspace {
                                                             .into()
                                                     }
                                                 })
+                                                .when(process.docker_id.is_some(),|row|row.child(Icon::new(IconName::Box).small().text_color(cx.theme().primary)))
                                                 .child(
                                                     div()
                                                         .max_w_full()
@@ -7829,7 +7852,100 @@ fn forward_rule_label(rule: &wqshell_hosts::ForwardRule) -> String {
     }
 }
 
+fn process_container_section(
+    owner: &WeakEntity<Workspace>,
+    tab_id: usize,
+    id: &str,
+    inner_pid: Option<u32>,
+    cx: &App,
+) -> Div {
+    let ws = owner.upgrade();
+    let state = ws
+        .as_ref()
+        .and_then(|ws| ws.read(cx).tool_states.get(&tab_id));
+    let runtime = state.and_then(|s| s.published.lookup(id, cx, s));
+    let mut section = visual::detail_section(cx).child(visual::detail_heading(
+        IconName::Box,
+        runtime.map_or("Docker".to_owned(), |r| r.mode.clone()),
+        cx,
+    ));
+    if let Some(r) = runtime {
+        let item = r.item.clone();
+        let source = owner.clone();
+        section = section.child(
+            h_flex()
+                .gap_2()
+                .child(
+                    Button::new("process-container")
+                        .small()
+                        .label(item.name.clone())
+                        .on_click(move |_, w, cx| {
+                            network_docker::inspect(&source, tab_id, &item, true, w, cx)
+                        }),
+                )
+                .child(div().flex_1().truncate().child(r.item.image.clone())),
+        );
+    } else {
+        section = section.child(
+            div()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(if state.is_some_and(|s| s.published.is_pending()) {
+                    t!("Loading Docker information")
+                } else {
+                    t!("Container unavailable on accessible Docker engines.")
+                }),
+        );
+    }
+    let copy = id.to_owned();
+    section.child(
+        h_flex()
+            .gap_2()
+            .child(
+                Button::new("process-container-copy")
+                    .small()
+                    .ghost()
+                    .icon(IconName::Copy)
+                    .label(id[..12].to_owned())
+                    .on_click(move |_, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))
+                    }),
+            )
+            .when_some(inner_pid, |line, pid| {
+                line.child(format!("{}  {pid}", t!("Container PID")))
+            }),
+    )
+}
+fn docker_group(raw: &str) -> Option<String> {
+    for line in raw.lines() {
+        let Some(path) = line.splitn(3, ':').nth(2) else {
+            continue;
+        };
+        let mut prev = "";
+        for part in path.split('/') {
+            let id = if prev == "docker" {
+                part
+            } else {
+                part.strip_prefix("docker-")
+                    .and_then(|v| v.strip_suffix(".scope"))
+                    .unwrap_or("")
+            };
+            if id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Some(id.into());
+            }
+            prev = part;
+        }
+    }
+    None
+}
 fn parse_processes(output: &str) -> Vec<ProcessInfo> {
+    let groups: HashMap<_, _> = output
+        .lines()
+        .filter_map(|l| {
+            let (pid, cg) = l.strip_prefix("---WQSHELL-CG---")?.split_once(' ')?;
+            Some((pid, docker_group(cg)?))
+        })
+        .collect();
     let total_memory = parse_process_memory(
         output
             .lines()
@@ -7857,6 +7973,7 @@ fn parse_processes(output: &str) -> Vec<ProcessInfo> {
                 let command = command.unwrap_or(name_or_command);
                 let memory = rss.parse::<u64>().ok()?.saturating_mul(1024);
                 return Some(ProcessInfo {
+                    docker_id: groups.get(pid).cloned(),
                     pressure: Default::default(),
                     pid: pid.parse().ok()?,
                     user: user.to_string(),
@@ -7881,6 +7998,7 @@ fn parse_processes(output: &str) -> Vec<ProcessInfo> {
             let command = fields.collect::<Vec<_>>().join(" ");
             let memory = rss.saturating_mul(1024);
             Some(ProcessInfo {
+                docker_id: None,
                 pressure: Default::default(),
                 uids: Default::default(),
                 pid,
@@ -7916,6 +8034,8 @@ fn terminal_directory_command(path: &str) -> String {
 }
 
 struct ProcessDetail {
+    docker_id: Option<String>,
+    inner_pid: Option<u32>,
     fields: [String; 12],
     command: String,
 }
@@ -7923,6 +8043,9 @@ struct ProcessDetail {
 impl ProcessDetail {
     fn parse(output: &str) -> Option<Self> {
         let (fields, command) = output.split_once("\n---WQSHELL-COMMAND---\n")?;
+        let (fields, metadata) = fields
+            .split_once("\n---WQSHELL-CG---\n")
+            .unwrap_or((fields, ""));
         let fields = fields
             .split('\n')
             .map(|field| field.trim().to_owned())
@@ -7931,6 +8054,8 @@ impl ProcessDetail {
             .ok()?;
         Some(Self {
             fields,
+            docker_id: docker_group(metadata),
+            inner_pid: metadata.lines().next().and_then(|v| v.parse().ok()),
             command: command.trim_end_matches('\n').to_owned(),
         })
     }
@@ -8015,9 +8140,11 @@ if [ -r /proc/$pid/cmdline ]; then
   command=${{command% }}
 fi
 [ -n "$command" ] || command=$(pfield "$pid" args)
+cg=$(cat /proc/$pid/cgroup 2>/dev/null || :)
+inner=$(awk '/^NSpid:/ && NF>2 {{print $NF}}' /proc/$pid/status 2>/dev/null || :)
 [ "$(identity)" = "$expected" ] || exit 3
 printf '%s\n' "$parent_name" "$state" "$started" "$elapsed" "$cpu_time" "$vsz" \
-  "$threads" "$tty" "$priority" "$nice" "$children" "$descendants" '---WQSHELL-COMMAND---' "$command"
+  "$threads" "$tty" "$priority" "$nice" "$children" "$descendants" '---WQSHELL-CG---' "$inner" "$cg" '---WQSHELL-COMMAND---' "$command"
 "#,
         pid = process.pid,
         expected = shell_quote(process.started.trim()),
@@ -8107,6 +8234,11 @@ if [ -r /proc/self/stat ]; then
       for (i=1;i<=4;i++) sub(/^[^ \t]+[ \t]*/, "")
       gsub(/\t/, " ", name)
       gsub(/\t/, " ")
+      group="/proc/" pid "/cgroup"
+      while ((getline cg < group)>0) {
+        if (cg ~ /\/docker[-\/][a-f0-9]+/) {print "---WQSHELL-CG---" pid " " cg;break}
+      }
+      close(group)
       record_user(pid,user,pid "\t",sprintf("\t%s\t%s\t%s\t%s\t%s",cpu,rss,stat[20],name,substr($0,1,4096)))
       if (++count>=32768) exit
     }
@@ -9099,6 +9231,7 @@ mod tests {
     #[test]
     fn process_signal_commands_validate_identity_and_escape_quotes() {
         let process = ProcessInfo {
+            docker_id: None,
             pressure: Default::default(),
             pid: 42,
             user: "deploy".into(),

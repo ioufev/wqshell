@@ -5722,3 +5722,48 @@ _version: 2
 "Installation was skipped on quit. Download again when tasks have finished.":
   en: "Installation was skipped on quit. Download again when tasks have finished."
   zh-CN: "上次退出时未能安装更新。请在任务结束后重新下载。"
+"Container PID":
+  en: "Container PID"
+  zh-CN: "容器内 PID"
+"Container unavailable on accessible Docker engines.":
+  en: "Container unavailable on accessible Docker engines."
+  zh-CN: "当前可访问的 Docker 引擎中未匹配到该容器，可能属于其他用户或已停止。"
+"Resources · 1 min":
+  en: "Resources · 1 min"
+  zh-CN: "资源用量 · 近 1 分钟"
+"Resource metrics unavailable":
+  en: "Resource metrics unavailable"
+  zh-CN: "暂时无法读取资源用量"
+"Sampling…":
+  en: "Sampling…"
+  zh-CN: "正在采样…"
+"Resume":
+  en: "Resume"
+  zh-CN: "继续"
+"Pause":
+  en: "Pause"
+  zh-CN: "暂停"
+"cores":
+  en: "cores"
+  zh-CN: "核"
+"Tasks":
+  en: "Tasks"
+  zh-CN: "任务数"
+"OOM kills":
+  en: "OOM kills"
+  zh-CN: "内存不足终止次数"
+"Throttled periods":
+  en: "Throttled periods"
+  zh-CN: "CPU 限流周期数"
+"Throttled time":
+  en: "Throttled time"
+  zh-CN: "累计限流时间"
+"Cache":
+  en: "Cache"
+  zh-CN: "缓存"
+"Read":
+  en: "Read"
+  zh-CN: "读取"
+"Write":
+  en: "Write"
+  zh-CN: "写入"

@@ -1,5 +1,6 @@
 //! Read-only Docker instance and container inspection for a terminal session.
 
+mod resources;
 use crate::visual::ToolbarButton as _;
 use std::{collections::HashSet, rc::Rc};
 
@@ -274,7 +275,7 @@ fn state_counts(rows: &[Summary]) -> [usize; 3] {
 
 #[derive(Clone)]
 struct DockerColumnDrag(usize);
-const CONTAINERS_WIDTHS: [f32; 4] = [190., 160., 170., 190.];
+const CONTAINERS_WIDTHS: [f32; 6] = [175., 140., 84., 108., 150., 170.];
 const IMAGES_WIDTHS: [f32; 5] = [190., 110., 125., 220., 95.];
 
 const SUMMARY_TEMPLATE: &str = r#"{{json .}}{{printf "	"}}{{json (.Label "com.docker.compose.project")}}{{printf "	"}}{{json (.Label "com.docker.compose.service")}}{{printf "	"}}{{json (.Label "com.docker.compose.project.working_dir")}}{{printf "	"}}{{json (.Label "com.docker.compose.project.config_files")}}"#;
@@ -317,6 +318,7 @@ const DETAIL_FIELDS: &[(&str, &str)] = &[
     ("user", ".Config.User"),
     ("workdir", ".Config.WorkingDir"),
     ("memory", ".HostConfig.Memory"),
+    ("cpuset", ".HostConfig.CpusetCpus"),
     ("nano_cpu", ".HostConfig.NanoCpus"),
     ("cpu_quota", ".HostConfig.CpuQuota"),
     ("cpu_period", ".HostConfig.CpuPeriod"),
@@ -613,7 +615,9 @@ pub(crate) struct DockerOverview {
     running_only: bool,
     show_images: bool,
     images: Option<Vec<ImageRow>>,
-    container_widths: [f32; 4],
+    container_widths: [f32; 6],
+    samples: Entity<resources::Samples>,
+    sort_resource: Option<(usize, bool)>,
     image_widths: [f32; 5],
     busy: bool,
     changing: bool,
@@ -681,6 +685,8 @@ impl DockerOverview {
             running_only: false,
             show_images: false,
             images: None,
+            samples: cx.new(|_| Default::default()),
+            sort_resource: None,
             container_widths: crate::columns::load("containers", CONTAINERS_WIDTHS),
             image_widths: crate::columns::load("images", IMAGES_WIDTHS),
             busy: false,
@@ -856,7 +862,7 @@ impl DockerOverview {
         }
         self.load_detail(id, window, cx);
         let view = cx.entity().clone();
-        inspection_dialog(window, cx, move |cx| {
+        inspection_dialog_live(window, cx, Some(self.access.clone()), move |cx| {
             let this = view.read(cx);
             let Some(data) = &this.detail else {
                 return if this.busy { None } else { Some(None) };
@@ -1036,7 +1042,7 @@ pub(crate) fn open_mapped_container(
         target,
         open,
     };
-    inspection_dialog(window, cx, move |cx| {
+    inspection_dialog_live(window, cx, Some(access), move |cx| {
         result
             .read(cx)
             .clone()
@@ -1231,13 +1237,23 @@ struct InspectionResize;
 
 type InspectionSnapshot = Option<Option<(Rc<(Value, Value)>, Option<InspectionActions>)>>;
 
+#[cfg(test)]
 fn inspection_dialog(
     window: &mut Window,
     cx: &mut App,
     read: impl Fn(&App) -> InspectionSnapshot + 'static,
 ) {
+    inspection_dialog_live(window, cx, None, read)
+}
+fn inspection_dialog_live(
+    window: &mut Window,
+    cx: &mut App,
+    access: Option<Entity<DockerAccess>>,
+    read: impl Fn(&App) -> InspectionSnapshot + 'static,
+) {
     let read = Rc::new(read);
     let scroll = ScrollHandle::new();
+    let samples = cx.new(|_| resources::Samples::default());
     let layout = cx.new(|_| InspectionLayout::default());
     let dimensions = Rc::new(std::cell::Cell::new((780., 610.)));
     window.open_dialog(cx, move |dialog, w, cx| {
@@ -1251,11 +1267,13 @@ fn inspection_dialog(
         let read = read.clone();
         let scroll = scroll.clone();
         let layout = layout.clone();
+        let samples = samples.clone();
+        let access = access.clone();
         dialog
             .title(t!("Container details"))
             .width(width)
             .bg(visual::detail_canvas(cx))
-            .content(move |body, _, cx| {
+            .content(move |body, w, cx| {
                 let mut footer = h_flex()
                     .flex_none()
                     .gap_2()
@@ -1269,7 +1287,28 @@ fn inspection_dialog(
                         }
                         let mut current = layout.read(cx).clone();
                         current.narrow = width < px(680.);
+                        let resources = if container["state"] == "running"
+                            && let (Some(a), Some(access)) = (&actions, &access)
+                        {
+                            resources::Samples::poll(
+                                &samples,
+                                access,
+                                resources::Source {
+                                    engine: a.engine,
+                                    instance: a.instance.clone(),
+                                    id: Some(a.id.clone()),
+                                    local: a.local,
+                                    elevated: a.elevated,
+                                },
+                                w,
+                                cx,
+                            );
+                            Some(resources::panel(&samples, container, &a.id, cx))
+                        } else {
+                            None
+                        };
                         DockerOverview::inspection_body(
+                            resources,
                             container,
                             image,
                             current,
@@ -1639,6 +1678,7 @@ impl DockerOverview {
     }
 
     fn inspection_body(
+        live: Option<Div>,
         container: &Value,
         image: &Value,
         layout: InspectionLayout,
@@ -1760,7 +1800,9 @@ impl DockerOverview {
                         ))
                     }),
             );
-        content = content.child(visual::container_banner(summary, cx));
+        content = content
+            .child(visual::container_banner(summary, cx))
+            .children(live);
         let (policy, explanation) = restart_policy(&container["restart"]);
         let runtime_row = |label, value: String| engine_detail_row(label, div().child(value), cx);
         content = content.child(
@@ -1830,19 +1872,7 @@ impl DockerOverview {
                 )
                 .when(expanded, |section| {
                     let memory = container["memory"].as_u64().filter(|size| *size > 0);
-                    let cpus = container["nano_cpu"]
-                        .as_u64()
-                        .filter(|cpus| *cpus > 0)
-                        .map(|cpus| cpus as f64 / 1_000_000_000.)
-                        .or_else(|| {
-                            let quota =
-                                container["cpu_quota"].as_u64().filter(|quota| *quota > 0)?;
-                            let period = container["cpu_period"]
-                                .as_u64()
-                                .filter(|period| *period > 0)
-                                .unwrap_or(100_000);
-                            Some(quota as f64 / period as f64)
-                        });
+                    let cpus = resources::cpu_limit(container);
                     section.child(
                         v_flex()
                             .id("docker-launch-fields")
@@ -2485,7 +2515,14 @@ impl DockerOverview {
             .get(self.active)
             .map(|(engine, instance)| (*engine, instance.id.clone(), container.id.clone()));
         let open_files = self.open_files.clone();
-        let [name_width, status_width, image_width, port_width] = self.container_widths;
+        let [
+            name_width,
+            status_width,
+            cpu_width,
+            memory_width,
+            image_width,
+            port_width,
+        ] = self.container_widths;
         let busy = self.busy;
         let has_menu = !busy
             && ((!actions.is_empty() && !self.elevated)
@@ -2612,6 +2649,8 @@ impl DockerOverview {
                             .child(container.status.clone()),
                     ),
             )
+            .child(self.samples.read(cx).cell(row, 2, cpu_width))
+            .child(self.samples.read(cx).cell(row, 3, memory_width))
             .child(Self::table_cell(image_width, container.image.clone()))
             .child(Self::table_cell(port_width, ports))
             .child(
@@ -2734,7 +2773,14 @@ impl DockerOverview {
                 t!("Size"),
             ]
         } else {
-            vec![t!("Name"), t!("Status"), t!("Image"), t!("Ports")]
+            vec![
+                t!("Name"),
+                t!("Status"),
+                t!("CPU"),
+                t!("Memory"),
+                t!("Image"),
+                t!("Ports"),
+            ]
         };
         let widths = if self.show_images {
             self.image_widths.as_slice()
@@ -2795,7 +2841,27 @@ impl DockerOverview {
                                     .truncate()
                                     .text_xs()
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .child(label),
+                                    .child(label)
+                                    .id(("stats-sort", index))
+                                    .when(!self.show_images && matches!(index, 2 | 3), |cell| {
+                                        cell.cursor_pointer()
+                                            .when_some(
+                                                self.sort_resource.filter(|v| v.0 == index),
+                                                |c, (_, desc)| {
+                                                    c.child(if desc { " ↓" } else { " ↑" })
+                                                },
+                                            )
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.sort_resource = match this.sort_resource {
+                                                    Some((i, true)) if i == index => {
+                                                        Some((index, false))
+                                                    }
+                                                    Some((i, false)) if i == index => None,
+                                                    _ => Some((index, true)),
+                                                };
+                                                cx.notify()
+                                            }))
+                                    }),
                             )
                             .child(
                                 div()
@@ -3433,7 +3499,25 @@ fn compose_action(
 }
 
 impl Render for DockerOverview {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !self.show_images
+            && self.rows.iter().any(|r| r.container.state == "running")
+            && let Some((engine, info)) = self.instances.get(self.active)
+        {
+            resources::Samples::poll(
+                &self.samples,
+                &self.access,
+                resources::Source {
+                    engine: *engine,
+                    instance: info.id.clone(),
+                    local: false,
+                    id: None,
+                    elevated: self.elevated,
+                },
+                w,
+                cx,
+            );
+        }
         let target = cx.entity().downgrade();
         let instances = self.instances.clone();
         let instance = self
@@ -3462,7 +3546,25 @@ impl Render for DockerOverview {
         };
         if !self.show_images {
             let mut previous_project = None;
-            for row in &self.rows {
+            let mut ordered = self.rows.iter().collect::<Vec<_>>();
+            if let Some((column, desc)) = self.sort_resource {
+                let samples = self.samples.read(cx);
+                ordered.sort_by(|a, b| {
+                    match (samples.value(a, column), samples.value(b, column)) {
+                        (Some(a), Some(b)) => {
+                            if desc {
+                                b.total_cmp(&a)
+                            } else {
+                                a.total_cmp(&b)
+                            }
+                        }
+                        (Some(_), None) => std::cmp::Ordering::Less,
+                        (None, Some(_)) => std::cmp::Ordering::Greater,
+                        _ => std::cmp::Ordering::Equal,
+                    }
+                });
+            }
+            for row in ordered {
                 if self.running_only && row.container.state != "running" {
                     continue;
                 }
@@ -3478,7 +3580,10 @@ impl Render for DockerOverview {
                 {
                     continue;
                 }
-                if !row.project.is_empty() && previous_project != Some(row.project.as_str()) {
+                if self.sort_resource.is_none()
+                    && !row.project.is_empty()
+                    && previous_project != Some(row.project.as_str())
+                {
                     let project = row.project.clone();
                     rows.push(
                         h_flex()
@@ -4098,6 +4203,21 @@ esac
             .iter()
             .find(|row| row.container.id == fixture.0)
             .unwrap();
+        for id in [None, Some(fixture.0.clone())] {
+            let src = super::resources::Source {
+                engine: Engine::Current,
+                instance: instance.id.clone(),
+                local: true,
+                elevated: false,
+                id,
+            };
+            assert!(
+                shell(&src.command())
+                    .lines()
+                    .filter_map(super::resources::parse)
+                    .any(|(id, _)| id == fixture.0)
+            );
+        }
         assert_eq!(row.project, "wqshell-fixture");
         assert_eq!(row.files.directory, "/srv/wqshell-fixture");
         assert_eq!(row.files.config, "/srv/wqshell-fixture/compose.yaml");

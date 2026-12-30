@@ -1,4 +1,4 @@
-mod detail;
+pub(crate) mod detail;
 use crate::visual::ToolbarButton as _;
 use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
@@ -1986,7 +1986,7 @@ impl MonitorPanel {
                                 let total = metrics.memory.map_or(0, |(_, total)| total);
                                 let snapshot =
                                     identity.map(|(pid, started)| crate::workspace::ProcessInfo {
-                                        pressure: process.pressure,
+                                        docker_id:None,pressure: process.pressure,
                                         pid,
                                         started,
                                         user: process.user.clone(),

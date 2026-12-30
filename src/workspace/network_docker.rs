@@ -1,4 +1,4 @@
-//! Published ports on the SSH host. Docker permissions are independent of network sudo.
+//! Shared local container inventory for process and network views. Docker permissions are independent of network sudo.
 use super::*;
 use crate::docker::{self, Engine};
 use std::{net::IpAddr, time::Instant};
@@ -18,6 +18,11 @@ pub(crate) struct Binding {
     pub elevated: bool,
 }
 
+pub(super) struct Runtime {
+    pub item: Rc<Binding>,
+    pub mode: String,
+}
+
 #[derive(Default)]
 pub(super) struct Cache {
     key: Option<(EntityId, u64, u64, bool)>,
@@ -25,6 +30,7 @@ pub(super) struct Cache {
     pending: bool,
     pub revision: u64,
     pub bindings: Vec<Rc<Binding>>,
+    containers: ContainerIndex,
 }
 
 fn command(elevated: bool) -> String {
@@ -48,7 +54,8 @@ fn command(elevated: bool) -> String {
 endpoint=$({endpoint})
 case "$endpoint" in
   unix:///*)
-    instance=$({docker} info --format '{{{{.ID}}}}') || instance=''
+    info=$({docker} info --format '{{{{.ID}}}} {{{{json .SecurityOptions}}}}') || info=''
+    instance=${{info%% *}}
     case "$instance" in
       ''|*[!a-zA-Z0-9:.-]* ) ;;
       *)
@@ -57,6 +64,11 @@ case "$endpoint" in
           *)
             seen="$seen$instance "
             printf 'ENGINE %s %s\n' '{key}' "$instance"
+            case "$info" in
+              *name=rootless*)
+                owner=$(stat -c %U "${{endpoint#unix://}}") || owner=''
+                printf 'MODE Rootless Docker%s\n' "${{owner:+ · $owner}}" ;;
+            esac
             {docker} ps -q --no-trunc | (
               set --
               while IFS= read -r id; do
@@ -78,10 +90,17 @@ esac
     format!("sh -c {} | head -c 4194305", shell_quote(&script))
 }
 pub(super) fn parse(output: &str, elevated: bool) -> Vec<Rc<Binding>> {
+    inventory(output, elevated).0
+}
+type ContainerIndex = HashMap<String, Option<Runtime>>;
+fn inventory(output: &str, elevated: bool) -> (Vec<Rc<Binding>>, ContainerIndex) {
+    let mut containers = ContainerIndex::new();
+    let mut mode = "Docker";
     let mut result = Vec::new();
     let mut engine = None;
     for line in output.lines() {
         if let Some(head) = line.strip_prefix("ENGINE ") {
+            mode = "Docker";
             engine = head.split_once(' ').and_then(|(label, id)| {
                 docker::discovery_engines(elevated)
                     .iter()
@@ -90,15 +109,17 @@ pub(super) fn parse(output: &str, elevated: bool) -> Vec<Rc<Binding>> {
             });
             continue;
         }
+        if let Some(value) = line.strip_prefix("MODE ") {
+            mode = value;
+            continue;
+        }
         let Some((engine, instance)) = engine else {
             continue;
         };
         let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
             continue;
         };
-        let (Some(id), Some(name), Some(ports)) =
-            (v["id"].as_str(), v["name"].as_str(), v["ports"].as_object())
-        else {
+        let (Some(id), Some(name)) = (v["id"].as_str(), v["name"].as_str()) else {
             continue;
         };
         if id.len() != 64 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -116,6 +137,32 @@ pub(super) fn parse(output: &str, elevated: bool) -> Vec<Rc<Binding>> {
             let first = ips.next()?;
             ips.next().is_none().then(|| first.to_string())
         });
+        let base = Binding {
+            engine,
+            instance: instance.into(),
+            id: id.into(),
+            name: name.into(),
+            image: v["image"].as_str().unwrap_or_default().into(),
+            state: state.into(),
+            host: String::new(),
+            inner: 0,
+            protocol: String::new(),
+            ip,
+            elevated,
+        };
+        // An ambiguous ID must never open a different engine.
+        containers
+            .entry(id.to_owned())
+            .and_modify(|r| *r = None)
+            .or_insert_with(|| {
+                Some(Runtime {
+                    item: Rc::new(base.clone()),
+                    mode: mode.to_owned(),
+                })
+            });
+        let Some(ports) = v["ports"].as_object() else {
+            continue;
+        };
         for (inner, bindings) in ports {
             let Some((port, protocol)) = inner.split_once('/') else {
                 continue;
@@ -138,35 +185,56 @@ pub(super) fn parse(output: &str, elevated: bool) -> Vec<Rc<Binding>> {
                     continue;
                 };
                 result.push(Rc::new(Binding {
-                    engine,
-                    instance: instance.into(),
-                    id: id.into(),
-                    name: name.into(),
-                    image: v["image"].as_str().unwrap_or_default().into(),
-                    state: state.into(),
                     host: std::net::SocketAddr::new(addr, port).to_string(),
                     inner,
                     protocol: protocol.into(),
-                    ip: ip.clone(),
-                    elevated,
+                    ..base.clone()
                 }));
             }
         }
     }
-    result
+    (result, containers)
 }
 
+impl Cache {
+    pub(super) fn is_pending(&self) -> bool {
+        self.pending
+    }
+    pub(super) fn lookup(&self, id: &str, cx: &App, state: &super::ToolState) -> Option<&Runtime> {
+        let access = state.docker_access.as_ref()?.read(cx);
+        let term = state.terminal.as_ref()?;
+        if self.key
+            != Some((
+                term.entity_id(),
+                term.read(cx).session_generation(),
+                access.port_epoch,
+                access.elevated(),
+            ))
+        {
+            return None;
+        }
+        self.containers.get(id)?.as_ref()
+    }
+}
 impl Workspace {
     pub(super) fn refresh_published(&mut self, tab: usize, force: bool, cx: &mut Context<Self>) {
         let Some(state) = self.tool_states.get_mut(&tab) else {
             return;
         };
-        let Some(access) = state.docker_access.clone() else {
-            return;
-        };
+
         let Some(term) = state.terminal.as_ref() else {
             return;
         };
+        let root = self
+            .tabs
+            .iter()
+            .any(|t| t.id == tab && t.host.username == "root");
+        let access = state
+            .docker_access
+            .get_or_insert_with(|| {
+                cx.new(|cx| crate::docker::DockerAccess::new(term.clone(), root, cx))
+            })
+            .clone();
         let elevated = access.read(cx).elevated();
         let key = (
             term.entity_id(),
@@ -186,6 +254,7 @@ impl Workspace {
         }
         if cache.key != Some(key) {
             cache.bindings.clear();
+            cache.containers.clear();
             cache.revision += 1;
         }
         cache.key = Some(key);
@@ -216,10 +285,10 @@ impl Workspace {
                 {
                     return;
                 }
-                cache.bindings = if output.len() <= 4194304 {
-                    parse(&output, elevated)
+                (cache.bindings, cache.containers) = if output.len() <= 4194304 {
+                    inventory(&output, elevated)
                 } else {
-                    Vec::new()
+                    Default::default()
                 };
                 cache.fetched = Some(Instant::now());
                 cache.revision += 1;
@@ -305,6 +374,10 @@ pub(super) fn inspect(
         .bindings
         .iter()
         .any(|item| item.as_ref() == b)
+        && !state
+            .published
+            .lookup(&b.id, cx, state)
+            .is_some_and(|r| r.item.as_ref() == b)
     {
         return;
     }
@@ -540,4 +613,40 @@ mod tests {
         assert_eq!(target.name, b.name);
         assert_eq!(format!("{}:{}", target.host, target.port), b.host);
     }
+}
+
+#[cfg(test)]
+#[::core::prelude::v1::test]
+fn rootless_without_ports() {
+    let id = "b".repeat(64);
+    let text = format!(
+        "ENGINE {} abc\nMODE Rootless Docker · alice\n{}",
+        docker::discovery_engines(false)[0].0,
+        serde_json::json!({"id":id,"name":"/worker","state":"running","ports":null})
+    );
+    let (ports, items) = inventory(&text, false);
+    assert!(ports.is_empty());
+    assert_eq!(items.len(), 1);
+    let (_, ambiguous) = inventory(&format!("{text}\n{}", text.replace(" abc", " xyz")), false);
+    assert!(ambiguous[&id].is_none());
+    let detail = super::ProcessDetail::parse(&format!(
+        "{}\n---WQSHELL-CG---\n7\n0::/user.slice/docker-{id}.scope\n---WQSHELL-COMMAND---\nworker",
+        ["x"; 12].join("\n")
+    ))
+    .unwrap();
+    assert_eq!(detail.inner_pid, Some(7));
+    assert_eq!(detail.docker_id.as_ref(), Some(&id));
+    assert_eq!(detail.command, "worker");
+    assert_eq!(items[&id].as_ref().unwrap().mode, "Rootless Docker · alice");
+    for path in [
+        format!("0::/user.slice/docker-{id}.scope"),
+        format!("3:cpu:/docker/{id}"),
+    ] {
+        assert_eq!(super::docker_group(&path), Some(id.clone()));
+    }
+    assert_eq!(super::docker_group(&format!("0::/user.slice/{id}")), None);
+    let rows = super::parse_processes(&format!(
+        "---WQSHELL-CG---42 0::/docker/{id}\n42\troot\t0\t1\t10\tapp\tapp"
+    ));
+    assert_eq!(rows[0].docker_id.as_ref(), Some(&id));
 }
