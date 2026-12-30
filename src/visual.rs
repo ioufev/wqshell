@@ -278,6 +278,26 @@ pub fn hover(cx: &App) -> Hsla {
         .opacity(if cx.theme().is_dark() { 0.12 } else { 0.06 })
 }
 
+/// Selected rows keep the same contrast under the pointer.
+pub(crate) fn list_row<T: gpui_kit::InteractiveElement + gpui_kit::Styled>(
+    row: T,
+    active: bool,
+    cx: &App,
+) -> T {
+    if active {
+        row.bg(selected(cx))
+    } else {
+        row.hover(|r| r.bg(hover(cx)))
+    }
+}
+
+/// A modified click belongs to selection gestures. Never open on a third click.
+pub(crate) fn opens_row(event: &gpui_kit::ClickEvent) -> bool {
+    event.standard_click()
+        && event.click_count() == 2
+        && event.modifiers() == gpui_kit::Modifiers::default()
+}
+
 pub fn selected(cx: &App) -> Hsla {
     cx.theme().sidebar_accent
 }

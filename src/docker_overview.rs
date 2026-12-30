@@ -240,6 +240,17 @@ struct ImageRow {
     size: String,
 }
 
+impl ImageRow {
+    fn identity(&self) -> (String, String, String) {
+        (self.id.clone(), self.repository.clone(), self.tag.clone())
+    }
+    fn matches_filter(&self, filter: &str) -> bool {
+        [&self.repository, &self.tag, &self.id, &self.digest]
+            .iter()
+            .any(|v| v.to_lowercase().contains(filter))
+    }
+}
+
 fn image_list_command(engine: Engine, instance: &str) -> String {
     let docker = engine.command();
     format!(
@@ -593,6 +604,7 @@ pub(crate) struct DockerOverview {
     active: usize,
     table_focus: FocusHandle,
     selected: Option<String>,
+    selected_image: Option<(String, String, String)>,
     rows: Vec<Summary>,
     rows_loaded: bool,
     detail: Option<Rc<(Value, Value)>>,
@@ -638,6 +650,7 @@ impl DockerOverview {
                 this.instances.clear();
                 this.active = 0;
                 this.selected = None;
+                this.selected_image = None;
                 this.rows.clear();
                 this.rows_loaded = false;
                 this.images = None;
@@ -659,6 +672,7 @@ impl DockerOverview {
             active: 0,
             table_focus: cx.focus_handle(),
             selected: None,
+            selected_image: None,
             rows: Vec::new(),
             rows_loaded: false,
             detail: None,
@@ -776,6 +790,7 @@ impl DockerOverview {
         self.images = None;
         self.detail = None;
         if !keep_selection {
+            self.selected_image = None;
             self.selected = None;
             self.list_scroll.set_offset(point(px(0.), px(0.)));
         }
@@ -2509,10 +2524,7 @@ impl DockerOverview {
             .cursor_pointer()
             .border_b_1()
             .border_color(visual::subtle_divider(cx))
-            .hover(|row| row.bg(visual::hover(cx)))
-            .when(self.selected.as_ref() == Some(&id), |row| {
-                row.bg(visual::selected(cx))
-            })
+            .map(|row| visual::list_row(row, self.selected.as_ref() == Some(&id), cx))
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, _, window, cx| {
@@ -2523,8 +2535,11 @@ impl DockerOverview {
             )
             .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
                 this.table_focus.focus(window, cx);
+                if !ev.standard_click() {
+                    return;
+                }
                 this.selected = Some(id.clone());
-                if ev.click_count() == 2 {
+                if visual::opens_row(ev) {
                     this.open_container_details(id.clone(), window, cx);
                 }
                 cx.notify();
@@ -3209,11 +3224,7 @@ impl DockerOverview {
         self.images
             .iter()
             .flatten()
-            .filter(|row| {
-                [&row.repository, &row.tag, &row.id, &row.digest]
-                    .iter()
-                    .any(|value| value.to_lowercase().contains(filter))
-            })
+            .filter(|row| row.matches_filter(filter))
             .enumerate()
             .map(|(index, row)| {
                 let [repository, tag, id, digest, size] = self.image_widths;
@@ -3230,7 +3241,32 @@ impl DockerOverview {
                 };
                 let view = cx.entity().downgrade();
                 let elevated = self.elevated;
+                let key = row.identity();
+                let right = key.clone();
+                let selected = self.selected_image.as_ref() == Some(&key);
                 h_flex()
+                    .id(("docker-image-row", index))
+                    .test_support()
+                    .map(|row| visual::list_row(row, selected, cx))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, _, w, cx| {
+                            this.table_focus.focus(w, cx);
+                            this.selected_image = Some(right.clone());
+                            cx.notify();
+                        }),
+                    )
+                    .on_click(cx.listener(move |this, ev: &ClickEvent, w, cx| {
+                        if !ev.standard_click() {
+                            return;
+                        }
+                        this.table_focus.focus(w, cx);
+                        this.selected_image = Some(key.clone());
+                        if visual::opens_row(ev) && !this.busy {
+                            this.image_history(key.0.clone(), w, cx);
+                        }
+                        cx.notify();
+                    }))
                     .h(px(30.))
                     .flex_none()
                     .items_center()
@@ -3399,6 +3435,16 @@ impl Render for DockerOverview {
             .map(Instance::label)
             .unwrap_or_else(|| t!("Docker").into_owned());
         let filter = self.search.read(cx).value().to_lowercase();
+        let visible_image = self
+            .selected_image
+            .as_ref()
+            .and_then(|key| {
+                self.images
+                    .iter()
+                    .flatten()
+                    .find(|r| r.identity() == *key && r.matches_filter(&filter))
+            })
+            .map(|r| r.id.clone());
         let mut visible_selection = None;
         let mut rows = if self.show_images {
             self.image_rows(&filter, cx)
@@ -3747,15 +3793,34 @@ impl Render for DockerOverview {
                     .id("docker-table")
                     .track_focus(&self.table_focus)
                     .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, window, cx| {
-                        if ev.keystroke.key == "enter"
-                            && ev.keystroke.modifiers == Modifiers::default()
-                            && this.table_focus.is_focused(window)
-                            && !ev.is_held
-                            && let Some(id) = visible_selection.clone()
+                        if ev.keystroke.modifiers != Modifiers::default()
+                            || !this.table_focus.is_focused(window)
+                            || ev.is_held
                         {
-                            cx.stop_propagation();
-                            this.open_container_details(id, window, cx);
+                            return;
                         }
+                        match ev.keystroke.key.as_str() {
+                            "escape" => {
+                                if this.show_images {
+                                    this.selected_image = None;
+                                } else {
+                                    this.selected = None;
+                                }
+                                cx.notify();
+                            }
+                            "enter" if this.show_images && !this.busy => {
+                                if let Some(id) = visible_image.clone() {
+                                    this.image_history(id, window, cx);
+                                }
+                            }
+                            "enter" if !this.show_images => {
+                                if let Some(id) = visible_selection.clone() {
+                                    this.open_container_details(id, window, cx);
+                                }
+                            }
+                            _ => return,
+                        }
+                        cx.stop_propagation();
                     }))
                     .test_support()
                     .w_full()

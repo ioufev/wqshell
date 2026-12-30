@@ -692,6 +692,17 @@ struct NetworkGroup {
     received: u64,
 }
 
+impl NetworkGroup {
+    fn same_endpoint(&self, other: &Self) -> bool {
+        self.protocol == other.protocol
+            && self.local == other.local
+            && self.pid == other.pid
+            && self.process == other.process
+            && self.listening == other.listening
+            && self.published_only == other.published_only
+    }
+}
+
 struct ProcessWidths([Option<Pixels>; 5]);
 
 impl ProcessWidths {
@@ -7239,11 +7250,10 @@ impl Workspace {
                                 .text_sm()
                                 .border_b_1()
                                 .border_color(visual::subtle_divider(cx).opacity(0.55))
-                                .when(selected, |row| row.bg(visual::selected(cx)))
-                                .hover(|row| row.bg(visual::hover(cx)))
+                                .map(|row|visual::list_row(row,selected,cx))
                                 .on_click(cx.listener(
                                     move |this, event: &ClickEvent, window, cx| {
-                                        if event.click_count() >= 2 {
+                                        if visual::opens_row(event) {
                                             this.open_process_detail(
                                                 tab_id,
                                                 detail_process.clone(),
@@ -7354,7 +7364,13 @@ impl Workspace {
                                 .context_menu({
                                     let entity = entity.clone();
                                     let detail = process.clone();
-                                    move |menu, _, _| {
+                                    move |menu, _, cx| {
+                                        entity.update(cx,|this,cx|{
+                                            if let Some(state)=this.tool_states.get_mut(&tab_id){
+                                                state.selected_process=Some((detail.pid,detail.started.clone()));
+                                                cx.notify();
+                                            }
+                                        });
                                         let term_process = term_process.clone();
                                         let kill_process = kill_process.clone();
                                         let command_copy = command_copy.clone();
@@ -7518,7 +7534,18 @@ impl Workspace {
                 .expect("network table initialized");
             table.update(cx, |table, cx| {
                 if table.delegate().rows != groups {
+                    let old = table.selected_row();
+                    let next = old
+                        .and_then(|i| table.delegate().rows.get(i))
+                        .and_then(|g| groups.iter().position(|new| g.same_endpoint(new)));
                     table.delegate_mut().rows = groups;
+                    if old != next {
+                        if let Some(i) = next {
+                            table.set_selected_row(i, cx)
+                        } else {
+                            table.clear_selection(cx)
+                        }
+                    }
                     cx.notify();
                 }
             });
@@ -8920,6 +8947,25 @@ mod tests {
         for raw in ["—", "2026-12-13 09:51:19", "unknown"] {
             assert_eq!(super::format_process_start(raw), raw);
         }
+    }
+
+    #[test]
+    fn network_selection_tracks_endpoint_not_traffic_or_row_index() {
+        let a = super::NetworkGroup {
+            local: "127.0.0.1:80".into(),
+            protocol: "tcp".into(),
+            pid: 42,
+            ..Default::default()
+        };
+        let mut refreshed = a.clone();
+        refreshed.received = 400;
+        refreshed.connections = 6;
+        assert!(a.same_endpoint(&refreshed));
+        refreshed.pid = 43;
+        assert!(!a.same_endpoint(&refreshed));
+        refreshed.pid = 42;
+        refreshed.protocol = "udp".into();
+        assert!(!a.same_endpoint(&refreshed));
     }
 
     #[test]

@@ -390,6 +390,7 @@ pub struct HostPanel {
     page: PanelPage,
     expanded: HashSet<String>,
     selected: HashSet<String>,
+    selected_credential: Option<String>,
     anchor: Option<String>,
     tree_focus: FocusHandle,
     hover_group: Option<(String, Task<()>)>,
@@ -441,6 +442,7 @@ impl HostPanel {
             page: PanelPage::Hosts,
             expanded,
             selected: HashSet::new(),
+            selected_credential: None,
             anchor: None,
             tree_focus: cx.focus_handle(),
             hover_group: None,
@@ -625,7 +627,7 @@ impl HostPanel {
 
     pub(crate) fn clear_selection(&mut self, cx: &mut Context<Self>) {
         self.anchor = None;
-        if !self.selected.is_empty() {
+        if self.selected_credential.take().is_some() || !self.selected.is_empty() {
             self.selected.clear();
             cx.notify();
         }
@@ -740,6 +742,10 @@ impl HostPanel {
         self.hosts = self.store.hosts().unwrap_or_default();
         self.host_systems = self.store.host_systems().unwrap_or_default();
         self.credentials = self.store.credentials().unwrap_or_default();
+        self.selected_credential = self
+            .selected_credential
+            .take()
+            .filter(|id| self.credentials.iter().any(|c| &c.id == id));
         for group in &self.groups {
             if !old_groups.contains(&group.id) {
                 self.expanded.insert(group.id.clone());
@@ -1185,7 +1191,7 @@ impl HostPanel {
             .pl(px(8. + tree_indent + grouped_host_inset))
             .rounded_md()
             .cursor_pointer()
-            .when(selected, |this| this.bg(visual::selected(cx)))
+            .map(|row|visual::list_row(row,selected,cx))
             .when_some(self.flash.as_ref().filter(|(id, k, _)| selected && id == &host.id && *k > 0.), |row, (_, k, _)| {
                 row.bg(visual::selected(cx).blend(cx.theme().primary.opacity(0.18 * *k)))
             })
@@ -1206,7 +1212,6 @@ impl HostPanel {
                     });
                 }, |_, _, _, _| {}).absolute().inset_0())
             })
-            .hover(|this| this.bg(visual::hover(cx)))
             .when(self.manager.is_some() && !self.grid_mode(), |row|row.h(px(34.)).pl_0())
             .when(self.grid_mode(), |r| r.min_w_0().h(px(68.)).px_3()
                 .border_1().border_color(visual::divider(cx)).rounded_lg()
@@ -1262,14 +1267,20 @@ impl HostPanel {
             .on_click(cx.listener(move |this,event:&ClickEvent,window,cx|{
                 this.tree_focus.focus(window,cx);
                 let m=event.modifiers();
-                if event.click_count()>=2 && !m.control && !m.platform && !m.shift {
+                if visual::opens_row(event) {
                     this.selected=HashSet::from([host_row.id.clone()]);
                     this.anchor=Some(host_row.id.clone());
                     cx.emit(HostPanelEvent::Connect(host_row.clone()));
                     cx.notify();
                 }else{this.select_host(&host_row.id,m,cx);}
             }))
-            .context_menu(move |menu, _, _| {
+            .context_menu(move |menu, _, cx| {
+                if !selected{
+                    panel.update(cx,|this,cx|{
+                        this.selected=HashSet::from([host_menu.id.clone()]);
+                        this.anchor=Some(host_menu.id.clone());cx.notify();
+                    });
+                }
                 if multi {return Self::batch_menu(menu,panel.clone());}
                 let details = host_menu.clone();
                 let details_panel = panel.clone();
@@ -1669,6 +1680,10 @@ impl HostPanel {
         });
         if page == PanelPage::Credentials {
             self.credentials = self.store.credentials().unwrap_or_default();
+            self.selected_credential = self
+                .selected_credential
+                .take()
+                .filter(|id| self.credentials.iter().any(|c| &c.id == id));
         }
         self.refresh_manager(cx);
         cx.notify();
@@ -1731,6 +1746,9 @@ impl HostPanel {
         draggable: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let clicked = credential.clone();
+        let right = credential.id.clone();
+        let selected = self.selected_credential.as_ref() == Some(&right);
         let edit_credential = credential.clone();
         let delete_credential = credential.clone();
         let delete_panel = cx.entity().downgrade();
@@ -1759,7 +1777,6 @@ impl HostPanel {
             .py_1p5()
             .rounded_md()
             .cursor_pointer()
-            .hover(|this| this.bg(visual::hover(cx)))
             .when(self.grid_mode(), |row| {
                 row.min_w_0()
                     .h(px(68.))
@@ -1769,6 +1786,24 @@ impl HostPanel {
                     .border_1()
                     .border_color(visual::divider(cx))
             })
+            .map(|row| visual::list_row(row, selected, cx))
+            .on_mouse_down(
+                gpui_kit::MouseButton::Right,
+                cx.listener(move |this, _, _, cx| {
+                    this.selected_credential = Some(right.clone());
+                    cx.notify();
+                }),
+            )
+            .on_click(cx.listener(move |this, event: &ClickEvent, w, cx| {
+                if !event.standard_click() {
+                    return;
+                }
+                this.selected_credential = Some(clicked.id.clone());
+                if visual::opens_row(event) {
+                    this.open_credential_dialog(&clicked, w, cx);
+                }
+                cx.notify();
+            }))
             .when(draggable, |row| {
                 row.relative()
                     .child(Self::credential_drop_zone(credential.id.clone(), false, cx))

@@ -3412,6 +3412,17 @@ fn host_and_credential_tabs_manage_saved_credentials(cx: &mut TestAppContext) {
         assert!(window.try_find("cred-name").is_none());
 
         assert!(window.try_find("credential-row-cred-tab-test").is_some());
+        window.click("credential-row-cred-tab-test", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("cred-name").is_none());
+        window.double_click("credential-row-cred-tab-test", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("cred-name").value().as_deref(),
+            Some("deploy-key")
+        );
+        window.click("cancel-edit", cx);
+        window.render_frame(cx);
         window.click("edit-credential-cred-tab-test", cx);
         window.render_frame(cx);
         assert!(window.try_find("credential-list").is_none());

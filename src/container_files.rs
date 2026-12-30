@@ -768,6 +768,11 @@ impl ContainerFiles {
                         this.scroll.set_offset(point(px(0.), px(0.)));
                         this.selected_entry = None;
                     }
+                    this.selected_entry = this.selected_entry.take().filter(|selected| {
+                        entries
+                            .iter()
+                            .any(|e| child_path(&path, &e.name) == *selected)
+                    });
                     this.entries = entries;
                     reveal_ancestors(&mut this.directories, &mut this.expanded, &path);
                     if let Some(file) = select {
@@ -1224,6 +1229,7 @@ impl ContainerFiles {
     fn file_row(&self, index: usize, entry: &Entry, cx: &mut Context<Self>) -> AnyElement {
         let name = entry.name.clone();
         let path = child_path(&self.path, &name);
+        let right = path.clone();
         let directory = entry.kind == "d";
         let file = entry.kind == "f";
         let link = entry.kind == "l";
@@ -1271,10 +1277,14 @@ impl ContainerFiles {
             .cursor_pointer()
             .border_b_1()
             .border_color(visual::subtle_divider(cx))
-            .when(self.selected_entry.as_ref() == Some(&path), |row| {
-                row.bg(visual::selected(cx))
-            })
-            .hover(|row| row.bg(visual::hover(cx)))
+            .map(|row| visual::list_row(row, self.selected_entry.as_ref() == Some(&path), cx))
+            .on_mouse_down(
+                gpui_kit::MouseButton::Right,
+                cx.listener(move |this, _, _, cx| {
+                    this.selected_entry = Some(right.clone());
+                    cx.notify();
+                }),
+            )
             .child(
                 file_cell(h_flex(), &self.file_widths, 0)
                     .gap_2()
@@ -1324,8 +1334,11 @@ impl ContainerFiles {
                 format_owner_group(Some(&entry.owner), Some(&entry.group)),
             ))
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                if !event.standard_click() {
+                    return;
+                }
                 this.selected_entry = Some(clicked.clone());
-                if event.click_count() == 2 {
+                if visual::opens_row(event) {
                     if directory {
                         this.list(clicked.clone(), window, cx);
                     } else if file {

@@ -1628,6 +1628,14 @@ impl SftpView {
                     node.loading = false;
                     node.expanded = true;
                 }
+                let previous = (self.remote.path == path)
+                    .then(|| {
+                        self.remote
+                            .selected
+                            .and_then(|i| self.remote.entries.get(i))
+                            .map(|e| e.path.clone())
+                    })
+                    .flatten();
                 if self.remote.path != path {
                     self.remote_scroll.set_offset(point(px(0.), px(0.)));
                 }
@@ -1638,13 +1646,15 @@ impl SftpView {
                 let tree_path = path.clone();
                 let tree_entries = entries.clone();
                 self.remote.entries = entries;
-                self.remote.selected = self.pending_reveal.take().and_then(|archive| {
+                let reveal = self.pending_reveal.take();
+                let scroll_to_selection = reveal.is_some();
+                self.remote.selected = reveal.or(previous).and_then(|archive| {
                     self.remote
                         .entries
                         .iter()
                         .position(|entry| entry.path == archive)
                 });
-                if let Some(index) = self.remote.selected {
+                if scroll_to_selection && let Some(index) = self.remote.selected {
                     self.remote_scroll
                         .set_offset(point(px(0.), px(-28. * index.saturating_sub(2) as f32)));
                 }
@@ -1881,7 +1891,7 @@ impl SftpView {
                                         .child(div().min_w_0().text_sm().whitespace_nowrap().text_ellipsis().child(path.clone()))
                                         .on_click(move |event, window, cx| {
                                             field.update(cx, |field, cx| field.set_value(path.clone(), window, cx));
-                                            if event.click_count() >= 2 {
+                                            if visual::opens_row(event) {
                                                 let _ = row_open.update(cx, |this, cx| this.open_bookmarked_path(path.clone(), cx));
                                                 window.close_dialog(cx);
                                             }
@@ -3522,8 +3532,7 @@ impl SftpView {
             .h(px(28.))
             .px_1()
             .cursor_pointer()
-            .when(selected, |this| this.bg(visual::selected(cx)))
-            .hover(|this| this.bg(visual::hover(cx)))
+            .map(|row| visual::list_row(row, selected, cx))
             .when(self.can_drop_upload(cx), |target| {
                 upload_drop_target(target, row.path.clone(), cx)
             })
@@ -3713,8 +3722,7 @@ impl SftpView {
             .cursor_pointer()
             .border_b_1()
             .border_color(visual::subtle_divider(cx))
-            .when(selected, |this| this.bg(visual::selected(cx)))
-            .hover(|this| this.bg(visual::hover(cx)))
+            .map(|row| visual::list_row(row, selected, cx))
             .when(self.can_drop_upload(cx), |target| {
                 let directory = if entry.is_dir {
                     entry.path.clone()
@@ -3957,7 +3965,7 @@ impl SftpView {
         cx: &mut Context<Self>,
     ) {
         self.remote.selected = Some(index);
-        if event.click_count() >= 2 {
+        if visual::opens_row(event) {
             self.enter_row(index, window, cx);
         }
         cx.notify();
