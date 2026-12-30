@@ -129,6 +129,7 @@ pub struct TerminalView {
     cursor_blinking: bool,
     preview_paste: bool,
     cursor_visible: bool,
+    foreground: bool,
     blink_task: Option<Task<()>>,
     highlights: Rc<HighlightSet>,
     notification_history: NotificationHistory,
@@ -192,6 +193,7 @@ impl TerminalView {
             cursor_blinking: settings.cursor_blinking,
             preview_paste: settings.preview_paste,
             cursor_visible: true,
+            foreground: true,
             blink_task: None,
             highlights: Rc::new(HighlightSet::default()),
             notification_history: NotificationHistory::default(),
@@ -353,10 +355,43 @@ impl TerminalView {
                 );
             });
         }
-        self.cursor_visible = true;
         self.highlights = highlights;
+        self.sync_blink(cx);
+        cx.notify();
+    }
+
+    pub(crate) fn needs_schedule(&self, visible: bool, cx: &App) -> bool {
+        let background = !visible || self.proxy_shell.is_some();
+        self.foreground != visible
+            || self.terminal.read(cx).background != background
+            || self
+                .proxy_shell
+                .as_ref()
+                .is_some_and(|p| p.view.read(cx).foreground != visible)
+            || self
+                .parked_integration
+                .as_ref()
+                .is_some_and(|p| p.view.read(cx).foreground)
+    }
+
+    pub(crate) fn schedule(&mut self, visible: bool, cx: &mut Context<Self>) {
+        self.foreground = visible;
+        let show = visible && self.proxy_shell.is_none();
+        self.terminal.update(cx, |t, _| t.background = !show);
+        for child in self.temporary_views() {
+            let active = visible && self.proxy_shell.as_ref().is_some_and(|p| p.view == *child);
+            child.update(cx, |v, cx| v.schedule(active, cx));
+        }
+        self.sync_blink(cx);
+        if visible {
+            cx.notify();
+        }
+    }
+
+    fn sync_blink(&mut self, cx: &mut Context<Self>) {
+        self.cursor_visible = true;
         self.blink_task = None;
-        if cursor_blinking {
+        if self.foreground && self.proxy_shell.is_none() && self.cursor_blinking {
             self.blink_task = Some(cx.spawn(async move |this, cx| {
                 loop {
                     cx.background_executor()
@@ -374,7 +409,6 @@ impl TerminalView {
                 }
             }));
         }
-        cx.notify();
     }
 
     #[cfg(debug_assertions)]

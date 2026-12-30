@@ -77,6 +77,10 @@ impl Commands {
         }
     }
 
+    pub(super) fn has_update(&self) -> bool {
+        self.dirty
+    }
+
     pub fn take_update(&mut self) -> Option<Option<CommandStatus>> {
         std::mem::take(&mut self.dirty).then(|| self.notify.take())
     }

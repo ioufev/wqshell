@@ -685,7 +685,18 @@ enum Selection {
     Disk(String),
     Process(u32, String),
 }
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Sampling {
+    Paused,
+    Summary,
+    Full,
+}
+
 pub struct MonitorPanel {
+    pub(crate) sampling: Sampling,
+    next_sample: Option<Task<()>>,
+    session: Option<u64>,
+    mounts_at: Option<Instant>,
     selection: Option<Selection>,
     selected_process: Option<crate::workspace::ProcessInfo>,
     selection_focus: FocusHandle,
@@ -728,6 +739,10 @@ impl MonitorPanel {
             try_windows_version: true,
             host: None,
             terminal: None,
+            sampling: Sampling::Full,
+            next_sample: None,
+            session: None,
+            mounts_at: None,
             mount_task: None,
             metrics: None,
             sidebar_width: 270.,
@@ -924,6 +939,39 @@ impl MonitorPanel {
         }
     }
 
+    pub(crate) fn set_sampling(&mut self, mode: Sampling, cx: &mut Context<Self>) {
+        if self.sampling == mode {
+            return;
+        }
+        self.sampling = mode;
+        self.request += 1;
+        self.next_sample = None;
+        self.mount_task = None;
+        self.cpu_stream = None;
+        self.cpu_updated = None;
+        self.last_network.clear();
+        self.mounts_at = None;
+        self.queue_sample(Duration::from_millis(150), cx);
+    }
+
+    fn queue_sample(&mut self, delay: Duration, cx: &mut Context<Self>) {
+        if self.sampling == Sampling::Paused || self.terminal.is_none() {
+            return;
+        }
+        let request = self.request;
+        let timer = cx.background_executor().timer(delay);
+        self.next_sample = Some(cx.spawn(async move |this, cx| {
+            timer.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.request == request
+                    && let Some(terminal) = this.terminal.clone()
+                {
+                    this.refresh(&terminal, cx);
+                }
+            });
+        }));
+    }
+
     pub fn set_host(
         &mut self,
         host: Option<Host>,
@@ -934,12 +982,16 @@ impl MonitorPanel {
             self.host.as_ref().map(|host| &host.id) != host.as_ref().map(|host| &host.id);
         let terminal_changed = self.terminal.as_ref().map(Entity::entity_id)
             != terminal.as_ref().map(Entity::entity_id);
-        if !host_changed && !terminal_changed {
+        let session = terminal.as_ref().map(|t| t.read(cx).session_generation());
+        if !host_changed && !terminal_changed && self.session == session {
             return;
         }
         self.request += 1;
+        self.session = session;
+        self.next_sample = None;
+        self.mounts_at = None;
         self.host = host;
-        self.terminal = terminal.clone();
+        self.terminal = terminal;
         self.try_windows_version = true;
         self.mount_task = None;
         self.metrics = None;
@@ -959,11 +1011,8 @@ impl MonitorPanel {
         self.interface_subscription = None;
         self.interface_trigger_focus = None;
         self.interface_names.clear();
-        if let Some(terminal) = terminal {
-            self.refresh(&terminal, cx);
-        } else {
-            cx.notify();
-        }
+        self.queue_sample(Duration::from_millis(150), cx);
+        cx.notify();
     }
 
     fn record_cpu(&mut self, cpu: Option<f32>) {
@@ -1240,7 +1289,11 @@ impl MonitorPanel {
 
     // A stalled NAS mount must not block CPU, memory, process or network samples.
     fn refresh_mounts(&mut self, generation: u64, cx: &mut Context<Self>) {
-        if self.mount_task.is_some() {
+        if self.mount_task.is_some()
+            || self
+                .mounts_at
+                .is_some_and(|at| at.elapsed() < Duration::from_secs(30))
+        {
             return;
         }
         let Some(terminal) = self.terminal.clone() else {
@@ -1250,16 +1303,20 @@ impl MonitorPanel {
             return;
         };
         let timer = cx.background_executor().timer(Duration::from_secs(12));
-        self.mount_task=Some(cx.spawn(async move |this,cx|{
+        self.mount_task = Some(cx.spawn(async move |this, cx| {
             let mounts=tokio::select!{
                 result=reply=>result.ok().and_then(Result::ok).map(|text|parse_mounts(&text)).unwrap_or_default(),
                 _=timer=>Vec::new(),
             };
-            let _=this.update(cx,|this,cx|{
-                this.mount_task=None;
-                if !mounts.is_empty() && terminal.read(cx).session_generation()==generation
-                    && let Some(metrics)=this.metrics.as_mut(){
-                    metrics.mounts=mounts;
+            let _ = this.update(cx, |this, cx| {
+                this.mount_task = None;
+                if !mounts.is_empty()
+                    && this.terminal.as_ref() == Some(&terminal)
+                    && terminal.read(cx).session_generation() == generation
+                    && let Some(metrics) = this.metrics.as_mut()
+                {
+                    metrics.mounts = mounts;
+                    this.mounts_at = Some(Instant::now());
                     cx.notify();
                 }
             });
@@ -1269,7 +1326,6 @@ impl MonitorPanel {
     fn refresh(&mut self, terminal: &Entity<Terminal>, cx: &mut Context<Self>) {
         self.request += 1;
         let request = self.request;
-        cx.notify();
         if !terminal.read(cx).is_connected() {
             self.error =
                 Some(t!("System monitoring is unavailable for this session.").into_owned());
@@ -1277,10 +1333,41 @@ impl MonitorPanel {
             return;
         }
         let generation = terminal.read(cx).session_generation();
+        let source = terminal.downgrade();
         let probe_epoch = self.probe_busy.get();
         let latency_started = Instant::now();
         let latency_receiver =
             terminal.update(cx, |terminal, _| terminal.exec(LATENCY_COMMAND.to_string()));
+        let latency_timer = cx.background_executor().timer(Duration::from_secs(2));
+        // The collapsed sidebar only needs host identity and round-trip latency.
+        if self.sampling == Sampling::Summary && self.metrics.is_some() {
+            cx.spawn(async move |this, cx| {
+                let latency = match latency_receiver {
+                    Some(rx) => measure_latency(rx, latency_started, latency_timer).await,
+                    None => None,
+                };
+                let _ = this.update(cx, |this, cx| {
+                    if this.request != request
+                        || source.upgrade().is_none_or(|t| {
+                            t.read(cx).session_generation() != generation
+                                || !t.read(cx).is_connected()
+                        })
+                    {
+                        return;
+                    }
+                    if probe_epoch % 2 == 0
+                        && this.probe_busy.get() == probe_epoch
+                        && let Some(metrics) = &mut this.metrics
+                    {
+                        metrics.latency = latency;
+                        cx.notify();
+                    }
+                    this.queue_sample(Duration::from_secs(5), cx);
+                });
+            })
+            .detach();
+            return;
+        }
         let Some(receiver) =
             terminal.update(cx, |terminal, _| terminal.exec(MONITOR_COMMAND.to_string()))
         else {
@@ -1289,7 +1376,6 @@ impl MonitorPanel {
             cx.notify();
             return;
         };
-        let latency_timer = cx.background_executor().timer(Duration::from_secs(2));
         let timer = cx.background_executor().timer(Duration::from_secs(12));
         cx.spawn(async move |this, cx| {
             let latency = if let Some(receiver) = latency_receiver {
@@ -1299,7 +1385,11 @@ impl MonitorPanel {
             };
             let result = await_monitor_output(receiver, timer).await;
             let _ = this.update(cx, |this, cx| {
-                if this.request != request {
+                if this.request != request
+                    || source.upgrade().is_none_or(|t| {
+                        t.read(cx).session_generation() != generation || !t.read(cx).is_connected()
+                    })
+                {
                     return;
                 }
                 match result {
@@ -1366,7 +1456,7 @@ impl MonitorPanel {
                             this.cpu_updated = None;
                             this.cpu_stream = None;
                             this.record_cpu(metrics.cpu);
-                            if metrics.os.starts_with("Linux") {
+                            if this.sampling == Sampling::Full && metrics.os.starts_with("Linux") {
                                 this.start_cpu_stream(generation, cx);
                             }
                         }
@@ -1377,7 +1467,9 @@ impl MonitorPanel {
                             metrics.mounts = std::mem::take(&mut old.mounts);
                         }
                         this.metrics = Some(metrics);
-                        this.refresh_mounts(generation, cx);
+                        if this.sampling == Sampling::Full {
+                            this.refresh_mounts(generation, cx);
+                        }
                         this.error = None;
                     }
                     Err(err) => {
@@ -1417,22 +1509,7 @@ impl MonitorPanel {
                     }
                 }
                 cx.notify();
-                let terminal = this.terminal.clone();
-                if let Some(terminal) = terminal {
-                    let scheduled_request = this.request;
-                    let timer = cx.background_executor().timer(Duration::from_secs(5));
-                    cx.spawn(async move |this, cx| {
-                        timer.await;
-                        let _ = this.update(cx, |this, cx| {
-                            if this.request == scheduled_request
-                                && this.terminal.as_ref() == Some(&terminal)
-                            {
-                                this.refresh(&terminal, cx);
-                            }
-                        });
-                    })
-                    .detach();
-                }
+                this.queue_sample(Duration::from_secs(5), cx);
             });
         })
         .detach();
@@ -3653,6 +3730,28 @@ mod tests {
             .block_on(await_monitor_output(receiver, timer))
             .unwrap_err();
         assert_eq!(error.to_string(), "system monitoring timed out");
+    }
+
+    #[gpui_kit::test]
+    fn sampling_pauses_and_replaces_pending_work(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::AppContext as _;
+        let panel = cx.new(MonitorPanel::new);
+        let term = cx.new(|_| Terminal::new(80, 24));
+        panel.update(cx, |panel, cx| {
+            panel.set_host(None, Some(term), cx);
+            assert!(panel.next_sample.is_some());
+            let before = panel.request;
+            panel.set_sampling(Sampling::Paused, cx);
+            assert!(panel.request > before);
+            assert!(panel.next_sample.is_none());
+            panel.set_sampling(Sampling::Summary, cx);
+            assert!(panel.next_sample.is_some());
+            let request = panel.request;
+            panel.set_sampling(Sampling::Summary, cx);
+            assert_eq!(panel.request, request);
+            panel.set_host(None, None, cx);
+            assert!(panel.next_sample.is_none());
+        });
     }
 
     #[test]

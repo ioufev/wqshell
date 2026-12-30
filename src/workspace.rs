@@ -1146,6 +1146,12 @@ impl Workspace {
                 },
             );
         });
+        subscriptions.push(
+            cx.observe_window_visibility(window, |this, visibility, _, cx| {
+                this.schedule_sessions(visibility.is_visible(), cx);
+                cx.notify();
+            }),
+        );
         subscriptions.push(cx.observe_window_appearance(window, |this, window, cx| {
             if this.appearance == Appearance::System {
                 this.appearance.apply(window, cx);
@@ -1157,7 +1163,13 @@ impl Workspace {
             if this
                 .active_terminal_id()
                 .and_then(|id| this.tool_states.get(&id))
-                .is_some_and(|state| !this.terminal_fullscreen && !state.tools_hidden)
+                .is_some_and(|state| {
+                    !this.terminal_fullscreen
+                        && !state.tools_hidden
+                        && (state.active == ToolKind::Processes
+                            || this.sidebar_layout.sidebar_hidden
+                            || this.sidebar_layout.monitor_hidden)
+                })
             {
                 cx.notify();
             }
@@ -2300,40 +2312,6 @@ impl Workspace {
         if refresh {
             self.refresh_remote_tool(tab_id, kind, cx);
         }
-        if kind == ToolKind::Processes
-            && self
-                .tool_states
-                .get(&tab_id)
-                .is_some_and(|state| state.process_refresh.is_none())
-        {
-            self.tool_states.get_mut(&tab_id).unwrap().process_refresh =
-                Some(cx.spawn(async move |this, cx| {
-                    loop {
-                        cx.background_executor().timer(Duration::from_secs(5)).await;
-                        let active = this
-                            .update(cx, |this, cx| {
-                                let active = this.tool_states.get(&tab_id).is_some_and(|state| {
-                                    state.active == ToolKind::Processes
-                                        && state.terminal.as_ref().is_some_and(|terminal| {
-                                            terminal.read(cx).is_connected()
-                                        })
-                                });
-                                if active
-                                    && this.tool_states.get(&tab_id).is_some_and(|state| {
-                                        !state.process_paused && !state.processes.loading
-                                    })
-                                {
-                                    this.refresh_remote_tool(tab_id, ToolKind::Processes, cx);
-                                }
-                                active
-                            })
-                            .unwrap_or(false);
-                        if !active {
-                            break;
-                        }
-                    }
-                }));
-        }
         cx.notify();
     }
 
@@ -2710,6 +2688,90 @@ impl Workspace {
             });
         })
         .detach();
+    }
+
+    fn schedule_sessions(&mut self, visible: bool, cx: &mut Context<Self>) {
+        use crate::monitor::Sampling;
+        let active = self.active_terminal_id().filter(|_| visible);
+        let partner = active.and_then(|id| self.split_partner(id));
+        for tab in &self.tabs {
+            if let TabState::Open(view) = &tab.state {
+                let show = Some(tab.id) == active || Some(tab.id) == partner;
+                if view.read(cx).needs_schedule(show, cx) {
+                    view.update(cx, |v, cx| v.schedule(show, cx));
+                }
+            }
+        }
+        let tools = active.filter(|id| {
+            !self.terminal_fullscreen && self.tool_states.get(id).is_some_and(|s| !s.tools_hidden)
+        });
+        let process = tools.filter(|id| {
+            self.tool_states.get(id).is_some_and(|s| {
+                s.active == ToolKind::Processes
+                    && !s.process_paused
+                    && s.terminal
+                        .as_ref()
+                        .is_some_and(|t| t.read(cx).is_connected())
+            })
+        });
+        let sampling = if active.is_none() {
+            Sampling::Paused
+        } else if (self.sidebar_visible() && !self.sidebar_layout.monitor_hidden)
+            || process.is_some()
+        {
+            Sampling::Full
+        } else if tools.is_some() {
+            Sampling::Summary
+        } else {
+            Sampling::Paused
+        };
+        if self.monitor.read(cx).sampling != sampling {
+            self.monitor
+                .update(cx, |m, cx| m.set_sampling(sampling, cx));
+        }
+        for (&id, state) in &mut self.tool_states {
+            if Some(id) != process {
+                state.process_refresh = None;
+                continue;
+            }
+            if state.process_refresh.is_some() {
+                continue;
+            }
+            // A returning process pane may have been hidden for hours.
+            // Debounce rapid tab changes without delaying a fresh initial request.
+            let mut delay = if state.processes.loading {
+                Duration::from_secs(5)
+            } else {
+                Duration::from_millis(150)
+            };
+            state.process_refresh = Some(cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(delay).await;
+                    delay = Duration::from_secs(5);
+                    if this
+                        .update(cx, |this, cx| {
+                            if this.active_terminal_id() == Some(id)
+                                && !this.terminal_fullscreen
+                                && this.tool_states.get(&id).is_some_and(|s| {
+                                    !s.tools_hidden
+                                        && s.active == ToolKind::Processes
+                                        && !s.process_paused
+                                        && !s.processes.loading
+                                        && s.terminal
+                                            .as_ref()
+                                            .is_some_and(|t| t.read(cx).is_connected())
+                                })
+                            {
+                                this.refresh_remote_tool(id, ToolKind::Processes, cx);
+                            }
+                        })
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            }));
+        }
     }
 
     fn sync_monitor(&mut self, cx: &mut Context<Self>) {
@@ -8481,6 +8543,7 @@ async fn await_remote_output(
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.schedule_sessions(window.is_visible(), cx);
         *self.tab_drop_layout.borrow_mut() = TabDropLayout::default();
         let main = v_flex()
             .flex_1()
@@ -9079,6 +9142,24 @@ mod tests {
         let workspace = workspace.unwrap();
         cx.update_window(handle.into(), |_, window, cx| {
             window.render_frame(cx);
+            let backgrounds = |cx: &gpui_kit::App| {
+                workspace
+                    .read(cx)
+                    .tabs
+                    .iter()
+                    .filter_map(|tab| {
+                        let super::TabState::Open(view) = &tab.state else {
+                            return None;
+                        };
+                        Some(view.read(cx).terminal.read(cx).background)
+                    })
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(backgrounds(cx), [false, false, true]);
+            workspace.update(cx, |ws, cx| ws.schedule_sessions(false, cx));
+            assert_eq!(backgrounds(cx), [true, true, true]);
+            workspace.update(cx, |ws, cx| ws.schedule_sessions(true, cx));
+            assert_eq!(backgrounds(cx), [false, false, true]);
             let left = window.find(("split-terminal-pane", 0usize)).bounds();
             let right = window.find(("split-terminal-pane", 1usize)).bounds();
             assert!(left.right() <= right.left());
@@ -9117,6 +9198,7 @@ mod tests {
             assert!((window.find("tab-0").bounds().left() - swapped_right.left()).abs() <= px(2.));
 
             window.click("tab-2", cx);
+            assert_eq!(backgrounds(cx), [true, true, false]);
             assert!(window.try_find(("split-terminal-pane", 0usize)).is_none());
             window.click("tab-0", cx);
             assert!(window.try_find(("split-terminal-pane", 1usize)).is_some());

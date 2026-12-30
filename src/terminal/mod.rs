@@ -77,6 +77,7 @@ pub struct Terminal {
     writer: Option<SessionWriter>,
     forwarding: Option<wqshell_ssh::ForwardLease>,
     session_generation: u64,
+    pub(super) background: bool,
     transport_lost: bool,
     pub status: TerminalStatus,
     pub title: Option<String>,
@@ -127,6 +128,7 @@ impl Terminal {
             writer: None,
             forwarding: None,
             session_generation: 0,
+            background: false,
             transport_lost: false,
             status: TerminalStatus::Connected,
             title: None,
@@ -168,7 +170,7 @@ impl Terminal {
                 processed += bytes.len();
                 let updated = entity.update(cx, |terminal, cx| {
                     if terminal.session_generation != generation {
-                        return false;
+                        return None;
                     }
                     if !bytes.is_empty() {
                         terminal.feed(&bytes);
@@ -184,17 +186,22 @@ impl Terminal {
                         terminal.writer = None;
                         terminal.status = TerminalStatus::Disconnected { reason };
                     }
-                    cx.notify();
-                    terminal.is_connected()
+                    if terminal.needs_output_notification() {
+                        cx.notify();
+                    }
+                    terminal.is_connected().then_some(terminal.background)
                 });
-                if !matches!(updated, Ok(true)) {
-                    break;
-                }
+                let Ok(Some(background)) = updated else { break };
                 // Even an always-ready channel must return control to GPUI.
-                if processed >= 128 * 1024 || slice.elapsed() >= Duration::from_millis(3) {
+                let (budget, millis, delay) = if background {
+                    (64 * 1024, 2, 4)
+                } else {
+                    (128 * 1024, 3, 1)
+                };
+                if processed >= budget || slice.elapsed() >= Duration::from_millis(millis) {
                     if !events.is_empty() {
                         cx.background_executor()
-                            .timer(Duration::from_millis(1))
+                            .timer(Duration::from_millis(delay))
                             .await;
                     }
                     slice = Instant::now();
@@ -203,6 +210,12 @@ impl Terminal {
             }
         })
         .detach();
+    }
+
+    // Parse every packet. Background output needs an observer only when
+    // a command status changes or the transport goes away.
+    fn needs_output_notification(&self) -> bool {
+        !self.background || !self.is_connected() || self.reports.commands.has_update()
     }
 
     pub fn term(&self) -> &Arc<FairMutex<AlacTerm>> {
@@ -613,6 +626,36 @@ pub fn normalize_selection(start: Point, end: Point) -> Option<(Point, Point)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn background_keeps_output_and_command_events() {
+        let mut t = Terminal::new(40, 6);
+        t.status = TerminalStatus::Connected;
+        t.background = true;
+        t.feed(b"background output\r\n");
+        assert!(!t.needs_output_notification());
+        t.feed(b"\x1b]133;C\x07");
+        assert!(t.needs_output_notification());
+        t.reports.commands.take_update();
+        assert!(!t.needs_output_notification());
+        t.feed(b"\x1b]133;D;0\x07");
+        assert!(t.needs_output_notification());
+        t.reports.commands.take_update();
+        t.background = false;
+        assert!(t.needs_output_notification());
+        assert!(
+            t.term()
+                .lock()
+                .renderable_content()
+                .display_iter
+                .map(|cell| cell.cell.c)
+                .collect::<String>()
+                .contains("background output")
+        );
+        t.background = true;
+        t.status = TerminalStatus::Disconnected { reason: None };
+        assert!(t.needs_output_notification());
+    }
 
     #[test]
     fn feeds_plain_text_into_the_grid() {
