@@ -7,31 +7,37 @@ struct Block {
     start: i32,
     end: i32,
     folded: bool,
+    command: Option<(i32, usize)>,
 }
 
 #[derive(Default)]
 pub(super) struct Folds {
     blocks: VecDeque<Block>,
     pending: Option<i32>,
+    command: Option<(i32, usize)>,
     next: u64,
 }
 
 impl Folds {
     pub(super) fn clear(&mut self) {
         self.blocks.clear();
+        self.command = None;
         self.pending = None;
     }
 
     pub(super) fn tracking(&self) -> bool {
-        self.pending.is_some() || !self.blocks.is_empty()
+        self.command.is_some() || self.pending.is_some() || !self.blocks.is_empty()
     }
 
     pub(super) fn shift(&mut self, n: i32) {
         if n <= 0 {
             return;
         }
+        let shift = |(r, c): (i32, usize)| (r >= n).then_some((r - n, c));
+        self.command = self.command.and_then(shift);
         self.pending = self.pending.map(|r| r - n).filter(|r| *r >= 0);
         for b in &mut self.blocks {
+            b.command = b.command.and_then(shift);
             b.start -= n;
             b.end -= n;
         }
@@ -45,10 +51,18 @@ impl Folds {
             self.blocks.pop_back();
         }
         match marker {
-            b'A' => self.pending = None,
+            b'A' => {
+                self.pending = None;
+                self.command = None;
+            }
+            b'B' => self.command = Some((row, col)),
             b'C' => self.pending = Some(row + i32::from(col != 0)),
             b'D' => {
-                if let Some(start) = self.pending.take().filter(|s| row - *s >= 2) {
+                if let Some(start) = self
+                    .pending
+                    .take()
+                    .filter(|s| row > *s || (row == *s && self.command.is_some()))
+                {
                     if self.blocks.len() == 512 {
                         self.blocks.pop_front();
                     }
@@ -58,6 +72,7 @@ impl Folds {
                         start,
                         end: row,
                         folded: false,
+                        command: self.command.take().filter(|(r, _)| *r < start),
                     });
                 }
             }
@@ -69,10 +84,38 @@ impl Folds {
         self.blocks
             .iter()
             .rev()
-            .find(|b| row >= b.start - 1 && row < b.end)
+            .find(|b| b.end - b.start >= 2 && row >= b.start - 1 && row < b.end)
             .map(|b| (b.id, b.folded))
     }
 
+    pub(super) fn context(&self, row: i32) -> Option<(u64, bool, bool)> {
+        self.blocks
+            .iter()
+            .rev()
+            .find(|b| row >= b.command.map_or(b.start, |p| p.0) && row < b.end)
+            .map(|b| (b.id, b.command.is_some(), b.end > b.start))
+    }
+    pub(super) fn text(&self, id: u64, command: bool, term: &AlacTerm) -> Option<String> {
+        let b = self.blocks.iter().find(|b| b.id == id)?;
+        let ((first, col), end) = if command {
+            (b.command?, b.start)
+        } else {
+            ((b.start, 0), b.end)
+        };
+        let base = term.history_size() as i32;
+        if first < 0
+            || end <= first
+            || end > base + term.screen_lines() as i32
+            || col >= term.columns()
+        {
+            return None;
+        }
+        let text = term.bounds_to_string(
+            Point::new(Line(first - base), Column(col)),
+            Point::new(Line(end - 1 - base), Column(term.columns() - 1)),
+        );
+        Some(text.trim_end_matches('\n').to_owned()).filter(|v| !v.is_empty())
+    }
     pub(super) fn hidden(&self, row: i32) -> bool {
         self.blocks
             .iter()
@@ -158,6 +201,22 @@ impl Folds {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn copy_marked_command_and_folded_output() {
+        let mut t = Terminal::new(40, 8);
+        t.feed(b"$ \x1b]133;B\x07docker ps\r\n\x1b]133;C\x07one\r\ntwo\r\n\x1b]133;D;0\x07$ ");
+        let (id, cmd, out) = t.folds.context(0).unwrap();
+        assert!(cmd && out);
+        t.folds.toggle(&mut t.term.lock(), Some(id));
+        assert_eq!(
+            t.folds.text(id, true, &t.term.lock()).as_deref(),
+            Some("docker ps")
+        );
+        assert_eq!(
+            t.folds.text(id, false, &t.term.lock()).as_deref(),
+            Some("one\ntwo")
+        );
+    }
     #[test]
     fn fold_projects_history_and_keeps_live_prompt() {
         let mut t = Terminal::new(24, 4);

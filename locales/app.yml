@@ -5639,3 +5639,10 @@ _version: 2
 "Live shell history":
   en: Live shell history
   zh-CN: 正在实时记录当前 Shell 历史
+
+"Copy command output":
+  en: "Copy command output"
+  zh-CN: "复制命令输出"
+"Save as favorite command":
+  en: "Save as favorite command"
+  zh-CN: "收藏为常用命令"

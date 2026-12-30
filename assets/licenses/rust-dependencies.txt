@@ -502,6 +502,7 @@ pico-args 0.5.0 | MIT | https://github.com/RazrFalcon/pico-args
 pin-project 1.1.13 | Apache-2.0 OR MIT | https://github.com/taiki-e/pin-project
 pin-project-internal 1.1.13 | Apache-2.0 OR MIT | https://github.com/taiki-e/pin-project
 pin-project-lite 0.2.19 | Apache-2.0 OR MIT | https://github.com/taiki-e/pin-project-lite
+pinyin 0.11.0 | MIT | https://github.com/mozillazg/rust-pinyin
 piper 0.2.5 | MIT OR Apache-2.0 | https://github.com/smol-rs/piper
 pkcs1 0.8.0 | Apache-2.0 OR MIT | https://github.com/RustCrypto/formats
 pkcs5 0.8.1 | Apache-2.0 OR MIT | https://github.com/RustCrypto/formats
@@ -17104,6 +17105,31 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
+
+Applies to:
+pinyin 0.11.0 / LICENSE
+
+The MIT License (MIT)
+
+Copyright (c) 2016 mozillazg
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
 
 Applies to:
 plotters 0.3.7 / LICENSE

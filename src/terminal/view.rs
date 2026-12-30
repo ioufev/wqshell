@@ -55,6 +55,11 @@ pub(crate) enum ReconnectAction {
     Manual(u64),
     Cancel(u64),
 }
+pub(crate) enum TerminalAction {
+    Path(String),
+    Favorite(String),
+}
+type ActionHandler = Rc<dyn Fn(TerminalAction, &mut Window, &mut App)>;
 type Reconnect = Rc<dyn Fn(ReconnectAction, &mut App)>;
 
 #[derive(Default)]
@@ -113,6 +118,7 @@ pub struct TerminalView {
     selection_scroll: Option<Task<()>>,
     scroll_remainder: f32,
     pasted_command: std::cell::RefCell<Option<PasteEcho>>,
+    pub(crate) action_handler: Option<ActionHandler>,
     paint_metrics: Option<(Bounds<Pixels>, Pixels, Pixels)>,
     visuals: TerminalVisuals,
     background_image: Option<std::sync::Arc<gpui_kit::RenderImage>>,
@@ -174,6 +180,7 @@ impl TerminalView {
             scroll_remainder: 0.,
             pasted_command: Default::default(),
             paint_metrics: None,
+            action_handler: None,
             visuals: settings.terminal_visuals,
             background_image: None,
             cursor_style: settings.cursor_style,
@@ -498,6 +505,31 @@ impl TerminalView {
         cx.notify();
     }
 
+    fn link_at(
+        &self,
+        pos: Point<Pixels>,
+        cx: &App,
+    ) -> Option<(i32, std::ops::Range<usize>, String)> {
+        if !self.paint_metrics?.0.contains(&pos) || self.find.is_some() {
+            return None;
+        }
+        let point = self.grid_point(pos, cx)?;
+        let terminal = self.terminal.read(cx);
+        let term = terminal.term().lock();
+        if term.mode().contains(TermMode::ALT_SCREEN)
+            || terminal
+                .folds
+                .hidden(point.line.0 + term.history_size() as i32)
+        {
+            return None;
+        }
+        let row = &term.grid()[point.line];
+        let (range, value) = token_at(
+            (0..term.columns()).map(|i| row[Column(i)].c).collect(),
+            point.column.0,
+        )?;
+        Some((point.line.0, range, value))
+    }
     fn fold_target(&self, point: GridPoint, cx: &App) -> Option<(u64, bool)> {
         let terminal = self.terminal.read(cx);
         let term = terminal.term().lock();
@@ -550,6 +582,17 @@ impl TerminalView {
         let Some(point) = self.grid_point(event.position, cx) else {
             return;
         };
+        if link_modifier(event.modifiers)
+            && let Some((_, _, value)) = self.link_at(event.position, cx)
+        {
+            if value.starts_with("https://") || value.starts_with("http://") {
+                cx.open_url(&value)
+            } else if let Some(handler) = self.action_handler.clone() {
+                window.defer(cx, move |w, cx| handler(TerminalAction::Path(value), w, cx));
+            }
+            cx.stop_propagation();
+            return;
+        }
         if let Some((id, true)) = self.fold_target(point, cx) {
             let terminal = self.terminal.read(cx);
             let history = terminal.term().lock().history_size() as i32;
@@ -969,6 +1012,12 @@ impl Render for TerminalView {
                     this.send_key_input(b"\x1b[Z".to_vec(), cx);
                 }),
             )
+            .on_modifiers_changed(cx.listener(|_, _, _, cx| cx.notify()))
+            .on_mouse_move(cx.listener(|_, e: &MouseMoveEvent, _, cx| {
+                if link_modifier(e.modifiers) {
+                    cx.notify()
+                }
+            }))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
@@ -980,6 +1029,49 @@ impl Render for TerminalView {
                     let target = v
                         .grid_point(window.mouse_position(), cx)
                         .and_then(|point| v.fold_target(point, cx));
+
+                    if let Some(point) = v.grid_point(window.mouse_position(), cx)
+                        && v.find.is_none()
+                    {
+                        let terminal = v.terminal.read(cx);
+                        let term = terminal.term().lock();
+                        if !term.mode().contains(TermMode::ALT_SCREEN)
+                            && let Some((id, cmd, out)) = terminal
+                                .folds
+                                .context(point.line.0 + term.history_size() as i32)
+                        {
+                            for (label, enabled, command, favorite) in [
+                                (t!("Copy command"), cmd, true, false),
+                                (t!("Copy command output"), out, false, false),
+                                (t!("Save as favorite command"), cmd, true, true),
+                            ] {
+                                if !enabled {
+                                    continue;
+                                }
+                                let terminal = v.terminal.clone();
+                                let handler = v.action_handler.clone();
+                                menu = menu.item(PopupMenuItem::new(label).on_click(
+                                    move |_, w, cx| {
+                                        let t = terminal.read(cx);
+                                        let text = t.folds.text(id, command, &t.term().lock());
+                                        if let Some(value) = text {
+                                            if favorite {
+                                                if let Some(f) = handler.clone() {
+                                                    w.defer(cx, move |w, cx| {
+                                                        f(TerminalAction::Favorite(value), w, cx)
+                                                    });
+                                                }
+                                            } else {
+                                                cx.write_to_clipboard(ClipboardItem::new_string(
+                                                    value,
+                                                ))
+                                            }
+                                        }
+                                    },
+                                ));
+                            }
+                        }
+                    }
                     let any = v.terminal.read(cx).folds.any();
                     if let Some((id, folded)) = target {
                         let handle = view.clone();
@@ -1367,6 +1459,11 @@ impl Element for TermElement {
         }
 
         let view = self.view.read(cx);
+        let hovered = if link_modifier(window.modifiers()) {
+            view.link_at(window.mouse_position(), cx)
+        } else {
+            None
+        };
         let focused = view.focus_handle.is_focused(window);
         let marked_text = view.marked_text.clone();
         let highlights = view.highlights.clone();
@@ -1597,13 +1694,16 @@ impl Element for TermElement {
                     font: cell_font,
                     color: fg,
                     background_color: None,
-                    underline: cell.flags.intersects(Flags::ALL_UNDERLINES).then_some(
-                        UnderlineStyle {
-                            thickness: px(1.),
-                            color: Some(fg),
-                            wavy: cell.flags.contains(Flags::UNDERCURL),
-                        },
-                    ),
+                    underline: (cell.flags.intersects(Flags::ALL_UNDERLINES)
+                        || hovered.as_ref().is_some_and(|(line, range, _)| {
+                            projected.get(row_index).is_some_and(|p| p.0 == *line)
+                                && range.contains(&column)
+                        }))
+                    .then_some(UnderlineStyle {
+                        thickness: px(1.),
+                        color: Some(fg),
+                        wavy: cell.flags.contains(Flags::UNDERCURL),
+                    }),
                     strikethrough: cell.flags.contains(Flags::STRIKEOUT).then_some(
                         StrikethroughStyle {
                             thickness: px(1.),
@@ -2418,4 +2518,69 @@ fn repeated_network_switches_are_allowed_but_reconnect_loops_are_bounded() {
     }
     assert!(!recovery.allow(now + Duration::from_secs(59)));
     assert!(recovery.allow(now + Duration::from_secs(60)));
+}
+
+fn link_modifier(m: Modifiers) -> bool {
+    if cfg!(target_os = "macos") {
+        m.platform
+    } else {
+        m.control
+    }
+}
+fn token_at(chars: Vec<char>, col: usize) -> Option<(std::ops::Range<usize>, String)> {
+    let sep = |c: char| {
+        c.is_whitespace()
+            || matches!(
+                c,
+                '"' | '\'' | '<' | '>' | '(' | ')' | '|' | '‘' | '’' | '「' | '」' | '`'
+            )
+    };
+    if sep(*chars.get(col)?) {
+        return None;
+    }
+    let start = chars[..col]
+        .iter()
+        .rposition(|c| sep(*c))
+        .map_or(0, |p| p + 1);
+    let mut end = col
+        + chars[col..]
+            .iter()
+            .position(|c| sep(*c))
+            .unwrap_or(chars.len() - col);
+    while end > col && matches!(chars[end - 1], ',' | ';' | ':' | '.' | '。' | '，') {
+        end -= 1
+    }
+    if end <= col {
+        return None;
+    }
+    let value: String = chars[start..end].iter().collect();
+    if value.chars().any(char::is_control) {
+        return None;
+    }
+    if value.starts_with("https://") || value.starts_with("http://") {
+        let url = url::Url::parse(&value).ok()?;
+        if !url.username().is_empty() || url.password().is_some() || url.host().is_none() {
+            return None;
+        }
+    } else if value.contains("://")
+        || value.starts_with("//")
+        || !value.contains('/')
+        || value == "/"
+        || value.contains(['=', '\\', '*', '?', '@', ':', '$'])
+        || value.ends_with("/..")
+    {
+        return None;
+    }
+    Some((start..end, value))
+}
+#[core::prelude::v1::test]
+fn terminal_links() {
+    assert_eq!(
+        token_at("(https://example.org/a),".chars().collect(), 5)
+            .unwrap()
+            .1,
+        "https://example.org/a"
+    );
+    assert!(token_at("file:///tmp/a".chars().collect(), 5).is_none());
+    assert!(token_at("./src/main.rs".chars().collect(), 2).is_some());
 }

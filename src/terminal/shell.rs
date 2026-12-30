@@ -187,7 +187,7 @@ impl Reports {
         {
             let mut parts = marker.split(|b| *b == b';');
             let kind = parts.next();
-            if let Some(k @ (b"A" | b"C" | b"D")) = kind {
+            if let Some(k @ (b"A" | b"B" | b"C" | b"D")) = kind {
                 if self.markers.len() <= 512 {
                     self.markers.push((offset, k[0]));
                 }

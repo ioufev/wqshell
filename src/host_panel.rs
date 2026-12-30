@@ -646,11 +646,7 @@ impl HostPanel {
                 self.hosts
                     .iter()
                     .filter(|h| {
-                        self.included(h) && {
-                            [&h.name, &h.address, &h.username]
-                                .iter()
-                                .any(|v| v.to_lowercase().contains(query.as_ref()))
-                        }
+                        self.included(h) && host_match(&h.name, &h.address, &h.username, &query)
                     })
                     .collect(),
             );
@@ -2325,10 +2321,8 @@ impl Render for HostPanel {
                     .gap_1()
                     .when(managing, |r| r.max_w(px(380.)))
                     .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(crate::dialog_input::field_input(
+                        div().flex_1().min_w_0().child(
+                            crate::dialog_input::field_input(
                                 &self.search,
                                 cx,
                                 Input::new(&self.search)
@@ -2340,7 +2334,53 @@ impl Render for HostPanel {
                                             .small()
                                             .text_color(visual::icon(cx)),
                                     ),
+                            )
+                            .capture_key_down(cx.listener(
+                                |this, event: &KeyDownEvent, w, cx| {
+                                    if this.page != PanelPage::Hosts
+                                        || this.query(cx).trim().is_empty()
+                                    {
+                                        return;
+                                    }
+                                    let key = event.keystroke.key.as_str();
+                                    match key {
+                                        "escape" => {
+                                            this.search.update(cx, |s, cx| s.set_value("", w, cx))
+                                        }
+                                        "up" | "down" | "enter" => {
+                                            let rows = this.visible_hosts(cx);
+                                            if rows.is_empty() {
+                                                return;
+                                            }
+                                            let pos = rows
+                                                .iter()
+                                                .position(|h| this.selected.contains(&h.id));
+                                            let idx = match key {
+                                                "up" => pos.map_or(rows.len() - 1, |i| {
+                                                    i.saturating_sub(1)
+                                                }),
+                                                "down" => {
+                                                    pos.map_or(0, |i| (i + 1).min(rows.len() - 1))
+                                                }
+                                                _ => pos.unwrap_or(0),
+                                            };
+                                            let host = rows[idx].clone();
+                                            if key == "enter" {
+                                                cx.emit(HostPanelEvent::Connect(host))
+                                            } else {
+                                                this.selected = HashSet::from([host.id.clone()]);
+                                                this.anchor = Some(host.id.clone());
+                                                this.reveal = Some(host.id);
+                                                cx.notify();
+                                            }
+                                        }
+                                        _ => return,
+                                    }
+                                    w.prevent_default();
+                                    cx.stop_propagation();
+                                },
                             )),
+                        ),
                     )
                     .when(can_locate, |row| {
                         row.child(
@@ -2995,4 +3035,29 @@ mod tests {
                 .all(|host| host.auth == AuthMethod::Password)
         );
     }
+}
+
+fn host_match(name: &str, address: &str, user: &str, query: &str) -> bool {
+    use pinyin::ToPinyin;
+    let text = format!("{name} {address} {user}").to_lowercase();
+    let mut full = String::new();
+    let mut initials = String::new();
+    for c in name.to_lowercase().chars() {
+        if let Some(p) = c.to_pinyin() {
+            full.push_str(p.plain());
+            initials.push_str(&p.plain()[..1]);
+        } else if c.is_alphanumeric() {
+            full.push(c);
+            initials.push(c);
+        }
+    }
+    query
+        .split_whitespace()
+        .all(|word| text.contains(word) || full.contains(word) || initials.contains(word))
+}
+#[core::prelude::v1::test]
+fn search_host_terms() {
+    assert!(host_match("腾讯云", "192.168.2.1", "root", "txy 168.2 roo"));
+    assert!(host_match("飞牛", "", "", "feiniu fn"));
+    assert!(!host_match("飞牛", "", "", "fn root"));
 }

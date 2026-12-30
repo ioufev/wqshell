@@ -68,6 +68,7 @@ hmac = "0.13"
 url = "2.5"
 percent-encoding = "2"
 memchr = "2"
+pinyin = { version = "0.11", default-features = false, features = ["plain"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = "0.2"

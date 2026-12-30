@@ -4559,11 +4559,88 @@ impl Workspace {
             )
     }
 
+    fn open_terminal_path(
+        &mut self,
+        id: usize,
+        view: Entity<TerminalView>,
+        path: String,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.active_terminal_id() != Some(id) {
+            return;
+        }
+        let Some(snapshot) = view.read(cx).directory_query(cx) else {
+            return;
+        };
+        if path.starts_with('/') && snapshot.0.read(cx).reported_directory().is_none() {
+            self.reveal_host_entry(id, path, Some((false, w.window_handle())), w, cx);
+            return;
+        }
+        let reply = snapshot.3.read(cx).exec(snapshot.2.clone());
+        cx.spawn_in(w, async move |workspace, cx| {
+            let output = match reply {
+                Some(rx) => rx.await.ok().and_then(Result::ok),
+                None => None,
+            };
+            let _ = workspace.update_in(cx, |this, w, cx| {
+                if this.active_terminal_id() != Some(id)
+                    || view.read(cx).directory_query(cx).as_ref() != Some(&snapshot)
+                {
+                    return;
+                }
+                let Some(base) = output
+                    .as_deref()
+                    .and_then(|s| s.strip_suffix('\n'))
+                    .filter(|s| s.starts_with('/') && !s.chars().any(char::is_control))
+                else {
+                    w.push_notification(
+                        t!("Cannot verify the current directory on this SSH host."),
+                        cx,
+                    );
+                    return;
+                };
+                let target = if path.starts_with('/') {
+                    path
+                } else {
+                    format!("{}/{}", base.trim_end_matches('/'), path)
+                };
+                this.reveal_host_entry(id, target, Some((false, w.window_handle())), w, cx);
+            });
+        })
+        .detach();
+    }
     fn watch_commands(
         view: &Entity<TerminalView>,
         id: usize,
         cx: &mut Context<Self>,
     ) -> Subscription {
+        let workspace = cx.entity().downgrade();
+        let source = view.downgrade();
+        view.update(cx, |v, _| {
+            v.action_handler = Some(Rc::new(move |action, w, cx| {
+                use crate::terminal::view::TerminalAction;
+                let Some(view) = source.upgrade() else { return };
+                let _ = workspace.update(cx, |this, cx| {
+                    if !this
+                        .tabs
+                        .iter()
+                        .any(|t| t.id == id && matches!(&t.state,TabState::Open(v) if v==&view))
+                    {
+                        return;
+                    }
+                    match action {
+                        TerminalAction::Favorite(command) => {
+                            let host = view.read(cx).host.id.clone();
+                            this.favorite_terminal_command(command, &host, w, cx);
+                        }
+                        TerminalAction::Path(path) => {
+                            this.open_terminal_path(id, view, path, w, cx)
+                        }
+                    }
+                });
+            }));
+        });
         cx.subscribe(
             view,
             move |this, view, update: &crate::terminal::view::CommandUpdate, cx| {

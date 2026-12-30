@@ -320,7 +320,7 @@ impl TerminalView {
                 });
                 Terminal::attach(&terminal, session, cx);
                 let child = cx.new(|cx| {
-                    let mut child = TerminalView::new(this.host.clone(), terminal.clone(), cx);
+                    let mut child = TerminalView::new(this.host.clone(), terminal.clone(), cx);child.action_handler=this.action_handler.clone();
                     child.focus_handle = this.focus_handle.clone();
                     child.set_terminal_font(
                         this.font_family.clone(),

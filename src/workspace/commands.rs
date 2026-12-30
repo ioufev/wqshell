@@ -64,6 +64,35 @@ impl Workspace {
         cx.notify();
         true
     }
+    pub(super) fn favorite_terminal_command(
+        &mut self,
+        command: String,
+        host: &str,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if command.trim().is_empty()
+            || ordered(&self.favorites, host)
+                .iter()
+                .any(|r| r.item.command == command)
+        {
+            return;
+        }
+        self.toggle_command(
+            &Row {
+                id: None,
+                item: Favorite {
+                    name: String::new(),
+                    command,
+                    host_id: None,
+                    sort_order: 0,
+                },
+            },
+            host,
+            w,
+            cx,
+        )
+    }
     fn toggle_command(
         &mut self,
         row: &Row,
@@ -204,6 +233,7 @@ impl Workspace {
     }
     fn command_row(
         &self,
+        query: &str,
         row: Row,
         tab: usize,
         index: usize,
@@ -294,7 +324,7 @@ impl Workspace {
                             .when(title, |r| {
                                 r.text_xs().text_color(cx.theme().muted_foreground)
                             })
-                            .child(command.replace('\n', " ↵ ")),
+                            .child(highlight_command(command.replace('\n', " ↵ "), query, cx)),
                     )
                     .on_click(cx.listener(move |this, _, w, cx| {
                         this.use_history_command(tab, &insert, false, w, cx)
@@ -384,10 +414,7 @@ impl Workspace {
         let commands: Vec<Row> = if saved {
             favorites
                 .into_iter()
-                .filter(|r| {
-                    r.item.name.to_lowercase().contains(&needle)
-                        || r.item.command.to_lowercase().contains(&needle)
-                })
+                .filter(|r| matches_terms(&r.item.name, &r.item.command, &needle))
                 .collect()
         } else {
             let mut local = Vec::new();
@@ -405,9 +432,7 @@ impl Workspace {
                 .into_iter()
                 .filter_map(|command| {
                     let existing = lookup.get(command.as_str());
-                    if !command.to_lowercase().contains(&needle)
-                        && !existing.is_some_and(|r| r.item.name.to_lowercase().contains(&needle))
-                    {
+                    if !matches_terms(existing.map_or("", |r| &r.item.name), &command, &needle) {
                         return None;
                     }
                     Some(existing.map(|r| (**r).clone()).unwrap_or_else(|| Row {
@@ -578,6 +603,7 @@ impl Workspace {
                                 )
                             })
                             .child(self.command_row(
+                                &needle,
                                 row,
                                 tab_id,
                                 index,
@@ -616,4 +642,42 @@ fn ordering_is_scoped_and_does_not_move_hidden_items() {
             .collect::<Vec<_>>(),
         ["1", "3", "0"]
     );
+}
+
+fn matches_terms(name: &str, cmd: &str, q: &str) -> bool {
+    let text = format!("{name} {cmd}").to_lowercase();
+    q.split_whitespace().all(|term| text.contains(term))
+}
+#[core::prelude::v1::test]
+fn command_terms() {
+    assert!(matches_terms("Nginx", "docker logs web", "docker nginx"));
+    assert!(!matches_terms("", "docker ps", "docker nginx"));
+}
+
+fn highlight_command(text: String, q: &str, cx: &App) -> StyledText {
+    if q.is_empty() {
+        return StyledText::new(text);
+    }
+    let lower = text.to_ascii_lowercase();
+    let mut ranges: Vec<_> = q
+        .split_whitespace()
+        .flat_map(|term| lower.match_indices(term).map(|(i, t)| i..i + t.len()))
+        .collect();
+    ranges.sort_by_key(|r| r.start);
+    let mut end = 0;
+    let color = cx.theme().primary;
+    StyledText::new(text).with_highlights(ranges.into_iter().filter_map(|r| {
+        if r.end <= end {
+            return None;
+        }
+        let start = r.start.max(end);
+        end = r.end;
+        Some((
+            start..end,
+            HighlightStyle {
+                color: Some(color),
+                ..Default::default()
+            },
+        ))
+    }))
 }

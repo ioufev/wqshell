@@ -750,6 +750,7 @@ pub struct SftpView {
     editor_window: Option<RemoteEditorWindow>,
     path_input: Option<Entity<InputState>>,
     path_input_path: Option<String>,
+    completion: Completion,
     _path_subscription: Option<Subscription>,
     remote: Pane,
     remote_scroll: ScrollHandle,
@@ -811,6 +812,7 @@ impl SftpView {
             editor_window: None,
             path_input: None,
             path_input_path: None,
+            completion: Completion::default(),
             _path_subscription: None,
             remote: Pane::new(String::new()),
             remote_scroll: ScrollHandle::new(),
@@ -986,6 +988,8 @@ impl SftpView {
             cx.notify();
             return;
         }
+        self.completion.reset();
+        self.completion.cache = None;
         let to_root = !self.sftp.is_elevated();
         if !to_root
             && self
@@ -1155,6 +1159,185 @@ impl SftpView {
         );
     }
 
+    fn path_field(&self, cx: &mut Context<Self>) -> Div {
+        let input = self.path_input.as_ref().expect("path input is initialized");
+        let focus = input.read(cx).focus_handle(cx);
+        let bookmarks = self.directory_bookmark_button(cx).into_any_element();
+        let mut field = field_input(
+            input,
+            cx,
+            Input::new(input)
+                .id("sftp-path-input")
+                .suffix(bookmarks)
+                .w_full()
+                .h(px(32.))
+                .text_sm(),
+        )
+        .flex_1()
+        .min_w_0()
+        .relative();
+        if !self.completion.items.is_empty() {
+            let menu = self.path_choices(cx);
+            field = field.child(deferred(menu).with_priority(2));
+        }
+        field.capture_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+            if focus.is_focused(window) && this.path_key(&event.keystroke.key, window, cx) {
+                window.prevent_default();
+                cx.stop_propagation();
+                cx.notify();
+            }
+        }))
+    }
+    fn path_choices(&self, cx: &mut Context<Self>) -> Div {
+        let mut menu = div()
+            .absolute()
+            .left_0()
+            .top(px(33.))
+            .w_full()
+            .occlude()
+            .bg(cx.theme().background)
+            .border_1()
+            .border_color(cx.theme().border)
+            .rounded_md()
+            .shadow_md()
+            .p_1();
+        for (i, path) in self.completion.items.iter().cloned().enumerate() {
+            let row = div()
+                .id(("path-choice", i))
+                .px_2()
+                .py_1()
+                .truncate()
+                .cursor_pointer()
+                .when(Some(i) == self.completion.index, |r| {
+                    r.bg(cx.theme().accent)
+                })
+                .hover(|r| r.bg(cx.theme().accent))
+                .child(path.clone())
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, w, cx| {
+                        w.prevent_default();
+                        cx.stop_propagation();
+                        this.completion.reset();
+                        this.submit_path(path.clone(), cx);
+                        cx.notify();
+                    }),
+                );
+            menu = menu.child(row);
+        }
+        menu
+    }
+
+    fn path_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let n = self.completion.items.len();
+        let index = self.completion.index;
+        match key {
+            "escape" if n == 0 => {
+                self.completion.reset();
+                self.path_input_path = None;
+                window.blur(cx);
+            }
+            "escape" => self.completion.reset(),
+            _ if n == 0 => return false,
+            "down" => self.completion.index = Some(index.map_or(0, |i| (i + 1) % n)),
+            "up" => self.completion.index = Some(index.map_or(n - 1, |i| (i + n - 1) % n)),
+            "enter" if index.is_none() => return false,
+            "enter" | "tab" => {
+                let path = self.completion.items[index.unwrap_or(0)].clone();
+                self.completion.reset();
+                if key == "enter" {
+                    self.submit_path(path, cx)
+                } else if let Some(input) = &self.path_input {
+                    input.update(cx, |s, cx| s.set_value(format!("{path}/"), window, cx));
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+    fn suggest_path(&mut self, raw: String, cx: &mut Context<Self>) {
+        self.completion.reset();
+        cx.notify();
+        if self.switching_identity
+            || raw.is_empty()
+            || raw == self.remote.path
+            || self.path_input_path.is_none()
+            || self.remote.loading
+        {
+            return;
+        }
+        let mut prefix = resolve_input_path(&raw, &self.remote.path, self.home_path.as_deref());
+        if !prefix.starts_with('/') {
+            prefix = join_posix(&self.remote.path, &prefix)
+        }
+        if raw.ends_with('/') && !prefix.ends_with('/') {
+            prefix.push('/')
+        }
+        let parent = prefix
+            .rsplit_once('/')
+            .map(|(p, _)| if p.is_empty() { "/" } else { p })
+            .unwrap_or("/")
+            .to_string();
+        let marks = self
+            .store
+            .directory_bookmarks(&self.host.id)
+            .unwrap_or_default();
+        if parent == self.remote.path {
+            self.completion.cache = Some((
+                parent.clone(),
+                self.remote
+                    .entries
+                    .iter()
+                    .filter(|e| e.is_dir)
+                    .map(|e| e.path.clone())
+                    .collect(),
+            ));
+        }
+        if let Some((dir, paths)) = &self.completion.cache
+            && dir == &parent
+        {
+            let mut choices = Completion::default();
+            choices.fill(&prefix, paths, &marks);
+            self.completion.items = choices.items;
+            return;
+        }
+        self.completion.fill(&prefix, &[], &marks);
+        let serial = self.completion.serial;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(160))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.completion.serial != serial {
+                    return;
+                }
+                let sftp = this.sftp.clone();
+                this.spawn(
+                    async move {
+                        list_remote(&sftp, &parent)
+                            .await
+                            .map(|entries| (parent, entries))
+                    },
+                    move |this, result, cx| {
+                        if this.completion.serial == serial
+                            && let Ok((dir, entries)) = result
+                        {
+                            let paths: Vec<_> = entries
+                                .into_iter()
+                                .filter(|e| e.is_dir)
+                                .map(|e| e.path)
+                                .collect();
+                            this.completion.fill(&prefix, &paths, &marks);
+                            this.completion.cache = Some((dir, paths));
+                            cx.notify();
+                        }
+                    },
+                    cx,
+                )
+            });
+        })
+        .detach();
+    }
     fn ensure_path_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.path_input.is_some() {
             return;
@@ -1162,11 +1345,14 @@ impl SftpView {
         let input =
             cx.new(|cx| InputState::new(window, cx).placeholder(t!("Enter directory path")));
         let subscription = cx.subscribe(&input, |this, input, event, cx| match event {
+            InputEvent::Change => this.suggest_path(input.read(cx).value().to_string(), cx),
             InputEvent::PressEnter { .. } => {
                 this.submit_path(input.read(cx).value().to_string(), cx);
                 cx.notify();
             }
             InputEvent::Blur => {
+                this.completion.reset();
+                this.completion.cache = None;
                 this.path_input_path = None;
                 cx.notify();
             }
@@ -1299,6 +1485,11 @@ impl SftpView {
         self.remote.loading = true;
         self.remote.error = None;
         let path = resolve_input_path(&path, &self.remote.path, self.home_path.as_deref());
+        let path = if path.starts_with('/') {
+            path
+        } else {
+            join_posix(&self.remote.path, &path)
+        };
         self.open_remote(path, cx);
     }
 
@@ -1315,6 +1506,8 @@ impl SftpView {
     }
 
     fn next_listing_request(&mut self) -> u64 {
+        self.completion.reset();
+        self.completion.cache = None;
         self.listing_request = self.listing_request.wrapping_add(1);
         self.listing_request
     }
@@ -3193,33 +3386,8 @@ impl SftpView {
             .border_b_1()
             .border_color(visual::subtle_divider(cx))
             .child({
-                let input = self.path_input.as_ref().expect("path input is initialized");
-                let focus = input.read(cx).focus_handle(cx);
-                let bookmarks = self.directory_bookmark_button(cx).into_any_element();
-                field_input(
-                    input,
-                    cx,
-                    Input::new(input)
-                        .id("sftp-path-input")
-                        .suffix(bookmarks)
-                        .w_full()
-                        .h(px(32.))
-                        .text_sm(),
-                )
-                .flex_1()
-                .min_w_0()
-                .capture_key_down(cx.listener(
-                    move |this, event: &KeyDownEvent, window, cx| {
-                        if event.keystroke.key == "escape" && focus.is_focused(window) {
-                            this.path_input_path = None;
-                            window.blur(cx);
-                            window.prevent_default();
-                            cx.stop_propagation();
-                            cx.notify();
-                        }
-                    },
-                ))
-            })
+                self.path_field(cx)
+})
             .child({
                 let root = self.sftp.is_elevated();
                 let login_is_root = self.host.username == "root";
@@ -5628,4 +5796,44 @@ impl TransferLog {
             || !self.cleaning.is_empty()
             || !self.reconnect_jobs.is_empty()
     }
+}
+
+#[derive(Default)]
+struct Completion {
+    serial: u64,
+    cache: Option<(String, Vec<String>)>,
+    items: Vec<String>,
+    index: Option<usize>,
+}
+impl Completion {
+    fn reset(&mut self) {
+        self.serial = self.serial.wrapping_add(1);
+        self.items.clear();
+        self.index = None;
+    }
+    fn fill(&mut self, prefix: &str, paths: &[String], marks: &[String]) {
+        let hidden = prefix.rsplit('/').next().unwrap_or("").starts_with('.');
+        self.items.clear();
+        for path in marks.iter().chain(paths) {
+            if path.starts_with(prefix)
+                && path != prefix
+                && (hidden || !path.rsplit('/').next().unwrap_or("").starts_with('.'))
+                && !self.items.contains(path)
+            {
+                self.items.push(path.clone());
+                if self.items.len() == 6 {
+                    break;
+                }
+            }
+        }
+    }
+}
+#[core::prelude::v1::test]
+fn completion_order() {
+    let mut c = Completion::default();
+    let paths = ["/a".into(), "/b".into(), "/.ssh".into()];
+    c.fill("/", &paths, &["/b".into()]);
+    assert_eq!(c.items, ["/b", "/a"]);
+    c.fill("/.", &paths, &[]);
+    assert_eq!(c.items, ["/.ssh"]);
 }
