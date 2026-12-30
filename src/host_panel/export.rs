@@ -53,6 +53,7 @@ impl HostPanel {
         let sessions = Rc::new(hosts.into_iter().map(Session::from).collect::<Vec<_>>());
         let owner = cx.entity();
         window.open_dialog(cx,move|dialog,_,_| {
+            let dialog = crate::overlay::panel(dialog);
             let sessions=sessions.clone();
             let scope=scope.clone();
             let owner=owner.clone();

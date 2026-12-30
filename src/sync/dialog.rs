@@ -1108,6 +1108,7 @@ impl SyncForm {
             SyncSetupDialog(form.clone())
         });
         window.open_dialog(cx, move |dialog, _, _| {
+            let dialog = crate::overlay::panel(dialog);
             dialog
                 .title(title.clone())
                 .width(px(540.))

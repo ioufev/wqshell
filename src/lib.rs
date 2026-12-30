@@ -26,6 +26,7 @@ pub mod logging;
 #[cfg(target_os = "macos")]
 pub mod macos_menu;
 pub mod monitor;
+mod overlay;
 mod ping;
 pub mod remote_editor;
 mod route_trace;

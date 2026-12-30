@@ -293,6 +293,7 @@ impl RemoteTextEditor {
         let content_input = line_input.clone();
         let editor = cx.entity().clone();
         window.open_dialog(cx, move |dialog, _, _| {
+            let dialog = crate::overlay::panel(dialog);
             let input = input.clone();
             let content_input = content_input.clone();
             let editor = editor.clone();
@@ -496,6 +497,7 @@ impl RemoteTextEditor {
     fn confirm_reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let editor = cx.entity().clone();
         window.open_alert_dialog(cx, move |alert, _, _| {
+            let alert = crate::overlay::alert(alert);
             let editor = editor.clone();
             alert
                 .title(t!("Discard unsaved changes?"))
@@ -692,6 +694,7 @@ impl RemoteEditorTabs {
         }
         let tabs = cx.entity().downgrade();
         window.open_dialog(cx, move |dialog, _, _| {
+            let dialog = crate::overlay::panel(dialog);
             let save_tabs = tabs.clone();
             let save_editor = editor.clone();
             let discard_tabs = tabs.clone();

@@ -363,6 +363,7 @@ impl Workspace {
         );
         let dimensions = Rc::new(Cell::new((900., 490.)));
         window.open_dialog(cx, move |dialog, window, _| {
+            let dialog = crate::overlay::panel(dialog);
             let viewport = window.viewport_size();
             let (w, h) = dimensions.get();
             let width = px(w).min(viewport.width - px(40.)).max(px(1.));

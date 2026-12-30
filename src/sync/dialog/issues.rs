@@ -67,6 +67,7 @@ impl SyncForm {
             }
         });
         window.open_dialog(cx, move |dialog, window, cx| {
+            let dialog = crate::overlay::panel(dialog);
             let state = content.read(cx).form.read(cx);
             let conflict = !state.conflicts.is_empty();
             let width = if conflict { 640. } else { 460. };

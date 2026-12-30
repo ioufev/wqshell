@@ -1069,6 +1069,10 @@ fn transfer_toolbar_popover_uses_live_session_history(cx: &mut gpui_kit::TestApp
         window.render_frame(cx);
         assert!(log.read(cx).waiting.is_empty());
         assert!(log.read(cx).active.is_some());
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("sftp-transfer-popover-content").is_none());
+        assert!(log.read(cx).active.is_some());
     })
     .unwrap();
 }

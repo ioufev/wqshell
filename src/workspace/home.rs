@@ -162,6 +162,7 @@ impl Workspace {
                                 let panel = this.manager_panel.clone();
                                 panel.update(cx, |panel, cx| panel.refresh_data(cx));
                                 window.open_dialog(cx, move |dialog, window, _| {
+                                    let dialog = crate::overlay::panel(dialog);
                                     let panel = panel.clone();
                                     let size = window.viewport_size();
                                     dialog

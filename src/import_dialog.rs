@@ -135,6 +135,7 @@ pub(crate) fn choose_source(
 ) {
     let store = panel.read(cx).store.clone();
     window.open_dialog(cx, move |dialog, _, _| {
+        let dialog = crate::overlay::panel(dialog);
         let panel = panel.clone();
         let destination = destination.clone();
         let store = store.clone();
@@ -205,6 +206,7 @@ pub(crate) fn restore(
     let picker = Destination::new(groups, destination.as_deref(), window, cx);
     let backup = std::rc::Rc::new(backup);
     window.open_dialog(cx, move |dialog, _, _| {
+        let dialog = crate::overlay::panel(dialog);
         let form = picker.clone();
         let target = picker.clone();
         let store = store.clone();
@@ -361,6 +363,7 @@ fn show_preview(
     let source = path.display().to_string();
 
     window.open_dialog(cx, move |dialog, window, cx| {
+        let dialog = crate::overlay::panel(dialog);
         let list_height=(window.viewport_size().height-px(425.)).clamp(px(80.),px(300.));
         let model = model.clone();
         let store = store.clone();

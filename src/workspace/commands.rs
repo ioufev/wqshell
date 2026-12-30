@@ -135,6 +135,7 @@ impl Workspace {
             }
         }));
         window.open_dialog(cx,move |dialog,_,_|{
+            let dialog = crate::overlay::form(dialog);
             let title=if row.id.is_some(){t!("Edit favorite")}else{t!("New favorite")};
             let name=name.clone();
             let body=body.clone();

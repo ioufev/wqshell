@@ -888,6 +888,7 @@ impl DockerOverview {
             return;
         };
         window.open_dialog(cx, move |dialog, window, cx| {
+            let dialog = crate::overlay::panel(dialog);
             let height = (window.viewport_size().height.as_f32() - 150.).clamp(180., 500.);
             let width = (window.viewport_size().width - px(56.)).clamp(px(0.), px(700.));
             let info = info.clone();
@@ -1240,6 +1241,7 @@ fn inspection_dialog(
     let layout = cx.new(|_| InspectionLayout::default());
     let dimensions = Rc::new(std::cell::Cell::new((780., 610.)));
     window.open_dialog(cx, move |dialog, w, cx| {
+        let dialog = crate::overlay::panel(dialog);
         let (width, height) = dimensions.get();
         let width = px(width).min(w.viewport_size().width - px(40.)).max(px(1.));
         let height = px(height)
@@ -2190,6 +2192,7 @@ impl DockerOverview {
         let actionable = consistent && project.files.usable();
         let parent = cx.entity().downgrade();
         window.open_dialog(cx, move |dialog, window, _| {
+            let dialog = crate::overlay::panel(dialog);
             let height = (window.viewport_size().height.as_f32() - 160.).clamp(180., 560.);
             let project = project.clone();
             let parent = parent.clone();
@@ -2351,6 +2354,7 @@ impl DockerOverview {
                 target.host.name, instance, target.container.names
             );
             window.open_alert_dialog(cx, move |alert, _, _| {
+                let alert = crate::overlay::alert(alert);
                 let view = view.clone();
                 let target = target.clone();
                 alert
@@ -2929,6 +2933,7 @@ impl DockerOverview {
         });
         let view = cx.entity().downgrade();
         window.open_alert_dialog(cx, move |alert, _, _| {
+            let alert = crate::overlay::alert(alert);
             let field = input.clone();
             let view = view.clone();
             let save = format!("{docker} image save -- {}", shell_quote(&reference));
@@ -3095,6 +3100,7 @@ impl DockerOverview {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("nginx:alpine"));
         let view = cx.entity().downgrade();
         window.open_alert_dialog(cx, move |alert, _, cx| {
+            let alert = crate::overlay::alert(alert);
             let field = input.clone();
             let view = view.clone();
             alert
@@ -3150,6 +3156,7 @@ impl DockerOverview {
         );
         let view = cx.entity().downgrade();
         window.open_alert_dialog(cx, move |alert, _, _| {
+            let alert = crate::overlay::alert(alert);
             let view = view.clone();
             let command = command.clone();
             alert
@@ -3182,6 +3189,7 @@ impl DockerOverview {
                 .map(serde_json::from_str::<Value>)
                 .collect::<Result<Vec<_>, _>>()?;
             window.open_dialog(cx, move |dialog, window, _| {
+                let dialog = crate::overlay::panel(dialog);
                 let height = (window.viewport_size().height.as_f32() - 150.).clamp(180., 560.);
                 let layers = layers.clone();
                 dialog
@@ -3392,6 +3400,7 @@ fn compose_action(
                 project.target.host.name, project.engine_label, project.name, services
             );
             window.open_alert_dialog(cx, move |alert, _, _| {
+                let alert = crate::overlay::alert(alert);
                 let parent = parent.clone();
                 let command = project.command(
                     if start { "start" } else { "stop" },

@@ -37,6 +37,7 @@ pub(crate) fn open(window: &mut Window, cx: &mut App, query: String) {
     });
     manager.update(cx, |this, cx| this.refresh(None, cx));
     window.open_dialog(cx, move |dialog, window, _| {
+        let dialog = crate::overlay::panel(dialog);
         let manager = manager.clone();
         dialog
             .title(t!("Host fingerprints"))
@@ -93,6 +94,7 @@ impl Manager {
         let details = format!("{}  ·  {}\n{}", key.host, key.algorithm, key.fingerprint);
         let manager = cx.entity().downgrade();
         window.open_alert_dialog(cx, move |alert, window, _| {
+            let alert = crate::overlay::alert(alert);
             let db=db.clone();
             let manager=manager.clone();
             let warning = t!("This edits the shared OpenSSH known_hosts file. Existing sessions stay connected. Verify the server fingerprint before trusting a new key.");

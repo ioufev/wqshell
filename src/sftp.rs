@@ -1817,6 +1817,7 @@ impl SftpView {
             }
         }));
         window.open_dialog(cx, move |dialog, _, _| {
+            let dialog = crate::overlay::form(dialog);
             let store = store.clone();
             let host = host.clone();
             let field = input.clone();
@@ -2209,6 +2210,7 @@ impl SftpView {
             .collect::<Vec<_>>();
         let count = conflicts.len();
         window.open_dialog(cx, move |dialog, _, _| {
+            let dialog = crate::overlay::panel(dialog);
             let submit = {
                 let view = view.clone();
                 let plan = plan.clone();
@@ -2333,6 +2335,7 @@ impl SftpView {
         plan.mode = TransferMode::Direct;
         let view = cx.entity().downgrade();
         window.open_dialog(cx, move |dialog, _, _| {
+            let dialog = crate::overlay::panel(dialog);
             let view = view.clone();
             let plan = plan.clone();
             dialog
@@ -2373,6 +2376,7 @@ impl SftpView {
         let view = cx.entity().downgrade();
         let host = self.host.name.clone();
         window.open_dialog(cx, move |dialog, _, _| {
+            let dialog = crate::overlay::panel(dialog);
             let rename_view = view.clone();
             let rename = plan.clone();
             let overwrite_view = view.clone();
@@ -2634,6 +2638,7 @@ impl SftpView {
         let identity = self.sftp.clone();
         let view = cx.entity().downgrade();
         window.open_dialog(cx, move |dialog, _, _| {
+            let dialog = crate::overlay::panel(dialog);
             let path = local.display().to_string();
             let action = |id: &'static str, policy, label: std::borrow::Cow<'static, str>| {
                 let local = local.clone();
@@ -4240,6 +4245,7 @@ fn show_sudo_password_prompt(view: WeakEntity<SftpView>, window: &mut Window, cx
     let input = cx.new(|cx| InputState::new(window, cx).placeholder(t!("Remote sudo password")));
     let focus = input.clone();
     window.open_dialog(cx, move |dialog, _, _| {
+        let dialog = crate::overlay::form(dialog);
         let field = input.clone();
         let input = input.clone();
         let view = view.clone();
@@ -4510,8 +4516,7 @@ fn render_transfer_popover(
     } else {
         button.icon(IconName::List).tooltip(t!("Transfer list"))
     };
-    Popover::new("sftp-transfers-popover")
-        .anchor(Anchor::TopRight)
+    crate::overlay::toolbar_popover("sftp-transfers-popover")
         .trigger(button)
         .content(move |_, window, cx| {
             let width = (window.viewport_size().width.as_f32() - 40.).clamp(260., 480.);
@@ -5711,6 +5716,7 @@ fn open_remote_name_dialog(
     let initial_focus = input.clone();
     let submit = std::rc::Rc::new(submit);
     window.open_dialog(cx, move |dialog, _, _| {
+        let dialog = crate::overlay::form(dialog);
         let input = input.clone();
         let content_input = input.clone();
         let original = name.clone();

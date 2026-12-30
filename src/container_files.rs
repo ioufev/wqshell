@@ -840,6 +840,7 @@ impl ContainerFiles {
             let description = format!("{}:{path}", plan.container.names);
             let view = cx.entity().downgrade();
             window.open_alert_dialog(cx, move |alert, _, _| {
+                let alert = crate::overlay::alert(alert);
                 let view = view.clone();
                 let plan = plan.clone();
                 let identity = identity.clone();
@@ -955,6 +956,7 @@ impl ContainerFiles {
                 let expected = statuses.to_owned();
                 let view = cx.entity().downgrade();
                 window.open_alert_dialog(cx, move |alert, _, _| {
+                    let alert = crate::overlay::alert(alert);
                     let view = view.clone();
                     let plan = plan.clone();
                     let expected = expected.clone();
@@ -1127,6 +1129,7 @@ impl ContainerFiles {
                             .default_value(text)
                     });
                     window.open_dialog(cx, move |dialog, _, _| {
+                        let dialog = crate::overlay::panel(dialog);
                         let state = state.clone();
                         dialog
                             .title(path.clone())

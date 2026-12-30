@@ -3485,6 +3485,13 @@ fn credentials_are_managed_through_the_dialog(cx: &mut TestAppContext) {
             "the credentials dialog opens"
         );
 
+        // Opening from the menu must leave typing in the form, not the host list.
+        window.input("draft", cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("cred-name").value().as_deref(), Some("draft"));
+        window.press("cmd-a", cx);
+        window.press("backspace", cx);
+
         // Negative case: an empty name is rejected without saving.
         window.click("save-credential", cx);
         window.render_frame(cx);

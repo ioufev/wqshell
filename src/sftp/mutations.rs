@@ -155,6 +155,7 @@ impl SftpView {
         let view = cx.entity();
         let identity = self.sftp.clone();
         window.open_alert_dialog(cx, move |alert, _, _| {
+            let alert = crate::overlay::alert(alert);
             let view = view.clone();
             let identity = identity.clone();
             let target = path.clone();
@@ -391,6 +392,7 @@ impl SftpView {
             .map(|e| e.name.clone())
             .collect::<Vec<_>>();
         window.open_alert_dialog(cx,move|alert,_,_|{
+            let alert = crate::overlay::alert(alert);
             let owner=owner.clone();
             let path=parent.clone();
             let names=names.clone();

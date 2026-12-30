@@ -1,7 +1,7 @@
 use std::ops::Range;
 
 use gpui_kit::component::{
-    ActiveTheme as _,
+    ActiveTheme as _, WindowExt as _,
     input::{Enter, Escape, Input, InputState},
 };
 use gpui_kit::{
@@ -186,10 +186,25 @@ pub(crate) fn focus_name_on_open(
     cx: &mut App,
 ) {
     let input = input.downgrade();
-    window.defer(cx, move |window, cx| {
+    defer_dialog_focus(window, cx, move |window, cx| {
         if let Some(input) = input.upgrade() {
             focus_name(&input, selection, window, cx);
         }
+    });
+}
+
+pub(crate) fn defer_dialog_focus(
+    window: &mut Window,
+    cx: &mut App,
+    focus: impl FnOnce(&mut Window, &mut App) + 'static,
+) {
+    // A newer dialog or an explicit focus change wins over deferred autofocus.
+    let owner = window.focused(cx);
+    window.defer(cx, move |window, cx| {
+        if !window.has_active_dialog(cx) || owner.is_some_and(|h| !h.is_focused(window)) {
+            return;
+        }
+        focus(window, cx);
     });
 }
 

@@ -230,6 +230,7 @@ impl RemoteTextEditor {
                         move |_, window, cx| {
                             let files = clear.clone();
                             window.open_alert_dialog(cx, move |alert, _, _| {
+                                let alert = crate::overlay::alert(alert);
                                 let files = files.clone();
                                 alert
                                     .title(t!("Delete local backups for this file?"))
@@ -362,6 +363,7 @@ impl RemoteTextEditor {
         let backup = backup.map(Arc::new);
         let name = self.name.clone();
         window.open_alert_dialog(cx, move |alert, window, cx| {
+            let alert = crate::overlay::alert(alert);
             let editor = editor.clone();
             let restore = backup.is_some();
             let backup = backup.clone();

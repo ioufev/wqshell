@@ -241,6 +241,7 @@ pub(crate) fn open_move_hosts(
     }
     .into_owned();
     window.open_dialog(cx, move |dialog, _, _| {
+        let dialog = crate::overlay::panel(dialog);
         let form = picker.clone();
         let target = picker.clone();
         let ids = ids.clone();
@@ -812,6 +813,7 @@ fn open(
     let initial_selection = existing.as_ref().map(|item| 0..item.name.len());
     let initial_focus = name.clone();
     window.open_dialog(cx, move |dialog, _, _| {
+        let dialog = crate::overlay::form(dialog);
         let name_limit_subscription = name_limit_subscription.clone();
         let name = name.clone();
         let address = address.clone();
@@ -1150,7 +1152,7 @@ fn open(
             ))
     });
     let initial_focus = initial_focus.downgrade();
-    window.defer(cx, move |window, cx| {
+    crate::dialog_input::defer_dialog_focus(window, cx, move |window, cx| {
         if let Some(input) = initial_focus.upgrade() {
             input.update(cx, |input, cx| {
                 if let Some(selection) = initial_selection {

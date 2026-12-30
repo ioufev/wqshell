@@ -160,6 +160,7 @@ pub(crate) fn enter(target: Target, configure: bool, window: &mut Window, cx: &m
     let shell =
         cx.new(|cx| InputState::new(window, cx).placeholder(t!("Automatic: Bash, then sh")));
     window.open_alert_dialog(cx, move |alert, _, cx| {
+        let alert = crate::overlay::alert(alert);
         let fields = [
             (&user, t!("User")),
             (&directory, t!("Working directory")),

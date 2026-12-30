@@ -1097,6 +1097,7 @@ impl HostPanel {
         let id = host.id.clone();
         let name = host.name.clone();
         window.open_alert_dialog(cx, move |alert, _, _| {
+            let alert = crate::overlay::alert(alert);
             let store = store.clone();
             let secrets = Arc::clone(&secrets);
             let panel = panel.clone();
@@ -1130,6 +1131,7 @@ impl HostPanel {
         let id = group.id.clone();
         let name = group.name.clone();
         window.open_alert_dialog(cx, move |alert, _, _| {
+            let alert = crate::overlay::alert(alert);
             let store = store.clone();
             let panel = panel.clone();
             let id = id.clone();

@@ -46,6 +46,7 @@ impl TerminalView {
         );
         let bracketed = self.mode(cx).contains(TermMode::BRACKETED_PASTE);
         window.open_dialog(cx, move |dialog, _, _| {
+            let dialog = crate::overlay::form(dialog);
             let edit = input.clone();
             let restore = restore.clone();
             let input = input.clone();

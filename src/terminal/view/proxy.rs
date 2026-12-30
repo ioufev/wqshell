@@ -119,6 +119,7 @@ impl TerminalView {
         let generation = self.terminal.read(cx).session_generation();
         let owner = cx.entity().downgrade();
         window.open_alert_dialog(cx, move |dialog, _, _| {
+            let dialog = crate::overlay::alert(dialog);
             let owner = owner.clone();
             dialog.title(t!("Temporary shell integration"))
                 .description(if stopping {
@@ -205,6 +206,7 @@ impl TerminalView {
         let skip = Rc::new(std::cell::Cell::new(false));
         let current = self.proxy_endpoint();
         window.open_alert_dialog(cx,move |dialog,_,_|{
+            let dialog = crate::overlay::alert(dialog);
             let owner=owner.clone();
             let skip_click=skip.clone();
             let skip_ok=skip.clone();

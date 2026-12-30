@@ -391,6 +391,7 @@ pub(crate) fn shortcut() -> Button {
 fn open(w: &mut Window, cx: &mut App, history: bool) {
     cx.global_mut::<State>().chinese = zh();
     w.open_dialog(cx, move |d, _, _| {
+        let d = crate::overlay::panel(d);
         d.title(if history {
             t!("Release notes").into_owned()
         } else {

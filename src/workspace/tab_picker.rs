@@ -30,8 +30,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Popover {
         let owner = cx.entity().downgrade();
-        Popover::new("tab-picker")
-            .anchor(Anchor::TopRight)
+        crate::overlay::toolbar_popover("tab-picker")
             .trigger(
                 Button::new("more-terminal-tabs")
                     .tool()

@@ -2916,6 +2916,7 @@ impl SystemInfo {
         let info = self;
         let copy_info = info.copy_text();
         window.open_dialog(cx, move |dialog, window, cx| {
+            let dialog = crate::overlay::panel(dialog);
             let preview = info.clone();
             let viewport = window.viewport_size();
             let copy_info = copy_info.clone();

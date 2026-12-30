@@ -451,6 +451,7 @@ pub(super) fn open(
         }
     }
     window.open_dialog(cx, move |dialog, window, cx| {
+        let dialog = crate::overlay::panel(dialog);
         let dim = detail.read(cx).size;
         let width = dim
             .width

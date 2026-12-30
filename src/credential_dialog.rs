@@ -171,7 +171,9 @@ fn open_impl(
         SelectState::new(kind_items(), Some(IndexPath::new(kind_index)), window, cx)
     });
 
+    let initial_focus = name.clone();
     window.open_dialog(cx, move |dialog, _, _| {
+        let dialog = crate::overlay::form(dialog);
         let model = model.clone();
         let store = store.clone();
         let secrets = secrets.clone();
@@ -617,6 +619,7 @@ fn open_impl(
             })
 
     });
+    crate::dialog_input::focus_name_on_open(&initial_focus, None, window, cx);
 }
 
 pub(crate) fn confirm_delete(
@@ -646,6 +649,7 @@ pub(crate) fn confirm_delete(
         )
         .into_owned();
         window.open_alert_dialog(cx, move |alert, _, _| {
+            let alert = crate::overlay::alert(alert);
             alert
                 .title(t!("Credential is in use"))
                 .description(description.clone())
@@ -659,6 +663,7 @@ pub(crate) fn confirm_delete(
     }
 
     window.open_alert_dialog(cx, move |alert, _, _| {
+        let alert = crate::overlay::alert(alert);
         let store = store.clone();
         let secrets = Arc::clone(&secrets);
         let id = credential.id.clone();

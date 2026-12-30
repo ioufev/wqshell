@@ -52,6 +52,7 @@ fn open(
     let initial_selection = existing.as_ref().map(|item| 0..item.name.len());
     let initial_focus = name.clone();
     window.open_dialog(cx, move |dialog, _, _| {
+        let dialog = crate::overlay::form(dialog);
         let name = name.clone();
         let store = store.clone();
         let panel = panel.clone();

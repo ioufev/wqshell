@@ -419,6 +419,7 @@ impl DockerAccess {
             cx.new(|cx| InputState::new(window, cx).placeholder(t!("Remote sudo password")));
         let focus = input.clone();
         window.open_dialog(cx, move |dialog, _, _| {
+            let dialog = crate::overlay::form(dialog);
             let field = input.clone();
             let input = input.clone();
             let access = access.clone();

@@ -318,7 +318,9 @@ fn open_form(
         }
     }));
 
+    let initial_focus = drafts[initial_direction].name.clone();
     window.open_dialog(cx, move |dialog, _, _| {
+        let dialog = crate::overlay::form(dialog);
         let existing = existing.clone();
         let domain = domain.clone();
         let address_preview = address_preview.clone();
@@ -657,6 +659,7 @@ fn open_form(
                 )
             })
     });
+    crate::dialog_input::focus_name_on_open(&initial_focus, None, window, cx);
 }
 
 fn direction_picker(

@@ -184,6 +184,7 @@ impl MonitorPanel {
             d
         });
         window.open_dialog(cx, move |dialog, w, cx| {
+            let dialog = crate::overlay::panel(dialog);
             let dim = detail.read(cx).size;
             let view = detail.clone();
             let close = view.clone();

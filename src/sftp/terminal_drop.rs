@@ -89,6 +89,7 @@ impl SftpView {
                 name,
             };
             window.open_dialog(cx, move |dialog, _, _| {
+                let dialog = crate::overlay::panel(dialog);
                 let target = target.clone();
                 let name = plan.name.clone();
                 let path = plan.directory.clone();

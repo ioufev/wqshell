@@ -77,6 +77,7 @@ pub fn open(window: &mut Window, cx: &mut App, settings: Settings, callbacks: Se
         Default::default(),
     );
     window.open_dialog(cx, move |dialog, window, _| {
+        let dialog = crate::overlay::panel(dialog);
         let width = (window.viewport_size().width.as_f32() - 48.).clamp(640., 900.);
         dialog.title(t!("Settings")).width(px(width)).content({
             let content = content.clone();
@@ -1009,6 +1010,7 @@ fn open_host_icons(
     }));
     let filter = Rc::new(std::cell::Cell::new(0usize));
     window.open_dialog(cx, move |dialog, window, cx| {
+        let dialog = crate::overlay::panel(dialog);
         let _keep_subscription = &watch;
         let search = search.clone();
         let filter = filter.clone();
@@ -1327,6 +1329,7 @@ fn general_page(
 #[cfg(target_os = "macos")]
 pub(crate) fn open_about(window: &mut Window, cx: &mut App) {
     window.open_dialog(cx, |dialog, window, _| {
+        let dialog = crate::overlay::panel(dialog);
         let width = (window.viewport_size().width - px(48.)).min(px(570.));
         dialog
             .title(t!("About wqshell"))
@@ -1892,6 +1895,7 @@ fn open_technology(window: &mut Window, cx: &mut App) {
         LicenseBrowser { search, tab: 0 }
     });
     window.open_dialog(cx, move |dialog, window, _| {
+        let dialog = crate::overlay::panel(dialog);
         dialog
             .title(t!("Technology & open source"))
             .width((window.viewport_size().width - px(48.)).min(px(720.)))
@@ -2071,6 +2075,7 @@ fn open_license_notice(
     cx: &mut App,
 ) {
     window.open_dialog(cx, move |dialog, window, _| {
+        let dialog = crate::overlay::panel(dialog);
         let viewport = window.viewport_size();
         let width = (viewport.width - px(48.)).min(px(680.));
         let height = (viewport.height - px(175.)).clamp(px(48.), px(440.));

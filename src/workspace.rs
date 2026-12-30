@@ -1001,6 +1001,7 @@ impl Workspace {
                         let host = host.clone();
                         let workspace = cx.entity().downgrade();
                         window.open_dialog(cx, move |dialog, _, _| {
+                            let dialog = crate::overlay::panel(dialog);
                             let workspace = workspace.clone();
                             let host = host.clone();
                             dialog.title(t!("Host details")).width(px(540.)).content(
@@ -2465,6 +2466,7 @@ impl Workspace {
             cx.new(|cx| InputState::new(window, cx).placeholder(t!("Remote sudo password")));
         let focus = input.clone();
         window.open_dialog(cx, move |dialog, _, _| {
+            let dialog = crate::overlay::form(dialog);
             let field = input.clone();
             let input = input.clone();
             let workspace = workspace.clone();
@@ -3232,6 +3234,7 @@ impl Workspace {
                         format!("[{}]:{}", key.host(), key.port())
                     };
                     window.open_alert_dialog(cx, move |alert, _, _| {
+                        let alert = crate::overlay::alert(alert);
                         let query = query.clone();
                         alert.width(width).title(t!("SSH host key changed"))
                             .description(v_flex().gap_3()
@@ -3247,6 +3250,7 @@ impl Workspace {
                 }
                 let accepted = Rc::new(Cell::new(false));
                 window.open_alert_dialog(cx, move |alert, _, _| {
+                    let alert = crate::overlay::alert(alert);
                     let cancel_workspace = workspace.clone();
                     let accept = resolve.clone();
                     let reject = resolve.clone();
@@ -3860,6 +3864,7 @@ impl Workspace {
         window.spawn(cx, async move |cx| {
             let Ok(result) = rx.await else { return; };
             let _ = cx.update(|window, cx| window.open_alert_dialog(cx, move |dialog, _, _| {
+                let dialog = crate::overlay::alert(dialog);
                 let title = if previous_error.is_some() {
                     t!("SSH connection diagnostics")
                 } else {
@@ -3907,6 +3912,7 @@ impl Workspace {
         let name = tab.host.name.clone();
         let workspace = cx.entity().downgrade();
         window.open_alert_dialog(cx, move |alert, _, _| {
+            let alert = crate::overlay::alert(alert);
             let workspace = workspace.clone();
             alert
                 .title(t!("Reconnect to {name}?", name = name))
@@ -3950,6 +3956,7 @@ impl Workspace {
         }
         let workspace = cx.entity().downgrade();
         window.open_alert_dialog(cx, move |alert, _, _| {
+            let alert = crate::overlay::alert(alert);
             let workspace = workspace.clone();
             let count = to_close.len();
             let to_close = to_close.clone();
@@ -5976,6 +5983,7 @@ impl Workspace {
         let entity = cx.entity();
         let delete_id = rule_id.clone();
         window.open_alert_dialog(cx, move |alert, _, _| {
+            let alert = crate::overlay::alert(alert);
             let store = store.clone();
             let entity = entity.clone();
             let delete_id = delete_id.clone();
@@ -6607,6 +6615,7 @@ impl Workspace {
         let signal_process = process.clone();
         let command = process_signal_command(&process, signal);
         window.open_alert_dialog(cx, move |alert, _, _| {
+            let alert = crate::overlay::alert(alert);
             let entity = entity.clone();
             let process = signal_process.clone();
             let command = command.clone();
@@ -6682,6 +6691,7 @@ impl Workspace {
         }
         let expanded = cx.new(|_| false);
         window.open_dialog(cx, move |dialog, window, cx| {
+            let dialog = crate::overlay::panel(dialog);
             let process = process.clone();
             let details = details.clone();
             let expanded = expanded.clone();

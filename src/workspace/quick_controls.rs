@@ -63,8 +63,7 @@ impl Workspace {
             .filter(|_| sync)
             .and_then(|form| form.read(cx).issue_color(cx))
             .or_else(|| (!sync && crate::update::ui::available(cx)).then_some(cx.theme().primary));
-        Popover::new(id)
-            .anchor(Anchor::TopRight)
+        crate::overlay::toolbar_popover(id)
             .trigger(
                 Button::new(trigger)
                     .tool()
