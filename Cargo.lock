@@ -10254,6 +10254,7 @@ dependencies = [
  "pinyin",
  "raw-window-handle",
  "regex",
+ "regex-syntax",
  "ring",
  "rusqlite",
  "rust-i18n",

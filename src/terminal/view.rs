@@ -42,7 +42,7 @@ use unicode_script::{Script, UnicodeScript};
 use wqshell_hosts::Host;
 
 use super::background;
-use super::highlight::{HighlightSet, NotificationHistory};
+use super::highlight::{HighlightCache, HighlightSet, NotificationHistory};
 use super::input::{command_paste_text, encode_history_command, encode_key, encode_paste};
 use super::{Terminal, TerminalStatus, normalize_selection, theme};
 use crate::i18n::t;
@@ -120,6 +120,7 @@ pub struct TerminalView {
     scroll_remainder: f32,
     pasted_command: std::cell::RefCell<Option<PasteEcho>>,
     pub(crate) action_handler: Option<ActionHandler>,
+    highlight_cache: HighlightCache,
     layout_cache: std::cell::RefCell<layout::LayoutCache>,
     paint_metrics: Option<(Bounds<Pixels>, Pixels, Pixels)>,
     visuals: TerminalVisuals,
@@ -181,6 +182,7 @@ impl TerminalView {
             selection_scroll: None,
             scroll_remainder: 0.,
             pasted_command: Default::default(),
+            highlight_cache: Default::default(),
             layout_cache: Default::default(),
             paint_metrics: None,
             action_handler: None,
@@ -245,6 +247,7 @@ impl TerminalView {
 
     pub(crate) fn reset_session_input(&mut self) {
         *self.layout_cache.get_mut() = Default::default();
+        self.highlight_cache = Default::default();
         self.proxy_shell = None;
         self.parked_integration = None;
         self.find = None;
@@ -1606,30 +1609,30 @@ impl Element for TermElement {
                 }
             }
         }
-        let logical_lines = grid
-            .iter()
-            .map(|row| {
-                row.iter()
-                    .map(|cell| cell.text.as_str())
-                    .collect::<String>()
-                    .trim_end()
-                    .to_string()
-            })
-            .collect::<Vec<_>>();
         drop(term);
-
-        let highlight_colors = if alt_screen {
-            Vec::new()
+        let (highlight_colors, keyword_notification) = if alt_screen || highlights.is_empty() {
+            (Default::default(), None)
         } else {
-            highlights.rows_for_palette(&logical_lines, &palette)
-        };
-        let keyword_notification = if alt_screen {
-            None
-        } else {
+            let logical_lines = grid
+                .iter()
+                .map(|row| {
+                    let mut line = String::with_capacity(columns);
+                    for cell in row {
+                        line.push_str(&cell.text);
+                    }
+                    line.truncate(line.trim_end().len());
+                    line
+                })
+                .collect();
             self.view.update(cx, |view, _| {
-                let notification = view.highlights.notification(&logical_lines);
-                notification
-                    .filter(|message| view.notification_history.should_notify(message.clone()))
+                let (colors, notification) =
+                    view.highlight_cache
+                        .render(&highlights, logical_lines, &palette);
+                (
+                    colors,
+                    notification
+                        .filter(|message| view.notification_history.should_notify(message.clone())),
+                )
             })
         };
 

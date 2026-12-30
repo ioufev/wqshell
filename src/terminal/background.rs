@@ -182,7 +182,13 @@ pub(crate) fn outline_strength(palette: &super::theme::Palette) -> f32 {
 
 pub(crate) struct TerminalTextLine {
     text: ShapedLine,
-    outline: Option<ShapedLine>,
+    outline: Outline,
+}
+
+enum Outline {
+    Off,
+    Reuse,
+    Adjusted(Box<ShapedLine>),
 }
 
 impl TerminalTextLine {
@@ -194,27 +200,30 @@ impl TerminalTextLine {
         cell_width: Option<Pixels>,
         strength: f32,
     ) -> Self {
-        let text_system = window.text_system();
-        let outline = (strength > 0.).then(|| {
-            let outline_runs = runs
-                .iter()
-                .map(|run| TextRun {
-                    len: run.len,
-                    font: run.font.clone(),
-                    color: Hsla {
-                        a: run.color.a * strength,
-                        ..run.color
-                    },
-                    background_color: None,
-                    underline: None,
-                    strikethrough: None,
-                })
-                .collect::<Vec<_>>();
-            text_system.shape_line(text.clone(), font_size, &outline_runs, cell_width)
-        });
-        Self {
-            text: text_system.shape_line(text, font_size, runs, cell_width),
-            outline,
+        let text = window
+            .text_system()
+            .shape_line(text, font_size, runs, cell_width);
+        let outline = if strength <= 0. {
+            Outline::Off
+        } else if strength == 1.
+            && runs.iter().all(|run| {
+                run.underline.is_none()
+                    && run.strikethrough.is_none()
+                    && run.background_color.is_none()
+            })
+        {
+            Outline::Reuse
+        } else {
+            Outline::Adjusted(Box::new(text.glyph_only_pass(strength)))
+        };
+        Self { text, outline }
+    }
+
+    pub(super) fn outline_line(&self) -> Option<&ShapedLine> {
+        match &self.outline {
+            Outline::Off => None,
+            Outline::Reuse => Some(&self.text),
+            Outline::Adjusted(line) => Some(line),
         }
     }
 
@@ -225,7 +234,7 @@ impl TerminalTextLine {
         window: &mut Window,
         cx: &mut App,
     ) {
-        if let Some(outline) = &self.outline {
+        if let Some(outline) = self.outline_line() {
             let _ = window.paint_glyph_outlines(|window| {
                 outline.paint(origin, row_height, TextAlign::Left, None, window, cx)
             });

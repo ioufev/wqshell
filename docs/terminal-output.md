@@ -44,3 +44,21 @@ cargo test -p wqshell-ssh --lib saturated_output_keeps_input_live_and_delivers_t
 ```sh
 cargo test --locked --lib terminal::view::layout -- --include-ignored --nocapture
 ```
+
+## 关键字与字体阴影基准
+
+第 24 批按可见行内容缓存独立规则的命中位置。允许跨行的表达式、锚点和可空匹配保留整屏匹配语义。完整画面与规则、配色都未变时复用颜色和通知结果，通知仍通过原有去重逻辑。每个终端最多缓存 256 行、合计 64 KiB 的输入文本，超过边界时直接按原方法计算。字形轮廓与正文共用布局，透明度和颜色沿用原设置，轮廓不重复绘制下划线或删除线。
+
+macOS 调试构建，60 帧，三次取中位数。关键字使用 40 行含时间、IP、错误、数字及容量的模拟日志。阴影测量 2400 次 120 列 ASCII 文字布局，绕过第 23 批的行缓存以模拟未命中。下表只比较两个独立阶段的 CPU 耗时，不包含 GPU 绘制。
+
+| 场景 | 原实现（毫秒） | 优化后（毫秒） |
+| --- | ---: | ---: |
+| 关键字，静止 | 59.17 | 1.05 |
+| 关键字，每帧滚动一行 | 60.10 | 8.95 |
+| 关键字，每帧全部替换 | 60.27 | 58.69 |
+| 字体轮廓，强度 1 | 1.52 | 0.91 |
+| 字体轮廓，强度 0.45 | 1.55 | 1.18 |
+
+```sh
+cargo test --locked --lib -- keyword_benchmark shadow_benchmark --ignored --nocapture --test-threads=1
+```

@@ -50,6 +50,33 @@ pub struct ShapedLine {
 }
 
 impl ShapedLine {
+    /// Share glyph positions with a second, undecorated glyph pass.
+    pub fn glyph_only_pass(&self, opacity: f32) -> Self {
+        let mut decoration_runs = SmallVec::<[DecorationRun; 32]>::new();
+        for run in &self.decoration_runs {
+            let mut color = run.color;
+            color.a *= opacity;
+            if let Some(last) = decoration_runs.last_mut()
+                && last.color == color
+            {
+                last.len += run.len;
+                continue;
+            }
+            decoration_runs.push(DecorationRun {
+                len: run.len,
+                color,
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            });
+        }
+        Self {
+            layout: self.layout.clone(),
+            text: self.text.clone(),
+            decoration_runs,
+        }
+    }
+
     /// Returns a forward-only cursor for this shaped line.
     pub fn cursor(&self) -> ShapedLineCursor<'_> {
         assert_eq!(
