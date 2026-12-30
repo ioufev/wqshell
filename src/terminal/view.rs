@@ -2,6 +2,7 @@
 //! IME and paste input to the session.
 
 mod find;
+mod layout;
 mod paste_preview;
 mod proxy;
 
@@ -119,6 +120,7 @@ pub struct TerminalView {
     scroll_remainder: f32,
     pasted_command: std::cell::RefCell<Option<PasteEcho>>,
     pub(crate) action_handler: Option<ActionHandler>,
+    layout_cache: std::cell::RefCell<layout::LayoutCache>,
     paint_metrics: Option<(Bounds<Pixels>, Pixels, Pixels)>,
     visuals: TerminalVisuals,
     background_image: Option<std::sync::Arc<gpui_kit::RenderImage>>,
@@ -179,6 +181,7 @@ impl TerminalView {
             selection_scroll: None,
             scroll_remainder: 0.,
             pasted_command: Default::default(),
+            layout_cache: Default::default(),
             paint_metrics: None,
             action_handler: None,
             visuals: settings.terminal_visuals,
@@ -241,6 +244,7 @@ impl TerminalView {
     }
 
     pub(crate) fn reset_session_input(&mut self) {
+        *self.layout_cache.get_mut() = Default::default();
         self.proxy_shell = None;
         self.parked_integration = None;
         self.find = None;
@@ -1397,7 +1401,7 @@ struct TermElement {
 
 struct PaintState {
     backgrounds: Vec<gpui_kit::PaintQuad>,
-    lines: Vec<background::TerminalTextLine>,
+    lines: Vec<Rc<background::TerminalTextLine>>,
     cursor: Option<gpui_kit::PaintQuad>,
     selection: Vec<gpui_kit::PaintQuad>,
     preedit: Option<(ShapedLine, Point<Pixels>)>,
@@ -1631,10 +1635,18 @@ impl Element for TermElement {
 
         let mut backgrounds = Vec::new();
         let mut lines = Vec::with_capacity(rows);
+        let mut cache = self.view.read(cx).layout_cache.borrow_mut();
+        cache.begin(layout::Metrics {
+            font_size,
+            width: cell_width,
+            outline: text_outline,
+            scale: window.scale_factor(),
+        });
+        let mut runs = Vec::new();
         let default_bg = to_hsla(palette.background);
         for (row_index, row) in grid.iter().enumerate() {
-            let mut text = String::new();
-            let mut runs = Vec::new();
+            let mut text = String::with_capacity(columns);
+            runs.clear();
             let mut background_start = 0;
             let mut background_color: Option<Hsla> = None;
             for (column, cell) in row.iter().enumerate() {
@@ -1689,28 +1701,31 @@ impl Element for TermElement {
                 }
                 let len = cell.text.len();
                 text.push_str(&cell.text);
-                runs.push(TextRun {
-                    len,
-                    font: cell_font,
-                    color: fg,
-                    background_color: None,
-                    underline: (cell.flags.intersects(Flags::ALL_UNDERLINES)
-                        || hovered.as_ref().is_some_and(|(line, range, _)| {
-                            projected.get(row_index).is_some_and(|p| p.0 == *line)
-                                && range.contains(&column)
-                        }))
-                    .then_some(UnderlineStyle {
-                        thickness: px(1.),
-                        color: Some(fg),
-                        wavy: cell.flags.contains(Flags::UNDERCURL),
-                    }),
-                    strikethrough: cell.flags.contains(Flags::STRIKEOUT).then_some(
-                        StrikethroughStyle {
+                layout::append(
+                    &mut runs,
+                    TextRun {
+                        len,
+                        font: cell_font,
+                        color: fg,
+                        background_color: None,
+                        underline: (cell.flags.intersects(Flags::ALL_UNDERLINES)
+                            || hovered.as_ref().is_some_and(|(line, range, _)| {
+                                projected.get(row_index).is_some_and(|p| p.0 == *line)
+                                    && range.contains(&column)
+                            }))
+                        .then_some(UnderlineStyle {
                             thickness: px(1.),
                             color: Some(fg),
-                        },
-                    ),
-                });
+                            wavy: cell.flags.contains(Flags::UNDERCURL),
+                        }),
+                        strikethrough: cell.flags.contains(Flags::STRIKEOUT).then_some(
+                            StrikethroughStyle {
+                                thickness: px(1.),
+                                color: Some(fg),
+                            },
+                        ),
+                    },
+                );
             }
             if let Some(color) = background_color {
                 backgrounds.push(fill(
@@ -1727,16 +1742,10 @@ impl Element for TermElement {
             }
             // force_width is one cell's width, which pins every glyph to the
             // grid even for proportional fallback fonts.
-            lines.push(background::TerminalTextLine::shape(
-                window,
-                text.into(),
-                font_size,
-                &runs,
-                Some(cell_width),
-                text_outline,
-            ));
+            lines.push(cache.line(window, text, &runs));
         }
-
+        cache.finish();
+        drop(cache);
         let cursor_bounds = (cursor_row >= 0 && (cursor_row as usize) < rows).then(|| {
             cell_bounds(
                 bounds,
