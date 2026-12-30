@@ -497,6 +497,18 @@ impl Detail {
         }));
     }
 }
+fn network_total(id: &'static str, label: &'static str, bytes: u64) -> impl IntoElement {
+    div()
+        .id(id)
+        .child(format!("{label}  {}", format_bytes(bytes)))
+        .tooltip(|_, cx| {
+            cx.new(|_| Tooltip::new(tr(
+                "当前网卡自初始化以来的累计流量，通常在系统重启后清零。",
+                "Traffic since this network interface was initialized. The counter usually resets when the system restarts.",
+            ))).into()
+        })
+}
+
 fn metric(label: &'static str, value: String, cx: &App) -> Div {
     v_flex()
         .gap_1()
@@ -1149,15 +1161,15 @@ impl Render for Detail {
                                 .justify_between()
                                 .text_sm()
                                 .text_color(muted)
-                                .child(format!(
-                                    "{}  {}",
+                                .child(network_total(
+                                    "nic-received-total",
                                     tr("累计接收", "Received"),
-                                    format_bytes(nic.received)
+                                    nic.received,
                                 ))
-                                .child(format!(
-                                    "{}  {}",
+                                .child(network_total(
+                                    "nic-sent-total",
                                     tr("累计发送", "Sent"),
-                                    format_bytes(nic.sent)
+                                    nic.sent,
                                 )),
                         );
                 }
