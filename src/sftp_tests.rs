@@ -295,6 +295,15 @@ fn toolbar_starts_with_path_and_inline_bookmarks_before_navigation() {
         .split_once("fn render_tree_row")
         .unwrap()
         .0;
+    let field = source
+        .split_once("fn path_field(")
+        .unwrap()
+        .1
+        .split_once("fn path_choices(")
+        .unwrap()
+        .0;
+    assert!(field.contains("self.path_choices(cx)"));
+    let toolbar = toolbar.replace("self.path_field(cx)", field);
     let actions = [
         "sftp-up",
         "sftp-refresh",
@@ -603,6 +612,15 @@ fn file_layout_keeps_headers_outside_the_scrolling_panes() {
         .split_once("fn render_tree_row")
         .unwrap()
         .0;
+    let field = source
+        .split_once("fn path_field(")
+        .unwrap()
+        .1
+        .split_once("fn path_choices(")
+        .unwrap()
+        .0;
+    assert!(field.contains("self.path_choices(cx)"));
+    let path_bar = path_bar.replace("self.path_field(cx)", field);
     assert!(path_bar.contains(".h(px(44.))"));
     assert!(path_bar.contains(".w_full()"));
     let path_input_position = path_bar.find(".id(\"sftp-path-input\")").unwrap();
