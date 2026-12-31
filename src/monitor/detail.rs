@@ -1,6 +1,7 @@
 use super::*;
 mod disk;
 mod io;
+mod temperature;
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
 use std::sync::{
     Arc,
@@ -92,6 +93,7 @@ struct Detail {
     path: String,
     disk: disk::Browser,
     io: io::Io,
+    temperatures: temperature::Sensors,
     window: gpui_kit::AnyWindowHandle,
     sudo: bool,
 }
@@ -176,6 +178,7 @@ impl MonitorPanel {
                 path,
                 disk: Default::default(),
                 io: Default::default(),
+                temperatures: Default::default(),
                 window: window.window_handle(),
                 sudo: false,
             };
@@ -205,6 +208,7 @@ impl MonitorPanel {
                     close.update(cx, |d, _| {
                         d.task = None;
                         d.poll = None;
+                        d.temperatures.task = None;
                     })
                 })
                 .content(move |body, w, _| {
@@ -292,7 +296,10 @@ impl Detail {
             return self.poll_io(cx);
         }
         let cmd = match &self.page {
-            Page::System => SYSTEM.into(),
+            Page::System => {
+                self.poll_temperatures(cx);
+                SYSTEM.into()
+            }
             Page::Network(n) => format!(
                 r#"n={}
 for f in operstate address mtu; do printf '%s  ' "$f"; cat "/sys/class/net/$n/$f" || echo —; done
@@ -898,6 +905,7 @@ impl Render for Detail {
                                 .clone()
                                 .map(|m| (Instant::now(), m, p.trends.clone()));
                             d.poll = None;
+                            d.temperatures.task = None;
                             d.previous.clear();
                         }
                         cx.notify()
@@ -1058,6 +1066,9 @@ impl Render for Detail {
                     }
                 }
                 body = body.child(cards);
+                if let Some(section) = self.temperature_view(now, cx) {
+                    body = body.child(section);
+                }
             }
             Page::Network(n) => {
                 let samples: Vec<_> = h
