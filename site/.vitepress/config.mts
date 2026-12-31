@@ -1,3 +1,4 @@
+import { releaseStatus } from "../scripts/release-status.mjs";
 import { defineConfig } from "vitepress";
 import { createReadStream, existsSync, statSync } from "node:fs";
 import { resolve } from "node:path";
@@ -45,6 +46,7 @@ export default defineConfig({
     socialLinks: [{ icon: "github", link: repo }],
   },
   vite: {
+    define: { __WITHDRAWN_TAGS__: JSON.stringify(releaseStatus()) },
     server: {
       host: "127.0.0.1",
       fs: { allow: [resolve(import.meta.dirname, "..")] },

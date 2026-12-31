@@ -1,4 +1,5 @@
 mod install;
+mod status;
 pub(crate) mod ui;
 use anyhow::{Context, Result, ensure};
 pub use install::{acknowledge, handle_helper};
@@ -168,13 +169,6 @@ impl Tag {
     }
 }
 
-fn newest(tags: &[Tag], current: &Version) -> Option<Version> {
-    tags.iter()
-        .filter_map(|tag| tag.candidate())
-        .filter(|v| v.cmp_precedence(current).is_gt())
-        .max()
-}
-
 const CNB: &str = "https://cnb.cool/ioufev/wqshell/-/releases";
 
 #[derive(Default, Debug, Copy, Clone, PartialEq, Eq, serde::Serialize, Deserialize)]
@@ -202,12 +196,15 @@ impl Source {
     }
 }
 
-fn check_cnb() -> Result<Option<Release>> {
+fn check_cnb(policy: &status::Policy) -> Result<Option<Release>> {
     let a = agent(15)?;
     let url = format!("{CNB}/latest/download/latest.json");
     let raw = get(&a, &url, 2097152)?;
     let sig = get(&a, &format!("{url}.sig"), 64)?;
     let r = verified_manifest(raw, sig, KEY)?;
+    if !policy.allows(&r.version) {
+        return Ok(None);
+    }
     let v = Version::parse(&r.version)?;
     ensure!(
         v.pre.is_empty() && v.build.is_empty(),
@@ -247,14 +244,15 @@ fn select(
     ensure!(valid, "{}", errors.join(" · "));
     Ok(best.map(|(_, r)| r))
 }
-fn check(source: Source) -> Result<Option<Release>> {
+fn check(source: Source, policy: &status::Policy) -> Result<Option<Release>> {
     let (tx, rx) = std::sync::mpsc::channel();
     for &provider in source.order() {
+        let policy = policy.clone();
         let tx = tx.clone();
         std::thread::spawn(move || {
             let result = match provider {
-                Source::Github => check_github(),
-                Source::Cnb => check_cnb(),
+                Source::Github => check_github(&policy),
+                Source::Cnb => check_cnb(&policy),
                 Source::Auto => unreachable!(),
             };
             let _ = tx.send((provider, result));
@@ -298,14 +296,14 @@ fn retry<T>(
     }
 }
 
-fn check_github() -> Result<Option<Release>> {
+fn check_github(policy: &status::Policy) -> Result<Option<Release>> {
     let a = agent(30)?;
     let tags: Vec<Tag> = serde_json::from_slice(&get(
         &a,
         "https://api.github.com/repos/ioufev/wqshell/releases?per_page=100",
         16 * 1024 * 1024,
     )?)?;
-    let Some(v) = newest(&tags, &Version::parse(VERSION)?) else {
+    let Some(v) = policy.github(&tags, &Version::parse(VERSION)?) else {
         return Ok(None);
     };
     let url = format!("{RELEASES}/download/v{v}/latest.json");
@@ -372,7 +370,7 @@ fn hex_digest(hash: Sha256) -> String {
 #[cfg(test)]
 mod selection_tests {
     use super::*;
-    fn tag(name: &str, prerelease: bool) -> Tag {
+    pub(super) fn tag(name: &str, prerelease: bool) -> Tag {
         Tag {
             tag_name: name.into(),
             draft: false,
@@ -408,7 +406,8 @@ mod selection_tests {
                     2 => incomplete.assets[i].size = 0,
                     _ => incomplete.assets[i].size = LIMIT + 1,
                 }
-                let actual = newest(&[incomplete, tag("v1.0.0", false)], &Version::new(0, 1, 0));
+                let actual = status::Policy::default()
+                    .github(&[incomplete, tag("v1.0.0", false)], &Version::new(0, 1, 0));
                 assert_eq!(actual, Some(Version::new(1, 0, 0)));
             }
         }
@@ -425,8 +424,15 @@ mod selection_tests {
             tag("v1.0.0-beta.10", true),
         ];
         let current = Version::new(0, 1, 0);
-        assert_eq!(newest(&tags, &current), Some(Version::new(0, 10, 0)));
-        assert!(newest(&tags, &Version::new(1, 0, 0)).is_none());
+        assert_eq!(
+            status::Policy::default().github(&tags, &current),
+            Some(Version::new(0, 10, 0))
+        );
+        assert!(
+            status::Policy::default()
+                .github(&tags, &Version::new(1, 0, 0))
+                .is_none()
+        );
     }
 }
 
@@ -511,7 +517,7 @@ fn parallel_selection_uses_version_then_arrival_order() {
 #[ignore = "contacts the two public release services"]
 fn check_public_mirrors() -> Result<()> {
     for source in [Source::Cnb, Source::Github, Source::Auto] {
-        let result = check(source)?;
+        let result = check(source, &status::Policy::default())?;
         if let Some(r) = result {
             ensure!(
                 Version::parse(&r.version)?

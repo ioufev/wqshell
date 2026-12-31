@@ -5767,3 +5767,6 @@ _version: 2
 "Write":
   en: "Write"
   zh-CN: "写入"
+"This update has been withdrawn. Check again.":
+  en: "This update has been withdrawn. Check again."
+  zh-CN: "此更新已撤回，请重新检查更新。"

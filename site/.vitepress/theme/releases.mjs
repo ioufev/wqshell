@@ -67,19 +67,22 @@ export function packageInfo(release, preview) {
   };
 }
 
-export function newest(list, preview) {
+const withdrawn = typeof __WITHDRAWN_TAGS__ === "undefined" ? [] : __WITHDRAWN_TAGS__;
+
+export function newest(list, preview, denied = withdrawn) {
   let best = null;
   for (const entry of list) {
     const candidate = packageInfo(entry, preview);
-    if (candidate && (!best || candidate.key > best.key)) best = candidate;
+    if (candidate && !denied.includes(candidate.tag) && (!best || candidate.key > best.key)) best = candidate;
   }
   return best;
 }
 
 // Only a validated version comes from the website index. Hosts stay fixed.
 export const cnb = "https://cnb.cool/ioufev/wqshell/-/releases";
-export function indexedRelease(index) {
+export function indexedRelease(index, denied = withdrawn) {
   const tag = index?.stable;
+  if (denied.includes(tag)) return null;
   const key = versionKey(tag, false);
   if (!key) return null;
   const base = "/download/" + tag + "/";

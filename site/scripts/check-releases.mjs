@@ -74,3 +74,16 @@ assert.equal(indexedRelease({stable:"v1.2.3-beta.1"}),null);
 const mirror = indexedRelease({stable:"v1.2.3"});
 assert.deepEqual(mirror.files.map(f=>f.url),packageInfo(stable,false).files.map(f=>f.url));
 for(const file of mirror.files) assert.ok(file.cnb.startsWith("https://cnb.cool/ioufev/wqshell/-/releases/download/v1.2.3/"));
+
+import { releaseStatus, verifyStatus } from "./release-status.mjs";
+releaseStatus();
+const before = { ...stable, tag_name: "v9.1.1" };
+const bad = { ...stable, tag_name: "v9.1.2" };
+const fixed = { ...stable, tag_name: "v9.1.3" };
+const denied = [bad.tag_name];
+assert.equal(newest([before, bad], false, denied).tag, before.tag_name);
+assert.equal(newest([bad], false, denied), null);
+assert.equal(indexedRelease({stable: bad.tag_name}, denied), null);
+assert.equal(newest([bad, fixed], false, denied).tag, fixed.tag_name);
+assert.throws(() => verifyStatus(Buffer.from("{}"),
+  readFileSync("public/release-status.json.sig"), readFileSync("../assets/update.pub")));

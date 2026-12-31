@@ -8712,6 +8712,7 @@ async fn await_remote_output(
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::update::ui::prompt_if_critical(window, cx);
         self.schedule_sessions(window.is_visible(), cx);
         *self.tab_drop_layout.borrow_mut() = TabDropLayout::default();
         let main = v_flex()

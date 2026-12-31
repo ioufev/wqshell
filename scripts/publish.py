@@ -26,6 +26,11 @@ def digest(path):
 
 
 def local():
+    policy = INDEX.with_name("release-status.json")
+    subprocess.run(["swift", "scripts/update-key.swift", "verify", "assets/update.pub",
+                    str(policy)], check=True)
+    if any(row["version"] == VERSION for row in json.loads(policy.read_bytes())["withdrawn"]):
+        raise ValueError("Cannot republish a withdrawn version")
     if not re.fullmatch(r"\d+\.\d+\.\d+", VERSION):
         raise ValueError("Stable releases only")
     subprocess.run(["swift", "scripts/update-key.swift", "verify", "assets/update.pub",

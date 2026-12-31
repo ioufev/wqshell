@@ -17,6 +17,7 @@ use crate::i18n::t;
 #[derive(Default, serde::Serialize, Deserialize)]
 #[serde(default)]
 struct Prefs {
+    policy: status::Signed,
     cached: Option<CachedOffer>,
     install_interrupted: bool,
     source: Source,
@@ -39,13 +40,16 @@ impl Prefs {
         let mut r = verify(c.manifest.as_bytes().to_vec(), c.signature.clone(), KEY).ok()?;
         r.source = c.source;
         r.fallback = self.source == Source::Auto;
-        (r.version != self.skip).then_some(r)
+        (r.version != self.skip && status::Policy::cached(&self.policy).allows(&r.version))
+            .then_some(r)
     }
     fn due(&self, time: u64) -> bool {
         self.last == 0 || time < self.last || time - self.last >= 86400
     }
 }
 struct State {
+    policy: status::Policy,
+    prompted: bool,
     owner: WeakEntity<Workspace>,
     prefs: Prefs,
     checking: bool,
@@ -83,6 +87,8 @@ pub fn init(owner: WeakEntity<Workspace>, cx: &mut App) {
     let failed = std::env::var_os("WQSHELL_UPDATE_FAILED").is_some();
     let remote = prefs.offer();
     cx.set_global(State {
+        policy: status::Policy::cached(&prefs.policy),
+        prompted: false,
         owner,
         prefs,
         checking: false,
@@ -130,9 +136,37 @@ pub fn init(owner: WeakEntity<Workspace>, cx: &mut App) {
     })
     .detach();
 }
+// A critical notice is shown at most once per launch. Never interrupt another dialog.
+pub(crate) fn prompt_if_critical(w: &mut Window, cx: &mut App) {
+    let Some(s) = cx.try_global::<State>() else {
+        return;
+    };
+    if s.prompted
+        || s.checking
+        || !s
+            .policy
+            .notice(VERSION)
+            .is_some_and(|e| e.severity == status::Severity::Critical)
+        || !w.is_window_active()
+        || w.has_active_dialog(cx)
+    {
+        return;
+    }
+    cx.global_mut::<State>().prompted = true;
+    w.defer(cx, |w, cx| {
+        if !w.has_active_dialog(cx) {
+            open(w, cx, false)
+        } else {
+            cx.global_mut::<State>().prompted = false;
+        }
+    });
+}
 pub(crate) fn available(cx: &App) -> bool {
-    cx.try_global::<State>()
-        .is_some_and(|s| s.failed || s.remote.as_ref().is_some_and(|r| r.version != s.prefs.skip))
+    cx.try_global::<State>().is_some_and(|s| {
+        s.policy.notice(VERSION).is_some()
+            || s.failed
+            || s.remote.as_ref().is_some_and(|r| r.version != s.prefs.skip)
+    })
 }
 fn run(cx: &mut App, manual: bool) {
     let s = cx.global_mut::<State>();
@@ -150,12 +184,20 @@ fn run(cx: &mut App, manual: bool) {
     s.download_failed = false;
     s.failed = false;
 
-    let task = cx.background_executor().spawn(async move { check(source) });
+    let policy = s.policy.clone();
+    let task = cx.background_executor().spawn(async move {
+        let policy = policy.refresh();
+        let result = check(source, &policy);
+        (policy, result)
+    });
     cx.spawn(async move |cx| {
-        let result = task.await;
+        let (policy, result) = task.await;
         cx.update(|cx| {
             let s = cx.global_mut::<State>();
             s.checking = false;
+            s.prefs.policy = policy.signed.clone();
+            s.policy = policy;
+            save(s);
             match result {
                 Ok(r) => {
                     if manual {
@@ -171,7 +213,7 @@ fn run(cx: &mut App, manual: bool) {
                     });
                     save(s);
                     s.remote = r;
-                    if manual && s.remote.is_none() {
+                    if manual && s.remote.is_none() && s.policy.notice(VERSION).is_none() {
                         s.msg = format!("✓ {}", t!("Up to date"))
                     }
                 }
@@ -201,12 +243,15 @@ fn begin(cx: &mut App) {
     s.progress = Some(p.clone());
     s.msg.clear();
     s.download_failed = false;
+    let policy = s.policy.clone();
     let worker = p.clone();
-    let task = cx
-        .background_executor()
-        .spawn(async move { download(&r, &worker) });
+    let task = cx.background_executor().spawn(async move {
+        let policy = policy.refresh();
+        let result = policy.allows(&r.version).then(|| download(&r, &worker));
+        (policy, result)
+    });
     cx.spawn(async move |cx| {
-        let result = task.await;
+        let (policy, result) = task.await;
         cx.update(|cx| {
             let s = cx.global_mut::<State>();
             // A cancelled worker can finish after a replacement download starts.
@@ -218,6 +263,18 @@ fn begin(cx: &mut App) {
                 return;
             }
             s.progress = None;
+            s.prefs.policy = policy.signed.clone();
+            s.policy = policy;
+            let Some(result) = result else {
+                s.remote = None;
+                s.prefs.cached = None;
+                s.msg = t!("This update has been withdrawn. Check again.").into_owned();
+                s.failed = true;
+                save(s);
+                cx.refresh_windows();
+                return;
+            };
+            save(s);
             match result {
                 Ok(dir) => s.ready = Some(dir),
                 Err(e) => {
@@ -435,7 +492,7 @@ pub(crate) fn buttons(cx: &App) -> impl IntoElement + use<> {
             ),
     );
     if let Some(s) = state
-        && (s.remote.is_some() || s.failed)
+        && (s.remote.is_some() || s.failed || s.policy.notice(VERSION).is_some())
     {
         card = card.child(offer(s, cx, true));
     }
@@ -525,6 +582,33 @@ fn offer(s: &State, cx: &App, inline: bool) -> impl IntoElement + use<> {
         .rounded_md()
         .p_2()
         .bg(cx.theme().primary.opacity(0.08));
+    if let Some(entry) = s.policy.notice(VERSION) {
+        let reason = &entry.reason[if zh() { "zh-CN" } else { "en" }];
+        let title = if zh() {
+            format!("当前版本 {VERSION} 已停止分发")
+        } else {
+            format!("Version {VERSION} has been withdrawn")
+        };
+        b = b
+            .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
+            .child(reason.clone());
+        if let Some(v) = &entry.replacement
+            && s.remote.is_none()
+        {
+            b = b.child(if zh() {
+                format!("建议检查更新并升级至 {v} 或更高版本。")
+            } else {
+                format!("Check for updates to install {v} or later.")
+            });
+        }
+        if s.remote.is_none() && !s.checking {
+            b = b.child(h_flex().child(action(
+                "withdrawn-recheck",
+                t!("Check for updates").into_owned(),
+                |cx| run(cx, true),
+            )));
+        }
+    }
     if !s.msg.is_empty() {
         b = b.child(s.msg.clone());
     }
