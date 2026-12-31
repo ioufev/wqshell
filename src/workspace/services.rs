@@ -8,24 +8,25 @@ use gpui_kit::component::{
 pub(super) fn probe(tab: usize, term: &Entity<Terminal>, cx: &mut Context<Workspace>) {
     let generation = term.read(cx).session_generation();
     let id = term.entity_id();
-    let Some(rx)=term.read(cx).exec("if systemctl --no-pager show -p Version 2>/dev/null | grep -q '^Version='; then echo system; elif systemctl --user --no-pager show -p Version 2>/dev/null | grep -q '^Version='; then echo user; fi".into()) else{return};
+    let Some(rx)=term.read(cx).exec("if command -v crontab >/dev/null 2>&1; then echo cron; fi; if systemctl --no-pager show -p Version 2>/dev/null | grep -q '^Version='; then echo system; elif systemctl --user --no-pager show -p Version 2>/dev/null | grep -q '^Version='; then echo user; fi".into()) else{return};
     let timer = cx.background_executor().timer(Duration::from_secs(6));
     cx.spawn(async move |owner, cx| {
         let Ok(out) = await_remote_output(rx, timer).await else {
             return;
         };
-        let user = match out.trim() {
-            "system" => false,
-            "user" => true,
-            _ => return,
-        };
+        let user = out.lines().find_map(|l| match l.trim() {
+            "system" => Some(false),
+            "user" => Some(true),
+            _ => None,
+        });
         let _ = owner.update(cx, |ws, cx| {
             if let Some(state) = ws.tool_states.get_mut(&tab)
                 && state.terminal.as_ref().is_some_and(|t| {
                     t.entity_id() == id && t.read(cx).session_generation() == generation
                 })
             {
-                state.service_scope = Some(user);
+                state.cron = out.lines().any(|l| l.trim() == "cron");
+                state.service_scope = user;
                 cx.notify()
             }
         });
@@ -130,7 +131,7 @@ fn parse(text: &str) -> Vec<Unit> {
 }
 type BTreeMapById = BTreeMap<String, Unit>;
 const PROPS: &str = "Id,Description,LoadState,ActiveState,SubState,UnitFileState,MainPID,MemoryCurrent,TasksCurrent,NRestarts,ExecMainStatus,ActiveEnterTimestamp,FragmentPath,CanReload,ControlGroup";
-fn ctl(user: bool) -> &'static str {
+pub(super) fn ctl(user: bool) -> &'static str {
     if user {
         "systemctl --user --no-pager --no-ask-password"
     } else {
@@ -138,19 +139,22 @@ fn ctl(user: bool) -> &'static str {
     }
 }
 fn list(user: bool) -> String {
+    unit_list(user, "service", PROPS)
+}
+pub(super) fn unit_list(user: bool, kind: &str, props: &str) -> String {
     let c = ctl(user);
     format!(
         r#"export LC_ALL=C
 set -f
 {c} show -p Version >/dev/null || exit 1
-names=$({{ {c} list-unit-files --type=service --no-legend; {c} list-units --all --type=service --no-legend --plain; }} | awk '$1 ~ /[.]service$/ && $1 !~ /@[.]service$/ {{print $1}}' | sort -u)
+names=$({{ {c} list-unit-files --type={kind} --no-legend; {c} list-units --all --type={kind} --no-legend --plain; }} | awk '$1 ~ /[.]{kind}$/ && $1 !~ /@[.]{kind}$/ {{print $1}}' | sort -u)
 [ -n "$names" ] || exit 0
 set --
 for name in $names; do
  set -- "$@" "$name"
- if [ "$#" -ge 100 ]; then {c} show --property={PROPS} -- "$@"; echo; set --; fi
+ if [ "$#" -ge 100 ]; then {c} show --property={props} -- "$@"; echo; set --; fi
 done
-if [ "$#" -gt 0 ]; then {c} show --property={PROPS} -- "$@"; fi
+if [ "$#" -gt 0 ]; then {c} show --property={props} -- "$@"; fi
 "#
     )
 }

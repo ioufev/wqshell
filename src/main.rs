@@ -171,6 +171,7 @@ mod tests {
             "icons/key-round.svg",
             "icons/folder-plus.svg",
             "icons/settings.svg",
+            "icons/clock.svg",
             "icons/plus.svg",
             "icons/sun-moon.svg",
             "icons/sun.svg",

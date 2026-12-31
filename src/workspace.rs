@@ -1,6 +1,7 @@
 mod commands;
 mod quick_controls;
 mod recovery;
+mod schedules;
 mod services;
 use crate::terminal::view::ReconnectAction;
 mod forwarding;
@@ -345,6 +346,7 @@ pub(crate) enum ToolKind {
     Forwarding,
     Processes,
     Services,
+    Schedules,
     Network,
     RouteTrace,
     ContainerFiles,
@@ -353,12 +355,13 @@ pub(crate) enum ToolKind {
 }
 
 impl ToolKind {
-    pub(crate) const ALL: [Self; 10] = [
+    pub(crate) const ALL: [Self; 11] = [
         Self::Files,
         Self::Transfers,
         Self::Forwarding,
         Self::Processes,
         Self::Services,
+        Self::Schedules,
         Self::Network,
         Self::RouteTrace,
         Self::Command,
@@ -383,6 +386,7 @@ impl ToolKind {
             Self::Forwarding => "forwarding",
             Self::Processes => "processes",
             Self::Services => "services",
+            Self::Schedules => "schedules",
             Self::Network => "network",
             Self::RouteTrace => "route-trace",
             Self::Command => "command",
@@ -398,6 +402,7 @@ impl ToolKind {
             Self::Forwarding => IconName::ArrowLeftRight,
             Self::Processes => IconName::Activity,
             Self::Services => IconName::Settings,
+            Self::Schedules => IconName::Clock,
             Self::Network => IconName::Network,
             Self::RouteTrace => IconName::Route,
             Self::Command => IconName::Terminal,
@@ -413,6 +418,7 @@ impl ToolKind {
             Self::Forwarding => t!("Port forwarding"),
             Self::Processes => t!("Processes"),
             Self::Services => t!("Services"),
+            Self::Schedules => t!("Scheduled tasks"),
             Self::Network => t!("Network"),
             Self::RouteTrace => t!("Route trace"),
             Self::Command => t!("Command history"),
@@ -734,6 +740,8 @@ impl Default for ProcessWidths {
 struct ToolState {
     services: Option<Entity<services::Panel>>,
     service_scope: Option<bool>,
+    cron: bool,
+    schedules: Option<Entity<schedules::Panel>>,
     command_updates: Option<Subscription>,
     // A moved SSH session is still running on the source workspace runtime.
     session_runtime: Option<Arc<tokio::runtime::Runtime>>,
@@ -2181,6 +2189,15 @@ impl Workspace {
             cx.notify();
             return;
         }
+        if kind == ToolKind::Schedules
+            && let Some(state) = self.tool_states.get_mut(&tab_id)
+            && let Some(term) = state.terminal.clone()
+        {
+            let panel = state.schedules.get_or_insert_with(|| {
+                schedules::create(term, state.cron, state.service_scope, window, cx)
+            });
+            panel.update(cx, |p, cx| p.load(cx));
+        }
         if kind == ToolKind::Services
             && let Some(state) = self.tool_states.get_mut(&tab_id)
             && let (Some(term), Some(user)) = (state.terminal.clone(), state.service_scope)
@@ -3468,7 +3485,7 @@ impl Workspace {
                 let host = tab.host.clone();
                 let terminal_tab_id = tab.id;
                 let state = self.tool_states.entry(terminal_tab_id).or_default();
-                if state.active == ToolKind::Services {
+                if matches!(state.active, ToolKind::Services | ToolKind::Schedules) {
                     state.active = ToolKind::Files;
                 }
                 let previous_tunnels = state.reconnect_tunnels.take();
@@ -5626,6 +5643,12 @@ impl Workspace {
                 ToolKind::ALL
                     .into_iter()
                     .filter(|kind| {
+                        if *kind == ToolKind::Schedules {
+                            return self
+                                .tool_states
+                                .get(&tab_id)
+                                .is_some_and(|s| s.cron || s.service_scope.is_some());
+                        }
                         *kind != ToolKind::Services
                             || self
                                 .tool_states
@@ -5765,6 +5788,11 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let content = match active {
+            ToolKind::Schedules => self
+                .tool_states
+                .get(&tab_id)
+                .and_then(|s| s.schedules.clone())
+                .map_or_else(|| div().into_any_element(), IntoElement::into_any_element),
             ToolKind::Services => self
                 .tool_states
                 .get(&tab_id)

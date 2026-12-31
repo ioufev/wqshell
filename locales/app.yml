@@ -5788,3 +5788,6 @@ _version: 2
 "24 hours":
   en: "24 hours"
   zh-CN: "近 24 小时"
+"Scheduled tasks":
+  en: "Scheduled tasks"
+  zh-CN: "定时任务"
