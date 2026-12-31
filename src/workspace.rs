@@ -3,6 +3,7 @@ mod quick_controls;
 mod recovery;
 mod schedules;
 mod services;
+mod tmux;
 use crate::terminal::view::ReconnectAction;
 mod forwarding;
 pub(crate) mod home;
@@ -223,6 +224,7 @@ struct TerminalSplit {
 }
 
 struct Tab {
+    tmux: Option<tmux::Session>,
     id: usize,
     host: Host,
     kind: TabKind,
@@ -237,6 +239,12 @@ enum TabKind {
 }
 
 impl Tab {
+    fn label(&self) -> String {
+        match &self.tmux {
+            Some(session) => format!("{} · tmux · {}", session.name, self.host.name),
+            None => self.host.name.clone(),
+        }
+    }
     fn connection_failed(&mut self, error: anyhow::Error, cx: &mut App) {
         let reason = format!("{error:#}");
         let phase = ConnectionFailure::from_error(&error);
@@ -1873,6 +1881,7 @@ impl Workspace {
             state.terminal = Some(terminal);
         }
         self.tabs.push(Tab {
+            tmux: None,
             id,
             host,
             kind: TabKind::Terminal,
@@ -2904,6 +2913,7 @@ impl Workspace {
         let id = self.next_tab_id;
         self.next_tab_id += 1;
         self.tabs.push(Tab {
+            tmux: None,
             id,
             host,
             kind,
@@ -3071,6 +3081,7 @@ impl Workspace {
         }
         let host = self.tabs[index].host.clone();
         let kind = self.tabs[index].kind;
+        let target = self.tabs[index].tmux.as_ref().map(|s| s.target);
         crate::logging::info(
             "workspace",
             format!(
@@ -3147,11 +3158,11 @@ impl Workspace {
                 };
                 if automatic {
                     return recovery::reconnect(tab_id, || {
-                        connect_host(&host, auth.clone(), &jumps, kind)
+                        connect_host(&host, auth.clone(), &jumps, kind, target)
                     })
                     .await;
                 }
-                connect_host(&host, auth, &jumps, kind).await
+                connect_host(&host, auth, &jumps, kind, target).await
             }
             .await;
             match &result {
@@ -3540,7 +3551,7 @@ impl Workspace {
                     })
                 });
                 view.update(cx, |view, cx| {
-                    view.integrate_on_open = self.shell_integration;
+                    view.integrate_on_open = self.shell_integration && tab.tmux.is_none();
                     view.set_terminal_font(
                         terminal_font.0.clone(),
                         terminal_font.1,
@@ -3981,7 +3992,7 @@ impl Workspace {
             self.reconnect_terminal(tab_id, cx);
             return;
         }
-        let name = tab.host.name.clone();
+        let name = tab.label();
         let workspace = cx.entity().downgrade();
         window.open_alert_dialog(cx, move |alert, _, _| {
             let alert = crate::overlay::alert(alert);
@@ -4416,6 +4427,7 @@ impl Workspace {
         let locate = workspace.clone();
         let host_id = tab.host.id.clone();
         let reconnect = workspace.clone();
+        let tmux_manager = workspace.clone();
         let move_session = workspace.clone();
         let new_session = workspace.clone();
         let close = workspace.clone();
@@ -4440,7 +4452,7 @@ impl Workspace {
                 let name = target_workspace
                     .active_tab
                     .and_then(|index| target_workspace.tabs.get(index))
-                    .map(|tab| tab.host.name.clone())
+                    .map(|tab| tab.label())
                     .unwrap_or_else(|| t!("Hosts").into_owned());
                 Some((handle, target.downgrade(), name))
             })
@@ -4448,7 +4460,7 @@ impl Workspace {
         let drag = SessionTabDrag {
             source: workspace.clone(),
             id: tab_id,
-            label: tab.host.name.clone(),
+            label: tab.label(),
         };
         let split_workspace = workspace.clone();
         let can_split = self
@@ -4480,6 +4492,15 @@ impl Workspace {
         } else {
             menu
         };
+        let connected = matches!(&tab.state, TabState::Open(view) if view.read(cx).terminal.read(cx).is_connected());
+        let menu = menu.item(
+            PopupMenuItem::new(t!("Persistent sessions (tmux)"))
+                .icon(Icon::new(IconName::Terminal))
+                .disabled(!connected)
+                .on_click(move |_, w, cx| {
+                    let _ = tmux_manager.update(cx, |ws, cx| ws.open_tmux_manager(tab_id, w, cx));
+                }),
+        );
         menu.item(
             PopupMenuItem::new(t!("Reconnect"))
                 .icon(Icon::new(IconName::RefreshCw))
@@ -4524,7 +4545,7 @@ impl Workspace {
         )
         .separator()
         .item(
-            PopupMenuItem::new(t!("Close tab"))
+            PopupMenuItem::new(if tab.tmux.is_some(){t!("Detach and close tab")}else{t!("Close tab")})
                 .icon(Icon::new(IconName::X))
                 .on_click(move |_, _, cx| {
                     let _ = close.update(cx, |this, cx| {
@@ -4831,7 +4852,7 @@ impl Workspace {
         let tab_id = tab.id;
         let workspace = cx.entity().downgrade();
         let active = self.active_tab == Some(index);
-        let label = tab.host.name.clone();
+        let label = tab.label();
         let command = Self::tab_command(tab, cx);
         let full_name = command.map_or_else(
             || label.clone(),
@@ -5028,7 +5049,7 @@ impl Workspace {
         let text_system = window.text_system();
         let font_size = window.rem_size() * 0.875;
         let preferred_width = |index: usize| {
-            let label = &self.tabs[index].host.name;
+            let label = self.tabs[index].label();
             let run = TextRun {
                 len: label.len(),
                 font: text.font(),
@@ -7886,16 +7907,17 @@ async fn connect_host(
     auth: Auth,
     jumps: &[wqshell_ssh::JumpHop],
     kind: TabKind,
+    target: Option<wqshell_ssh::TmuxTarget>,
 ) -> anyhow::Result<ConnectOutcome> {
     match kind {
-        TabKind::Terminal => wqshell_ssh::connect_jumps(
+        TabKind::Terminal => wqshell_ssh::connect_terminal(
             jumps,
             &host.address,
             host.port,
             &host.username,
             auth,
-            80,
-            24,
+            (80, 24),
+            target,
         )
         .await
         .map(ConnectOutcome::Shell),

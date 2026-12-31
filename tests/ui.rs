@@ -4948,7 +4948,8 @@ fn terminal_context_menu_confirms_closing_following_sessions(cx: &mut TestAppCon
     .unwrap();
     cx.run_until_parked();
     cx.update_window(handle.into(), |_, window, cx| {
-        for _ in 0..6 {
+        // The tmux entry precedes Reconnect in the terminal menu.
+        for _ in 0..7 {
             window.press("down", cx);
         }
         window.press("enter", cx);

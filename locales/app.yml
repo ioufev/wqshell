@@ -5791,3 +5791,9 @@ _version: 2
 "Scheduled tasks":
   en: "Scheduled tasks"
   zh-CN: "定时任务"
+"Persistent sessions (tmux)":
+  en: "Persistent sessions (tmux)"
+  zh-CN: "持久会话 (tmux)"
+"Detach and close tab":
+  en: "Detach and close tab"
+  zh-CN: "分离会话并关闭标签"

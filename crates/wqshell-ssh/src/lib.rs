@@ -435,7 +435,7 @@ pub async fn connect(
     cols: u32,
     rows: u32,
 ) -> anyhow::Result<Session> {
-    connect_inner(host, port, username, auth, cols, rows).await
+    connect_inner(host, port, username, auth, cols, rows, None).await
 }
 
 /// The stage of an actual SSH connection attempt, independent of text diagnostics.
@@ -746,10 +746,11 @@ async fn connect_inner(
     auth: Auth,
     cols: u32,
     rows: u32,
+    target: Option<TmuxTarget>,
 ) -> anyhow::Result<Session> {
     let forwards: ForwardTargets = Arc::new(Mutex::new(HashMap::new()));
     let (handle, route) = open_handle_shared(host, port, username, auth, forwards.clone()).await?;
-    open_shell_session(handle, cols, rows, forwards, Vec::new(), route)
+    open_shell_session(handle, cols, rows, forwards, Vec::new(), route, target)
         .await
         .with_context(|| ConnectionFailure::new(ConnectionStage::Shell, host, port))
 }
@@ -766,9 +767,40 @@ pub async fn connect_jumps(
     cols: u32,
     rows: u32,
 ) -> anyhow::Result<Session> {
+    connect_terminal(jumps, host, port, username, auth, (cols, rows), None).await
+}
+
+/// Identify a particular tmux session without interpolating untrusted names into a shell.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TmuxTarget {
+    pub server_pid: u32,
+    pub session_id: u64,
+    pub created: u64,
+}
+impl TmuxTarget {
+    fn command(self) -> String {
+        format!(
+            r#"command -v tmux >/dev/null 2>&1 || {{ echo 'tmux unavailable' >&2; exit 127; }}
+tmux list-sessions -F '#{{pid}} #{{session_id}} #{{session_created}}' | grep -Fxq '{} ${} {}' || {{ echo 'tmux session ended or server changed' >&2; exit 1; }}
+exec tmux -u attach-session -t '${}'"#,
+            self.server_pid, self.session_id, self.created, self.session_id
+        )
+    }
+}
+
+/// Open a regular SSH shell or attach the PTY directly to a verified tmux session.
+pub async fn connect_terminal(
+    jumps: &[JumpHop],
+    host: &str,
+    port: u16,
+    username: &str,
+    auth: Auth,
+    (cols, rows): (u32, u32),
+    target: Option<TmuxTarget>,
+) -> anyhow::Result<Session> {
     tokio::time::timeout(
         Duration::from_secs(30) * (jumps.len() as u32 + 1),
-        connect_jumps_inner(jumps, host, port, username, auth, cols, rows),
+        connect_jumps_inner(jumps, host, port, username, auth, cols, rows, target),
     )
     .await
     .with_context(|| format!("connection to {host}:{port} timed out"))?
@@ -782,9 +814,10 @@ async fn connect_jumps_inner(
     auth: Auth,
     cols: u32,
     rows: u32,
+    target: Option<TmuxTarget>,
 ) -> anyhow::Result<Session> {
     let Some((first, rest)) = jumps.split_first() else {
-        return connect_inner(host, port, username, auth, cols, rows).await;
+        return connect_inner(host, port, username, auth, cols, rows, target).await;
     };
     let (first, route) = tokio::time::timeout(
         Duration::from_secs(30),
@@ -820,7 +853,7 @@ async fn connect_jumps_inner(
         forwards.clone(),
     )
     .await?;
-    open_shell_session(handle, cols, rows, forwards, handles, route)
+    open_shell_session(handle, cols, rows, forwards, handles, route, target)
         .await
         .with_context(|| ConnectionFailure::new(ConnectionStage::Shell, host, port))
 }
@@ -881,6 +914,7 @@ async fn open_shell_session(
     forwards: ForwardTargets,
     keep_alive: Vec<Handle<ClientHandler>>,
     route: Route,
+    target: Option<TmuxTarget>,
 ) -> anyhow::Result<Session> {
     let channel = handle
         .channel_open_session()
@@ -890,10 +924,17 @@ async fn open_shell_session(
         .request_pty(true, "xterm-256color", cols, rows, 0, 0, &[])
         .await
         .context("PTY request rejected")?;
-    channel
-        .request_shell(true)
-        .await
-        .context("shell request rejected")?;
+    if let Some(target) = target {
+        channel
+            .exec(true, target.command())
+            .await
+            .context("tmux request rejected")?;
+    } else {
+        channel
+            .request_shell(true)
+            .await
+            .context("shell request rejected")?;
+    }
 
     let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
     let (event_tx, event_rx) = mpsc::channel(OUTPUT_QUEUE_DEPTH);
@@ -2134,5 +2175,22 @@ mod tests {
                 .is_err()
         );
         assert!(writer.stop_forward(1).is_err());
+    }
+}
+
+#[cfg(test)]
+mod tmux_tests {
+    #[test]
+    fn attach_checks_identity_and_never_creates_or_detaches_others() {
+        let command = super::TmuxTarget {
+            server_pid: 321,
+            session_id: 42,
+            created: 123456,
+        }
+        .command();
+        assert!(command.contains("grep -Fxq '321 $42 123456'"));
+        assert!(command.ends_with("attach-session -t '$42'"));
+        assert!(!command.contains("new-session"));
+        assert!(!command.contains(" -d "));
     }
 }
