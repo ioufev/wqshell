@@ -1,4 +1,5 @@
 pub(crate) mod detail;
+mod diagnostics;
 mod gpu;
 use crate::visual::ToolbarButton as _;
 use std::collections::{HashMap, VecDeque};
@@ -1676,6 +1677,7 @@ impl MonitorPanel {
                                 );
                             })),
                     )
+                    .child(self.diagnostic_button(cx))
                     .child(
                         Button::new("show-system-info")
                             .auxiliary_tool()

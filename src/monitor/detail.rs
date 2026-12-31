@@ -52,7 +52,7 @@ impl<T> Series<T> {
             self.0.pop_front();
         }
     }
-    fn recent(&self, now: Instant, span: u64) -> impl Iterator<Item = (f32, &T)> {
+    pub(super) fn recent(&self, now: Instant, span: u64) -> impl Iterator<Item = (f32, &T)> {
         self.0.iter().filter_map(move |(t, v)| {
             let age = now.saturating_duration_since(*t).as_secs_f32();
             (age <= span as f32).then_some((age, v))
@@ -99,6 +99,15 @@ struct Detail {
 }
 impl MonitorPanel {
     pub(super) fn show_detail(&self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_monitor(page, false, window, cx)
+    }
+    pub(super) fn open_monitor(
+        &self,
+        page: Page,
+        io: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(terminal) = self.terminal.clone() else {
             return;
         };
@@ -188,6 +197,7 @@ impl MonitorPanel {
                     cx.defer_in(window, |d, _, cx| d.scan(cx));
                 }
             }
+            d.io.active = io;
             d.refresh(cx);
             d
         });
