@@ -1,6 +1,7 @@
 mod commands;
 mod quick_controls;
 mod recovery;
+mod services;
 use crate::terminal::view::ReconnectAction;
 mod forwarding;
 pub(crate) mod home;
@@ -343,6 +344,7 @@ pub(crate) enum ToolKind {
     Transfers,
     Forwarding,
     Processes,
+    Services,
     Network,
     RouteTrace,
     ContainerFiles,
@@ -351,11 +353,12 @@ pub(crate) enum ToolKind {
 }
 
 impl ToolKind {
-    pub(crate) const ALL: [Self; 9] = [
+    pub(crate) const ALL: [Self; 10] = [
         Self::Files,
         Self::Transfers,
         Self::Forwarding,
         Self::Processes,
+        Self::Services,
         Self::Network,
         Self::RouteTrace,
         Self::Command,
@@ -379,6 +382,7 @@ impl ToolKind {
             Self::Transfers => "transfers",
             Self::Forwarding => "forwarding",
             Self::Processes => "processes",
+            Self::Services => "services",
             Self::Network => "network",
             Self::RouteTrace => "route-trace",
             Self::Command => "command",
@@ -393,6 +397,7 @@ impl ToolKind {
             Self::Transfers => IconName::ArrowDownUp,
             Self::Forwarding => IconName::ArrowLeftRight,
             Self::Processes => IconName::Activity,
+            Self::Services => IconName::Settings,
             Self::Network => IconName::Network,
             Self::RouteTrace => IconName::Route,
             Self::Command => IconName::Terminal,
@@ -407,6 +412,7 @@ impl ToolKind {
             Self::Transfers => t!("Transfers"),
             Self::Forwarding => t!("Port forwarding"),
             Self::Processes => t!("Processes"),
+            Self::Services => t!("Services"),
             Self::Network => t!("Network"),
             Self::RouteTrace => t!("Route trace"),
             Self::Command => t!("Command history"),
@@ -726,6 +732,8 @@ impl Default for ProcessWidths {
 
 #[derive(Default)]
 struct ToolState {
+    services: Option<Entity<services::Panel>>,
+    service_scope: Option<bool>,
     command_updates: Option<Subscription>,
     // A moved SSH session is still running on the source workspace runtime.
     session_runtime: Option<Arc<tokio::runtime::Runtime>>,
@@ -1088,6 +1096,17 @@ impl Workspace {
                         ProcessAction::SortByCpu(cpu) => {
                             this.sidebar_layout.process_sort_cpu = cpu;
                             this.save_sidebar_layout(window, cx);
+                        }
+                        ProcessAction::GpuPid(id, pid) => {
+                            if let Some(tab) = this.active_terminal_id()
+                                && let Some(term) = this
+                                    .tool_states
+                                    .get(&tab)
+                                    .and_then(|s| s.terminal.clone())
+                                    .filter(|term| term.entity_id() == id)
+                            {
+                                services::show_pid(cx.weak_entity(), tab, term, pid, window, cx)
+                            }
                         }
                         ProcessAction::Detail(process, terminal) => {
                             if let Some(tab_id) = this.active_terminal_id() {
@@ -2153,6 +2172,16 @@ impl Workspace {
             self.ensure_files_tab(tab_id, cx);
             cx.notify();
             return;
+        }
+        if kind == ToolKind::Services
+            && let Some(state) = self.tool_states.get_mut(&tab_id)
+            && let (Some(term), Some(user)) = (state.terminal.clone(), state.service_scope)
+        {
+            let owner = cx.weak_entity();
+            let panel = state
+                .services
+                .get_or_insert_with(|| services::create(owner, tab_id, term, user, window, cx));
+            panel.update(cx, |p, cx| p.load(cx));
         }
         if kind == ToolKind::RouteTrace
             && self
@@ -3431,6 +3460,9 @@ impl Workspace {
                 let host = tab.host.clone();
                 let terminal_tab_id = tab.id;
                 let state = self.tool_states.entry(terminal_tab_id).or_default();
+                if state.active == ToolKind::Services {
+                    state.active = ToolKind::Files;
+                }
                 let previous_tunnels = state.reconnect_tunnels.take();
                 *state = ToolState {
                     terminal: Some(terminal.clone()),
@@ -3468,6 +3500,7 @@ impl Workspace {
                     reconnect_files_path: state.reconnect_files_path.take(),
                     ..ToolState::default()
                 };
+                services::probe(terminal_tab_id, &terminal, cx);
                 let is_reconnect = retained_view.is_some();
                 let view = retained_view.unwrap_or_else(|| {
                     let workspace = cx.entity().downgrade();
@@ -3625,6 +3658,15 @@ impl Workspace {
                 });
             }));
             let source = workspace.clone();
+            let logs = workspace.clone();
+            view.log_terminal = Some(Rc::new(move |cx| {
+                logs.upgrade()?
+                    .read(cx)
+                    .tool_states
+                    .get(&terminal_id)?
+                    .terminal
+                    .clone()
+            }));
             view.directory_query = Some(Rc::new(move |cx| {
                 let owner = source.upgrade()?;
                 let state = owner.read(cx);
@@ -5575,6 +5617,13 @@ impl Workspace {
             .children(
                 ToolKind::ALL
                     .into_iter()
+                    .filter(|kind| {
+                        *kind != ToolKind::Services
+                            || self
+                                .tool_states
+                                .get(&tab_id)
+                                .is_some_and(|s| s.service_scope.is_some())
+                    })
                     .filter(|kind| *kind == active || !kind.hidden(&self.hidden_tool_tabs))
                     .map(|kind| {
                         let selected = active == kind;
@@ -5708,6 +5757,11 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let content = match active {
+            ToolKind::Services => self
+                .tool_states
+                .get(&tab_id)
+                .and_then(|s| s.services.clone())
+                .map_or_else(|| div().into_any_element(), IntoElement::into_any_element),
             ToolKind::Files => self.render_files_content(files_index, tab_id, cx),
             ToolKind::ContainerFiles => self
                 .tool_states

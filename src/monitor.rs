@@ -1,4 +1,5 @@
 pub(crate) mod detail;
+mod gpu;
 use crate::visual::ToolbarButton as _;
 use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
@@ -666,6 +667,7 @@ fn system_family(
 type SystemDetected = Box<dyn Fn(&Host, &str, &str, &mut App)>;
 
 pub(crate) enum ProcessAction {
+    GpuPid(EntityId, u32),
     List,
     Files(EntityId, String),
     DiskFile(EntityId, String, bool),
@@ -680,6 +682,7 @@ struct MountColumnDrag;
 
 #[derive(Clone, PartialEq)]
 enum Selection {
+    Gpu,
     System,
     Network(String),
     Disk(String),
@@ -693,6 +696,7 @@ pub(crate) enum Sampling {
 }
 
 pub struct MonitorPanel {
+    gpu: gpu::Sampler,
     pub(crate) sampling: Sampling,
     next_sample: Option<Task<()>>,
     session: Option<u64>,
@@ -730,6 +734,7 @@ pub struct MonitorPanel {
 impl MonitorPanel {
     pub fn new(cx: &mut Context<Self>) -> Self {
         Self {
+            gpu: Default::default(),
             selection: None,
             selected_process: None,
             selection_focus: cx.focus_handle(),
@@ -994,6 +999,7 @@ impl MonitorPanel {
         self.terminal = terminal;
         self.try_windows_version = true;
         self.mount_task = None;
+        self.gpu = Default::default();
         self.metrics = None;
         self.process_generation = None;
         self.error = None;
@@ -1332,6 +1338,7 @@ impl MonitorPanel {
             cx.notify();
             return;
         }
+        self.poll_gpu(terminal, cx);
         let generation = terminal.read(cx).session_generation();
         let source = terminal.downgrade();
         let probe_epoch = self.probe_busy.get();
@@ -1534,6 +1541,7 @@ impl MonitorPanel {
     fn open_selected(&self, w: &mut Window, cx: &mut Context<Self>) {
         let Some(m) = &self.metrics else { return };
         match &self.selection {
+            Some(Selection::Gpu) => self.open_gpu(w, cx),
             Some(Selection::System) => self.show_detail(detail::Page::System, w, cx),
             Some(Selection::Network(n)) if m.interfaces.iter().any(|i| i.name == *n) => {
                 self.show_detail(detail::Page::Network(n.clone()), w, cx)
@@ -1880,6 +1888,9 @@ impl MonitorPanel {
                 .children(resources)
                 .into_any_element(),
         ];
+        if let Some(card) = self.gpu_card(cx) {
+            children.push(card)
+        }
         if !metrics.processes.is_empty() {
             let show_user = self.sidebar_width >= 248.;
             let user_width = px(((self.sidebar_width - 180.) * 0.42).clamp(48., 112.));
@@ -2516,6 +2527,8 @@ fn render_network_history(
 
 #[derive(Clone, Copy)]
 enum UsageResource {
+    Gpu(usize),
+    Vram,
     Cpu,
     Memory,
     Swap,
@@ -2525,6 +2538,10 @@ enum UsageResource {
 fn usage_palette(resource: UsageResource, dark: bool) -> (u32, u32, u32) {
     let track = if dark { 0x2a2a2f } else { 0xe5e7eb };
     let fill = match (resource, dark) {
+        (UsageResource::Gpu(_), false) => 0x78d9c2,
+        (UsageResource::Gpu(_), true) => 0x16705a,
+        (UsageResource::Vram, false) => 0xc4b5fd,
+        (UsageResource::Vram, true) => 0x644c9e,
         (UsageResource::Cpu, false) => 0x93c5fd,
         (UsageResource::Cpu, true) => 0x3162b2,
         (UsageResource::Memory, false) => 0xfdba74,
@@ -2544,6 +2561,15 @@ fn render_usage(
     let value = value.clamp(0., 100.);
     let track_height = (cx.theme().font_size * 1.125).max(px(18.));
     let (id, label) = match resource {
+        UsageResource::Gpu(n) => (
+            "gpu",
+            if n > 1 {
+                format!("GPU×{n}").into()
+            } else {
+                "GPU".into()
+            },
+        ),
+        UsageResource::Vram => ("vram", t!("VRAM")),
         UsageResource::Cpu => ("cpu", t!("CPU")),
         UsageResource::Memory => ("memory", t!("Memory")),
         UsageResource::Swap => ("swap", t!("Swap")),

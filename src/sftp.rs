@@ -872,6 +872,7 @@ pub struct SftpView {
     initial_action: Option<(bool, AnyWindowHandle)>,
     tree_request: u64,
     change_download_directory: Option<ChangeDownloadDirectory>,
+    pub(crate) log_terminal: Option<Rc<dyn Fn(&App) -> Option<Entity<crate::terminal::Terminal>>>>,
     pub(crate) directory_query: Option<DirectoryQuery>,
     open_folder_in_terminal: Option<OpenFolderInTerminal>,
     download_directory: std::path::PathBuf,
@@ -936,6 +937,7 @@ impl SftpView {
             initial_action: None,
             tree_request: 0,
             change_download_directory: None,
+            log_terminal: None,
             directory_query: None,
             open_folder_in_terminal: None,
             download_directory: crate::settings::Settings::default().download_directory,
@@ -3992,6 +3994,31 @@ impl SftpView {
                         open_view.update(cx, |view, cx| view.open_entry(open_entry.clone(), cx));
                     }),
                 )
+                .when(!menu_entry.is_dir, |menu| {
+                    let log = view.clone();
+                    let path = menu_entry.path.clone();
+                    menu.item(
+                        PopupMenuItem::new(t!("View live log"))
+                            .icon(Icon::new(IconName::Activity))
+                            .on_click(move |_, _, cx| {
+                                if let Some(term) =
+                                    log.read(cx).log_terminal.as_ref().and_then(|f| f(cx))
+                                {
+                                    if let Err(e) = crate::docker_session::remote_logs(
+                                        term,
+                                        path.clone(),
+                                        None,
+                                        cx,
+                                    ) {
+                                        log.update(cx, |this, cx| {
+                                            this.remote.error = Some(e.to_string());
+                                            cx.notify()
+                                        });
+                                    }
+                                }
+                            }),
+                    )
+                })
                 .when(menu_entry.is_dir, |menu| {
                     menu.item(
                         PopupMenuItem::new(t!("Download"))

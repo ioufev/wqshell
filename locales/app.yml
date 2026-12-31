@@ -5770,3 +5770,21 @@ _version: 2
 "This update has been withdrawn. Check again.":
   en: "This update has been withdrawn. Check again."
   zh-CN: "此更新已撤回，请重新检查更新。"
+"Services":
+  en: "Services"
+  zh-CN: "服务"
+"VRAM":
+  en: "VRAM"
+  zh-CN: "显存"
+"View live log":
+  en: "View live log"
+  zh-CN: "实时查看日志"
+"This operation only. Leave blank for passwordless sudo.":
+  en: "This operation only. Leave blank for passwordless sudo."
+  zh-CN: "仅用于本次操作，免密 sudo 请留空。"
+"1 hour":
+  en: "1 hour"
+  zh-CN: "近 1 小时"
+"24 hours":
+  en: "24 hours"
+  zh-CN: "近 24 小时"

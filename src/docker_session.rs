@@ -380,9 +380,78 @@ fn log_resize_edge(
         .on_drag(drag, |_, _, _, cx| cx.new(|_| Empty))
 }
 
+enum Logs {
+    Docker(Target, Option<(crate::docker_compose::Project, String)>),
+    File(String),
+    Journal(String, bool),
+}
+impl Logs {
+    fn command(&self, tail: usize, follow: bool, range: usize) -> String {
+        let count = tail.to_string();
+        let since = ["", "1h", "24h"][range];
+        match self {
+            Self::Docker(target, compose) => {
+                let mut args = vec!["--timestamps", "--tail", &count];
+                if follow {
+                    args.push("--follow")
+                }
+                if range != 0 {
+                    args.extend(["--since", since])
+                }
+                if let Some((p, service)) = compose {
+                    args.push("--no-color");
+                    p.command("logs", Some(service), &args)
+                } else {
+                    args.extend(["--", &target.container.id]);
+                    target.command("logs", &args)
+                }
+            }
+            Self::File(path) => {
+                let path = shell_quote(path);
+                let flag = if follow { "-F" } else { "" };
+                format!(
+                    "test -f {path} && test -r {path} || {{ echo 'Cannot read regular file' >&2; exit 1; }}; exec tail {flag} -n {count} -- {path}"
+                )
+            }
+            Self::Journal(unit, user) => {
+                let scope = if *user { "--user" } else { "" };
+                let flag = if follow { "-f" } else { "" };
+                let since = ["", "--since=-1h", "--since=-24h"][range];
+                format!(
+                    "exec journalctl {scope} --no-pager {since} {flag} -n {count} -u {}",
+                    shell_quote(unit)
+                )
+            }
+        }
+    }
+}
+pub(crate) fn sudo_command(command: &str) -> String {
+    format!(
+        "exec sudo -k -S -H -p {} -u root -- /bin/sh -c {}",
+        shell_quote(wqshell_ssh::SUDO_PROMPT),
+        shell_quote(&format!(
+            "export PATH=/usr/sbin:/usr/bin:/sbin:/bin; exec 2>&1; {command}"
+        ))
+    )
+}
+pub(crate) fn remote_logs(
+    terminal: Entity<Terminal>,
+    name: String,
+    user_service: Option<bool>,
+    cx: &mut App,
+) -> anyhow::Result<()> {
+    let source = match user_service {
+        Some(user) => Logs::Journal(name.clone(), user),
+        None => Logs::File(name.clone()),
+    };
+    open_logs(terminal, source, name, cx)
+}
 struct LogView {
-    target: Target,
-    compose: Option<(crate::docker_compose::Project, String)>,
+    terminal: Entity<Terminal>,
+    generation: u64,
+    source: Logs,
+    title: String,
+    range: usize,
     tail: usize,
     follow: bool,
     wrap: bool,
@@ -406,7 +475,12 @@ struct LogView {
 
 pub(crate) fn logs(target: Target, cx: &mut App) -> anyhow::Result<()> {
     let title = target.title();
-    open_logs(target, None, title, cx)
+    open_logs(
+        target.terminal.clone(),
+        Logs::Docker(target, None),
+        title,
+        cx,
+    )
 }
 
 pub(crate) fn compose_logs(
@@ -418,12 +492,17 @@ pub(crate) fn compose_logs(
         "{} · {} / {}",
         project.target.host.name, project.name, service
     );
-    open_logs(project.target.clone(), Some((project, service)), title, cx)
+    open_logs(
+        project.target.terminal.clone(),
+        Logs::Docker(project.target.clone(), Some((project, service))),
+        title,
+        cx,
+    )
 }
 
 fn open_logs(
-    target: Target,
-    compose: Option<(crate::docker_compose::Project, String)>,
+    terminal: Entity<Terminal>,
+    source: Logs,
     title: String,
     cx: &mut App,
 ) -> anyhow::Result<()> {
@@ -448,14 +527,18 @@ fn open_logs(
                 });
                 let mut settings = Settings::load();
                 settings.normalize_terminal_font(cx);
-                let palette = target.terminal.read(cx).palette();
+                let palette = terminal.read(cx).palette();
                 let highlights =
                     HighlightSet::from_settings(&settings.highlights, settings.language);
+                let follow = matches!(source, Logs::File(_));
                 let mut view = LogView {
-                    target,
-                    compose,
+                    generation: terminal.read(cx).session_generation(),
+                    terminal,
+                    title,
+                    range: 0,
+                    source,
                     tail: 200,
-                    follow: false,
+                    follow,
                     wrap: true,
                     filter,
                     _filter_subscription: subscription,
@@ -519,28 +602,32 @@ impl LogView {
     }
 
     fn start(&mut self, cx: &mut Context<Self>) {
+        self.read_logs(None, cx)
+    }
+    fn read_logs(&mut self, sudo: Option<String>, cx: &mut Context<Self>) {
         self.task = None;
-        let Some(writer) = self.target.terminal.read(cx).session_writer() else {
+        let term = self.terminal.read(cx);
+        let Some(writer) = term
+            .session_writer()
+            .filter(|_| term.session_generation() == self.generation)
+        else {
             self.follow = false;
-            self.status = Some(t!("Docker requires an active SSH session.").into_owned());
+            self.status = Some(t!("Disconnected").into_owned());
             cx.notify();
             return;
         };
-        let tail = self.tail.to_string();
-        let mut args = vec!["--timestamps", "--tail", &tail];
-        if self.follow {
-            args.push("--follow");
-        }
-        let command = if let Some((project, service)) = &self.compose {
-            args.push("--no-color");
-            project.command("logs", Some(service), &args)
+        let command = self.source.command(self.tail, self.follow, self.range);
+        let stream = if let Some(password) = sudo {
+            writer.stream_sudo_stdout(
+                sudo_command(&command),
+                (!password.is_empty()).then_some(password),
+            )
         } else {
-            args.extend(["--", &self.target.container.id]);
-            self.target.command("logs", &args)
+            writer.stream(command)
         };
-        let Ok(mut stream) = writer.stream(command) else {
+        let Ok(mut stream) = stream else {
             self.follow = false;
-            self.status = Some(t!("Docker requires an active SSH session.").into_owned());
+            self.status = Some(t!("Disconnected").into_owned());
             cx.notify();
             return;
         };
@@ -625,13 +712,7 @@ impl LogView {
         let snapshot = self.snapshot(filtered, cx);
         let name = format!(
             "{}-{}.log",
-            self.compose
-                .as_ref()
-                .map_or_else(
-                    || self.target.container.names.clone(),
-                    |(project, service)| format!("{}-{service}", project.name),
-                )
-                .replace(['/', '\\', ':'], "_"),
+            self.title.replace(['/', '\\', ':'], "_"),
             chrono::Local::now().format("%Y%m%d-%H%M%S")
         );
         let Some(directory) = dirs::download_dir().or_else(dirs::home_dir) else {
@@ -759,6 +840,38 @@ impl Render for LogView {
                 h_flex()
                     .gap_2()
                     .flex_none()
+                    .when(!matches!(self.source, Logs::File(_)), |bar| {
+                        bar.child(
+                            Button::new("logs-range")
+                                .small()
+                                .outline()
+                                .label(
+                                    [t!("All"), t!("1 hour"), t!("24 hours")][self.range].clone(),
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.range = (this.range + 1) % 3;
+                                    this.start(cx)
+                                })),
+                        )
+                    })
+                    .when(
+                        matches!(self.source, Logs::File(_) | Logs::Journal(_, false)),
+                        |bar| {
+                            bar.child(
+                                Button::new("log-sudo")
+                                    .small()
+                                    .outline()
+                                    .label("sudo")
+                                    .on_click(cx.listener(|_, _, w, cx| {
+                                        let weak = cx.weak_entity();
+                                        sudo_prompt(w, cx, move |pass, cx| {
+                                            let _ = weak
+                                                .update(cx, |v, cx| v.read_logs(Some(pass), cx));
+                                        })
+                                    })),
+                            )
+                        },
+                    )
                     .child(
                         Button::new("docker-log-tail")
                             .small()
@@ -972,5 +1085,74 @@ mod tests {
         let keyword_color: Hsla = rgb(0x00ff00).into();
         assert_eq!(runs[1].1.color, Some(keyword_color));
         assert_eq!(runs[2].1.color, Some(keyword_color));
+    }
+}
+
+pub(crate) fn sudo_prompt(w: &mut Window, cx: &mut App, run: impl Fn(String, &mut App) + 'static) {
+    use gpui_kit::component::{
+        button::ButtonVariants,
+        dialog::{DialogAction, DialogClose, DialogFooter},
+        input::InputContentType,
+    };
+    let input = cx.new(|cx| InputState::new(w, cx).placeholder(t!("Remote sudo password")));
+    let focus = input.clone();
+    let run = std::rc::Rc::new(run);
+    w.open_dialog(cx, move |d, _, _| {
+        let field = input.clone();
+        let input = input.clone();
+        let run = run.clone();
+        crate::overlay::form(d)
+            .title("sudo")
+            .width(px(400.))
+            .content(move |b, w, cx| {
+                b.child(t!(
+                    "This operation only. Leave blank for passwordless sudo."
+                ))
+                .child(crate::dialog_input::form_input(&field, w, cx, |i| {
+                    i.id("once-password")
+                        .content_type(InputContentType::Password)
+                }))
+            })
+            .footer(
+                DialogFooter::new()
+                    .child(
+                        DialogClose::new()
+                            .child(Button::new("cancel").outline().label(t!("Cancel"))),
+                    )
+                    .child(
+                        DialogAction::new()
+                            .child(Button::new("continue").primary().label(t!("Continue"))),
+                    ),
+            )
+            .button_props(DialogButtonProps::default().on_ok(move |_, w, cx| {
+                let pass = input.read(cx).value().to_string();
+                input.update(cx, |i, cx| i.set_value("", w, cx));
+                run(pass, cx);
+                true
+            }))
+    });
+    crate::dialog_input::focus_name_on_open(&focus, None, w, cx);
+}
+
+#[cfg(test)]
+mod live_log_tests {
+    use super::Logs;
+    #[test]
+    fn journal_scope() {
+        let s = Logs::Journal("web.service".into(), true).command(200, true, 1);
+        assert!(s.contains("--user") && s.contains("--since=-1h") && s.contains("-f"));
+    }
+    #[cfg(unix)]
+    #[test]
+    fn file_log_quotes_and_limits_tail() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("my ' $HOME.log");
+        std::fs::write(&path, "one\ntwo\nthree\n").unwrap();
+        let cmd = Logs::File(path.display().to_string()).command(2, false, 0);
+        let out = std::process::Command::new("sh")
+            .args(["-c", &cmd])
+            .output()
+            .unwrap();
+        assert_eq!(out.stdout, b"two\nthree\n");
     }
 }

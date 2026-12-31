@@ -16,7 +16,7 @@ use crate::workspace::shell_quote;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::{Div, PathBuilder, Pixels, Size, canvas, point, size};
 
-pub(super) fn tr(a: &'static str, b: &'static str) -> &'static str {
+pub(crate) fn tr(a: &'static str, b: &'static str) -> &'static str {
     if rust_i18n::locale().starts_with("zh") {
         a
     } else {
