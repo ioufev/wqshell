@@ -6,11 +6,14 @@ use std::{
     rc::{Rc, Weak},
 };
 
-const QUERY: &str = r#"export LC_ALL=C
-command -v nvidia-smi >/dev/null 2>&1 || { echo absent; exit 0; }
-command -v timeout >/dev/null 2>&1 || { echo absent; exit 0; }
-timeout 4 nvidia-smi --query-gpu=index,uuid,name,utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw,power.limit,driver_version,pci.bus_id,fan.speed,pstate --format=csv,noheader,nounits || exit 1
-"#;
+mod linux;
+use linux::parse;
+const QUERY: &str = concat!(
+    include_str!("gpu/linux.sh"),
+    r#"
+timeout 4 nvidia-smi --query-gpu=index,uuid,name,utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw,power.limit,driver_version,pci.bus_id,fan.speed,pstate --format=csv,noheader,nounits || :
+"#
+);
 const PROCESSES: &str = r#"
 echo '@@APPS'
 timeout 4 nvidia-smi --query-compute-apps=gpu_uuid,pid,used_gpu_memory,process_name --format=csv,noheader,nounits || { echo unavailable; exit 0; }
@@ -33,6 +36,18 @@ struct Device {
     fan: Option<f32>,
     state: String,
 }
+impl Device {
+    fn npu(&self) -> bool {
+        self.id.starts_with("Ascend-")
+    }
+    fn label(&self) -> String {
+        if self.id.starts_with("GPU-") {
+            format!("GPU {}", self.index)
+        } else {
+            self.index.clone()
+        }
+    }
+}
 struct Job {
     id: String,
     pid: u32,
@@ -52,7 +67,7 @@ fn metric(s: &str) -> Option<f32> {
 fn mib(s: &str) -> Option<u64> {
     s.parse::<u64>().ok()?.checked_mul(1048576)
 }
-fn parse(text: &str) -> Snapshot {
+fn parse_nvidia(text: &str) -> Snapshot {
     let mut data = Snapshot::default();
     let (cards, rest) = text.split_once("@@APPS\n").unwrap_or((text, ""));
     for line in cards.lines().take(128) {
@@ -164,7 +179,7 @@ impl MonitorPanel {
         let id = term.entity_id();
         let timer = cx
             .background_executor()
-            .timer(Duration::from_secs(if detailed { 10 } else { 6 }));
+            .timer(Duration::from_secs(if detailed { 17 } else { 13 }));
         cx.spawn(async move |panel, cx| {
             let result = tokio::select! {
                 out = rx => out.ok().and_then(Result::ok).filter(|v| v.len() <= 2097152),
@@ -216,8 +231,7 @@ impl MonitorPanel {
         if cards.is_empty() {
             return None;
         }
-        let n = cards.len();
-        let loads = cards.iter().filter_map(|c| c.load).collect::<Vec<_>>();
+
         let mut rows = vec![];
         if self.gpu.failed {
             rows.push(
@@ -227,17 +241,32 @@ impl MonitorPanel {
                     .into_any_element(),
             )
         } else {
-            if !loads.is_empty() {
-                rows.push(render_usage(
-                    UsageResource::Gpu(n),
-                    loads.iter().sum::<f32>() / loads.len() as f32,
-                    None,
-                    cx,
-                ))
+            for npu in [false, true] {
+                let loads = cards
+                    .iter()
+                    .filter(|c| c.npu() == npu)
+                    .filter_map(|c| c.load)
+                    .collect::<Vec<_>>();
+                if !loads.is_empty() {
+                    rows.push(render_usage(
+                        if npu {
+                            UsageResource::Npu(loads.len())
+                        } else {
+                            UsageResource::Gpu(loads.len())
+                        },
+                        loads.iter().sum::<f32>() / loads.len() as f32,
+                        None,
+                        cx,
+                    ));
+                }
             }
-            let total = cards.iter().try_fold((0u64, 0u64), |(u, t), c| {
-                Some((u.checked_add(c.used?)?, t.checked_add(c.total?)?))
-            });
+            let total = cards
+                .iter()
+                .filter_map(|c| c.used.zip(c.total))
+                .try_fold((0u64, 0u64), |(u, t), (used, total)| {
+                    Some((u.checked_add(used)?, t.checked_add(total)?))
+                })
+                .filter(|(_, t)| *t > 0);
             if let Some((u, t)) = total {
                 rows.push(render_usage(
                     UsageResource::Vram,
@@ -315,7 +344,7 @@ impl MonitorPanel {
             let owner = owner.clone();
             let h = (w.viewport_size().height - px(148.)).clamp(px(110.), px(580.));
             crate::overlay::panel(d)
-                .title(tr("GPU 监控", "GPU monitor"))
+                .title(tr("GPU / NPU 监控", "GPU / NPU monitor"))
                 .width(px(740.))
                 .content(move |body, _, cx| {
                     let Some(m) = owner.upgrade() else {
@@ -393,7 +422,7 @@ impl MonitorPanel {
                                     .small()
                                     .outline()
                                     .when(c.id == card.id, |b| b.primary())
-                                    .label(format!("GPU {} · {}", c.index, display(c.load, "%")))
+                                    .label(format!("{} · {}", c.label(), display(c.load, "%")))
                                     .on_click(move |_, w, _| {
                                         *selected.borrow_mut() = uuid.clone();
                                         w.refresh()
@@ -425,46 +454,57 @@ impl MonitorPanel {
                         visual::detail_section(cx)
                             .gap_1()
                             .child(format!(
-                                "GPU  {}     {}  {}     {}  {}",
+                                "{}  {}     {}  {}{}",
+                                if card.npu() { "AI Core" } else { "GPU" },
                                 display(card.load, "%"),
                                 tr("温度", "Temperature"),
                                 display(card.temp, "°C"),
-                                tr("风扇", "Fan"),
-                                display(card.fan, "%")
+                                card.fan
+                                    .map(|v| format!("     {}  {v:.0}%", tr("风扇", "Fan")))
+                                    .unwrap_or_default()
                             ))
-                            .child(chart(
-                                "gpu-util",
-                                series(|p| p.load),
-                                span,
-                                "%",
-                                0x14b898,
-                                now,
-                                None,
-                            )),
+                            .when(
+                                history.iter().any(|p| {
+                                    p.load.is_some() && now.duration_since(p.at).as_secs() < span
+                                }),
+                                |r| {
+                                    r.child(chart(
+                                        "gpu-util",
+                                        series(|p| p.load),
+                                        span,
+                                        "%",
+                                        0x14b898,
+                                        now,
+                                        None,
+                                    ))
+                                },
+                            ),
                     );
                     rows = rows.child(
                         h_flex()
                             .gap_2()
-                            .child(
-                                visual::detail_section(cx)
-                                    .flex_1()
-                                    .min_w_0()
-                                    .child(format!(
-                                        "{}  {} / {}",
-                                        t!("VRAM"),
-                                        size(card.used),
-                                        size(card.total)
-                                    ))
-                                    .child(chart(
-                                        "gpu-ram",
-                                        series(|p| p.ram),
-                                        span,
-                                        "%",
-                                        0x9565eb,
-                                        now,
-                                        None,
-                                    )),
-                            )
+                            .when(card.total.is_some(), |r| {
+                                r.child(
+                                    visual::detail_section(cx)
+                                        .flex_1()
+                                        .min_w_0()
+                                        .child(format!(
+                                            "{}  {} / {}",
+                                            t!("VRAM"),
+                                            size(card.used),
+                                            size(card.total)
+                                        ))
+                                        .child(chart(
+                                            "gpu-ram",
+                                            series(|p| p.ram),
+                                            span,
+                                            "%",
+                                            0x9565eb,
+                                            now,
+                                            None,
+                                        )),
+                                )
+                            })
                             .when(card.power.is_some(), |r| {
                                 r.child(
                                     visual::detail_section(cx)
@@ -501,6 +541,9 @@ impl MonitorPanel {
                                 card.id
                             )),
                     );
+                    if !card.id.starts_with("GPU-") {
+                        return body.child(rows.id("gpu-content").max_h(h).overflow_y_scrollbar());
+                    }
                     rows = rows.child(div().child(tr(
                         "计算进程 · 双击查看详情",
                         "Compute processes · double-click for details",

@@ -2528,6 +2528,7 @@ fn render_network_history(
 #[derive(Clone, Copy)]
 enum UsageResource {
     Gpu(usize),
+    Npu(usize),
     Vram,
     Cpu,
     Memory,
@@ -2538,8 +2539,8 @@ enum UsageResource {
 fn usage_palette(resource: UsageResource, dark: bool) -> (u32, u32, u32) {
     let track = if dark { 0x2a2a2f } else { 0xe5e7eb };
     let fill = match (resource, dark) {
-        (UsageResource::Gpu(_), false) => 0x78d9c2,
-        (UsageResource::Gpu(_), true) => 0x16705a,
+        (UsageResource::Gpu(_) | UsageResource::Npu(_), false) => 0x78d9c2,
+        (UsageResource::Gpu(_) | UsageResource::Npu(_), true) => 0x16705a,
         (UsageResource::Vram, false) => 0xc4b5fd,
         (UsageResource::Vram, true) => 0x644c9e,
         (UsageResource::Cpu, false) => 0x93c5fd,
@@ -2561,6 +2562,14 @@ fn render_usage(
     let value = value.clamp(0., 100.);
     let track_height = (cx.theme().font_size * 1.125).max(px(18.));
     let (id, label) = match resource {
+        UsageResource::Npu(n) => (
+            "npu",
+            if n > 1 {
+                format!("NPU×{n}").into()
+            } else {
+                "NPU".into()
+            },
+        ),
         UsageResource::Gpu(n) => (
             "gpu",
             if n > 1 {
