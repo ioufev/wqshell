@@ -559,7 +559,7 @@ fn dispatch(
         }
         "pid" => {
             if let Some(pid) = unit.pid() {
-                show_pid(owner, tab, term, pid, w, cx)
+                show_pid(owner, tab, term, pid, None, w, cx)
             }
         }
         "file" => {
@@ -631,6 +631,7 @@ pub(super) fn show_pid(
     tab: usize,
     term: Entity<Terminal>,
     pid: u32,
+    started: Option<u64>,
     w: &mut Window,
     cx: &mut App,
 ) {
@@ -641,10 +642,11 @@ pub(super) fn show_pid(
     let handle = w.window_handle();
     let timer = cx.background_executor().timer(Duration::from_secs(8));
     cx.spawn(async move |cx| {
-        let result = await_remote_output(rx, timer)
-            .await
-            .ok()
-            .and_then(|text| parse_processes(&text).into_iter().find(|p| p.pid == pid));
+        let result = await_remote_output(rx, timer).await.ok().and_then(|text| {
+            parse_processes(&text).into_iter().find(|p| {
+                p.pid == pid && started.is_none_or(|s| p.started.parse::<u64>().ok() == Some(s))
+            })
+        });
         let _ = handle.update(cx, |_, w, cx| {
             let _ = owner.update(cx, |ws, cx| {
                 if term.read(cx).session_generation() != generation

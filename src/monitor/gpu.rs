@@ -568,7 +568,11 @@ impl MonitorPanel {
                                 .on_click(move |e, w, cx| {
                                     if e.click_count() == 2 {
                                         let _ = m.update(cx, |m, cx| {
-                                            m.process_action(ProcessAction::GpuPid(id, pid), w, cx)
+                                            m.process_action(
+                                                ProcessAction::MonitorPid(id, pid, None),
+                                                w,
+                                                cx,
+                                            )
                                         });
                                     }
                                 }),

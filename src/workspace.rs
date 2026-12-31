@@ -1097,7 +1097,7 @@ impl Workspace {
                             this.sidebar_layout.process_sort_cpu = cpu;
                             this.save_sidebar_layout(window, cx);
                         }
-                        ProcessAction::GpuPid(id, pid) => {
+                        ProcessAction::MonitorPid(id, pid, started) => {
                             if let Some(tab) = this.active_terminal_id()
                                 && let Some(term) = this
                                     .tool_states
@@ -1105,7 +1105,15 @@ impl Workspace {
                                     .and_then(|s| s.terminal.clone())
                                     .filter(|term| term.entity_id() == id)
                             {
-                                services::show_pid(cx.weak_entity(), tab, term, pid, window, cx)
+                                services::show_pid(
+                                    cx.weak_entity(),
+                                    tab,
+                                    term,
+                                    pid,
+                                    started,
+                                    window,
+                                    cx,
+                                )
                             }
                         }
                         ProcessAction::Detail(process, terminal) => {

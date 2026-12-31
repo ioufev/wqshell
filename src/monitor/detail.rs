@@ -1,5 +1,6 @@
 use super::*;
 mod disk;
+mod io;
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
 use std::sync::{
     Arc,
@@ -90,6 +91,7 @@ struct Detail {
     status: String,
     path: String,
     disk: disk::Browser,
+    io: io::Io,
     window: gpui_kit::AnyWindowHandle,
     sudo: bool,
 }
@@ -173,6 +175,7 @@ impl MonitorPanel {
                 status: String::new(),
                 path,
                 disk: Default::default(),
+                io: Default::default(),
                 window: window.window_handle(),
                 sudo: false,
             };
@@ -285,6 +288,9 @@ impl Detail {
         self.info = stats.join("     ");
     }
     fn refresh(&mut self, cx: &mut Context<Self>) {
+        if self.io.active {
+            return self.poll_io(cx);
+        }
         let cmd = match &self.page {
             Page::System => SYSTEM.into(),
             Page::Network(n) => format!(
@@ -577,9 +583,22 @@ pub(crate) fn chart(
         let x = (1. - age / width).clamp(0., 1.);
         points.push(v.map(|n| (x, (n / peak).clamp(0., 1.))));
         let mut label = v.map(fmt).unwrap_or_else(|| "—".into());
+        if key == "disk-io" && v.is_none() {
+            sent.push(None);
+            continue;
+        }
         if let Some(u) = upload.as_ref().and_then(|v| v.get(i)) {
             sent.push(Some((x, u / peak)));
-            label = format!("↓ {label}   ↑ {}", fmt(*u));
+            label = if key == "disk-io" {
+                format!(
+                    "{} {label}   {} {}",
+                    tr("读", "Read"),
+                    tr("写", "Write"),
+                    fmt(*u)
+                )
+            } else {
+                format!("↓ {label}   ↑ {}", fmt(*u))
+            };
         }
         bins[(x * 89.).round() as usize] = Some(format!(
             "{}   {}",
@@ -811,7 +830,32 @@ impl Render for Detail {
         ));
         let mut body = v_flex().gap_2().pb_4();
         let span = self.span;
-        if !matches!(self.page, Page::Storage(_)) {
+        if matches!(self.page, Page::Storage(_)) {
+            let mut tabs = h_flex().gap_1();
+            for (io, label) in [
+                (false, tr("空间与目录", "Storage")),
+                (true, tr("磁盘 I/O", "Disk I/O")),
+            ] {
+                tabs = tabs.child(
+                    Button::new(label)
+                        .small()
+                        .outline()
+                        .label(label)
+                        .when(self.io.active == io, |b| b.primary())
+                        .on_click(cx.listener(move |d, _, _, cx| {
+                            if d.io.active == io {
+                                return;
+                            }
+                            d.io.active = io;
+                            d.frozen = None;
+                            d.refresh(cx);
+                            cx.notify();
+                        })),
+                );
+            }
+            top = h_flex().gap_1().child(tabs).child(div().flex_1());
+        }
+        if !matches!(self.page, Page::Storage(_)) || self.io.active {
             for (s, label) in [
                 (60, tr("1 分钟", "1 min")),
                 (300, tr("5 分钟", "5 min")),
@@ -843,7 +887,7 @@ impl Render for Detail {
                     } else {
                         tr("暂停", "Pause")
                     })
-                    .disabled(self.task.is_some())
+                    .disabled(self.task.is_some() && !self.io.active)
                     .on_click(cx.listener(|d, _, _, cx| {
                         if d.frozen.take().is_some() {
                             d.refresh(cx)
@@ -1172,10 +1216,16 @@ impl Render for Detail {
                 }
                 body = body.child(network);
             }
+            Page::Storage(_) if self.io.active => body = self.io_body(now, cx),
             Page::Storage(_) => {}
         }
-        let content = if matches!(self.page, Page::Storage(_)) {
-            self.disk_view(cx).into_any_element()
+        let content = if matches!(self.page, Page::Storage(_)) && !self.io.active {
+            v_flex()
+                .size_full()
+                .gap_2()
+                .child(top)
+                .child(div().flex_1().min_h_0().child(self.disk_view(cx)))
+                .into_any_element()
         } else {
             v_flex()
                 .size_full()

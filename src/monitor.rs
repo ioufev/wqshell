@@ -667,7 +667,7 @@ fn system_family(
 type SystemDetected = Box<dyn Fn(&Host, &str, &str, &mut App)>;
 
 pub(crate) enum ProcessAction {
-    GpuPid(EntityId, u32),
+    MonitorPid(EntityId, u32, Option<u64>),
     List,
     Files(EntityId, String),
     DiskFile(EntityId, String, bool),
