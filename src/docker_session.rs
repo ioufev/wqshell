@@ -212,7 +212,7 @@ struct LogStyle {
     bold: bool,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct LogLine {
     text: String,
     ansi: Vec<(Range<usize>, LogStyle)>,
@@ -457,6 +457,7 @@ struct LogView {
     wrap: bool,
     filter: Entity<InputState>,
     _filter_subscription: Subscription,
+    reading: Option<VecDeque<LogLine>>,
     lines: VecDeque<LogLine>,
     parser: Processor,
     ansi: LogAnsi,
@@ -542,6 +543,7 @@ fn open_logs(
                     wrap: true,
                     filter,
                     _filter_subscription: subscription,
+                    reading: None,
                     lines: VecDeque::new(),
                     parser: Processor::new(),
                     ansi: LogAnsi::default(),
@@ -577,6 +579,13 @@ fn log_matcher(keyword: &str) -> Option<regex::Regex> {
 }
 
 impl LogView {
+    fn latest(&mut self, cx: &mut Context<Self>) {
+        self.reading = None;
+        self.unseen = 0;
+        self.scroll.scroll_to_bottom();
+        cx.notify();
+    }
+
     fn append(&mut self, chunk: &[u8]) {
         for segment in chunk.split_inclusive(|byte| *byte == b'\n') {
             let room = MAX_LINE_BYTES.saturating_sub(self.partial.len());
@@ -631,6 +640,7 @@ impl LogView {
             cx.notify();
             return;
         };
+        self.reading = None;
         self.lines.clear();
         self.parser = Processor::new();
         self.ansi = LogAnsi::default();
@@ -654,6 +664,14 @@ impl LogView {
                     .update(cx, |this, cx| {
                         let at_bottom =
                             this.scroll.max_offset().y + this.scroll.offset().y <= px(4.);
+                        // Keep the reader stable even when the live ring evicts its oldest lines.
+                        if !at_bottom
+                            && this.follow
+                            && this.reading.is_none()
+                            && !this.lines.is_empty()
+                        {
+                            this.reading = Some(this.lines.clone());
+                        }
                         let mut new_lines = 0;
                         for event in batch {
                             match event {
@@ -665,7 +683,7 @@ impl LogView {
                                 Err(error) => this.status = Some(error.to_string()),
                             }
                         }
-                        if at_bottom {
+                        if at_bottom && this.reading.is_none() {
                             this.scroll.scroll_to_bottom();
                             this.unseen = 0;
                         } else if this.follow {
@@ -680,6 +698,9 @@ impl LogView {
             }
             let _ = view.update(cx, |this, cx| {
                 if !this.partial.is_empty() {
+                    if this.reading.is_some() {
+                        this.unseen = this.unseen.saturating_add(1);
+                    }
                     this.finish_line();
                 }
                 if this.follow {
@@ -695,17 +716,21 @@ impl LogView {
 
     fn snapshot(&self, filtered: bool, cx: &App) -> String {
         let matcher = log_matcher(&self.filter.read(cx).value());
-        self.lines
-            .iter()
-            .map(|line| line.text.as_str())
-            .filter(|line| {
-                !filtered
-                    || matcher
-                        .as_ref()
-                        .is_none_or(|matcher| matcher.is_match(line))
-            })
-            .collect::<Vec<_>>()
-            .join("\n")
+        if filtered {
+            self.reading.as_ref().unwrap_or(&self.lines)
+        } else {
+            &self.lines
+        }
+        .iter()
+        .map(|line| line.text.as_str())
+        .filter(|line| {
+            !filtered
+                || matcher
+                    .as_ref()
+                    .is_none_or(|matcher| matcher.is_match(line))
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
     }
 
     fn save(&self, filtered: bool, cx: &mut Context<Self>) {
@@ -778,13 +803,18 @@ fn log_display_text(text: &str, styles: &mut [(Range<usize>, HighlightStyle)]) -
 
 impl Render for LogView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+        use gpui_kit::component::{
+            button::ButtonVariants as _,
+            menu::{DropdownMenu as _, PopupMenuItem},
+        };
 
         let matcher = log_matcher(&self.filter.read(cx).value());
         let target = cx.entity().downgrade();
         let save = target.clone();
         let matches: Vec<_> = self
-            .lines
+            .reading
+            .as_ref()
+            .unwrap_or(&self.lines)
             .iter()
             .filter(|line| {
                 matcher
@@ -936,11 +966,7 @@ impl Render for LogView {
                             .small()
                             .tool_action(IconName::ArrowDown, false)
                             .label(t!("Latest logs"))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.scroll.scroll_to_bottom();
-                                this.unseen = 0;
-                                cx.notify();
-                            })),
+                            .on_click(cx.listener(|this, _, _, cx| this.latest(cx))),
                     )
                     .child(
                         Button::new("docker-log-copy")
@@ -976,13 +1002,6 @@ impl Render for LogView {
                             }),
                     ),
             )
-            .when(self.unseen > 0, |view| {
-                view.child(
-                    div()
-                        .text_xs()
-                        .child(t!("New log lines: {count}", count = self.unseen)),
-                )
-            })
             .when(self.truncated, |view| {
                 view.child(
                     div()
@@ -999,6 +1018,7 @@ impl Render for LogView {
                     .min_h_0()
                     .rounded_md()
                     .overflow_hidden()
+                    .relative()
                     .bg(to_hsla(self.palette.background))
                     .text_color(to_hsla(self.palette.foreground))
                     .child({
@@ -1028,6 +1048,18 @@ impl Render for LogView {
                                 .scrollbar(&self.scroll, ScrollbarAxis::Both)
                                 .into_any_element()
                         }
+                    })
+                    .when(self.unseen > 0, |view| {
+                        view.child(
+                            div().absolute().bottom_3().right_4().child(
+                                Button::new("logs-unseen")
+                                    .small()
+                                    .primary()
+                                    .icon(IconName::ArrowDown)
+                                    .label(t!("New log lines: {count}", count = self.unseen))
+                                    .on_click(cx.listener(|this, _, _, cx| this.latest(cx))),
+                            ),
+                        )
                     }),
             )
             .when(!window.is_maximized() && !window.is_fullscreen(), |view| {
