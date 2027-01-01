@@ -375,6 +375,31 @@ pub(crate) enum ToolKind {
     Command,
 }
 
+fn tool_groups(
+    available: &[ToolKind],
+    shown: &[ToolKind],
+    hidden: &BTreeSet<String>,
+) -> (Vec<ToolKind>, Vec<ToolKind>) {
+    available
+        .iter()
+        .copied()
+        .filter(|k| !shown.contains(k))
+        .partition(|k| !k.hidden(hidden))
+}
+#[cfg(test)]
+#[core::prelude::v1::test]
+fn overflow_and_unpinned_are_disjoint() {
+    use ToolKind::*;
+    let hidden = BTreeSet::from(["network".into(), "forwarding".into(), "files".into()]);
+    assert_eq!(
+        tool_groups(
+            &[Files, Network, Docker, Forwarding, Processes],
+            &[Network],
+            &hidden
+        ),
+        (vec![Files, Docker, Processes], vec![Forwarding])
+    );
+}
 fn fit_tools(widths: &[(ToolKind, f32)], active: ToolKind, space: f32) -> Vec<ToolKind> {
     let mut left = space
         - widths
@@ -6190,6 +6215,7 @@ impl Workspace {
             })
             .collect::<Vec<_>>();
         let shown = fit_tools(&widths, active, width - 56.);
+        let (overflow, unpinned) = tool_groups(&available, &shown, &self.hidden_tool_tabs);
         let more = tr("更多工具", "More tools");
         let manage = tr("管理工具", "Manage tools");
         let selected_color = visual::icon(cx);
@@ -6275,6 +6301,30 @@ impl Workspace {
                         }
                         tab.context_menu(move |menu, _, _| {
                             let ws = ws.clone();
+                            let dismiss = ws.clone();
+                            let menu = if hidden {
+                                menu.item(
+                                    PopupMenuItem::new(tr("关闭临时标签", "Close temporary tab"))
+                                        .on_click(move |_, w, cx| {
+                                            let _ = dismiss.update(cx, |this, cx| {
+                                                if this
+                                                    .tool_states
+                                                    .get(&tab_id)
+                                                    .is_some_and(|s| s.active == kind)
+                                                {
+                                                    this.activate_tool(
+                                                        tab_id,
+                                                        ToolKind::Files,
+                                                        w,
+                                                        cx,
+                                                    )
+                                                }
+                                            });
+                                        }),
+                                )
+                            } else {
+                                menu
+                            };
                             menu.item(
                                 PopupMenuItem::new(if hidden {
                                     tr("固定标签", "Pin tab")
@@ -6312,18 +6362,26 @@ impl Workspace {
                     .accessibility_label(more)
                     .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, _, _| {
                         let mut any = false;
-                        for kind in available.iter().copied().filter(|k| !shown.contains(k)) {
-                            any = true;
-                            let ws = owner.clone();
-                            menu = menu.item(
-                                PopupMenuItem::new(kind.label())
-                                    .icon(Icon::new(kind.icon()))
-                                    .on_click(move |_, w, cx| {
-                                        let _ = ws.update(cx, |this, cx| {
-                                            this.activate_tool(tab_id, kind, w, cx)
-                                        });
-                                    }),
-                            );
+                        for group in [&overflow, &unpinned] {
+                            if group.is_empty() {
+                                continue;
+                            }
+                            if any {
+                                menu = menu.separator();
+                            }
+                            for kind in group.iter().copied() {
+                                any = true;
+                                let ws = owner.clone();
+                                menu = menu.item(
+                                    PopupMenuItem::new(kind.label())
+                                        .icon(Icon::new(kind.icon()))
+                                        .on_click(move |_, w, cx| {
+                                            let _ = ws.update(cx, |this, cx| {
+                                                this.activate_tool(tab_id, kind, w, cx)
+                                            });
+                                        }),
+                                );
+                            }
                         }
                         if any {
                             menu = menu.separator();
