@@ -222,8 +222,9 @@ impl Finder {
         let target = self.target.clone();
         w.on_next_frame({
             let anchor = self.anchor.clone();
+            let pending = self.target.clone();
             move |w, cx| {
-                if e.1.contains(" · ")
+                if pending.get() == Some(e)
                     && matches!(e.0, Hosts | General | Appearance | PortForwarding)
                 {
                     anchor.scroll_to(w, cx);
@@ -257,9 +258,9 @@ impl Finder {
     }
     pub fn field(&self, cx: &App) -> impl IntoElement {
         let f = self.clone();
-        crate::dialog_input::tool_search(&self.input, "settings-search", cx)
-            .flex_none()
-            .capture_key_down(move |ev, w, cx| {
+        crate::dialog_input::search_keys(
+            crate::dialog_input::tool_search(&self.input, "settings-search", cx).flex_none(),
+            move |key, w, cx| {
                 let q = f.input.read(cx).value();
                 if q.is_empty() {
                     return;
@@ -267,10 +268,10 @@ impl Finder {
                 let list = matches(&q);
                 let n = list.len();
                 let i = f.index.get();
-                match ev.keystroke.key.as_str() {
+                match key {
                     "escape" => f.input.update(cx, |s, cx| s.set_value("", w, cx)),
                     "enter" if i < n => f.choose(list[i], w, cx),
-                    key @ ("up" | "down") if n > 0 => {
+                    "up" | "down" if n > 0 => {
                         let next = if key == "up" {
                             (i + n - 1) % n
                         } else {
@@ -278,12 +279,13 @@ impl Finder {
                         };
                         f.index.set(next);
                         f.results.scroll_to_item(next);
-                        w.refresh()
+                        w.refresh();
                     }
                     _ => return,
                 }
-                cx.stop_propagation();
-            })
+                cx.stop_propagation()
+            },
+        )
     }
     pub fn results(&self, cx: &App) -> Option<AnyElement> {
         let q = self.input.read(cx).value();

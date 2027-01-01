@@ -2,6 +2,7 @@ use super::*;
 use gpui_kit::component::popover::Popover;
 
 pub(super) struct Picker {
+    previous: Option<FocusHandle>,
     input: Entity<InputState>,
     _subscription: Subscription,
     scroll: ScrollHandle,
@@ -56,8 +57,10 @@ impl Workspace {
                                 cx.notify();
                             }
                         });
+                    let previous = window.focused(cx);
                     input.update(cx, |input, cx| input.focus(window, cx));
                     Picker {
+                        previous,
                         input,
                         _subscription: sub,
                         scroll: ScrollHandle::new(),
@@ -189,13 +192,22 @@ impl Workspace {
                             }),
                     );
                 }
-                v_flex()
-                    .w(px(328.))
-                    .p_2()
-                    .gap_1()
-                    .text_sm()
-                    .capture_key_down(move |event, window, cx| {
-                        let key = event.keystroke.key.as_str();
+                crate::dialog_input::search_keys(
+                    v_flex().w(px(328.)).p_2().gap_1().text_sm(),
+                    move |key, window, cx| {
+                        if key == "escape" {
+                            cx.stop_propagation();
+                            let previous = keys_owner
+                                .read(cx)
+                                .tab_picker
+                                .as_ref()
+                                .and_then(|picker| picker.previous.clone());
+                            let _ = keys_popup.update(cx, |state, cx| state.dismiss(window, cx));
+                            if let Some(focus) = previous {
+                                focus.focus(window, cx);
+                            }
+                            return;
+                        }
                         if ids.is_empty() || !matches!(key, "down" | "up" | "enter") {
                             return;
                         }
@@ -223,18 +235,19 @@ impl Workspace {
                                 }
                             });
                         }
-                    })
-                    .child(tool_search(&picker.input, "search-tabs", cx))
-                    .when(empty, |panel| {
-                        panel.child(
-                            div()
-                                .p_2()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(t!("No matching tabs")),
-                        )
-                    })
-                    .child(list)
-                    .into_any_element()
+                    },
+                )
+                .child(tool_search(&picker.input, "search-tabs", cx))
+                .when(empty, |panel| {
+                    panel.child(
+                        div()
+                            .p_2()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(t!("No matching tabs")),
+                    )
+                })
+                .child(list)
+                .into_any_element()
             })
     }
 }

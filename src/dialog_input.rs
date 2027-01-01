@@ -250,3 +250,14 @@ pub(crate) fn new_select<T: gpui_kit::Focusable + 'static>(
     .detach();
     select
 }
+
+/// Capture input actions before the field consumes navigation keys.
+pub(crate) fn search_keys(row: Div, handle: impl Fn(&str, &mut Window, &mut App) + 'static) -> Div {
+    use gpui_kit::component::input::{MoveDown, MoveUp};
+    let esc = std::rc::Rc::new(handle);
+    let (enter, up, down) = (esc.clone(), esc.clone(), esc.clone());
+    row.capture_action(move |_: &Escape, w, cx| esc("escape", w, cx))
+        .capture_action(move |_: &Enter, w, cx| enter("enter", w, cx))
+        .capture_action(move |_: &MoveUp, w, cx| up("up", w, cx))
+        .capture_action(move |_: &MoveDown, w, cx| down("down", w, cx))
+}

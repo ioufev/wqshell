@@ -1429,7 +1429,20 @@ fn settings_offer_system_light_and_dark_appearance(cx: &mut TestAppContext) {
             );
         }
 
-        window.click("settings-hosts", cx);
+        window.click("settings-search", cx);
+        window.input("no-such-preference", cx);
+        window.render_frame(cx);
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(
+            window
+                .try_find(ElementId::Name("show-bottom-tab-network".into()))
+                .is_some()
+        );
+        window.click("settings-search", cx);
+        window.input("SSH 指纹", cx);
+        window.render_frame(cx);
+        window.press("enter", cx);
         window.render_frame(cx);
         for id in ["host-icon-style-generic", "host-icon-style-brand"] {
             assert!(window.find(ElementId::Name(id.into())).visible());
