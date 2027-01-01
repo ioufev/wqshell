@@ -384,6 +384,9 @@ fn controls(unit: &Unit, panel: &WeakEntity<Panel>) -> Div {
         .icon(IconName::ChevronDown)
         .dropdown_menu_with_anchor(Anchor::BottomLeft, move |mut menu, _, _| {
             let mut ops = vec![("copy", tr("复制服务名", "Copy unit name"))];
+            if u.timer().is_some() {
+                ops.push(("timer", tr("关联定时器", "Linked timer")));
+            }
             ops.extend(
                 u.actions()
                     .into_iter()

@@ -162,6 +162,7 @@ impl Row {
     }
 }
 struct Rows {
+    runtime: Arc<tokio::runtime::Runtime>,
     items: Vec<Row>,
     summary: bool,
     sort: Option<(usize, bool)>,
@@ -176,7 +177,12 @@ impl Rows {
             });
         }
     }
-    fn table(summary: bool, window: &mut Window, cx: &mut App) -> Entity<State> {
+    fn table(
+        summary: bool,
+        runtime: Arc<tokio::runtime::Runtime>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Entity<State> {
         let key = if summary {
             "network-peers"
         } else {
@@ -191,6 +197,7 @@ impl Rows {
             TableState::new(
                 Self {
                     summary,
+                    runtime,
                     items: vec![],
                     sort: None,
                     widths,
@@ -289,6 +296,50 @@ impl TableDelegate for Rows {
         let Some(r) = self.items.get(row) else {
             return menu;
         };
+        let addr = if self.summary {
+            r.remote.as_str()
+        } else {
+            peer(&r.remote)
+        };
+        if let Ok(ip) = addr.parse::<std::net::IpAddr>()
+            && !ip.is_unspecified()
+            && !ip.is_multicast()
+        {
+            let runtime = self.runtime.clone();
+            menu = menu
+                .item(
+                    PopupMenuItem::new(t!("Route trace"))
+                        .icon(Icon::new(IconName::Route))
+                        .on_click(move |_, window, cx| {
+                            let trace = cx.new(|cx| {
+                                RouteTraceView::new(
+                                    ip.to_string(),
+                                    None,
+                                    runtime.clone(),
+                                    window,
+                                    cx,
+                                )
+                            });
+                            window.open_dialog(cx, move |dialog, w, _| {
+                                let trace = trace.clone();
+                                let size = w.viewport_size();
+                                crate::overlay::panel(dialog)
+                                    .title(t!("Route trace"))
+                                    .width((size.width - px(48.)).min(px(860.)))
+                                    .content(move |body, _, _| {
+                                        body.child(
+                                            div()
+                                                .w_full()
+                                                .h((size.height - px(160.))
+                                                    .clamp(px(128.), px(500.)))
+                                                .child(trace.clone()),
+                                        )
+                                    })
+                            });
+                        }),
+                )
+                .separator();
+        }
         if self.summary {
             return copy_item(menu, t!("Copy remote IP").into_owned(), r.remote.clone());
         }
@@ -369,8 +420,8 @@ pub(super) fn open(
     workspace.update(cx, |ws, cx| ws.refresh_published(tab, false, cx));
     let search = cx.new(|cx| InputState::new(window, cx).placeholder(t!("Search remote IP")));
     let tables = [
-        Rows::table(false, window, cx),
-        Rows::table(true, window, cx),
+        Rows::table(false, workspace.read(cx).runtime.clone(), window, cx),
+        Rows::table(true, workspace.read(cx).runtime.clone(), window, cx),
     ];
     let pid = group.pid;
     let detail = cx.new(|cx: &mut Context<Detail>| {

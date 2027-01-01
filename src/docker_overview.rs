@@ -1191,6 +1191,20 @@ impl InspectionActions {
             .flex_wrap()
             .child(DockerOverview::log_button(target.clone()))
             .child(
+                Button::new("docker-detail-shell")
+                    .small()
+                    .outline()
+                    .icon(IconName::Terminal)
+                    .label(t!("Enter container"))
+                    .disabled(!running || target.is_none())
+                    .on_click(move |_, w, cx| {
+                        if let Some(t) = target.clone() {
+                            w.close_dialog(cx);
+                            docker_session::enter(t, false, w, cx)
+                        }
+                    }),
+            )
+            .child(
                 Button::new("docker-browse-files")
                     .outline()
                     .small()
@@ -1207,19 +1221,6 @@ impl InspectionActions {
                             w,
                             cx,
                         );
-                    }),
-            )
-            .child(
-                Button::new("docker-detail-shell")
-                    .small()
-                    .outline()
-                    .icon(IconName::Terminal)
-                    .label(t!("Enter container"))
-                    .disabled(!running || target.is_none())
-                    .on_click(move |_, w, cx| {
-                        if let Some(t) = target.clone() {
-                            docker_session::enter(t, false, w, cx)
-                        }
                     }),
             )
     }

@@ -90,6 +90,11 @@ impl Unit {
             text.to_owned()
         }
     }
+    fn timer(&self) -> Option<&str> {
+        self.get("TriggeredBy")
+            .split_whitespace()
+            .find(|v| v.ends_with(".timer"))
+    }
     fn actions(&self) -> Vec<(&'static str, &'static str)> {
         let mut list = vec![];
         if self.active() {
@@ -132,7 +137,7 @@ fn parse(text: &str) -> Vec<Unit> {
         .collect()
 }
 type BTreeMapById = BTreeMap<String, Unit>;
-const PROPS: &str = "Id,Description,LoadState,ActiveState,SubState,UnitFileState,MainPID,MemoryCurrent,TasksCurrent,NRestarts,ExecMainStatus,ActiveEnterTimestamp,FragmentPath,CanReload,ControlGroup";
+const PROPS: &str = "Id,Description,LoadState,ActiveState,SubState,UnitFileState,MainPID,MemoryCurrent,TasksCurrent,NRestarts,ExecMainStatus,ActiveEnterTimestamp,FragmentPath,CanReload,ControlGroup,TriggeredBy";
 pub(super) fn ctl(user: bool) -> &'static str {
     if user {
         "systemctl --user --no-pager --no-ask-password"
@@ -242,6 +247,9 @@ impl TableDelegate for Model {
         }
         if !u.get("FragmentPath").is_empty() {
             ops.push(("file", tr("在文件中打开", "Show in files")))
+        }
+        if u.timer().is_some() {
+            ops.push(("timer", tr("关联定时器", "Linked timer")));
         }
         ops.push(("copy", tr("复制服务名", "Copy unit name")));
         ops.extend(u.actions());
@@ -554,6 +562,28 @@ fn dispatch(
     let tab = v.tab;
     let id = unit.id().to_owned();
     match verb {
+        "timer" => {
+            let Some(timer) = unit.timer() else { return };
+            let _ = owner.update(cx, |ws, cx| {
+                let Some(state) = ws.tool_states.get_mut(&tab) else {
+                    return;
+                };
+                let schedules = state.schedules.get_or_insert_with(|| {
+                    super::schedules::create(term, state.cron, state.service_scope, w, cx)
+                });
+                if schedules.update(cx, |s, cx| s.select_timer(timer, user, w, cx)) {
+                    ws.activate_tool(tab, ToolKind::Schedules, w, cx);
+                } else {
+                    w.push_notification(
+                        tr(
+                            "请先完成定时任务编辑或等待当前操作结束",
+                            "Finish editing or wait for the current task",
+                        ),
+                        cx,
+                    );
+                }
+            });
+        }
         "detail" => details(panel.clone(), unit, w, cx),
         "logs" => {
             if let Err(e) = crate::docker_session::remote_logs(term, id, Some(user), cx) {

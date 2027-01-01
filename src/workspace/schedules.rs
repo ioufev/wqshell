@@ -131,6 +131,22 @@ impl Panel {
         let t = self.term.read(cx);
         t.is_connected() && t.session_generation() == self.generation
     }
+    pub(super) fn select_timer(
+        &mut self,
+        name: &str,
+        user: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.busy || self.draft.is_some() || !self.systemd || !self.valid(cx) {
+            return false;
+        }
+        self.page = Page::Timer(user);
+        self.sudo = false;
+        self.search
+            .update(cx, |s, cx| s.set_value(name.to_owned(), w, cx));
+        true
+    }
     pub(super) fn load(&mut self, cx: &mut Context<Self>) {
         if self.busy || self.draft.is_some() {
             return;
