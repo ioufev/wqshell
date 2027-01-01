@@ -55,6 +55,20 @@ fn matches(
 }
 
 impl TerminalView {
+    pub(super) fn find_selection(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(text) = self.selected_text(cx) else {
+            return;
+        };
+        self.selection_toolbar = None;
+        self.open_find(w, cx);
+        if let Some(find) = &mut self.find {
+            find.regex = false;
+            find.input
+                .update(cx, |input, cx| input.set_value(text, w, cx));
+            self.find_step(0, cx);
+        }
+    }
+
     pub(super) fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.terminal.read(cx).folds.any() {
             self.toggle_fold(None, cx);

@@ -57,6 +57,7 @@ pub(crate) enum ReconnectAction {
     Cancel(u64),
 }
 pub(crate) enum TerminalAction {
+    Trace(std::net::IpAddr),
     Path(String),
     Favorite(String),
 }
@@ -742,7 +743,7 @@ impl TerminalView {
             let x = event.position.x - bounds.left() + px(TERMINAL_PADDING_X);
             let y = (event.position.y - bounds.top()).clamp(px(0.), bounds.size.height)
                 + px(TERMINAL_PADDING_Y);
-            let max_x = (bounds.size.width + px(TERMINAL_PADDING_X - 80.)).max(px(0.));
+            let max_x = (bounds.size.width + px(TERMINAL_PADDING_X - 142.)).max(px(0.));
             let below = y + row_height;
             let top = if below + px(32.) > bounds.size.height + px(TERMINAL_PADDING_Y) {
                 (y - px(34.)).max(px(0.))
@@ -1239,6 +1240,60 @@ impl Render for TerminalView {
                                 })),
                         )
                         .child(
+                            Button::new("terminal-selection-search")
+                                .tool()
+                                .xsmall()
+                                .icon(IconName::Search)
+                                .tooltip(t!("Search terminal"))
+                                .on_click(cx.listener(|this, _, w, cx| this.find_selection(w, cx))),
+                        )
+                        .when_some(
+                            self.selected_text(cx)
+                                .and_then(|s| selection_target(s.trim())),
+                            |el, target| {
+                                let (icon, hint) = match target {
+                                    SelectionTarget::Url(_) => (
+                                        IconName::ExternalLink,
+                                        crate::monitor::detail::tr("打开链接", "Open URL"),
+                                    ),
+                                    SelectionTarget::Path(_) => (
+                                        IconName::Folder,
+                                        crate::monitor::detail::tr(
+                                            "在文件中定位",
+                                            "Reveal in files",
+                                        ),
+                                    ),
+                                    SelectionTarget::Ip(_) => (
+                                        IconName::Route,
+                                        crate::monitor::detail::tr("路由追踪", "Route trace"),
+                                    ),
+                                };
+                                el.child(
+                                    Button::new("terminal-selection-target")
+                                        .tool()
+                                        .xsmall()
+                                        .icon(icon)
+                                        .tooltip(hint)
+                                        .on_click(cx.listener(move |this, _, w, cx| {
+                                            this.selection_toolbar = None;
+                                            cx.notify();
+                                            let action = match &target {
+                                                SelectionTarget::Url(u) => return cx.open_url(u),
+                                                SelectionTarget::Path(p) => {
+                                                    TerminalAction::Path(p.clone())
+                                                }
+                                                SelectionTarget::Ip(ip) => {
+                                                    TerminalAction::Trace(*ip)
+                                                }
+                                            };
+                                            if let Some(handler) = this.action_handler.clone() {
+                                                w.defer(cx, move |w, cx| handler(action, w, cx));
+                                            }
+                                        })),
+                                )
+                            },
+                        )
+                        .child(
                             Button::new("terminal-selection-paste")
                                 .tool()
                                 .xsmall()
@@ -1376,7 +1431,7 @@ impl EntityInputHandler for TerminalView {
         if let Some(text) = item.text() {
             self.stop_drag();
             self.selection = None;
-            if self.preview_paste
+            if (self.preview_paste || !self.mode(cx).contains(TermMode::BRACKETED_PASTE))
                 && text.contains(['\n', '\r'])
                 && !self.mode(cx).contains(TermMode::ALT_SCREEN)
             {
@@ -2677,6 +2732,56 @@ fn wrapped_wide_links() {
             .1,
         "/数据"
     );
+}
+
+enum SelectionTarget {
+    Url(String),
+    Path(String),
+    Ip(std::net::IpAddr),
+}
+fn selection_target(text: &str) -> Option<SelectionTarget> {
+    if text.len() > 4096 {
+        return None;
+    }
+    if let Ok(ip) = text.parse::<std::net::IpAddr>() {
+        return (!ip.is_unspecified() && !ip.is_multicast()).then_some(SelectionTarget::Ip(ip));
+    }
+    let (_, token) = token_at(text.chars().collect(), 0)?;
+    if token != text {
+        return None;
+    }
+    Some(
+        if token.starts_with("http://") || token.starts_with("https://") {
+            SelectionTarget::Url(token)
+        } else {
+            SelectionTarget::Path(token)
+        },
+    )
+}
+
+#[core::prelude::v1::test]
+fn selected_targets_require_a_complete_safe_token() {
+    assert!(matches!(
+        selection_target("/var/tmp"),
+        Some(SelectionTarget::Path(_))
+    ));
+    assert!(matches!(
+        selection_target("::1"),
+        Some(SelectionTarget::Ip(_))
+    ));
+    assert!(matches!(
+        selection_target("https://example.org"),
+        Some(SelectionTarget::Url(_))
+    ));
+    for invalid in [
+        "",
+        "https://user:pw@example.org",
+        "0.0.0.0",
+        "/tmp/x rm",
+        "file:///foo",
+    ] {
+        assert!(selection_target(invalid).is_none())
+    }
 }
 
 fn token_at(chars: Vec<char>, col: usize) -> Option<(std::ops::Range<usize>, String)> {

@@ -1230,6 +1230,8 @@ fn transfer_list_badge_shows_active_direction_first_and_omits_zero_counts() {
             log.enqueue("next".into(), !upload, None, Box::new(|_, _| {}));
         }
         assert_eq!(log.activity_label().as_deref(), Some(mixed));
+        assert_eq!(log.interrupt_counts(), (1, 2));
+        assert_eq!(log.tab_suffix(), if upload { " ↑0% +2" } else { " ↓0% +2" });
     }
 }
 

@@ -4073,7 +4073,7 @@ impl Workspace {
         if names.len() > 3 {
             hosts.push_str(" …")
         }
-        Some(if crate::monitor::detail::tr("中", "en") == "中" {
+        Some(if rust_i18n::locale().starts_with("zh") {
             format!("{hosts} 正在传输 {active} 项，等待 {waiting} 项。继续将中断传输并停止队列。")
         } else {
             format!(
@@ -5164,6 +5164,9 @@ impl Workspace {
                             let host = view.read(cx).host.id.clone();
                             this.favorite_terminal_command(command, &host, w, cx);
                         }
+                        TerminalAction::Trace(ip) => {
+                            network_detail::show_trace(ip, this.runtime.clone(), w, cx)
+                        }
                         TerminalAction::Path(path) => {
                             this.open_terminal_path(id, view, path, w, cx)
                         }
@@ -5224,6 +5227,7 @@ impl Workspace {
         if self.host_panel.read(cx).show_host_address {
             full_name.push_str(&format!("@{}:{}", tab.host.address, tab.host.port));
         }
+        let mut since = None;
         let status = match &tab.state {
             TabState::Connecting => tr("连接中", "Connecting"),
             TabState::Failed(_) => tr("连接失败", "Connection failed"),
@@ -5234,6 +5238,7 @@ impl Workspace {
                 }
                 let term = view.terminal.read(cx);
                 if term.is_connected() {
+                    since = term.connected_since;
                     tr("已连接", "Connected")
                 } else if term.status == TerminalStatus::Reconnecting {
                     tr("重连中", "Reconnecting")
@@ -5266,7 +5271,14 @@ impl Workspace {
             .when_some(command, |tab,status|tab.child(
                 div().absolute().bottom_0().left(px(8.)).right(px(8.)).h(px(2.)).bg(status.color(cx))
             ))
-            .tooltip(move |_, cx| cx.new(|_| Tooltip::new(full_name.clone())).into())
+            .tooltip(move |_, cx| {
+                let mut text=full_name.clone();
+                if let Some(start)=since{
+                    let seconds=start.elapsed().as_secs();
+                    text.push_str(&format!(" · {:02}:{:02}:{:02}",seconds/3600,seconds/60%60,seconds%60));
+                }
+                cx.new(|_| Tooltip::new(text)).into()
+            })
             .group(group.as_str())
             .relative()
             .child(

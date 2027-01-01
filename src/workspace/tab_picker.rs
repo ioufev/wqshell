@@ -81,6 +81,7 @@ impl Workspace {
                     .filter(|tab| {
                         tab.kind == TabKind::Terminal
                             && (query.is_empty()
+                                || tab.label().to_lowercase().contains(&query)
                                 || tab.host.name.to_lowercase().contains(&query)
                                 || tab.host.address.to_lowercase().contains(&query))
                     })
@@ -113,7 +114,7 @@ impl Workspace {
                     let close = workspace.clone();
                     let dismiss = popup.clone();
                     let hover = visual::hover(cx);
-                    let name = tab.host.name.clone();
+                    let name = tab.label();
                     let full = Self::tab_command(tab, cx).map_or_else(
                         || name.clone(),
                         |status| format!("{name} · {}", status.label()),

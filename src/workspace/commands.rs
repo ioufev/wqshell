@@ -697,14 +697,26 @@ impl Workspace {
             .tool_states
             .get(&id)
             .map_or("", |s| s.command.text.as_str());
+        let history = crate::command_store::merge_history(local, remote, "");
         let mut rows = Vec::new();
         let mut seen = BTreeSet::new();
-        for r in ordered(&self.favorites, &tab.host.id) {
+        let favorites = ordered(&self.favorites, &tab.host.id);
+        for cmd in history.iter().take(6) {
+            if seen.insert(cmd.clone()) {
+                let label = favorites
+                    .iter()
+                    .find(|f| &f.item.command == cmd)
+                    .map(|f| format!("★ {}", f.item.name))
+                    .unwrap_or_else(|| crate::monitor::detail::tr("最近", "Recent").to_owned());
+                rows.push((label, cmd.clone()));
+            }
+        }
+        for r in favorites {
             if seen.insert(r.item.command.clone()) {
                 rows.push((format!("★ {}", r.item.name), r.item.command));
             }
         }
-        for cmd in crate::command_store::merge_history(local, remote, "") {
+        for cmd in history.into_iter().skip(6) {
             if seen.insert(cmd.clone()) {
                 rows.push((String::new(), cmd));
             }

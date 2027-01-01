@@ -311,31 +311,7 @@ impl TableDelegate for Rows {
                     PopupMenuItem::new(t!("Route trace"))
                         .icon(Icon::new(IconName::Route))
                         .on_click(move |_, window, cx| {
-                            let trace = cx.new(|cx| {
-                                RouteTraceView::new(
-                                    ip.to_string(),
-                                    None,
-                                    runtime.clone(),
-                                    window,
-                                    cx,
-                                )
-                            });
-                            window.open_dialog(cx, move |dialog, w, _| {
-                                let trace = trace.clone();
-                                let size = w.viewport_size();
-                                crate::overlay::panel(dialog)
-                                    .title(t!("Route trace"))
-                                    .width((size.width - px(48.)).min(px(860.)))
-                                    .content(move |body, _, _| {
-                                        body.child(
-                                            div()
-                                                .w_full()
-                                                .h((size.height - px(160.))
-                                                    .clamp(px(128.), px(500.)))
-                                                .child(trace.clone()),
-                                        )
-                                    })
-                            });
+                            show_trace(ip, runtime.clone(), window, cx);
                         }),
                 )
                 .separator();
@@ -979,4 +955,28 @@ mod tests {
         assert_eq!(snapshot.sockets.len(), 20000);
         assert!(snapshot.truncated);
     }
+}
+
+pub(super) fn show_trace(
+    ip: std::net::IpAddr,
+    runtime: Arc<tokio::runtime::Runtime>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let trace = cx.new(|cx| RouteTraceView::new(ip.to_string(), None, runtime.clone(), window, cx));
+    window.open_dialog(cx, move |dialog, w, _| {
+        let trace = trace.clone();
+        let size = w.viewport_size();
+        crate::overlay::panel(dialog)
+            .title(t!("Route trace"))
+            .width((size.width - px(48.)).min(px(860.)))
+            .content(move |body, _, _| {
+                body.child(
+                    div()
+                        .w_full()
+                        .h((size.height - px(160.)).clamp(px(128.), px(500.)))
+                        .child(trace.clone()),
+                )
+            })
+    });
 }

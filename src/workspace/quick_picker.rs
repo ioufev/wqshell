@@ -55,10 +55,15 @@ impl Workspace {
                 None
             };
             let dir = dir.map(|path| format!(" · {path}")).unwrap_or_default();
+            let original = if t.alias.is_some() {
+                format!(" · {}", t.default_label())
+            } else {
+                String::new()
+            };
             add(
                 &t.host,
                 t.label(),
-                &format!("{} {}{dir}", tr("终端", "Terminal"), i + 1),
+                &format!("{} {}{original}{dir}", tr("终端", "Terminal"), i + 1),
                 Target::Session(t.id),
             );
         }

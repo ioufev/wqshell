@@ -77,6 +77,7 @@ pub struct Terminal {
     writer: Option<SessionWriter>,
     forwarding: Option<wqshell_ssh::ForwardLease>,
     session_generation: u64,
+    pub(crate) connected_since: Option<std::time::Instant>,
     pub(super) background: bool,
     transport_lost: bool,
     pub status: TerminalStatus,
@@ -128,6 +129,7 @@ impl Terminal {
             writer: None,
             forwarding: None,
             session_generation: 0,
+            connected_since: None,
             background: false,
             transport_lost: false,
             status: TerminalStatus::Connected,
@@ -155,6 +157,7 @@ impl Terminal {
             let _ = writer.resize(terminal.size.columns as u32, terminal.size.rows as u32);
             terminal.forwarding = None;
             terminal.writer = Some(writer);
+            terminal.connected_since = Some(std::time::Instant::now());
             terminal.status = TerminalStatus::Connected;
             terminal.transport_lost = false;
             cx.notify();
