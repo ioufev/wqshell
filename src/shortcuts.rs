@@ -17,6 +17,7 @@ actions!(
         CloseTab,
         NextTab,
         PreviousTab,
+        QuickConnect,
         CommandHistory,
         ToggleTerminalFullscreen,
         ToggleTerminalSplit,
@@ -35,7 +36,7 @@ pub struct ShortcutSpec {
     pub action: fn() -> Box<dyn Action>,
 }
 
-pub const SHORTCUTS: [ShortcutSpec; 9] = [
+pub const SHORTCUTS: [ShortcutSpec; 10] = [
     ShortcutSpec {
         id: "open-settings",
         label: "Open settings",
@@ -80,6 +81,15 @@ pub const SHORTCUTS: [ShortcutSpec; 9] = [
         mac: "cmd-shift-[",
         other: "ctrl-shift-[",
         action: || Box::new(PreviousTab),
+    },
+    ShortcutSpec {
+        id: "quick-connect",
+        label: "Quick connect",
+        group: "General",
+        context: Some(WORKSPACE_CONTEXT),
+        mac: "cmd-k",
+        other: "ctrl-shift-k",
+        action: || Box::new(QuickConnect),
     },
     ShortcutSpec {
         id: "command-history",

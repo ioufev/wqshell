@@ -11,6 +11,7 @@ mod layout;
 mod network_detail;
 pub(crate) mod network_docker;
 mod network_table;
+mod quick_picker;
 mod tab_picker;
 
 use crate::visual::ToolbarButton as _;
@@ -2621,25 +2622,8 @@ impl Workspace {
     }
 
     fn show_command_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.terminal_fullscreen {
-            return;
-        }
-        let Some(tab) = self
-            .active_tab
-            .and_then(|index| self.tabs.get(index))
-            .filter(|tab| tab.kind == TabKind::Terminal)
-        else {
-            return;
-        };
-        let tab_id = tab.id;
-        self.tool_states.entry(tab_id).or_default().tools_hidden = false;
-        self.activate_tool(tab_id, ToolKind::Command, window, cx);
-        if let Some(input) = self
-            .tool_states
-            .get(&tab_id)
-            .and_then(|state| state.history_filter.clone())
-        {
-            input.update(cx, |input, cx| input.focus(window, cx));
+        if let Some(id) = self.active_terminal_id() {
+            self.quick_picker(Some(id), window, cx);
         }
     }
 
@@ -9211,7 +9195,8 @@ impl Render for Workspace {
             .on_action(on_close)
             .on_action(on_next)
             .on_action(on_previous)
-            .on_action(on_history)
+            .on_action(cx.listener(|this,_:&crate::shortcuts::QuickConnect,w,cx|this.quick_picker(None,w,cx)))
+.on_action(on_history)
             .on_action(on_split)
             .on_action(on_fullscreen)
             .items_stretch()
@@ -10053,7 +10038,7 @@ mod tests {
                 assert!(window.find(id).visible());
             }
             workspace.update(cx, |workspace, cx| {
-                workspace.show_command_history(window, cx)
+                workspace.activate_tool(0, ToolKind::Command, window, cx)
             });
             window.render_frame(cx);
             assert!(window.find("tool-command").visible());

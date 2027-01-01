@@ -1,0 +1,267 @@
+use super::*;
+use crate::monitor::detail::tr;
+
+enum Target {
+    Session(usize),
+    Saved(String),
+    Insert(usize, String),
+}
+struct Choice {
+    label: String,
+    detail: String,
+    address: String,
+    target: Target,
+}
+struct QuickPicker {
+    owner: WeakEntity<Workspace>,
+    input: Entity<InputState>,
+    rows: Vec<Choice>,
+    filtered: Vec<usize>,
+    selected: usize,
+    scroll: ScrollHandle,
+    _input: Subscription,
+    _remote: Option<Subscription>,
+}
+impl Workspace {
+    fn connections(&self, cx: &App) -> Vec<Choice> {
+        let panel = self.host_panel.read(cx);
+        let mut rows = Vec::new();
+        let mut seen = BTreeSet::new();
+        let mut add = |h: &Host, label: String, kind: &str, target| {
+            let user = if panel.show_host_address {
+                format!("{}@{}", h.username, h.address)
+            } else {
+                h.username.clone()
+            };
+            rows.push(Choice {
+                label,
+                detail: format!("{kind} · {user}"),
+                address: h.address.clone(),
+                target,
+            });
+        };
+        for (i, t) in self
+            .tabs
+            .iter()
+            .filter(|t| t.kind == TabKind::Terminal)
+            .enumerate()
+        {
+            seen.insert(t.host.id.as_str());
+            add(
+                &t.host,
+                t.label(),
+                &format!("{} {}", tr("终端", "Terminal"), i + 1),
+                Target::Session(t.id),
+            );
+        }
+        for (h, kind) in self
+            .recent_hosts
+            .iter()
+            .filter_map(|id| panel.saved_host(id))
+            .map(|h| (h, tr("最近", "Recent")))
+            .chain(panel.quick_hosts().iter().map(|h| (h, tr("主机", "Host"))))
+        {
+            if seen.insert(h.id.as_str()) {
+                add(h, h.name.clone(), kind, Target::Saved(h.id.clone()));
+            }
+        }
+        rows
+    }
+    pub(super) fn quick_picker(
+        &mut self,
+        id: Option<usize>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if w.has_active_dialog(cx) {
+            return;
+        }
+        if let Some(id) = id
+            && self.tool_states.get(&id).is_some_and(|s| {
+                !s.command.loading
+                    && s.terminal
+                        .as_ref()
+                        .is_some_and(|v| v.read(cx).is_connected())
+            })
+        {
+            self.refresh_remote_tool(id, ToolKind::Command, cx);
+        }
+        let title = if id.is_some() {
+            t!("Command history")
+        } else {
+            t!("Quick connect")
+        };
+        let input = cx.new(|cx| {
+            InputState::new(w, cx).placeholder(if id.is_some() {
+                tr(
+                    "搜索命令 · 回车填入，不执行",
+                    "Search commands · Enter to insert only",
+                )
+            } else {
+                tr(
+                    "搜索主机、IP 或已打开的终端",
+                    "Search hosts, IPs or open terminals",
+                )
+            })
+        });
+        let owner = cx.entity();
+        let rows = match id {
+            Some(id) => QuickPicker::commands(self, id, cx),
+            None => self.connections(cx),
+        };
+        let picker = cx.new(|cx: &mut Context<QuickPicker>| {
+            let sub = cx.subscribe(&input, |this, _, ev: &InputEvent, cx| {
+                if matches!(ev, InputEvent::Change) {
+                    this.filter(cx)
+                }
+            });
+            let remote = id
+                .filter(|id| self.tool_states.get(id).is_some_and(|s| s.command.loading))
+                .map(|id| {
+                    cx.observe(&owner, move |this, ws, cx| {
+                        let ws = ws.read(cx);
+                        if ws.tool_states.get(&id).is_some_and(|s| !s.command.loading) {
+                            this._remote = None;
+                            this.rows = QuickPicker::commands(ws, id, cx);
+                            this.filter(cx);
+                        }
+                    })
+                });
+            QuickPicker {
+                owner: owner.downgrade(),
+                input: input.clone(),
+                filtered: (0..rows.len()).collect(),
+                rows,
+                selected: 0,
+                scroll: ScrollHandle::new(),
+                _input: sub,
+                _remote: remote,
+            }
+        });
+        w.open_dialog(cx, move |d, w, _| {
+            let picker = picker.clone();
+            crate::overlay::panel(d)
+                .title(title.clone())
+                .centered()
+                .width(px(540.).min(w.viewport_size().width - px(44.)))
+                .content(move |b, _, _| b.child(picker.clone()))
+        });
+        crate::dialog_input::focus_name_on_open(&input, None, w, cx);
+    }
+}
+impl QuickPicker {
+    fn commands(ws: &Workspace, id: usize, cx: &App) -> Vec<Choice> {
+        ws.picker_commands(id, cx)
+            .into_iter()
+            .map(|(detail, cmd)| Choice {
+                label: cmd.replace(['\n', '\r'], " "),
+                address: String::new(),
+                detail,
+                target: Target::Insert(id, cmd),
+            })
+            .collect()
+    }
+    fn filter(&mut self, cx: &mut Context<Self>) {
+        let query = self.input.read(cx).value().trim().to_lowercase();
+        self.filtered = self
+            .rows
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| {
+                query.is_empty()
+                    || match r.target {
+                        Target::Insert(..) => {
+                            super::commands::matches_terms(&r.detail, &r.label, &query)
+                        }
+                        _ => crate::host_panel::host_match(&r.label, &r.address, &r.detail, &query),
+                    }
+            })
+            .map(|(i, _)| i)
+            .collect();
+        self.selected = 0;
+        self.scroll.set_offset(point(px(0.), px(0.)));
+        cx.notify();
+    }
+    fn choose(&self, index: usize, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(row) = self.filtered.get(index).and_then(|i| self.rows.get(*i)) else {
+            return;
+        };
+        w.close_dialog(cx);
+        let _ = self.owner.update(cx, |ws, cx| match &row.target {
+            Target::Session(id) => {
+                if let Some(i) = ws.terminal_index_by_id(*id) {
+                    ws.activate_tab(i, cx)
+                }
+            }
+            Target::Saved(id) => {
+                let host = ws.host_panel.read(cx).saved_host(id).cloned();
+                if let Some(h) = host {
+                    ws.open_terminal(h, cx)
+                }
+            }
+            Target::Insert(id, cmd) => ws.use_history_command(*id, cmd, false, w, cx),
+        });
+    }
+}
+impl Render for QuickPicker {
+    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let hover = visual::selected(cx);
+        let mut list = v_flex()
+            .id("quick-results")
+            .test_support()
+            .max_h((w.viewport_size().height - px(180.)).clamp(px(36.), px(360.)))
+            .overflow_y_scroll()
+            .track_scroll(&self.scroll);
+        for (i, &index) in self.filtered.iter().enumerate() {
+            let r = &self.rows[index];
+            list = list.child(
+                h_flex()
+                    .id(("quick-choice", i))
+                    .test_support()
+                    .flex_none()
+                    .h(px(36.))
+                    .px_2()
+                    .gap_2()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .when(i == self.selected, |el| el.bg(hover))
+                    .hover(move |el| el.bg(hover))
+                    .child(div().flex_1().min_w_0().truncate().child(r.label.clone()))
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(cx.theme().muted_foreground)
+                            .truncate()
+                            .child(r.detail.clone()),
+                    )
+                    .on_click(cx.listener(move |this, _, w, cx| this.choose(i, w, cx))),
+            );
+        }
+        v_flex()
+            .gap_2()
+            .capture_key_down(cx.listener(|this, e: &KeyDownEvent, w, cx| {
+                let n = this.filtered.len();
+                match e.keystroke.key.as_str() {
+                    "escape" => w.close_dialog(cx),
+                    "enter" => this.choose(this.selected, w, cx),
+                    "up" | "down" if n > 0 => {
+                        this.selected =
+                            (this.selected + if e.keystroke.key == "up" { n - 1 } else { 1 }) % n;
+                        this.scroll.scroll_to_item(this.selected);
+                        cx.notify();
+                    }
+                    _ => return,
+                }
+                cx.stop_propagation();
+            }))
+            .child(tool_search(&self.input, "quick-search", cx))
+            .when(self.filtered.is_empty(), |el| {
+                el.child(div().p_2().child(if self._remote.is_some() {
+                    tr("正在读取…", "Loading…")
+                } else {
+                    tr("没有匹配项", "No matches")
+                }))
+            })
+            .child(list)
+    }
+}

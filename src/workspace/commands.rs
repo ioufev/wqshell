@@ -645,7 +645,7 @@ fn ordering_is_scoped_and_does_not_move_hidden_items() {
     );
 }
 
-fn matches_terms(name: &str, cmd: &str, q: &str) -> bool {
+pub(super) fn matches_terms(name: &str, cmd: &str, q: &str) -> bool {
     let text = format!("{name} {cmd}").to_lowercase();
     q.split_whitespace().all(|term| text.contains(term))
 }
@@ -681,4 +681,34 @@ fn highlight_command(text: String, q: &str, cx: &App) -> StyledText {
             },
         ))
     }))
+}
+
+impl Workspace {
+    pub(super) fn picker_commands(&self, id: usize, cx: &App) -> Vec<(String, String)> {
+        let Some(tab) = self.tabs.iter().find(|t| t.id == id) else {
+            return vec![];
+        };
+        let mut local = Vec::new();
+        if let TabState::Open(v) = &tab.state {
+            local.extend_from_slice(v.read(cx).recent_commands(cx));
+        }
+        local.extend(self.command_library.history_for(&tab.host.id));
+        let remote = self
+            .tool_states
+            .get(&id)
+            .map_or("", |s| s.command.text.as_str());
+        let mut rows = Vec::new();
+        let mut seen = BTreeSet::new();
+        for r in ordered(&self.favorites, &tab.host.id) {
+            if seen.insert(r.item.command.clone()) {
+                rows.push((format!("★ {}", r.item.name), r.item.command));
+            }
+        }
+        for cmd in crate::command_store::merge_history(local, remote, "") {
+            if seen.insert(cmd.clone()) {
+                rows.push((String::new(), cmd));
+            }
+        }
+        rows
+    }
 }

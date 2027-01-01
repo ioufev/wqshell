@@ -621,6 +621,9 @@ impl HostPanel {
             })
     }
 
+    pub(crate) fn quick_hosts(&self) -> &[Host] {
+        &self.hosts
+    }
     pub(crate) fn saved_host(&self, id: &str) -> Option<&Host> {
         self.hosts.iter().find(|h| h.id == id)
     }
@@ -3074,7 +3077,7 @@ mod tests {
     }
 }
 
-fn host_match(name: &str, address: &str, user: &str, query: &str) -> bool {
+pub(crate) fn host_match(name: &str, address: &str, user: &str, query: &str) -> bool {
     use pinyin::ToPinyin;
     let text = format!("{name} {address} {user}").to_lowercase();
     let mut full = String::new();
