@@ -280,6 +280,27 @@ fn build_form(
 }
 
 mod issues;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SyncIssue {
+    Conflict,
+    Failure,
+}
+impl SyncIssue {
+    pub fn label(self) -> &'static str {
+        use crate::monitor::detail::tr;
+        match self {
+            Self::Conflict => tr("有冲突", "Conflict"),
+            Self::Failure => tr("同步失败", "Sync failed"),
+        }
+    }
+    pub fn color(self, cx: &App) -> Hsla {
+        match self {
+            Self::Conflict => cx.theme().warning,
+            Self::Failure => cx.theme().danger,
+        }
+    }
+}
 pub(crate) type OpenPreferences = Rc<dyn Fn(bool, &mut Window, &mut App)>;
 
 pub(crate) struct SyncForm {
@@ -2124,7 +2145,7 @@ mod tests {
                 f.handle_result(Err(anyhow::anyhow!("connection timed out")));
                 f.present_issue(window, cx);
                 assert!(f.retain_quick());
-                assert!(f.issue_color(cx).is_some());
+                assert!(f.issue().is_some());
             });
             window.render_frame(cx);
             assert!(window.try_find("sync-issue").is_none());

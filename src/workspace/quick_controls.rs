@@ -89,16 +89,17 @@ impl Workspace {
             IconName::SlidersHorizontal,
         );
         let owner = cx.entity().downgrade();
-        let issue = self
+        let status = self
             .quick
             .sync
             .as_ref()
-            .and_then(|form| form.read(cx).issue_color(cx))
-            .or_else(|| {
-                (crate::update::ui::available(cx)
-                    || self.quick.sync.as_ref().is_some_and(|f| f.read(cx).busy()))
-                .then_some(cx.theme().primary)
-            });
+            .and_then(|form| form.read(cx).issue());
+        let hint = status.map_or_else(|| label.to_string(), |s| format!("{label} · {}", s.label()));
+        let issue = status.map(|s| s.color(cx)).or_else(|| {
+            (crate::update::ui::available(cx)
+                || self.quick.sync.as_ref().is_some_and(|f| f.read(cx).busy()))
+            .then_some(cx.theme().primary)
+        });
         crate::overlay::toolbar_popover(id)
             .trigger(
                 Button::new(trigger)
@@ -107,8 +108,8 @@ impl Workspace {
                     .icon(Icon::new(icon).size(px(16.)))
                     .when_some(issue, |button, color| button.relative().child(
                         div().absolute().right(px(2.)).top(px(2.)).size(px(6.)).rounded_full().bg(color)))
-                    .tooltip(label.clone())
-                    .accessibility_label(label.clone()),
+                    .tooltip(hint.clone())
+                    .accessibility_label(hint),
             )
             .on_open_change(cx.listener(move |this, open: &bool, window, cx| {
                 if !*open && this.quick.sync_page {this.sync_page(false,window,cx);}
@@ -224,7 +225,14 @@ impl Workspace {
                         .when(crate::update::ui::available(cx),|p|p.child(crate::update::ui::shortcut()))
 .child(this.quick_preferences(&workspace, cx))
                         .when_some(this.active_tab.and_then(|i|this.tabs.get(i)).and_then(|tab|match &tab.state{
-                            TabState::Open(view) if view.read(cx).terminal.read(cx).is_connected()=>Some((view.clone(),tab.label())),
+                            TabState::Open(view) if view.read(cx).terminal.read(cx).is_connected()=>Some((view.clone(),{
+                                use crate::monitor::detail::tr;
+                                let name=if tab.alias.is_some(){format!("{} · {}",tab.label(),tab.default_label())}else{tab.label()};
+                                this.terminal_splits.iter().find(|s|s.tabs.contains(&tab.id)).map(|s|{
+                                    let side=if s.tabs[0]==tab.id{tr("左侧终端","Left pane")}else{tr("右侧终端","Right pane")};
+                                    format!("{side} · {name}")
+                                }).unwrap_or(name)
+                            })),
                             _=>None,
                         }),|panel,(view,name)|{
  let failed=view.read(cx).proxy_failed(cx);
@@ -249,7 +257,7 @@ impl Workspace {
                                 .child(h_flex().items_center().justify_between().child(t!("Terminal proxy")).child(toggle))
 .child(div().truncate().text_sm().child(name))
 .when(failed,|row|row.child(div().text_xs().text_color(cx.theme().danger).child(crate::monitor::detail::tr("启动失败，请检查代理配置后重试","Start failed. Check proxy settings and retry."))))
-                                .child(div().text_xs().text_color(cx.theme().muted_foreground).child(if active.is_some(){t!("Temporary shell uses this computer’s proxy via SSH.")}else{t!("Let this server use your local proxy via SSH.")}))
+                                .child(div().text_xs().text_color(cx.theme().muted_foreground).child(if active.is_some(){t!("Temporary shell uses this computer’s proxy via SSH.")}else{crate::monitor::detail::tr("仅当前终端通过 SSH 使用本机代理。","Use the local proxy via SSH in this pane only.").into()}))
                                 .child(h_flex().items_center().justify_between().child(div().text_xs().child(info))
                                     .child(Button::new("quick-network-settings").xsmall().tool().label(t!("Configure"))
                                         .on_click(move|_,window,cx|{
@@ -351,14 +359,13 @@ impl Workspace {
                                                 .text_color(accent)
                                                 .child(tr("同步中…", "Syncing…")),
                                         )
-                                    } else if let Some(color) = form.issue_color(cx) {
-                                        r.child(div().text_xs().text_color(color).child(
-                                            if color == cx.theme().warning {
-                                                tr("有冲突", "Conflict")
-                                            } else {
-                                                tr("失败", "Failed")
-                                            },
-                                        ))
+                                    } else if let Some(issue) = form.issue() {
+                                        r.child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(issue.color(cx))
+                                                .child(issue.label()),
+                                        )
                                     } else {
                                         r
                                     }

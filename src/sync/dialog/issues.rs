@@ -11,12 +11,12 @@ impl SyncForm {
         self.running || self.issue_open || self.pending_issue
     }
 
-    pub(crate) fn issue_color(&self, cx: &App) -> Option<Hsla> {
+    pub(crate) fn issue(&self) -> Option<SyncIssue> {
         self.pending_issue.then(|| {
             if self.conflicts.is_empty() {
-                cx.theme().danger
+                SyncIssue::Failure
             } else {
-                cx.theme().warning
+                SyncIssue::Conflict
             }
         })
     }
