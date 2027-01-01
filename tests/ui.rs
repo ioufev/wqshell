@@ -2794,32 +2794,48 @@ fn connect_without_a_secret_shows_an_error_tab(cx: &mut TestAppContext) {
         window.double_click(row_id.clone(), cx);
     })
     .unwrap();
+    let manager = cx
+        .update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert!(
+                window.try_find("tab-bar").is_some(),
+                "double-clicking connects immediately"
+            );
+            assert!(
+                window.try_find("connection-error").is_some(),
+                "a missing secret fails the tab immediately"
+            );
+            assert!(window.try_find("connection-diagnostics").is_some());
+            assert!(window.try_find("connecting").is_none());
+
+            let manager = window.find("host-search-manager").bounds();
+            assert!(window.find("locate-current-host").bounds().right() <= manager.left());
+            window.click("host-search", cx);
+            window.input("no-such-host", cx);
+            window.render_frame(cx);
+            assert!(window.try_find(row_id.clone()).is_none());
+            window.click("locate-current-host", cx);
+            window.render_frame(cx);
+            window.render_frame(cx);
+            assert!(window.try_find(row_id.clone()).is_some());
+            assert!(window.try_find("connection-error").is_some());
+
+            window.click("host-search-manager", cx);
+            manager
+        })
+        .unwrap();
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
-        assert!(
-            window.try_find("tab-bar").is_some(),
-            "double-clicking connects immediately"
-        );
-        assert!(
-            window.try_find("connection-error").is_some(),
-            "a missing secret fails the tab immediately"
-        );
-        assert!(window.try_find("connection-diagnostics").is_some());
-        assert!(window.try_find("connecting").is_none());
-
-        window.click("host-search", cx);
-        window.input("no-such-host", cx);
+        assert!(window.find("manager-dialog").visible());
+        window.press("escape", cx);
         window.render_frame(cx);
-        assert!(window.try_find(row_id.clone()).is_none());
-        window.click("locate-current-host", cx);
-        window.render_frame(cx);
-        window.render_frame(cx);
-        assert!(window.try_find(row_id.clone()).is_some());
-        assert!(window.try_find("connection-error").is_some());
-
         window.click("close-failed", cx);
         window.render_frame(cx);
         assert!(window.try_find("locate-current-host").is_none());
+        assert_eq!(
+            window.find("host-search-manager").bounds().right(),
+            manager.right()
+        );
         assert!(window.try_find("tab-bar").is_none(), "the tab closes");
         assert!(
             window.try_find("connection-manager").is_some(),

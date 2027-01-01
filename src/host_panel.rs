@@ -2441,7 +2441,9 @@ impl Render for HostPanel {
                             Button::new("locate-current-host")
                                 .small()
                                 .tool()
-                                .icon(IconName::LocateFixed)
+                                .size(px(26.))
+                                .flex_none()
+                                .icon(Icon::new(IconName::LocateFixed).size(px(16.)))
                                 .tooltip(t!("Locate current connection"))
                                 .accessibility_label(t!("Locate current connection"))
                                 .on_click(cx.listener(|this, _, window, cx| {
@@ -2449,6 +2451,21 @@ impl Render for HostPanel {
                                         this.locate_host(&id, window, cx);
                                     }
                                 })),
+                        )
+                    })
+                    .when(hosts_active && !managing, |row| {
+                        row.child(
+                            Button::new("host-search-manager")
+                                .small()
+                                .tool()
+                                .size(px(26.))
+                                .flex_none()
+                                .icon(Icon::new(IconName::LayoutGrid).size(px(16.)))
+                                .tooltip(t!("Connection manager"))
+                                .accessibility_label(t!("Connection manager"))
+                                .on_click(
+                                    cx.listener(|_, _, _, cx| cx.emit(HostPanelEvent::Manager)),
+                                ),
                         )
                     }),
             )
