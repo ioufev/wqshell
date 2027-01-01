@@ -1,4 +1,5 @@
 pub(crate) mod host_keys;
+mod search;
 use crate::visual::ToolbarButton as _;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -442,6 +443,7 @@ fn build_settings(
             }
         }));
 
+    let finder = search::Finder::new(section.clone(), terminal_expanded.clone(), window, cx);
     Rc::new(move |window, cx, standalone| {
         let _subscriptions = &subscriptions;
         if let Some(update) = quick_updates.take() {
@@ -489,7 +491,7 @@ fn build_settings(
             .test_support()
             .h(px(height))
             .overflow_hidden()
-            .child(settings_navigation(
+            .child(settings_navigation(&finder,
                 section.clone(),
                 terminal_expanded.clone(),
                 cx,
@@ -503,13 +505,12 @@ fn build_settings(
                     .h_full()
                     .min_w_0()
                     .min_h_0()
-                    .child(
-                        v_flex()
+                    .child(if let Some(results)=finder.results(cx){results}else{v_flex().id(("settings-page",section.get() as usize))
                             .size_full()
                             .p_5()
                             .gap_4()
                             .child(match section.get() {
-                                SettingsSection::General => general_page(
+                                SettingsSection::General => general_page(&finder,
                                     &language_select,
                                     selected_appearance.get(),
                                     selected_appearance.clone(),
@@ -554,8 +555,8 @@ fn build_settings(
                                     v_flex()
                                         .gap_3()
                                         .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(t!("Hosts")))
-                                        .child(preference_row(t!("Show host address"), address))
-                                        .child(preference_row(t!("Host icons"), icon_styles))
+                                        .child(finder.mark(preference_row(t!("Show host address"), address),"Show host address",cx))
+                                        .child(finder.mark(preference_row(t!("Host icons"), icon_styles),"Host icons",cx))
                                         .when(current_icon_style == HostIconStyle::Brand, |page| {
                                             let state = extended_settings.clone();
                                             let apply = on_extended_change.clone();
@@ -564,10 +565,10 @@ fn build_settings(
                                                     .label(t!("Choose icons"))
                                                     .on_click(move |_, window, cx| open_host_icons(state.clone(), apply.clone(), window, cx))))
                                         })
-                                        .child(preference_row(t!("Host fingerprints"),
+                                        .child(finder.mark(preference_row(t!("Host fingerprints"),
                                             Button::new("manage-host-keys").small().outline()
                                                 .label(t!("Manage"))
-                                                .on_click(|_, window, cx| host_keys::open(window, cx, String::new()))))
+                                                .on_click(|_, window, cx| host_keys::open(window, cx, String::new()))),"Host fingerprints",cx))
                                         .into_any_element()
                                 }
                                 SettingsSection::Appearance => {
@@ -593,12 +594,12 @@ fn build_settings(
                                     v_flex()
                                         .gap_3()
                                         .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(t!("Appearance")))
-                                        .child(preference_row(t!("Interface font size"), controls))
+                                        .child(finder.mark(preference_row(t!("Interface font size"), controls),"Interface font size",cx))
                                         .child(
                                             v_flex()
                                                 .gap(px(2.))
                                                 .pt(px(6.))
-                                                .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(t!("Bottom tabs")))
+                                                .child(finder.mark(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(t!("Bottom tabs")),"Bottom tabs",cx))
                                                 .child(div().text_sm().text_color(cx.theme().muted_foreground)
                                                     .child(t!("Files, Transfers and Processes are always shown.")))
                                                 .children(crate::workspace::ToolKind::ALL.into_iter().filter(|kind| kind.optional()).map(|kind| {
@@ -713,14 +714,14 @@ fn build_settings(
                                     .gap_3()
                                     .child(div().text_lg().font_weight(FontWeight::SEMIBOLD)
                                         .child(t!("Port forwarding")))
-                                    .child(preference_row(t!("Forwarding manager"),
+                                    .child(finder.mark(preference_row(t!("Forwarding manager"),
                                         Button::new("settings-open-forwarding").small().outline()
                                             .label(t!("Open manager"))
                                             .on_click({
                                                 let open = open_forwarding.clone();
                                                 move |_, _, cx| open(cx)
-                                            })))
-                                    .child(preference_row(t!("Port forwarding shortcut"),
+                                            })),"Manager",cx))
+                                    .child(finder.mark(preference_row(t!("Port forwarding shortcut"),
                                         Switch::new("show-forwarding-button").small()
                                             .checked(extended_settings.borrow().show_forwarding_button)
                                             .accessibility_label(t!("Port forwarding shortcut"))
@@ -732,10 +733,9 @@ fn build_settings(
                                                     next.show_forwarding_button = *show;
                                                     change(next, window, cx);
                                                 }
-                                            })))
+                                            })),"Shortcut",cx))
                                     .child(div().my_1().h(px(1.)).bg(visual::divider(cx)))
-                                    .child(div().text_sm().font_weight(FontWeight::MEDIUM)
-                                        .child(t!("HTTP mapping")))
+                                    .child(finder.mark(div().text_sm().font_weight(FontWeight::MEDIUM).child(t!("HTTP mapping")),"HTTP mapping",cx))
                                     .child(h_flex()
                                         .gap_3()
                                         .items_center()
@@ -787,9 +787,9 @@ fn build_settings(
                                 ) {
                                     page.overflow_hidden().into_any_element()
                                 } else {
-                                    page.overflow_y_scrollbar().into_any_element()
+                                    page.overflow_y_scroll().track_scroll(&finder.scroll).vertical_scrollbar(&finder.scroll).into_any_element()
                                 }
-                            }),
+                            })},
                     ),
             )
             .into_any_element()
@@ -797,14 +797,17 @@ fn build_settings(
 }
 
 fn settings_navigation(
+    finder: &search::Finder,
     section: Rc<Cell<SettingsSection>>,
     terminal_expanded: Rc<Cell<bool>>,
     cx: &App,
 ) -> AnyElement {
     let item = |id, label, destination, indented| {
         let section = section.clone();
+        let find = finder.clone();
         navigation_button(id, label, None, indented, section.get() == destination, cx).on_click(
-            move |_, _, cx| {
+            move |_, w, cx| {
+                find.reset(w, cx);
                 section.set(destination);
                 cx.refresh_windows();
             },
@@ -821,6 +824,7 @@ fn settings_navigation(
         .border_r_1()
         .border_color(visual::divider(cx))
         .bg(cx.theme().sidebar)
+        .child(finder.field(cx))
         .child(item(
             "settings-general",
             t!("General"),
@@ -932,6 +936,7 @@ fn settings_navigation(
             SettingsSection::About,
             false,
         ))
+        .overflow_y_scrollbar()
         .into_any_element()
 }
 
@@ -1193,6 +1198,7 @@ fn open_host_icons(
 }
 
 fn general_page(
+    finder: &search::Finder,
     language_select: &Entity<SelectState<Vec<LanguageOption>>>,
     selected: Appearance,
     selected_state: Rc<Cell<Appearance>>,
@@ -1237,92 +1243,120 @@ fn general_page(
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(t!("General")),
         )
-        .child(preference_row(
-            t!("Interface language"),
-            div().w(px(228.)).h(px(28.)).flex_none().child(
-                Select::new(language_select)
-                    .id("settings-language-select")
-                    .accessibility_label(t!("Interface language"))
-                    .small()
-                    .w_full()
-                    .focus_ring(false),
+        .child(
+            finder.mark(
+                preference_row(
+                    t!("Interface language"),
+                    div().w(px(228.)).h(px(28.)).flex_none().child(
+                        Select::new(language_select)
+                            .id("settings-language-select")
+                            .accessibility_label(t!("Interface language"))
+                            .small()
+                            .w_full()
+                            .focus_ring(false),
+                    ),
+                ),
+                "Language",
+                cx,
             ),
+        )
+        .child(finder.mark(
+            preference_row(t!("Appearance"), appearance),
+            "Appearance",
+            cx,
         ))
-        .child(preference_row(t!("Appearance"), appearance))
-        .child(preference_row(t!("Preview multiline paste"), {
-            let state = settings.clone();
-            let change = change.clone();
-            Switch::new("preview-paste")
-                .small()
-                .checked(settings.borrow().preview_paste)
-                .on_click(move |on, window, cx| {
-                    let mut next = state.borrow().clone();
-                    next.preview_paste = *on;
-                    change(next, window, cx);
-                })
-        }))
-        .child(preference_row(
-            t!("On startup"),
-            ButtonGroup::new("settings-startup-action")
-                .small()
-                .outline()
-                .w(px(260.))
-                .children(
-                    [(false, t!("Open home")), (true, t!("Restore last session"))]
-                        .into_iter()
-                        .map(|(restore, label)| {
-                            let state = settings.clone();
-                            let change = change.clone();
-                            preference_segment(
-                                format!("startup-action-{restore}"),
-                                settings.borrow().restore_last_session == restore,
-                                cx,
-                            )
-                            .label(label)
-                            .on_click(move |_, window, cx| {
-                                let mut next = state.borrow().clone();
-                                next.restore_last_session = restore;
-                                change(next, window, cx);
-                            })
-                        }),
-                ),
+        .child(finder.mark(
+            preference_row(t!("Preview multiline paste"), {
+                let state = settings.clone();
+                let change = change.clone();
+                Switch::new("preview-paste")
+                    .small()
+                    .checked(settings.borrow().preview_paste)
+                    .on_click(move |on, window, cx| {
+                        let mut next = state.borrow().clone();
+                        next.preview_paste = *on;
+                        change(next, window, cx);
+                    })
+            }),
+            "Preview multiline paste",
+            cx,
         ))
-        .child(preference_row(
-            t!("When closing the main window"),
-            ButtonGroup::new("settings-close-action")
-                .small()
-                .outline()
-                .w(px(if cfg!(windows) { 280. } else { 228. }))
-                .children(
-                    [
-                        (false, t!("Close")),
-                        (
-                            true,
-                            if cfg!(windows) {
-                                t!("Minimize to tray")
-                            } else {
-                                t!("Minimize window")
-                            },
+        .child(
+            finder.mark(
+                preference_row(
+                    t!("On startup"),
+                    ButtonGroup::new("settings-startup-action")
+                        .small()
+                        .outline()
+                        .w(px(260.))
+                        .children(
+                            [(false, t!("Open home")), (true, t!("Restore last session"))]
+                                .into_iter()
+                                .map(|(restore, label)| {
+                                    let state = settings.clone();
+                                    let change = change.clone();
+                                    preference_segment(
+                                        format!("startup-action-{restore}"),
+                                        settings.borrow().restore_last_session == restore,
+                                        cx,
+                                    )
+                                    .label(label)
+                                    .on_click(
+                                        move |_, window, cx| {
+                                            let mut next = state.borrow().clone();
+                                            next.restore_last_session = restore;
+                                            change(next, window, cx);
+                                        },
+                                    )
+                                }),
                         ),
-                    ]
-                    .into_iter()
-                    .map(|(minimize, label)| {
-                        let state = settings.clone();
-                        let change = change.clone();
-                        preference_segment(
-                            format!("close-action-{minimize}"),
-                            settings.borrow().minimize_on_close == minimize,
-                            cx,
-                        )
-                        .label(label)
-                        .on_click(move |_, window, cx| {
-                            let mut next = state.borrow().clone();
-                            next.minimize_on_close = minimize;
-                            change(next, window, cx);
-                        })
-                    }),
                 ),
-        ))
+                "On startup",
+                cx,
+            ),
+        )
+        .child(
+            finder.mark(
+                preference_row(
+                    t!("When closing the main window"),
+                    ButtonGroup::new("settings-close-action")
+                        .small()
+                        .outline()
+                        .w(px(if cfg!(windows) { 280. } else { 228. }))
+                        .children(
+                            [
+                                (false, t!("Close")),
+                                (
+                                    true,
+                                    if cfg!(windows) {
+                                        t!("Minimize to tray")
+                                    } else {
+                                        t!("Minimize window")
+                                    },
+                                ),
+                            ]
+                            .into_iter()
+                            .map(|(minimize, label)| {
+                                let state = settings.clone();
+                                let change = change.clone();
+                                preference_segment(
+                                    format!("close-action-{minimize}"),
+                                    settings.borrow().minimize_on_close == minimize,
+                                    cx,
+                                )
+                                .label(label)
+                                .on_click(move |_, window, cx| {
+                                    let mut next = state.borrow().clone();
+                                    next.minimize_on_close = minimize;
+                                    change(next, window, cx);
+                                })
+                            }),
+                        ),
+                ),
+                "When closing the main window",
+                cx,
+            ),
+        )
         .into_any_element()
 }
 
