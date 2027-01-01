@@ -19,3 +19,9 @@ Double-click the network panel to see SSH latency and traffic trends. The interf
 Double-click the disk heading or empty space for an overview. Double-click a mount to compare its files and folders by size. Open a folder with a double-click and use the breadcrumb to go back. Right-click an entry to copy its path or locate it in Files.
 
 Scanning stays within the current filesystem. You can cancel a scan. Permission errors and interrupted scans can leave totals incomplete.
+
+## Investigate resource usage
+
+Open diagnostics in System monitor. Compare disk activity with process I/O to identify sustained reads or writes. Temperature and GPU readings depend on remote drivers and sensors and may be unavailable in a VM.
+
+Open Services from the bottom toolbar or its overflow menu for systemd status and logs. For periodic spikes, compare Cron jobs and systemd timers under Scheduled tasks. Check the user or system scope before making changes.

@@ -89,6 +89,7 @@ esac
     script.push_str("exit 0");
     format!("sh -c {} | head -c 4194305", shell_quote(&script))
 }
+#[cfg(any(debug_assertions, test))]
 pub(super) fn parse(output: &str, elevated: bool) -> Vec<Rc<Binding>> {
     inventory(output, elevated).0
 }

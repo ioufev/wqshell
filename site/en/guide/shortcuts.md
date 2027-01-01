@@ -11,6 +11,9 @@ If a shortcut does nothing, focus the terminal or editor first. For function key
 |Settings|⌘ + ,|Ctrl + ,|
 |New tab|⌘ + T|Ctrl + T|
 |Close tab|⌘ + W|Ctrl + W|
+|Reopen closed terminal|⌘ + Shift + T|Ctrl + Shift + T|
+|Quick connect|⌘ + K|Ctrl + Shift + K|
+|Toggle split|⌘ + `\`|Ctrl + Shift + `\`|
 |Next tab|⌘ + Shift + ]|Ctrl + Shift + ]|
 |Previous tab|⌘ + Shift + [|Ctrl + Shift + [|
 |History|⌘ + Shift + H|Ctrl + Shift + H|
