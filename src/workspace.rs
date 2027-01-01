@@ -225,6 +225,7 @@ struct TerminalSplit {
 }
 
 struct Tab {
+    alias: Option<String>,
     tmux: Option<tmux::Session>,
     id: usize,
     host: Host,
@@ -241,6 +242,13 @@ enum TabKind {
 
 impl Tab {
     fn label(&self) -> String {
+        if let Some(name) = &self.alias {
+            return name.clone();
+        }
+        self.default_label()
+    }
+
+    fn default_label(&self) -> String {
         match &self.tmux {
             Some(session) => format!("{} · tmux · {}", session.name, self.host.name),
             None => self.host.name.clone(),
@@ -1921,6 +1929,7 @@ impl Workspace {
             state.terminal = Some(terminal);
         }
         self.tabs.push(Tab {
+            alias: None,
             tmux: None,
             id,
             host,
@@ -2941,6 +2950,7 @@ impl Workspace {
         let id = self.next_tab_id;
         self.next_tab_id += 1;
         self.tabs.push(Tab {
+            alias: None,
             tmux: None,
             id,
             host,
@@ -4624,6 +4634,73 @@ impl Workspace {
         })
     }
 
+    fn rename_session(&self, id: usize, w: &mut Window, cx: &mut Context<Self>) {
+        use crate::monitor::detail::tr;
+        use gpui_kit::component::dialog::{DialogAction, DialogClose, DialogFooter};
+        let Some(i) = self.terminal_index_by_id(id) else {
+            return;
+        };
+        let tab = &self.tabs[i];
+        let input = cx.new(|cx| {
+            InputState::new(w, cx)
+                .placeholder(tab.default_label())
+                .default_value(tab.alias.clone().unwrap_or_default())
+        });
+        let focus = input.clone();
+        let ws = cx.entity().downgrade();
+        w.open_dialog(cx, move |d, _, _| {
+            let field = input.clone();
+            let input = input.clone();
+            let ws = ws.clone();
+            crate::overlay::form(d)
+                .title(tr("重命名标签", "Rename tab"))
+                .width(px(380.))
+                .content(move |body, w, cx| {
+                    body.child(crate::dialog_input::form_input(&field, w, cx, |i| {
+                        i.id("session-name")
+                    }))
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(tr(
+                                "仅本次会话生效，留空恢复默认名称。",
+                                "Only this session. Clear to restore the default name.",
+                            )),
+                    )
+                })
+                .footer(
+                    DialogFooter::new()
+                        .child(
+                            DialogClose::new()
+                                .child(Button::new("cancel").outline().label(t!("Cancel"))),
+                        )
+                        .child(
+                            DialogAction::new()
+                                .child(Button::new("ok").primary().label(t!("Save"))),
+                        ),
+                )
+                .button_props(DialogButtonProps::default().on_ok(move |_, _, cx| {
+                    let name: String = input
+                        .read(cx)
+                        .value()
+                        .trim()
+                        .chars()
+                        .filter(|c| !c.is_control())
+                        .take(64)
+                        .collect();
+                    let _ = ws.update(cx, |this, cx| {
+                        if let Some(i) = this.terminal_index_by_id(id) {
+                            this.tabs[i].alias = (!name.is_empty()).then_some(name);
+                            cx.notify();
+                        }
+                    });
+                    true
+                }))
+        });
+        crate::dialog_input::focus_name_on_open(&focus, None, w, cx);
+    }
+
     fn terminal_tab_menu(
         &self,
         index: usize,
@@ -4775,6 +4852,7 @@ impl Workspace {
                     });
                 }),
         );
+        let rename = workspace.clone();
         let persistent = tab.tmux.is_some();
         move |window, cx| {
             let menu = if destinations.is_empty() {
@@ -4817,40 +4895,46 @@ impl Workspace {
                     },
                 )
             };
-            menu.separator()
-                .item(
-                    PopupMenuItem::new(if persistent {
-                        t!("Detach and close tab")
-                    } else {
-                        t!("Close tab")
-                    })
-                    .icon(Icon::new(IconName::X))
+            menu.item(
+                PopupMenuItem::new(crate::monitor::detail::tr("重命名标签", "Rename tab"))
                     .on_click(move |_, w, cx| {
-                        let _ = close.update(cx, |this, cx| {
-                            if let Some(index) = this.terminal_index_by_id(tab_id) {
-                                this.request_close(index, w, cx);
-                            }
+                        let _ = rename.update(cx, |this, cx| this.rename_session(tab_id, w, cx));
+                    }),
+            )
+            .separator()
+            .item(
+                PopupMenuItem::new(if persistent {
+                    t!("Detach and close tab")
+                } else {
+                    t!("Close tab")
+                })
+                .icon(Icon::new(IconName::X))
+                .on_click(move |_, w, cx| {
+                    let _ = close.update(cx, |this, cx| {
+                        if let Some(index) = this.terminal_index_by_id(tab_id) {
+                            this.request_close(index, w, cx);
+                        }
+                    });
+                }),
+            )
+            .item(
+                PopupMenuItem::new(t!("Close other tabs"))
+                    .disabled(!has_others)
+                    .on_click(move |_, window, cx| {
+                        let _ = close_others.update(cx, |this, cx| {
+                            this.confirm_close_terminal_tabs(tab_id, false, window, cx)
                         });
                     }),
-                )
-                .item(
-                    PopupMenuItem::new(t!("Close other tabs"))
-                        .disabled(!has_others)
-                        .on_click(move |_, window, cx| {
-                            let _ = close_others.update(cx, |this, cx| {
-                                this.confirm_close_terminal_tabs(tab_id, false, window, cx)
-                            });
-                        }),
-                )
-                .item(
-                    PopupMenuItem::new(t!("Close following tabs"))
-                        .disabled(!has_following)
-                        .on_click(move |_, window, cx| {
-                            let _ = workspace.update(cx, |this, cx| {
-                                this.confirm_close_terminal_tabs(tab_id, true, window, cx)
-                            });
-                        }),
-                )
+            )
+            .item(
+                PopupMenuItem::new(t!("Close following tabs"))
+                    .disabled(!has_following)
+                    .on_click(move |_, window, cx| {
+                        let _ = workspace.update(cx, |this, cx| {
+                            this.confirm_close_terminal_tabs(tab_id, true, window, cx)
+                        });
+                    }),
+            )
         }
     }
     fn active_terminal_id(&self) -> Option<usize> {
@@ -5131,6 +5215,35 @@ impl Workspace {
             || label.clone(),
             |status| format!("{label} · {}", status.label()),
         );
+        use crate::monitor::detail::tr;
+        let mut full_name = full_name;
+        if tab.alias.is_some() {
+            full_name.push_str(&format!(" · {}", tab.default_label()));
+        }
+        full_name.push_str(&format!("\n{}", tab.host.username));
+        if self.host_panel.read(cx).show_host_address {
+            full_name.push_str(&format!("@{}:{}", tab.host.address, tab.host.port));
+        }
+        let status = match &tab.state {
+            TabState::Connecting => tr("连接中", "Connecting"),
+            TabState::Failed(_) => tr("连接失败", "Connection failed"),
+            TabState::Open(view) => {
+                let view = view.read(cx);
+                if let Some(dir) = view.visible_directory(cx) {
+                    full_name.push_str(&format!("\n{dir}"));
+                }
+                let term = view.terminal.read(cx);
+                if term.is_connected() {
+                    tr("已连接", "Connected")
+                } else if term.status == TerminalStatus::Reconnecting {
+                    tr("重连中", "Reconnecting")
+                } else {
+                    tr("已断开", "Disconnected")
+                }
+            }
+            TabState::Sftp(_) => "SFTP",
+        };
+        full_name.push_str(&format!("\n{status}"));
         let dragged_tab = self.dragged_tab.clone();
         let drop_layout = self.tab_drop_layout.clone();
         let group = format!("session-tab-{}", tab.id);

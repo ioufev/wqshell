@@ -4990,7 +4990,7 @@ fn terminal_context_menu_confirms_closing_following_sessions(cx: &mut TestAppCon
     cx.run_until_parked();
     cx.update_window(handle.into(), |_, window, cx| {
         // Window actions precede the three close actions.
-        for _ in 0..8 {
+        for _ in 0..9 {
             window.press("down", cx);
         }
         window.press("enter", cx);
