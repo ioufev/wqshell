@@ -1,5 +1,6 @@
 use super::*;
 use crate::monitor::detail::tr;
+use gpui_kit::component::input::{Enter, Escape, MoveDown, MoveUp};
 
 #[derive(PartialEq)]
 enum Target {
@@ -196,6 +197,16 @@ impl QuickPicker {
         self.scroll.scroll_to_item(0, ScrollStrategy::Top);
         cx.notify();
     }
+    fn step(&mut self, down: bool, cx: &mut Context<Self>) {
+        cx.stop_propagation();
+        let n = self.filtered.len();
+        if n > 0 {
+            self.selected = (self.selected + if down { 1 } else { n - 1 }) % n;
+            self.scroll
+                .scroll_to_item(self.selected, ScrollStrategy::Center);
+            cx.notify();
+        }
+    }
     fn choose(&self, index: usize, w: &mut Window, cx: &mut Context<Self>) {
         let Some(row) = self.filtered.get(index).and_then(|i| self.rows.get(*i)) else {
             return;
@@ -259,22 +270,16 @@ impl Render for QuickPicker {
         .w_full();
         v_flex()
             .gap_2()
-            .capture_key_down(cx.listener(|this, e: &KeyDownEvent, w, cx| {
-                let n = this.filtered.len();
-                match e.keystroke.key.as_str() {
-                    "escape" => w.close_dialog(cx),
-                    "enter" => this.choose(this.selected, w, cx),
-                    "up" | "down" if n > 0 => {
-                        this.selected =
-                            (this.selected + if e.keystroke.key == "up" { n - 1 } else { 1 }) % n;
-                        this.scroll
-                            .scroll_to_item(this.selected, ScrollStrategy::Center);
-                        cx.notify();
-                    }
-                    _ => return,
-                }
+            .capture_action(cx.listener(|this, _: &MoveDown, _, cx| this.step(true, cx)))
+            .capture_action(cx.listener(|this, _: &MoveUp, _, cx| this.step(false, cx)))
+            .capture_action(cx.listener(|this, _: &Enter, w, cx| {
                 cx.stop_propagation();
+                this.choose(this.selected, w, cx);
             }))
+            .capture_action(|_: &Escape, w, cx| {
+                cx.stop_propagation();
+                w.close_dialog(cx);
+            })
             .child(tool_search(&self.input, "quick-search", cx))
             .when(self.filtered.is_empty(), |el| {
                 el.child(div().p_2().child(if self._remote.is_some() {
