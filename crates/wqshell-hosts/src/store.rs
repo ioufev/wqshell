@@ -235,6 +235,11 @@ impl Store {
         })
     }
 
+    pub fn forget_recent_host(&self, id: &str) -> Result<()> {
+        self.conn()
+            .execute("DELETE FROM local_recent_hosts WHERE host_id=?1", [id])?;
+        Ok(())
+    }
     pub fn clear_recent_hosts(&self) -> Result<()> {
         self.conn().execute("DELETE FROM local_recent_hosts", [])?;
         Ok(())

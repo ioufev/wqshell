@@ -5032,7 +5032,10 @@ fn connection_manager_returns_after_deselecting_a_host(cx: &mut TestAppContext) 
         window.render_frame(cx);
         assert_eq!(window.find("home-brand").label(), Some("WqShell"));
         assert!(window.find(format!("recent-{}", host.id)).visible());
-        window.click("clear-recent", cx);
+        window.right_click(format!("recent-{}", host.id), cx);
+        window.render_frame(cx);
+        window.press("down", cx);
+        window.press("enter", cx);
         window.render_frame(cx);
         assert!(window.try_find(format!("recent-{}", host.id)).is_none());
         assert!(saved.recent_host_ids().unwrap().is_empty());

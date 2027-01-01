@@ -36,6 +36,7 @@ pub enum HostPanelEvent {
     ConnectGroup(Vec<Host>),
     GroupTask(String, Vec<Host>, crate::group_task::Operation),
     Settings,
+    Manager,
     Changed,
 }
 
@@ -2031,6 +2032,7 @@ impl HostPanel {
 }
 
 fn host_creation_items(menu: PopupMenu, panel: Entity<HostPanel>) -> PopupMenu {
+    let manager = panel.clone();
     let host_panel = panel.clone();
     menu.item(
         PopupMenuItem::new(t!("New host"))
@@ -2041,6 +2043,11 @@ fn host_creation_items(menu: PopupMenu, panel: Entity<HostPanel>) -> PopupMenu {
         PopupMenuItem::new(t!("New group"))
             .icon(Icon::new(IconName::FolderPlus))
             .on_click(move |_, window, cx| group_dialog::open_new(None, window, cx, panel.clone())),
+    )
+    .item(
+        PopupMenuItem::new(t!("Connection manager"))
+            .icon(Icon::new(IconName::Server))
+            .on_click(move |_, _, cx| manager.update(cx, |_, cx| cx.emit(HostPanelEvent::Manager))),
     )
 }
 

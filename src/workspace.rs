@@ -1105,6 +1105,7 @@ impl Workspace {
                             window.push_notification(error.to_string(), cx);
                         }
                     }
+                    HostPanelEvent::Manager => this.open_manager(window, cx),
                     HostPanelEvent::Settings => this.open_settings(window, cx),
                     HostPanelEvent::Changed => {
                         let other = if source == &this.host_panel {

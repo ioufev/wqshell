@@ -158,28 +158,9 @@ impl Workspace {
                             .outline()
                             .icon(IconName::Server)
                             .label(t!("Connection manager"))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                let panel = this.manager_panel.clone();
-                                panel.update(cx, |panel, cx| panel.refresh_data(cx));
-                                window.open_dialog(cx, move |dialog, window, _| {
-                                    let dialog = crate::overlay::panel(dialog);
-                                    let panel = panel.clone();
-                                    let size = window.viewport_size();
-                                    dialog
-                                        .title(t!("Connection manager"))
-                                        .width((size.width - px(56.)).min(px(1180.)))
-                                        .content(move |body, _, _| {
-                                            body.child(
-                                                div()
-                                                    .id("manager-dialog")
-                                                    .test_support()
-                                                    .h((size.height - px(160.)).min(px(700.)))
-                                                    .w_full()
-                                                    .child(panel.clone()),
-                                            )
-                                        })
-                                });
-                            })),
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.open_manager(window, cx)),
+                            ),
                     )
                     .child(
                         Button::new("home-new-host")
@@ -191,31 +172,25 @@ impl Workspace {
                             }),
                     ),
             );
+        let owner = cx.entity().downgrade();
         let footer = h_flex()
-            .w_full()
-            .items_center()
-            .gap_1()
-            .text_color(cx.theme().muted_foreground)
-            .child(div().flex_1())
-            .when(!self.recent_hosts.is_empty(), |row| {
-                row.child(
-                    Button::new("clear-recent")
+            .justify_end()
+            .when(!self.recent_hosts.is_empty(), |r| {
+                r.child(
+                    Button::new("recent-more")
+                        .tool()
                         .small()
-                        .ghost()
-                        .icon(IconName::Trash)
-                        .label(t!("Clear recent connections"))
-                        .accessibility_label(t!("Clear recent connections"))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            match this.store.clear_recent_hosts() {
-                                Ok(()) => {
-                                    this.recent_hosts.clear();
-                                    this.manager_panel
-                                        .update(cx, |panel, cx| panel.refresh_data(cx));
-                                    cx.notify();
-                                }
-                                Err(error) => window.push_notification(error.to_string(), cx),
-                            }
-                        })),
+                        .icon(IconName::Ellipsis)
+                        .tooltip(t!("Recent connections"))
+                        .dropdown_menu_with_anchor(Anchor::BottomRight, move |menu, _, _| {
+                            let owner = owner.clone();
+                            menu.item(PopupMenuItem::new(t!("Clear recent connections")).on_click(
+                                move |_, w, cx| {
+                                    let _ =
+                                        owner.update(cx, |ws, cx| ws.forget_recent(None, w, cx));
+                                },
+                            ))
+                        }),
                 )
             });
         let content = {
@@ -231,7 +206,7 @@ impl Workspace {
                     .child(t!("No recent connections. Double-click a host in the sidebar or create a new one."))))
                 .children(recent.into_iter().map(|host| {
                     let host = host.clone();
-                    let subtitle = if hosts.show_host_address {
+                    let id=host.id.clone();let owner=cx.entity().downgrade();let subtitle = if hosts.show_host_address {
                         format!("{}@{}:{}", host.username, host.address, host.port)
                     } else { host.username.clone() };
                     h_flex().id(ElementId::Name(format!("recent-{}",host.id).into())).test_support()
@@ -244,6 +219,7 @@ impl Workspace {
                             .child(div().truncate().text_xs().text_color(cx.theme().muted_foreground).child(subtitle)))
                         .child(Icon::new(IconName::ChevronRight).small().text_color(cx.theme().muted_foreground))
                         .on_click(cx.listener(move |this,_,_,cx| this.open_terminal(host.clone(),cx)))
+.context_menu(move|menu,_,_|{let owner=owner.clone();let id=id.clone();menu.item(PopupMenuItem::new(crate::monitor::detail::tr("从最近连接移除","Remove from recent connections")).on_click(move|_,w,cx|{let _=owner.update(cx,|ws,cx|ws.forget_recent(Some(&id),w,cx));}))})
                 })))
         };
         div()
@@ -262,5 +238,48 @@ impl Workspace {
                     .child(content.child(footer)),
             )
             .into_any_element()
+    }
+}
+
+impl Workspace {
+    pub(super) fn open_manager(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if window.has_active_dialog(cx) {
+            return;
+        }
+        let panel = self.manager_panel.clone();
+        panel.update(cx, |panel, cx| panel.refresh_data(cx));
+        window.open_dialog(cx, move |dialog, window, _| {
+            let dialog = crate::overlay::panel(dialog);
+            let panel = panel.clone();
+            let size = window.viewport_size();
+            dialog
+                .title(t!("Connection manager"))
+                .width((size.width - px(56.)).min(px(1180.)))
+                .content(move |body, _, _| {
+                    body.child(
+                        div()
+                            .id("manager-dialog")
+                            .test_support()
+                            .h((size.height - px(160.)).min(px(700.)))
+                            .w_full()
+                            .child(panel.clone()),
+                    )
+                })
+        });
+    }
+    fn forget_recent(&mut self, id: Option<&str>, w: &mut Window, cx: &mut Context<Self>) {
+        let result = match id {
+            Some(id) => self.store.forget_recent_host(id),
+            None => self.store.clear_recent_hosts(),
+        };
+        match result.and_then(|_| self.store.recent_host_ids()) {
+            Ok(ids) => {
+                self.recent_hosts = ids;
+                self.manager_panel
+                    .update(cx, |panel, cx| panel.refresh_data(cx));
+                cx.notify();
+            }
+            Err(e) => w.push_notification(e.to_string(), cx),
+        }
     }
 }
