@@ -370,6 +370,12 @@ impl ContainerFiles {
     ) -> Self {
         let input = cx.new(|cx| InputState::new(window, cx).default_value("/"));
         let events = cx.subscribe_in(&input, window, |this, input, event, window, cx| {
+            cx.notify();
+            if matches!(event, InputEvent::Blur)
+                && input.read(cx).value().as_ref() != this.path.as_str()
+            {
+                input.update(cx, |i, cx| i.set_value(this.path.clone(), window, cx));
+            }
             if matches!(event, InputEvent::PressEnter { .. }) {
                 this.list(input.read(cx).value().to_string(), window, cx);
             }
@@ -540,6 +546,7 @@ impl ContainerFiles {
         self.local_docker = false;
         self.expanded.clear();
         self.selected_entry = None;
+        self.scroll.set_offset(point(px(0.), px(0.)));
         self.tree_scroll.set_offset(point(px(0.), px(0.)));
     }
 
@@ -767,6 +774,12 @@ impl ContainerFiles {
                     if this.path != path {
                         this.scroll.set_offset(point(px(0.), px(0.)));
                         this.selected_entry = None;
+                    } else if select.is_none() {
+                        crate::sftp::preserve_file_anchor(
+                            &this.scroll,
+                            this.entries.iter().map(|e| e.name.as_str()),
+                            entries.iter().map(|e| e.name.as_str()),
+                        );
                     }
                     this.selected_entry = this.selected_entry.take().filter(|selected| {
                         entries
@@ -1420,7 +1433,7 @@ fn copy_path_item(path: String) -> PopupMenuItem {
 }
 
 impl Render for ContainerFiles {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let entity = cx.entity().downgrade();
         let engines = self.engines.clone();
         let containers = self.containers.clone();
@@ -1529,6 +1542,37 @@ impl Render for ContainerFiles {
 
         let mut view = v_flex()
             .id("container-files-view")
+            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, w, cx| {
+                if !this.selected.as_ref().is_some_and(|c| c.state == "running") {
+                    return;
+                }
+                let key = &event.keystroke;
+                let m = key.modifiers;
+                if key.key == "escape" && this.input.read(cx).focus_handle(cx).is_focused(w) {
+                    this.input
+                        .update(cx, |i, cx| i.set_value(this.path.clone(), w, cx));
+                    w.blur(cx);
+                } else if key.key == "l"
+                    && !m.alt
+                    && if cfg!(target_os = "macos") {
+                        m.platform && !m.control
+                    } else {
+                        m.control && !m.platform
+                    }
+                {
+                    if m.shift {
+                        cx.write_to_clipboard(ClipboardItem::new_string(this.path.clone()));
+                    } else {
+                        let n = this.input.read(cx).value().len();
+                        crate::dialog_input::focus_name(&this.input, Some(0..n), w, cx);
+                    }
+                } else {
+                    return;
+                }
+                cx.notify();
+                cx.stop_propagation();
+                w.prevent_default();
+            }))
             .test_support()
             .size_full()
             .min_h_0()
@@ -1596,7 +1640,24 @@ impl Render for ContainerFiles {
                                     .text_sm(),
                             )
                             .flex_1()
-                            .min_w_0(),
+                            .min_w_0()
+                            .relative()
+                            .when(
+                                !self.input.read(cx).focus_handle(cx).is_focused(window),
+                                |el| {
+                                    el.child(crate::sftp::path_segments(
+                                        &self.path,
+                                        self.input.clone(),
+                                        5.,
+                                        cx.listener(|this, path: &String, w, cx| {
+                                            if !this.busy {
+                                                this.list(path.clone(), w, cx)
+                                            }
+                                        }),
+                                        cx,
+                                    ))
+                                },
+                            ),
                         )
                         .child(
                             Button::new("container-parent")
@@ -1738,7 +1799,28 @@ impl Render for ContainerFiles {
                                         .child(file_scroll_pane(
                                             "container-file-list",
                                             &self.scroll,
-                                            v_flex().w_full().children(rows),
+                                            v_flex()
+                                                .w_full()
+                                                .when(
+                                                    rows.is_empty()
+                                                        && !self.busy
+                                                        && self.error.is_none(),
+                                                    |el| {
+                                                        el.child(
+                                                            div()
+                                                                .p_3()
+                                                                .text_sm()
+                                                                .text_color(
+                                                                    cx.theme().muted_foreground,
+                                                                )
+                                                                .child(crate::monitor::detail::tr(
+                                                                    "空目录",
+                                                                    "Empty directory",
+                                                                )),
+                                                        )
+                                                    },
+                                                )
+                                                .children(rows),
                                         )),
                                 ),
                         ),

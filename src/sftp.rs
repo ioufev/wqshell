@@ -1788,12 +1788,20 @@ impl SftpView {
                 if self.remote.path != path {
                     self.remote_scroll.set_offset(point(px(0.), px(0.)));
                 }
+                let same_directory = self.remote.path == path;
                 self.navigation.visit(&path, target);
                 self.remote.path = path.clone();
                 self.update_bookmark_state();
                 self.path_input_path = None;
                 let tree_path = path.clone();
                 let tree_entries = entries.clone();
+                if same_directory && self.pending_reveal.is_none() {
+                    preserve_file_anchor(
+                        &self.remote_scroll,
+                        self.remote.entries.iter().map(|e| e.path.as_str()),
+                        entries.iter().map(|e| e.path.as_str()),
+                    );
+                }
                 self.remote.entries = entries;
                 let reveal = self.pending_reveal.take();
                 let scroll_to_selection = reveal.is_some();
@@ -6333,4 +6341,22 @@ fn absolute_segments_keep_names_and_targets() {
         path_parts("/a b/中文/")[2],
         ("中文".into(), "/a b/中文".into())
     );
+}
+
+pub(crate) fn preserve_file_anchor<'a>(
+    scroll: &ScrollHandle,
+    mut old: impl Iterator<Item = &'a str>,
+    mut new: impl Iterator<Item = &'a str>,
+) {
+    let mut offset = scroll.offset();
+    if offset.y >= px(0.) {
+        return;
+    }
+    let first = (-offset.y.as_f32() / 28.).floor() as usize;
+    if let Some(name) = old.nth(first)
+        && let Some(index) = new.position(|e| e == name)
+    {
+        offset.y += px((first as f32 - index as f32) * 28.);
+        scroll.set_offset(offset);
+    }
 }
