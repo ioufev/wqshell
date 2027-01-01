@@ -15,6 +15,7 @@ actions!(
         OpenHttpForwardSettings,
         OpenHomeTab,
         CloseTab,
+        ReopenTab,
         NextTab,
         PreviousTab,
         QuickConnect,
@@ -36,7 +37,7 @@ pub struct ShortcutSpec {
     pub action: fn() -> Box<dyn Action>,
 }
 
-pub const SHORTCUTS: [ShortcutSpec; 10] = [
+pub const SHORTCUTS: [ShortcutSpec; 11] = [
     ShortcutSpec {
         id: "open-settings",
         label: "Open settings",
@@ -54,6 +55,15 @@ pub const SHORTCUTS: [ShortcutSpec; 10] = [
         mac: "cmd-w",
         other: "ctrl-w",
         action: || Box::new(CloseTab),
+    },
+    ShortcutSpec {
+        id: "reopen-tab",
+        label: "Reopen closed terminal",
+        group: "Tabs",
+        context: Some(WORKSPACE_CONTEXT),
+        mac: "cmd-shift-t",
+        other: "ctrl-shift-t",
+        action: || Box::new(ReopenTab),
     },
     ShortcutSpec {
         id: "connection-manager",

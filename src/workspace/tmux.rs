@@ -144,7 +144,7 @@ impl Workspace {
                 .content(move |body, _, _| body.child(manager.clone()))
         });
     }
-    fn attach_tmux(&mut self, host: Host, session: Session, cx: &mut Context<Self>) {
+    pub(super) fn attach_tmux(&mut self, host: Host, session: Session, cx: &mut Context<Self>) {
         if let Some(index) = self.tabs.iter().position(|t| {
             t.host == host && t.tmux.as_ref().is_some_and(|s| s.target == session.target)
         }) {

@@ -5809,3 +5809,6 @@ _version: 2
 "Quick connect":
   en: Quick connect
   zh-CN: 快速连接
+"Reopen closed terminal":
+  en: Reopen closed terminal
+  zh-CN: 恢复最近关闭的终端

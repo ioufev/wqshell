@@ -1,6 +1,7 @@
 mod commands;
 mod quick_controls;
 mod recovery;
+mod reopen;
 mod schedules;
 mod services;
 mod tmux;
@@ -169,6 +170,7 @@ pub struct Workspace {
     terminal_splits: Vec<TerminalSplit>,
     command_library: CommandLibrary,
     favorites: wqshell_hosts::sync::Favorites,
+    closed: std::collections::VecDeque<reopen::Closed>,
     next_tab_id: usize,
     dragged_tab: Rc<Cell<Option<usize>>>,
     tab_drop_layout: Rc<RefCell<TabDropLayout>>,
@@ -225,6 +227,7 @@ struct TerminalSplit {
 }
 
 struct Tab {
+    number: usize,
     alias: Option<String>,
     tmux: Option<tmux::Session>,
     id: usize,
@@ -251,6 +254,7 @@ impl Tab {
     fn default_label(&self) -> String {
         match &self.tmux {
             Some(session) => format!("{} · tmux · {}", session.name, self.host.name),
+            None if self.number > 1 => format!("{} · {}", self.host.name, self.number),
             None => self.host.name.clone(),
         }
     }
@@ -786,6 +790,7 @@ impl Default for ProcessWidths {
 
 #[derive(Default)]
 struct ToolState {
+    restore_directory: Option<String>,
     split_directory: Option<tokio::sync::oneshot::Receiver<anyhow::Result<String>>>,
     services: Option<Entity<services::Panel>>,
     service_scope: Option<bool>,
@@ -1377,6 +1382,7 @@ impl Workspace {
             tool_states: HashMap::new(),
             terminal_splits: Vec::new(),
             command_library: CommandLibrary::load(),
+            closed: Default::default(),
             next_tab_id: 0,
             dragged_tab: Rc::default(),
             tab_drop_layout: Rc::default(),
@@ -1939,6 +1945,7 @@ impl Workspace {
             state.terminal = Some(terminal);
         }
         self.tabs.push(Tab {
+            number: self.next_number(&host),
             alias: None,
             tmux: None,
             id,
@@ -2991,6 +2998,7 @@ impl Workspace {
         let id = self.next_tab_id;
         self.next_tab_id += 1;
         self.tabs.push(Tab {
+            number: self.next_number(&host),
             alias: None,
             tmux: None,
             id,
@@ -3163,7 +3171,14 @@ impl Workspace {
         let target = self.tabs[index]
             .tmux
             .as_ref()
-            .map(|s| wqshell_ssh::TerminalStart::Tmux(s.target));
+            .map(|s| wqshell_ssh::TerminalStart::Tmux(s.target))
+            .or_else(|| {
+                self.tool_states
+                    .get_mut(&tab_id)?
+                    .restore_directory
+                    .take()
+                    .map(wqshell_ssh::TerminalStart::Directory)
+            });
         let directory = self
             .tool_states
             .get_mut(&tab_id)
@@ -3847,6 +3862,7 @@ impl Workspace {
         };
         let tab_id = tab.id;
         let closing_terminal = tab.kind == TabKind::Terminal;
+        self.remember_closed(index, cx);
         let active_id = self
             .active_tab
             .and_then(|index| self.tabs.get(index))
@@ -4379,6 +4395,7 @@ impl Workspace {
         let index = before
             .and_then(|id| self.terminal_index_by_id(id))
             .unwrap_or(self.tabs.len());
+        session.terminal.number = self.next_number(&session.terminal.host);
         self.tabs.insert(index, session.terminal);
         if let Some(mut files) = session.files {
             files.id = self.next_tab_id;
@@ -4761,6 +4778,8 @@ impl Workspace {
             .any(|item| item.kind == TabKind::Terminal);
         let locate = workspace.clone();
         let host_id = tab.host.id.clone();
+        let reopen = workspace.clone();
+        let can_reopen = !self.closed.is_empty();
         let reconnect = workspace.clone();
         let tmux_manager = workspace.clone();
         let move_session = workspace.clone();
@@ -4829,6 +4848,13 @@ impl Workspace {
             menu.item(reconnect_item).item(new_item)
         };
         let menu = menu
+            .when(can_reopen, |m| {
+                m.item(PopupMenuItem::new(t!("Reopen closed terminal")).on_click(
+                    move |_, w, cx| {
+                        let _ = reopen.update(cx, |ws, cx| ws.reopen(w, cx));
+                    },
+                ))
+            })
             .item(
                 PopupMenuItem::new(t!("Locate in host list"))
                     .icon(Icon::new(IconName::LocateFixed))
@@ -9537,7 +9563,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &crate::shortcuts::OpenHomeTab, window, cx| {
                 if !window.has_active_dialog(cx) { this.show_home(window, cx); }
             }))
-            .on_action(on_close)
+            .on_action(on_close).on_action(cx.listener(|this,_:&crate::shortcuts::ReopenTab,w,cx|this.reopen(w,cx)))
             .on_action(on_next)
             .on_action(on_previous)
             .on_action(cx.listener(|this, _: &crate::shortcuts::QuickConnect, w, cx| {
