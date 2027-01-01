@@ -1,3 +1,4 @@
+mod browsing;
 mod directory;
 mod download;
 mod journal;
@@ -735,6 +736,31 @@ pub(crate) fn saved_tree_width(key: &str) -> f32 {
 
 /// Keep the full name for hover and accessibility. The layout engine measures
 /// the remaining width after indentation, the disclosure control and the icon.
+pub(crate) fn file_name_label(
+    id: impl Into<ElementId>,
+    name: &str,
+    directory: bool,
+) -> impl IntoElement {
+    let end = rename_selection(name, directory).end;
+    let (stem, suffix) = if name.len() - end <= 12 {
+        name.split_at(end)
+    } else {
+        (name, "")
+    };
+    let full = name.to_owned();
+    h_flex()
+        .id(id.into())
+        .aria_label(full.clone())
+        .min_w_0()
+        .overflow_hidden()
+        .text_sm()
+        .child(div().min_w_0().truncate().child(stem.to_owned()))
+        .when(!suffix.is_empty(), |row| {
+            row.child(div().flex_none().child(suffix.to_owned()))
+        })
+        .tooltip(move |_, cx| cx.new(|_| Tooltip::new(full.clone())).into())
+}
+
 pub(crate) fn directory_label(id: impl Into<ElementId>, name: &str) -> impl IntoElement + Styled {
     let full_name = name.to_owned();
     div()
@@ -887,6 +913,7 @@ pub struct SftpView {
     completion: Completion,
     _path_subscription: Option<Subscription>,
     remote: Pane,
+    browsing: browsing::Browsing,
     remote_scroll: ScrollHandle,
     file_order: FileOrder,
     file_widths: [f32; 6],
@@ -953,6 +980,7 @@ impl SftpView {
             completion: Completion::default(),
             _path_subscription: None,
             remote: Pane::new(String::new()),
+            browsing: Default::default(),
             remote_scroll: ScrollHandle::new(),
             file_order: Default::default(),
             file_widths: crate::columns::load("files", FILE_WIDTHS),
@@ -1081,6 +1109,7 @@ impl SftpView {
                         entries.len()
                     ),
                 );
+                self.browsing = Default::default();
                 self.navigation = DirectoryHistory::default();
                 self.navigation.visit(&path, None);
                 self.remote.path = path.clone();
@@ -1788,7 +1817,12 @@ impl SftpView {
                             .map(|e| e.path.clone())
                     })
                     .flatten();
+                let from = self.remote.path.clone();
                 if self.remote.path != path {
+                    self.leave_directory();
+                    if let Some(p) = self.browsing.history.iter().find(|p| p.path == path) {
+                        self.file_order = p.order;
+                    }
                     self.remote_scroll.set_offset(point(px(0.), px(0.)));
                 }
                 let same_directory = self.remote.path == path;
@@ -1809,6 +1843,21 @@ impl SftpView {
                 }
                 self.remote.entries = entries;
                 let reveal = self.pending_reveal.take();
+                if reveal.is_some() {
+                    self.browsing.marks.clear();
+                } else if !self.browsing.marks.is_empty() {
+                    let items = &self.remote.entries;
+                    self.browsing.marks = items
+                        .iter()
+                        .filter(|e| self.browsing.marks.contains(&e.path))
+                        .map(|e| e.path.clone())
+                        .collect();
+                }
+                let previous = if !same_directory && reveal.is_none() {
+                    self.restore_position(&from)
+                } else {
+                    previous
+                };
                 let scroll_to_selection = reveal.is_some();
                 self.remote.selected = reveal.or(previous).and_then(|archive| {
                     self.remote
@@ -1816,6 +1865,18 @@ impl SftpView {
                         .iter()
                         .position(|entry| entry.path == archive)
                 });
+                if !self.browsing.marks.is_empty() {
+                    if self.remote.selected.is_none() {
+                        self.remote.selected = self
+                            .remote
+                            .entries
+                            .iter()
+                            .position(|e| self.browsing.marks.contains(&e.path));
+                    }
+                    if self.browsing.marks.len() == 1 {
+                        self.browsing.marks.clear();
+                    }
+                }
                 if scroll_to_selection && let Some(index) = self.remote.selected {
                     self.remote_scroll
                         .set_offset(point(px(0.), px(-28. * index.saturating_sub(2) as f32)));
@@ -3910,7 +3971,8 @@ impl SftpView {
         entry: &FileEntry,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let selected = self.remote.selected == Some(index);
+        let selected =
+            self.browsing.marks.contains(&entry.path) || self.remote.selected == Some(index);
         let terminal_action = self.open_folder_in_terminal.clone();
         let view = cx.entity().clone();
         let menu_entry = entry.clone();
@@ -3944,18 +4006,21 @@ impl SftpView {
                 };
                 upload_drop_target(target, directory, cx)
             })
-            .when(self.can_move_remote(cx), |row| {
-                let drag = RemoteDrag {
-                    view: cx.entity_id(),
-                    request: self.listing_request,
-                    source: entry.path.clone(),
-                    name: entry.name.clone(),
-                };
-                row.on_drag(drag, |drag, _, _, cx| cx.new(|_| drag.clone()))
-                    .when(entry.is_dir, |target| {
-                        remote_move_target(target, entry.path.clone(), cx)
-                    })
-            })
+            .when(
+                self.can_move_remote(cx) && self.browsing.marks.is_empty(),
+                |row| {
+                    let drag = RemoteDrag {
+                        view: cx.entity_id(),
+                        request: self.listing_request,
+                        source: entry.path.clone(),
+                        name: entry.name.clone(),
+                    };
+                    row.on_drag(drag, |drag, _, _, cx| cx.new(|_| drag.clone()))
+                        .when(entry.is_dir, |target| {
+                            remote_move_target(target, entry.path.clone(), cx)
+                        })
+                },
+            )
             .test_support()
             .child(
                 file_cell(h_flex(), &self.file_widths, 0)
@@ -3970,14 +4035,11 @@ impl SftpView {
                         entry.is_symlink,
                         cx,
                     ))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_sm()
-                            .child(entry.name.clone()),
-                    ),
+                    .child(file_name_label(
+                        ("remote-file-name", index),
+                        &entry.name,
+                        entry.is_dir,
+                    )),
             )
             .child(
                 file_cell(div(), &self.file_widths, 1)
@@ -4039,7 +4101,32 @@ impl SftpView {
                 }
             }))
             .context_menu(move |menu, _, cx| {
+                if selected && view.read(cx).browsing.marks.len() > 1 {
+                    let v = view.clone();
+                    return menu.item(
+                        PopupMenuItem::new(crate::monitor::detail::tr(
+                            "复制所选路径",
+                            "Copy selected paths",
+                        ))
+                        .on_click(move |_, _, cx| {
+                            v.update(cx, |this, cx| {
+                                let paths = this
+                                    .remote
+                                    .entries
+                                    .iter()
+                                    .filter(|e| this.browsing.marks.contains(&e.path))
+                                    .map(|e| e.path.as_str())
+                                    .collect::<Vec<_>>()
+                                    .join("\n");
+                                if !paths.is_empty() {
+                                    this.copy_path(paths, cx);
+                                }
+                            })
+                        }),
+                    );
+                }
                 view.update(cx, |this, cx| {
+                    this.browsing.marks.clear();
                     this.remote.selected = Some(index);
                     cx.notify();
                 });
@@ -4206,8 +4293,8 @@ impl SftpView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.remote.selected = Some(index);
-        if visual::opens_row(event) {
+        self.select_entry(index, event.modifiers());
+        if self.browsing.marks.is_empty() && visual::opens_row(event) {
             self.enter_row(index, window, cx);
         }
         cx.notify();
@@ -4300,6 +4387,11 @@ impl SftpView {
                 v_flex().w_full().min_h(relative(1.)).children(rows).child(
                     div()
                         .id("remote-files-blank")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.browsing.marks.clear();
+                            this.remote.selected = None;
+                            cx.notify();
+                        }))
                         .w_full()
                         .flex_1()
                         .min_h(px(120.))
@@ -4308,6 +4400,7 @@ impl SftpView {
                         })
                         .context_menu(move |menu, _, cx| {
                             view.update(cx, |this, cx| {
+                                this.browsing.marks.clear();
                                 this.remote.selected = None;
                                 cx.notify();
                             });
@@ -4742,6 +4835,19 @@ impl Render for SftpView {
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 let key = &event.keystroke;
                 let m = key.modifiers;
+                if key.key == "escape"
+                    && !this
+                        .path_input
+                        .as_ref()
+                        .is_some_and(|i| i.read(cx).focus_handle(cx).is_focused(window))
+                    && this.remote.selected.is_some()
+                {
+                    this.remote.selected = None;
+                    this.browsing.marks.clear();
+                    cx.stop_propagation();
+                    cx.notify();
+                    return;
+                }
                 if key.key == "l"
                     && !m.alt
                     && (if cfg!(target_os = "macos") {
@@ -4793,6 +4899,9 @@ impl Render for SftpView {
                 )
                 .child(self.render_remote_list(cx)),
             )
+            .when_some(self.multi_summary(), |el, summary| {
+                el.child(div().px_2().text_xs().truncate().child(summary))
+            })
             .child(self.render_status(window, cx))
     }
 }
@@ -6145,6 +6254,15 @@ enum RemoteNamePrompt<'a> {
 
 fn rename_selection(name: &str, is_dir: bool) -> std::ops::Range<usize> {
     let end = if !is_dir && !name.starts_with('.') {
+        if let Some(ext) = [".tar.gz", ".tar.bz2", ".tar.xz", ".tar.zst"]
+            .into_iter()
+            .find(|ext| {
+                name.get(name.len().saturating_sub(ext.len())..)
+                    .is_some_and(|s| s.eq_ignore_ascii_case(ext))
+            })
+        {
+            return 0..name.len() - ext.len();
+        }
         name.rsplit_once('.')
             .filter(|(_, extension)| !extension.is_empty())
             .map_or(name.len(), |(stem, _)| stem.len())
@@ -6473,5 +6591,18 @@ fn file_sort_respects_directories_and_numeric_sizes() {
         sort_files(&mut entries, FileOrder { column: 1, reverse });
         assert_eq!(entries[0].name, "z");
         assert_eq!(entries[1].name, expected);
+    }
+}
+
+#[core::prelude::v1::test]
+fn rename_keeps_archive_suffix() {
+    for (name, stem) in [
+        ("项目.tar.gz", "项目"),
+        (".env", ".env"),
+        ("a.tar.XZ", "a"),
+        ("hello.log", "hello"),
+    ] {
+        assert_eq!(&name[rename_selection(name, false)], stem);
+        assert_eq!(&name[rename_selection(name, true)], name);
     }
 }

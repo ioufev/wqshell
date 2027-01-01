@@ -382,6 +382,8 @@ mod tests {
                 assert!(w.previous_session_card(cx).is_none());
                 w.push_connecting_tab(host.clone(), super::TabKind::Terminal);
                 w.push_connecting_tab(host.clone(), super::TabKind::Terminal);
+                assert_eq!(w.tabs[0].label(), "demo");
+                assert_eq!(w.tabs[1].label(), "demo · 2");
                 w.active_tab = Some(1);
                 w.save_layout(&path, cx).unwrap();
                 let saved: Layout = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();

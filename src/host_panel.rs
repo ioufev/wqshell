@@ -398,6 +398,7 @@ pub struct HostPanel {
     hover_group: Option<(String, Task<()>)>,
     sessions: HashMap<String, Vec<(usize, String)>>,
     session_host_id: Option<String>,
+    before_filter: Option<Point<Pixels>>,
     host_scroll: ScrollHandle,
     reveal: Option<String>,
     flash: Option<(String, f32, Task<()>)>,
@@ -417,6 +418,15 @@ impl HostPanel {
         subscriptions.push(
             cx.subscribe_in(&search, window, |this: &mut Self, _, event, _, cx| {
                 if matches!(event, InputEvent::Change) {
+                    if this.search.read(cx).value().is_empty() {
+                        if let Some(offset) = this.before_filter.take() {
+                            this.host_scroll.set_offset(offset);
+                        }
+                    } else {
+                        this.before_filter
+                            .get_or_insert_with(|| this.host_scroll.offset());
+                        this.host_scroll.set_offset(Default::default());
+                    }
                     this.clear_selection(cx);
                     cx.notify();
                 }
@@ -451,6 +461,7 @@ impl HostPanel {
             hover_group: None,
             sessions: HashMap::new(),
             session_host_id: None,
+            before_filter: None,
             host_scroll: ScrollHandle::new(),
             reveal: None,
             flash: None,

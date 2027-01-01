@@ -4568,7 +4568,16 @@ fn extended_settings_pages_apply_and_persist_changes(cx: &mut TestAppContext) {
             Some("cmd-s")
         );
         assert!(window.try_find("shortcut-row-0").is_none());
-        assert!(window.try_find("shortcut-row-6").is_some());
+        for action in ["command-history", "reopen-tab", "save-file"] {
+            let index = wqshell::shortcuts::SHORTCUTS
+                .iter()
+                .position(|s| s.id == action)
+                .unwrap();
+            assert!(
+                window.try_find(format!("shortcut-row-{index}")).is_some(),
+                "{action}"
+            );
+        }
         window.press("cmd-a", cx);
         window.press("backspace", cx);
         window.render_frame(cx);

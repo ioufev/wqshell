@@ -1332,7 +1332,11 @@ impl ContainerFiles {
                         link,
                         cx,
                     ))
-                    .child(div().flex_1().min_w_0().truncate().text_sm().child(name)),
+                    .child(crate::sftp::file_name_label(
+                        ("container-file-name", index),
+                        &name,
+                        directory,
+                    )),
             )
             .child(cell(
                 1,

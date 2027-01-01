@@ -108,6 +108,7 @@ impl FileEntry {
 impl SftpView {
     // Apply acknowledged changes immediately, while SFTP fetches metadata.
     pub(super) fn show_created(&mut self, entry: FileEntry) {
+        self.browsing.marks.clear();
         let Some(parent) = parent_path(&entry.path) else {
             return;
         };
@@ -286,6 +287,10 @@ impl SftpView {
     }
 
     pub(super) fn forget_path(&mut self, path: &str) {
+        self.browsing.marks.remove(path);
+        self.browsing
+            .history
+            .retain(|entry| !inside(&entry.path, path));
         if let Some(parent) = parent_path(path)
             && let Some(node) = self.tree.as_mut().and_then(|r| tree_node_mut(r, &parent))
         {
