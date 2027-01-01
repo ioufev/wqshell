@@ -68,6 +68,7 @@ pub enum TerminalStatus {
 pub struct Terminal {
     term: Arc<FairMutex<AlacTerm>>,
     processor: Processor,
+    unread_rows: usize,
     revision: u64,
     reports: shell::Reports,
     folds: folds::Folds,
@@ -120,6 +121,7 @@ impl Terminal {
         Self {
             term: Arc::new(FairMutex::new(term)),
             processor: Processor::new(),
+            unread_rows: 0,
             revision: 0,
             reports: Default::default(),
             folds: Default::default(),
@@ -255,6 +257,11 @@ impl Terminal {
         self.revision = self.revision.wrapping_add(1);
         self.reports.feed(bytes);
         let mut term = self.term.lock();
+        let offset = term.grid().display_offset();
+        let reading = offset > 0 && !term.mode().contains(TermMode::ALT_SCREEN);
+        if !reading {
+            self.unread_rows = 0;
+        }
         let mut start = 0;
         for (end, marker) in self
             .reports
@@ -339,6 +346,19 @@ impl Terminal {
                 Event::Title(title) => self.title = Some(title),
                 Event::ResetTitle => self.title = None,
                 _ => {}
+            }
+        }
+        if reading {
+            if term.mode().contains(TermMode::ALT_SCREEN) || term.grid().display_offset() == 0 {
+                self.unread_rows = 0;
+            } else {
+                let delta = term.grid().display_offset().saturating_sub(offset);
+                let lines = if delta == 0 && term.history_size() == 10000 {
+                    bytes.iter().filter(|b| **b == b'\n').count()
+                } else {
+                    delta
+                };
+                self.unread_rows = self.unread_rows.saturating_add(lines).min(1000);
             }
         }
     }
@@ -461,6 +481,7 @@ impl Terminal {
             grid.reset_region(first_blank..);
         }
         grid.clear_history();
+        self.unread_rows = 0;
         term.scroll_display(Scroll::Bottom);
     }
 
@@ -468,6 +489,7 @@ impl Terminal {
         if bytes.is_empty() || !self.is_connected() {
             return;
         }
+        self.unread_rows = 0;
         self.term.lock().scroll_display(Scroll::Bottom);
         if let Some(writer) = &self.writer {
             let _ = writer.write(bytes);
@@ -555,6 +577,9 @@ impl Terminal {
             delta
         };
         term.scroll_display(Scroll::Delta(delta));
+        if term.grid().display_offset() == 0 {
+            self.unread_rows = 0;
+        }
     }
 
     pub fn resize(&mut self, columns: usize, rows: usize) {
@@ -574,6 +599,7 @@ impl Terminal {
     }
 
     pub(super) fn prepare_reconnected_output(&mut self) {
+        self.unread_rows = 0;
         let mut fresh = Self::new(self.size.columns, self.size.rows);
         {
             let mut previous = self.term.lock();
@@ -689,6 +715,17 @@ mod tests {
         }
     }
 
+    #[test]
+    fn unread_when_scrolled() {
+        let mut t = Terminal::new(20, 3);
+        t.feed(b"1\r\n2\r\n3\r\n4\r\n5");
+        assert_eq!(t.unread_rows, 0);
+        t.scroll(1);
+        t.feed(b"\r\n6");
+        assert_eq!(t.unread_rows, 1);
+        t.scroll(-100000);
+        assert_eq!(t.unread_rows, 0);
+    }
     #[test]
     fn feeds_plain_text_into_the_grid() {
         let mut terminal = Terminal::new(20, 5);

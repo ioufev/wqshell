@@ -1380,6 +1380,45 @@ impl Render for TerminalView {
             .flex_1()
             .min_h_0()
             .child(emulator)
+            .when(
+                !self.mode(cx).contains(TermMode::ALT_SCREEN)
+                    && self.drag.is_none()
+                    && self.selection_toolbar.is_none()
+                    && self.find.is_none(),
+                |el| {
+                    let t = self.terminal.read(cx);
+                    let n = t.unread_rows;
+                    el.when(n > 0 && t.term().lock().grid().display_offset() > 0, |el| {
+                        let n = if n > 999 {
+                            "999+".to_string()
+                        } else {
+                            n.to_string()
+                        };
+                        el.child(
+                            h_flex()
+                                .absolute()
+                                .bottom(px(12.))
+                                .w_full()
+                                .justify_center()
+                                .child(
+                                    Button::new("terminal-unread")
+                                        .small()
+                                        .label(format!(
+                                            "↓ {n} {}",
+                                            crate::monitor::detail::tr("行新输出", "new lines")
+                                        ))
+                                        .on_click(cx.listener(|this, _, w, cx| {
+                                            this.terminal.update(cx, |term, cx| {
+                                                term.scroll(-1000000);
+                                                cx.notify()
+                                            });
+                                            this.focus(w, cx);
+                                        })),
+                                ),
+                        )
+                    })
+                },
+            )
             .children(self.find_bar(cx))
             .children(self.render_batch_output(cx))
             .into_any_element()

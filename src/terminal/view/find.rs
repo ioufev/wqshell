@@ -60,7 +60,7 @@ impl TerminalView {
             return;
         };
         self.selection_toolbar = None;
-        self.open_find(w, cx);
+        self.show_find(w, cx);
         if let Some(find) = &mut self.find {
             find.regex = false;
             find.input
@@ -70,6 +70,16 @@ impl TerminalView {
     }
 
     pub(super) fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self
+            .selected_text(cx)
+            .is_some_and(|s| !s.is_empty() && s.len() <= 4096 && !s.contains(['\r', '\n']))
+        {
+            self.find_selection(window, cx)
+        } else {
+            self.show_find(window, cx)
+        }
+    }
+    fn show_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.terminal.read(cx).folds.any() {
             self.toggle_fold(None, cx);
         }
