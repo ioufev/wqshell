@@ -375,6 +375,27 @@ pub struct TransferLog {
 }
 
 impl TransferLog {
+    pub(crate) fn tab_suffix(&self) -> String {
+        let mut suffix = String::new();
+        if let Some(t) = &self.active {
+            suffix.push_str(if t.upload { " ↑" } else { " ↓" });
+            if t.total > 0 {
+                suffix.push_str(&format!("{}%", transfer_percent(t).floor() as u32));
+            }
+        }
+        let (_, waiting) = self.interrupt_counts();
+        if waiting > 0 {
+            suffix.push_str(&format!(" +{waiting}"));
+        }
+        if !self.failed.is_empty()
+            || !self.cleanup_errors.is_empty()
+            || self.history.first().is_some_and(|r| r.error.is_some())
+        {
+            suffix.push_str(" !");
+        }
+        suffix
+    }
+
     pub(crate) fn interrupt_counts(&self) -> (usize, usize) {
         (
             usize::from(self.active.is_some()),
@@ -4852,7 +4873,27 @@ impl TransferLog {
         let active = self.active.clone();
         let idle = active.is_none();
         let limit = if compact { 3 } else { usize::MAX };
-        let history = self.history.iter().take(limit).cloned().collect::<Vec<_>>();
+        use crate::monitor::detail::tr;
+        let mut history = self
+            .history
+            .iter()
+            .take(limit)
+            .cloned()
+            .enumerate()
+            .collect::<Vec<_>>();
+        if !compact {
+            history.sort_by_key(|(_, r)| r.error.is_none());
+        }
+        let failures = history.iter().filter(|(_, r)| r.error.is_some()).count();
+        let heading = |text: &'static str| {
+            div()
+                .flex_none()
+                .pl(px(visual::TOOL_CONTENT_LEFT))
+                .py_1()
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child(text)
+        };
         let can_clear = !history.is_empty();
         let clear_log = log.clone();
         let history_log = log.clone();
@@ -4898,6 +4939,9 @@ impl TransferLog {
                 )
             })
             .map(|this| {
+                let this = this.when(!compact && !idle, |el| {
+                    el.child(heading(tr("传输中", "In progress")))
+                });
                 if let Some(transfer) = active {
                     let status = if let Some(phase) = transfer.phase_label() {
                         phase
@@ -5059,6 +5103,9 @@ impl TransferLog {
                     .min_h(px(0.))
                     .max_h(px(160.))
                     .overflow_y_scroll()
+                    .when(!compact && !self.waiting.is_empty(), |el| {
+                        el.child(heading(tr("等待中", "Queued")))
+                    })
                     .children(self.waiting.iter().take(limit).map(|task| {
                         let id = task.id;
                         let cancel = resume_log.clone();
@@ -5094,6 +5141,10 @@ impl TransferLog {
                                     }),
                             )
                     }))
+                    .when(
+                        !compact && self.pending_files.iter().any(|p| !self.scheduled(&p.job)),
+                        |el| el.child(heading(tr("待处理", "Needs attention"))),
+                    )
                     .children(
                         self.pending_files
                             .iter()
@@ -5268,195 +5319,213 @@ impl TransferLog {
                         .when(compact, |list| list.max_h(px(248.)))
                         .min_h(px(0.))
                         .overflow_y_scroll()
-                        .children(history.into_iter().enumerate().map(|(index, record)| {
-                            let direction = if record.upload {
-                                t!("Upload")
-                            } else {
-                                t!("Download")
-                            };
-                            let destination = record
-                                .download_path
-                                .as_deref()
-                                .and_then(Path::parent)
-                                .map_or_else(
-                                    || record.host.clone(),
-                                    |directory| directory.display().to_string(),
-                                );
-                            let status = if record.error.is_some() {
-                                t!("Transfer failed")
-                            } else {
-                                t!("Transfer completed")
-                            };
-                            let detail = record
-                                .error
-                                .as_ref()
-                                .map(|err| format!("{direction} · {err}"))
-                                .unwrap_or_else(|| {
-                                    format!(
-                                        "{direction} · {destination} · {} · {} · {}{}",
-                                        format_size(record.bytes),
-                                        record.finished.format("%H:%M:%S"),
-                                        if record.elapsed == 0 {
-                                            "<1s".to_string()
-                                        } else {
-                                            format_transfer_duration(record.elapsed)
-                                        },
-                                        if record.offset > 0 {
-                                            format!(
-                                                " · {}",
-                                                t!(
-                                                    "Resumed at {size}",
-                                                    size = format_size(record.offset)
-                                                )
-                                            )
-                                        } else {
-                                            String::new()
-                                        }
-                                    )
-                                });
-                            let sudo_view = if record.offer_sudo && idle && !self.file_view_elevated
-                            {
-                                self.file_view.clone()
-                            } else {
-                                None
-                            };
-                            let tooltip = format!("{}\n{detail}", record.name);
-                            let remove_log = history_log.clone();
-                            let record_id = record.id;
-                            h_flex()
-                                .id(ElementId::Name(format!("transfer-row-{index}").into()))
-                                .tooltip(move |_, cx| {
-                                    cx.new(|_| Tooltip::new(tooltip.clone())).into()
-                                })
-                                .test_support()
-                                .items_center()
-                                .gap_2()
-                                .px_3()
-                                .when(!compact, |row| row.pl(px(visual::TOOL_CONTENT_LEFT)))
-                                .py_1()
-                                .border_b_1()
-                                .border_color(visual::subtle_divider(cx))
-                                .child(
-                                    Icon::new(if record.upload {
-                                        IconName::CloudUpload
+                        .children(
+                            history
+                                .into_iter()
+                                .enumerate()
+                                .map(|(pos, (index, record))| {
+                                    let direction = if record.upload {
+                                        t!("Upload")
                                     } else {
-                                        IconName::CloudDownload
-                                    })
-                                    .xsmall()
-                                    .text_color(
-                                        if record.error.is_some() {
-                                            cx.theme().danger
+                                        t!("Download")
+                                    };
+                                    let destination = record
+                                        .download_path
+                                        .as_deref()
+                                        .and_then(Path::parent)
+                                        .map_or_else(
+                                            || record.host.clone(),
+                                            |directory| directory.display().to_string(),
+                                        );
+                                    let status = if record.error.is_some() {
+                                        t!("Transfer failed")
+                                    } else {
+                                        t!("Transfer completed")
+                                    };
+                                    let detail = record
+                                        .error
+                                        .as_ref()
+                                        .map(|err| format!("{direction} · {err}"))
+                                        .unwrap_or_else(|| {
+                                            format!(
+                                                "{direction} · {destination} · {} · {} · {}{}",
+                                                format_size(record.bytes),
+                                                record.finished.format("%H:%M:%S"),
+                                                if record.elapsed == 0 {
+                                                    "<1s".to_string()
+                                                } else {
+                                                    format_transfer_duration(record.elapsed)
+                                                },
+                                                if record.offset > 0 {
+                                                    format!(
+                                                        " · {}",
+                                                        t!(
+                                                            "Resumed at {size}",
+                                                            size = format_size(record.offset)
+                                                        )
+                                                    )
+                                                } else {
+                                                    String::new()
+                                                }
+                                            )
+                                        });
+                                    let sudo_view =
+                                        if record.offer_sudo && idle && !self.file_view_elevated {
+                                            self.file_view.clone()
                                         } else {
-                                            cx.theme().success
-                                        },
-                                    ),
-                                )
-                                .child(
-                                    v_flex()
-                                        .flex_1()
-                                        .min_w(px(0.))
-                                        .gap_0p5()
+                                            None
+                                        };
+                                    let tooltip = format!("{}\n{detail}", record.name);
+                                    let remove_log = history_log.clone();
+                                    let record_id = record.id;
+                                    let row = h_flex()
+                                        .id(ElementId::Name(format!("transfer-row-{index}").into()))
+                                        .tooltip(move |_, cx| {
+                                            cx.new(|_| Tooltip::new(tooltip.clone())).into()
+                                        })
+                                        .test_support()
+                                        .items_center()
+                                        .gap_2()
+                                        .px_3()
+                                        .when(!compact, |row| row.pl(px(visual::TOOL_CONTENT_LEFT)))
+                                        .py_1()
+                                        .border_b_1()
+                                        .border_color(visual::subtle_divider(cx))
                                         .child(
-                                            div()
-                                                .text_xs()
-                                                .overflow_hidden()
-                                                .whitespace_nowrap()
-                                                .text_ellipsis()
-                                                .child(record.name),
+                                            Icon::new(if record.upload {
+                                                IconName::CloudUpload
+                                            } else {
+                                                IconName::CloudDownload
+                                            })
+                                            .xsmall()
+                                            .text_color(if record.error.is_some() {
+                                                cx.theme().danger
+                                            } else {
+                                                cx.theme().success
+                                            }),
                                         )
                                         .child(
-                                            h_flex()
-                                                .gap_2()
-                                                .min_w_0()
-                                                .text_xs()
-                                                .text_color(cx.theme().muted_foreground)
+                                            v_flex()
+                                                .flex_1()
+                                                .min_w(px(0.))
+                                                .gap_0p5()
                                                 .child(
                                                     div()
-                                                        .flex_none()
-                                                        .text_color(if record.error.is_some() {
-                                                            cx.theme().danger
-                                                        } else {
-                                                            cx.theme().success
-                                                        })
-                                                        .child(status),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .min_w_0()
+                                                        .text_xs()
+                                                        .overflow_hidden()
                                                         .whitespace_nowrap()
                                                         .text_ellipsis()
-                                                        .child(detail),
+                                                        .child(record.name),
+                                                )
+                                                .child(
+                                                    h_flex()
+                                                        .gap_2()
+                                                        .min_w_0()
+                                                        .text_xs()
+                                                        .text_color(cx.theme().muted_foreground)
+                                                        .child(
+                                                            div()
+                                                                .flex_none()
+                                                                .text_color(
+                                                                    if record.error.is_some() {
+                                                                        cx.theme().danger
+                                                                    } else {
+                                                                        cx.theme().success
+                                                                    },
+                                                                )
+                                                                .child(status),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .min_w_0()
+                                                                .whitespace_nowrap()
+                                                                .text_ellipsis()
+                                                                .child(detail),
+                                                        ),
                                                 ),
-                                        ),
-                                )
-                                .when_some(sudo_view, |row, view| {
-                                    row.child(
-                                        Button::new(("transfer-sudo", index))
-                                            .ghost()
-                                            .xsmall()
-                                            .label("sudo")
-                                            .tooltip(t!("Switch file window to root"))
-                                            .on_click(move |_, window, cx| {
-                                                let _ = view.update(cx, |this, cx| {
-                                                    if !this.sftp.is_elevated() {
-                                                        this.switch_file_identity(
-                                                            None,
-                                                            window.window_handle(),
-                                                            cx,
-                                                        );
-                                                    }
-                                                });
-                                            }),
-                                    )
-                                })
-                                .when_some(record.download_path, |row, path| {
-                                    let folder = path.parent().map(Path::to_path_buf);
-                                    row.child(
-                                        Button::new(("open-downloaded-file", index))
-                                            .tool()
-                                            .xsmall()
-                                            .icon(IconName::ExternalLink)
-                                            .tooltip(t!("Open downloaded file"))
-                                            .accessibility_label(t!("Open downloaded file"))
-                                            .on_click(move |_, window, cx| {
-                                                if path.is_file() {
-                                                    cx.open_with_system(&path);
-                                                } else {
-                                                    window.push_notification(
+                                        )
+                                        .when_some(sudo_view, |row, view| {
+                                            row.child(
+                                                Button::new(("transfer-sudo", index))
+                                                    .ghost()
+                                                    .xsmall()
+                                                    .label("sudo")
+                                                    .tooltip(t!("Switch file window to root"))
+                                                    .on_click(move |_, window, cx| {
+                                                        let _ = view.update(cx, |this, cx| {
+                                                            if !this.sftp.is_elevated() {
+                                                                this.switch_file_identity(
+                                                                    None,
+                                                                    window.window_handle(),
+                                                                    cx,
+                                                                );
+                                                            }
+                                                        });
+                                                    }),
+                                            )
+                                        })
+                                        .when_some(record.download_path, |row, path| {
+                                            let folder = path.parent().map(Path::to_path_buf);
+                                            row.child(
+                                                Button::new(("open-downloaded-file", index))
+                                                    .tool()
+                                                    .xsmall()
+                                                    .icon(IconName::ExternalLink)
+                                                    .tooltip(t!("Open downloaded file"))
+                                                    .accessibility_label(t!("Open downloaded file"))
+                                                    .on_click(move |_, window, cx| {
+                                                        if path.is_file() {
+                                                            cx.open_with_system(&path);
+                                                        } else {
+                                                            window.push_notification(
                                                         t!("Downloaded file no longer exists."),
                                                         cx,
                                                     );
-                                                }
-                                            }),
-                                    )
-                                    .when_some(
-                                        folder,
-                                        |row, folder| {
-                                            row.child(open_download_folder_button(
-                                                ("open-download-directory", index),
+                                                        }
+                                                    }),
+                                            )
+                                            .when_some(
                                                 folder,
-                                                false,
-                                                cx,
-                                            ))
-                                        },
-                                    )
-                                })
-                                .child(
-                                    Button::new(("remove-transfer", index))
-                                        .ghost()
-                                        .xsmall()
-                                        .icon(IconName::X)
-                                        .tooltip(t!("Remove from history"))
-                                        .accessibility_label(t!("Remove from history"))
-                                        .on_click(move |_, _, cx| {
-                                            remove_log.update(cx, |log, cx| {
-                                                log.history.retain(|r| r.id != record_id);
-                                                cx.notify();
-                                            });
-                                        }),
-                                )
-                                .into_any_element()
-                        })),
+                                                |row, folder| {
+                                                    row.child(open_download_folder_button(
+                                                        ("open-download-directory", index),
+                                                        folder,
+                                                        false,
+                                                        cx,
+                                                    ))
+                                                },
+                                            )
+                                        })
+                                        .child(
+                                            Button::new(("remove-transfer", index))
+                                                .ghost()
+                                                .xsmall()
+                                                .icon(IconName::X)
+                                                .tooltip(t!("Remove from history"))
+                                                .accessibility_label(t!("Remove from history"))
+                                                .on_click(move |_, _, cx| {
+                                                    remove_log.update(cx, |log, cx| {
+                                                        log.history.retain(|r| r.id != record_id);
+                                                        cx.notify();
+                                                    });
+                                                }),
+                                        )
+                                        .into_any_element();
+                                    if !compact && (pos == 0 || pos == failures) {
+                                        v_flex()
+                                            .flex_none()
+                                            .child(heading(if pos < failures {
+                                                tr("失败记录", "Failed")
+                                            } else {
+                                                tr("已完成", "Completed")
+                                            }))
+                                            .child(row)
+                                            .into_any_element()
+                                    } else {
+                                        row
+                                    }
+                                }),
+                        ),
                 )
             })
             .when(compact && self.waiting.len() > limit, |list| {

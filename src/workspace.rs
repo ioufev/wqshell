@@ -790,6 +790,7 @@ struct ToolState {
     session_split: Option<Entity<ResizableState>>,
     active: ToolKind,
     transfers: Option<Entity<TransferLog>>,
+    transfer_watch: Option<Subscription>,
     terminal: Option<Entity<Terminal>>,
     processes: RemoteToolOutput,
     network: RemoteToolOutput,
@@ -2365,6 +2366,11 @@ impl Workspace {
                     .transfers
                     .get_or_insert_with(|| cx.new(|_| TransferLog::default()));
             }
+            if state.transfer_watch.is_none()
+                && let Some(log) = &state.transfers
+            {
+                state.transfer_watch = Some(cx.observe(log, |_, _, cx| cx.notify()));
+            }
             if kind != ToolKind::Processes {
                 state.process_refresh = None;
             }
@@ -3546,6 +3552,7 @@ impl Workspace {
                     tools_hidden: state.tools_hidden,
                     session_split: state.session_split.take(),
                     transfers: state.transfers.take(),
+                    transfer_watch: state.transfer_watch.take(),
                     favorites_only: state.favorites_only,
                     history_filter: state.history_filter.take(),
                     history_subscription: state.history_subscription.take(),
@@ -3655,6 +3662,11 @@ impl Workspace {
                     .transfers
                     .get_or_insert_with(|| cx.new(|_| TransferLog::default()))
                     .clone();
+                if state.transfer_watch.is_none()
+                    && let Some(log) = &state.transfers
+                {
+                    state.transfer_watch = Some(cx.observe(log, |_, _, cx| cx.notify()));
+                }
                 let previous_path = state.reconnect_files_path.take();
                 let reveal = state.pending_reveal.take();
                 let resume = std::mem::take(&mut state.resume_file_transfer);
@@ -5941,12 +5953,25 @@ impl Workspace {
             };
         let rem = window.rem_size().as_f32();
         let text = window.text_style();
+        let suffix = self
+            .tool_states
+            .get(&tab_id)
+            .and_then(|s| s.transfers.as_ref())
+            .map(|l| l.read(cx).tab_suffix())
+            .unwrap_or_default();
+        let tool_label = |kind: ToolKind| {
+            let mut label = kind.label().into_owned();
+            if kind == ToolKind::Transfers {
+                label.push_str(&suffix);
+            }
+            label
+        };
         let widths = available
             .iter()
             .copied()
             .filter(|k| *k == active || !k.hidden(&self.hidden_tool_tabs))
             .map(|kind| {
-                let label = kind.label().into_owned();
+                let label = tool_label(kind);
                 let run = TextRun {
                     len: label.len(),
                     font: text.font(),
@@ -5993,7 +6018,7 @@ impl Workspace {
                     } else {
                         cx.theme().muted_foreground
                     }))
-                    .child(div().whitespace_nowrap().child(kind.label()))
+                    .child(div().whitespace_nowrap().child(tool_label(kind)))
                     .map(|tab| {
                         if !kind.optional() {
                             return tab.into_any_element();
