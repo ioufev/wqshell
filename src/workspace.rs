@@ -4562,7 +4562,7 @@ impl Workspace {
         };
         let connected = matches!(&tab.state, TabState::Open(view) if view.read(cx).terminal.read(cx).is_connected());
         let menu = menu.item(
-            PopupMenuItem::new(t!("Persistent sessions (tmux)"))
+            PopupMenuItem::new(t!("Persistent terminal"))
                 .icon(Icon::new(IconName::Terminal))
                 .disabled(!connected)
                 .on_click(move |_, w, cx| {
