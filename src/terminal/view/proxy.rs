@@ -146,6 +146,16 @@ impl TerminalView {
         });
     }
 
+    pub(crate) fn visible_directory(&self, cx: &App) -> Option<String> {
+        let view = self.proxy_shell.as_ref().map_or(self, |p| p.view.read(cx));
+        let terminal = view.terminal.read(cx);
+        if !terminal.is_connected() || view.mode(cx).contains(TermMode::ALT_SCREEN) {
+            return None;
+        }
+        let (_, path) = terminal.reported_directory()?;
+        (path.starts_with('/') && !path.chars().any(char::is_control)).then(|| path.to_owned())
+    }
+
     pub(crate) fn directory_query(
         &self,
         cx: &App,

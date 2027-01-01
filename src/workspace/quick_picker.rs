@@ -49,10 +49,16 @@ impl Workspace {
             .enumerate()
         {
             seen.insert(t.host.id.as_str());
+            let dir = if let TabState::Open(v) = &t.state {
+                v.read(cx).visible_directory(cx)
+            } else {
+                None
+            };
+            let dir = dir.map(|path| format!(" · {path}")).unwrap_or_default();
             add(
                 &t.host,
                 t.label(),
-                &format!("{} {}", tr("终端", "Terminal"), i + 1),
+                &format!("{} {}{dir}", tr("终端", "Terminal"), i + 1),
                 Target::Session(t.id),
             );
         }
@@ -207,7 +213,7 @@ impl QuickPicker {
             cx.notify();
         }
     }
-    fn choose(&self, index: usize, w: &mut Window, cx: &mut Context<Self>) {
+    fn choose(&self, index: usize, duplicate: bool, w: &mut Window, cx: &mut Context<Self>) {
         let Some(row) = self.filtered.get(index).and_then(|i| self.rows.get(*i)) else {
             return;
         };
@@ -215,7 +221,11 @@ impl QuickPicker {
         let _ = self.owner.update(cx, |ws, cx| match &row.target {
             Target::Session(id) => {
                 if let Some(i) = ws.terminal_index_by_id(*id) {
-                    ws.activate_tab(i, cx)
+                    if duplicate {
+                        ws.open_terminal(ws.tabs[i].host.clone(), cx)
+                    } else {
+                        ws.activate_tab(i, cx)
+                    }
                 }
             }
             Target::Saved(id) => {
@@ -260,7 +270,7 @@ impl Render for QuickPicker {
                                 .child(r.detail.clone()),
                         )
                         .on_click(move |_, w, cx| {
-                            handle.update(cx, |this, cx| this.choose(i, w, cx))
+                            handle.update(cx, |this, cx| this.choose(i, false, w, cx))
                         })
                 })
                 .collect::<Vec<_>>()
@@ -272,9 +282,9 @@ impl Render for QuickPicker {
             .gap_2()
             .capture_action(cx.listener(|this, _: &MoveDown, _, cx| this.step(true, cx)))
             .capture_action(cx.listener(|this, _: &MoveUp, _, cx| this.step(false, cx)))
-            .capture_action(cx.listener(|this, _: &Enter, w, cx| {
+            .capture_action(cx.listener(|this, event: &Enter, w, cx| {
                 cx.stop_propagation();
-                this.choose(this.selected, w, cx);
+                this.choose(this.selected, event.shift, w, cx);
             }))
             .capture_action(|_: &Escape, w, cx| {
                 cx.stop_propagation();
@@ -289,5 +299,21 @@ impl Render for QuickPicker {
                 }))
             })
             .child(list)
+            .when(
+                self.filtered
+                    .get(self.selected)
+                    .is_some_and(|i| matches!(self.rows[*i].target, Target::Session(_))),
+                |el| {
+                    el.child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(tr(
+                                "Enter 切换终端 · Shift+Enter 新建会话",
+                                "Enter to switch · Shift+Enter for a new session",
+                            )),
+                    )
+                },
+            )
     }
 }

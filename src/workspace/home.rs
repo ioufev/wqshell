@@ -144,6 +144,42 @@ impl Workspace {
                             .child(home_wordmark(cx.theme().is_dark())),
                     ),
             )
+            .child(
+                h_flex().justify_center().mb_3().child(
+                    h_flex()
+                        .id("home-quick-connect")
+                        .test_support()
+                        .cursor_pointer()
+                        .w_full()
+                        .max_w(px(440.))
+                        .h(px(36.))
+                        .px_3()
+                        .gap_2()
+                        .rounded_lg()
+                        .border_1()
+                        .border_color(visual::divider(cx))
+                        .bg(visual::surface(cx))
+                        .hover(|s| s.bg(visual::hover(cx)))
+                        .text_color(cx.theme().muted_foreground)
+                        .child(Icon::new(IconName::Search).small())
+                        .child(div().flex_1().child(crate::monitor::detail::tr(
+                            "快速连接 · 搜索主机或终端",
+                            "Quick connect · Search hosts or terminals",
+                        )))
+                        .when_some(
+                            crate::shortcuts::SHORTCUTS
+                                .iter()
+                                .find(|k| k.id == "quick-connect")
+                                .and_then(|k| k.keys(&self.shortcut_overrides)),
+                            |el, keys| {
+                                el.child(div().text_xs().child(
+                                    keys.replace("cmd-", "⌘").replace('-', "+").to_uppercase(),
+                                ))
+                            },
+                        )
+                        .on_click(cx.listener(|this, _, w, cx| this.quick_picker(None, w, cx))),
+                ),
+            )
             .children(self.previous_session_card(cx))
             .child(
                 h_flex()
