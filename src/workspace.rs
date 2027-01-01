@@ -3794,6 +3794,10 @@ impl Workspace {
         cx: &mut App,
     ) {
         view.update(cx, |view, _| {
+            let locate = workspace.clone();
+            view.locate_upload = Some(Rc::new(move |path, w, cx| {
+                let _ = locate.update(cx, |ws, cx| ws.reveal_host_path(terminal_id, path, w, cx));
+            }));
             let reconnect_workspace = workspace.clone();
             view.set_reconnect_files(Rc::new(move |cx| {
                 let _ = reconnect_workspace.update(cx, |this, cx| {
@@ -5288,6 +5292,15 @@ impl Workspace {
         );
         use crate::monitor::detail::tr;
         let mut full_name = full_name;
+        let task = self
+            .tool_states
+            .get(&tab_id)
+            .and_then(|s| s.transfers.as_ref())
+            .map(|l| l.read(cx).tab_suffix())
+            .unwrap_or_default();
+        if !task.is_empty() {
+            full_name.push_str(&format!("\n{}{task}", t!("Transfers")));
+        }
         if tab.alias.is_some() {
             full_name.push_str(&format!(" · {}", tab.default_label()));
         }
@@ -5390,6 +5403,7 @@ impl Workspace {
                     .size(px(if compact { 8. } else { 16. }))
                     .rounded_sm()
                     .bg(status_color.opacity(0.14))
+                    .when(!active&&!task.is_empty(),|el|el.relative().child(div().absolute().top(px(-2.)).right(px(-2.)).size(px(6.)).rounded_full().bg(if task.contains('!'){cx.theme().danger}else{cx.theme().primary})))
                     .flex()
                     .items_center()
                     .justify_center()
@@ -6152,13 +6166,7 @@ impl Workspace {
             .and_then(|s| s.transfers.as_ref())
             .map(|l| l.read(cx).tab_suffix())
             .unwrap_or_default();
-        let tool_label = |kind: ToolKind| {
-            let mut label = kind.label().into_owned();
-            if kind == ToolKind::Transfers {
-                label.push_str(&suffix);
-            }
-            label
-        };
+        let tool_label = |kind: ToolKind| kind.label().into_owned();
         let widths = available
             .iter()
             .copied()
@@ -6206,11 +6214,60 @@ impl Workspace {
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.activate_tool(tab_id, kind, window, cx);
                     }))
-                    .child(Icon::new(kind.icon()).xsmall().text_color(if selected {
-                        selected_color
-                    } else {
-                        cx.theme().muted_foreground
-                    }))
+                    .when_else(
+                        kind == ToolKind::Transfers && !suffix.is_empty(),
+                        |el| {
+                            let progress = self
+                                .tool_states
+                                .get(&tab_id)
+                                .and_then(|s| s.transfers.as_ref())
+                                .and_then(|l| l.read(cx).tab_progress());
+                            let mut hint = format!("{}{suffix}", kind.label());
+                            if let Some((_, ref info)) = progress {
+                                hint.push_str(&format!("\n{info}"));
+                            }
+                            let el = el.tooltip(move |_, cx| {
+                                cx.new(|_| gpui_kit::component::tooltip::Tooltip::new(hint.clone()))
+                                    .into()
+                            });
+                            if let Some((percent, _)) = progress {
+                                el.child(
+                                    gpui_kit::component::progress::ProgressCircle::new(
+                                        "tool-transfer-progress",
+                                    )
+                                    .with_size(px(12.))
+                                    .flex_none()
+                                    .value(percent)
+                                    .color(
+                                        if suffix.contains('!') {
+                                            cx.theme().danger
+                                        } else {
+                                            cx.theme().primary
+                                        },
+                                    ),
+                                )
+                            } else {
+                                el.child(
+                                    div()
+                                        .w(px(12.))
+                                        .text_xs()
+                                        .text_color(cx.theme().danger)
+                                        .child(if suffix.contains('!') { "!" } else { "…" }),
+                                )
+                            }
+                        },
+                        |el| {
+                            el.child(
+                                Icon::new(kind.icon())
+                                    .size(px(12.))
+                                    .text_color(if selected {
+                                        selected_color
+                                    } else {
+                                        cx.theme().muted_foreground
+                                    }),
+                            )
+                        },
+                    )
                     .child(div().whitespace_nowrap().child(tool_label(kind)))
                     .map(|tab| {
                         if !kind.optional() {

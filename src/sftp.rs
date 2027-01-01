@@ -309,6 +309,7 @@ impl TransferProgress {
 
 #[derive(Clone)]
 struct TransferRecord {
+    uploaded_path: Option<String>,
     id: u64,
     name: String,
     host: String,
@@ -376,6 +377,14 @@ pub struct TransferLog {
 }
 
 impl TransferLog {
+    pub(crate) fn tab_progress(&self) -> Option<(f32, String)> {
+        self.active.as_ref().map(|t| {
+            (
+                transfer_percent(t) as f32,
+                format!("{} · {}", t.name, t.rate_label()),
+            )
+        })
+    }
     pub(crate) fn tab_suffix(&self) -> String {
         let mut suffix = String::new();
         if let Some(t) = &self.active {
@@ -679,6 +688,7 @@ impl TransferLog {
         self.history.insert(
             0,
             TransferRecord {
+                uploaded_path: None,
                 id,
                 name: active.name,
                 host: active.host,
@@ -931,6 +941,7 @@ pub struct SftpView {
     change_download_directory: Option<ChangeDownloadDirectory>,
     pub(crate) log_terminal: Option<Rc<dyn Fn(&App) -> Option<Entity<crate::terminal::Terminal>>>>,
     pub(crate) directory_query: Option<DirectoryQuery>,
+    pub(crate) locate_upload: Option<Rc<dyn Fn(String, &mut Window, &mut App)>>,
     pub(crate) show_transfers: Option<ShowTransfers>,
     open_folder_in_terminal: Option<OpenFolderInTerminal>,
     download_directory: std::path::PathBuf,
@@ -1000,6 +1011,7 @@ impl SftpView {
             change_download_directory: None,
             log_terminal: None,
             directory_query: None,
+            locate_upload: None,
             show_transfers: None,
             open_folder_in_terminal: None,
             download_directory: crate::settings::Settings::default().download_directory,
@@ -3403,6 +3415,12 @@ impl SftpView {
         if let Some(id) = transfer_id {
             self.transfers.update(cx, |log, cx| {
                 log.finish(id, bytes, error, offer_sudo);
+                if upload
+                    && result.is_ok()
+                    && let Some(record) = log.history.first_mut().filter(|r| r.id == id)
+                {
+                    record.uploaded_path = Some(join_posix(&refresh_path, &record.name));
+                }
                 cx.spawn(async move |log, cx| {
                     cx.background_executor()
                         .timer(std::time::Duration::from_secs(2))
@@ -5718,8 +5736,11 @@ impl TransferLog {
                                                     }),
                                             )
                                         })
+                                        .when_some(record.uploaded_path.zip(self.file_view.as_ref().and_then(WeakEntity::upgrade).and_then(|v|v.read(cx).locate_upload.clone())),|row,(path,locate)|{
+ row.child(Button::new(("locate-upload",index)).tool().xsmall().icon(IconName::FolderOpen).tooltip(tr("定位远端文件","Show in remote files")).disabled(!idle).on_click(move|_,w,cx|locate(path.clone(),w,cx)))
+ })
                                         .when_some(record.download_path, |row, path| {
-                                            let folder = path.parent().map(Path::to_path_buf);
+                                            let reveal=path.clone();
                                             row.child(
                                                 Button::new(("open-downloaded-file", index))
                                                     .tool()
@@ -5738,17 +5759,7 @@ impl TransferLog {
                                                         }
                                                     }),
                                             )
-                                            .when_some(
-                                                folder,
-                                                |row, folder| {
-                                                    row.child(open_download_folder_button(
-                                                        ("open-download-directory", index),
-                                                        folder,
-                                                        false,
-                                                        cx,
-                                                    ))
-                                                },
-                                            )
+.child(Button::new(("open-download-directory",index)).tool().xsmall().icon(IconName::FolderOpen).tooltip(tr("在文件夹中显示","Show in folder")).on_click(move|_,w,cx|{if reveal.exists(){cx.reveal_path(&reveal)}else{w.push_notification(t!("Downloaded file no longer exists."),cx)}}))
                                         })
                                         .child(
                                             Button::new(("remove-transfer", index))
