@@ -36,7 +36,7 @@ use crate::{
 };
 
 const RESULT_LIMIT: usize = 512 * 1024;
-const ACTION_WIDTH: f32 = 450.;
+const ACTION_WIDTH: f32 = 112.;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Lifecycle {
@@ -2525,13 +2525,41 @@ impl DockerOverview {
             port_width,
         ] = self.container_widths;
         let busy = self.busy;
-        let has_menu = !busy
-            && ((!actions.is_empty() && !self.elevated)
-                || (!published.is_empty() && forward.is_some()));
-        let context_id = id.clone();
+        let start = actions.contains(&Lifecycle::Start);
+        let start_target = target.clone();
+        let shell = target.clone();
+        let group = format!("docker-actions-{id}");
         let right_id = id.clone();
-        let owner = view.clone();
+        let selected = self.selected.as_ref() == Some(&id);
         let action_menu = move |menu: PopupMenu, _: &mut Window, _: &mut Context<PopupMenu>| {
+            let owner = view.clone();
+            let details = details_id.clone();
+            let mut menu =
+                menu.item(PopupMenuItem::new(t!("Details")).on_click(move |_, w, cx| {
+                    let _ =
+                        owner.update(cx, |v, cx| v.open_container_details(details.clone(), w, cx));
+                }));
+            if running && let Some((engine, instance, container)) = files_target.clone() {
+                let open = open_files.clone();
+                menu = menu.item(PopupMenuItem::new(t!("Container files")).on_click(
+                    move |_, w, cx| {
+                        open(
+                            engine,
+                            instance.clone(),
+                            container.clone(),
+                            Destination::Container(None),
+                            w,
+                            cx,
+                        )
+                    },
+                ));
+            }
+            if running && let Some(t) = shell.clone() {
+                menu = menu.item(
+                    PopupMenuItem::new(t!("Shell options"))
+                        .on_click(move |_, w, cx| docker_session::enter(t.clone(), true, w, cx)),
+                );
+            }
             let menu = if let Some(open) = &forward {
                 crate::forward_target::menu(menu, &published, open)
             } else {
@@ -2558,7 +2586,7 @@ impl DockerOverview {
             })
         };
         h_flex()
-            .id(SharedString::from(format!("docker-container-{id}")))
+            .id(SharedString::from(format!("docker-container-{id}"))).group(group.as_str())
             .test_support()
             .h(px(36.))
             .flex_none()
@@ -2656,101 +2684,28 @@ impl DockerOverview {
             .child(Self::table_cell(port_width, ports))
             .child(
                 h_flex()
-                    .w(px(ACTION_WIDTH))
-                    .flex_none()
-                    .gap_1()
-                    .px_2()
-                    .child(
-                        Button::new("docker-row-details")
-                            .small()
-                            .tool()
-                            .label(t!("Details"))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                cx.stop_propagation();
-                                this.open_container_details(details_id.clone(), window, cx);
-                            })),
-                    )
-                    .child(
-                        Button::new(SharedString::from(format!(
-                            "docker-row-files-{}",
-                            container.id
-                        )))
-                        .small()
-                        .tool_action(IconName::FolderOpen, !running || files_target.is_none())
-                        .label(t!("Container files"))
-                        .on_click(move |_, window, cx| {
+                    .w(px(ACTION_WIDTH)).flex_none().gap_1().px_2().justify_end()
+                    .when(!selected,|el|el.opacity(0.).group_hover(group.as_str(),|s|s.opacity(1.)))
+                    .when(self.elevated,|el|el.child(Button::new("docker-access-info").tool().small().icon(IconName::CircleAlert)
+                        .tooltip(crate::monitor::detail::tr("sudo 查看模式，仅提供详情及可用的浏览操作","sudo inspection mode. Only details and available browsing actions are supported."))))
+                    .when(!self.elevated,|el|el.child(Button::new("docker-row-logs").small().tool_action(IconName::File,direct.is_none()||busy)
+                        .tooltip(t!("Logs")).on_click(move|_,w,cx|{
                             cx.stop_propagation();
-                            if let Some((engine, instance, container)) = &files_target {
-                                open_files(
-                                    *engine,
-                                    instance.clone(),
-                                    container.clone(),
-                                    Destination::Container(None),
-                                    window,
-                                    cx,
-                                );
-                            }
-                        }),
-                    )
-                    .child(Self::log_button(direct.clone()))
-                    .child(
-                        Button::new("docker-row-shell")
-                            .small()
-                            .tool()
-                            .label(t!("Enter container"))
-                            .disabled(!running || self.elevated)
-                            .on_click(move |_, window, cx| {
-                                cx.stop_propagation();
-                                if let Some(target) = direct.clone() {
-                                    docker_session::enter(target, false, window, cx);
-                                }
-                            }),
-                    )
-                    .child(
-                        Button::new("docker-row-shell-options")
-                            .small()
-                            .tool()
-                            .icon(IconName::ChevronDown)
-                            .tooltip(t!("Shell options"))
-                            .disabled(!running || self.elevated)
-                            .on_click(move |_, window, cx| {
-                                cx.stop_propagation();
-                                if let Some(target) = target.clone() {
-                                    docker_session::enter(target, true, window, cx);
-                                }
-                            }),
-                    )
-                    .child(
-                        Button::new("docker-row-more")
-                            .small()
-                            .tool()
-                            .label("⋯")
-                            .tooltip(t!("More"))
-                            .disabled(!has_menu)
-                            .dropdown_menu(action_menu.clone()),
-                    ),
+                            if let Some(t)=direct.clone() && let Err(e)=docker_session::logs(t,cx){w.push_notification(e.to_string(),cx);}
+                        })))
+                    .when(running&&!self.elevated,|el|el.child(Button::new("docker-row-shell").small().tool_action(IconName::Terminal,target.is_none()||busy)
+                        .tooltip(t!("Enter container")).on_click(move|_,w,cx|{
+                            cx.stop_propagation();
+                            if let Some(t)=target.clone(){docker_session::enter(t,false,w,cx);}
+                        })))
+                    .when(start&&!self.elevated,|el|el.child(Button::new("docker-row-start").small().tool_action(IconName::Play,start_target.is_none()||busy)
+                        .tooltip(t!("Start container")).on_click(cx.listener(move|this,_,w,cx|{
+                            cx.stop_propagation();
+                            if let Some(t)=start_target.clone(){this.request_lifecycle(Lifecycle::Start,t,w,cx);}
+                        }))))
+                    .child(Button::new("docker-row-more").small().tool().label("⋯").tooltip(t!("More")).disabled(busy).dropdown_menu(action_menu.clone())),
             )
-            .context_menu(move |menu, window, cx| {
-                if busy {
-                    return menu;
-                }
-                let owner = owner.clone();
-                let id = context_id.clone();
-                let menu =
-                    menu.item(PopupMenuItem::new(t!("Details")).on_click(move |_, w, cx| {
-                        let id = id.clone();
-                        let owner = owner.clone();
-                        w.defer(cx, move |w, cx| {
-                            let _ =
-                                owner.update(cx, |this, cx| this.open_container_details(id, w, cx));
-                        });
-                    }));
-                if has_menu {
-                    action_menu(menu, window, cx)
-                } else {
-                    menu
-                }
-            })
+            .context_menu(move|menu,w,cx|if busy{menu}else{action_menu(menu,w,cx)})
             .into_any_element()
     }
 
@@ -4439,7 +4394,19 @@ esac
             window.render_frame(cx);
             assert!(window.try_find("docker-container-container-id").is_some());
             assert!(window.try_find("docker-inspection").is_none());
-            window.click("docker-row-files-container-id", cx);
+            window.right_click("docker-container-container-id", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.press("down", cx);
+            window.press("down", cx);
+            window.press("enter", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(handle.into(),|_,window,cx|{
             assert!(opened.replace(false));
             window.render_frame(cx);
             assert!(window.try_find("docker-inspection").is_none());
