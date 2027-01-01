@@ -5033,9 +5033,18 @@ fn connection_manager_returns_after_deselecting_a_host(cx: &mut TestAppContext) 
         assert_eq!(window.find("home-brand").label(), Some("WqShell"));
         assert!(window.find(format!("recent-{}", host.id)).visible());
         window.right_click(format!("recent-{}", host.id), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
+        assert!(window.try_find("popup-menu").is_some());
         window.press("down", cx);
         window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
         assert!(window.try_find(format!("recent-{}", host.id)).is_none());
         assert!(saved.recent_host_ids().unwrap().is_empty());

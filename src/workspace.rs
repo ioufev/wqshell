@@ -10524,9 +10524,9 @@ mod tests {
             assert!(window.find("controls-popup").visible());
             let highlight = window.find("quick-highlight").bounds();
             assert!(window.try_find("quick-address").is_none());
-            let address = window.find("quick-sync-trigger").bounds();
-            assert!(highlight.right() < address.left());
-            assert_eq!(highlight.top(), address.top());
+            let sync = window.find("quick-sync-trigger").bounds();
+            assert!(highlight.right() < sync.left());
+            assert_eq!(highlight.top(), sync.top());
             assert!(
                 window.try_find("quick-brightness").is_some()
                     ^ window.try_find("quick-opacity").is_some()
@@ -10547,6 +10547,10 @@ mod tests {
             window.click("quick-sync-back", cx);
             window.render_frame(cx);
             assert!(window.try_find("sync-popup").is_none());
+            assert!(window.find("controls-popup").visible());
+            window.click("quick-controls-trigger", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("controls-popup").is_none());
         })
         .unwrap();
     }

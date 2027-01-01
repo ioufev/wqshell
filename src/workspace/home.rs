@@ -107,6 +107,12 @@ impl Workspace {
 
     pub(super) fn render_home(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let panel = self.host_panel.clone();
+        let sidebar = if self.sidebar_visible() {
+            self.workspace_sidebar_width
+        } else {
+            px(0.)
+        };
+        let narrow = window.viewport_size().width - sidebar < px(620.);
         let content = v_flex()
             .w_full()
             .max_w(px(680.))
@@ -157,7 +163,9 @@ impl Workspace {
                         Button::new("home-manager")
                             .outline()
                             .icon(IconName::Server)
-                            .label(t!("Connection manager"))
+                            .accessibility_label(t!("Connection manager"))
+                            .when(narrow, |b| b.tooltip(t!("Connection manager")))
+                            .when(!narrow, |b| b.label(t!("Connection manager")))
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.open_manager(window, cx)),
                             ),
@@ -166,7 +174,9 @@ impl Workspace {
                         Button::new("home-new-host")
                             .primary()
                             .icon(IconName::Plus)
-                            .label(t!("New host"))
+                            .accessibility_label(t!("New host"))
+                            .when(narrow, |b| b.tooltip(t!("New host")))
+                            .when(!narrow, |b| b.label(t!("New host")))
                             .on_click(move |_, window, cx| {
                                 crate::host_dialog::open_new(window, cx, panel.clone())
                             }),
@@ -200,13 +210,15 @@ impl Workspace {
                 .iter()
                 .filter_map(|id| hosts.saved_host(id))
                 .collect::<Vec<_>>();
-            content.child(div().grid().grid_cols(if recent.len() > 1 { 2 } else { 1 }).gap_2().w_full()
+            content.child(div().grid().grid_cols(if !narrow && recent.len() > 1 { 2 } else { 1 }).gap_2().w_full()
                 .when(recent.is_empty(), |list| list.child(div().col_span_full().p_6()
                     .rounded_lg().bg(visual::surface(cx)).text_sm().text_color(cx.theme().muted_foreground)
                     .child(t!("No recent connections. Double-click a host in the sidebar or create a new one."))))
                 .children(recent.into_iter().map(|host| {
                     let host = host.clone();
-                    let id=host.id.clone();let owner=cx.entity().downgrade();let subtitle = if hosts.show_host_address {
+                    let id = host.id.clone();
+                    let owner = cx.entity().downgrade();
+                    let subtitle = if hosts.show_host_address {
                         format!("{}@{}:{}", host.username, host.address, host.port)
                     } else { host.username.clone() };
                     h_flex().id(ElementId::Name(format!("recent-{}",host.id).into())).test_support()
@@ -219,7 +231,14 @@ impl Workspace {
                             .child(div().truncate().text_xs().text_color(cx.theme().muted_foreground).child(subtitle)))
                         .child(Icon::new(IconName::ChevronRight).small().text_color(cx.theme().muted_foreground))
                         .on_click(cx.listener(move |this,_,_,cx| this.open_terminal(host.clone(),cx)))
-.context_menu(move|menu,_,_|{let owner=owner.clone();let id=id.clone();menu.item(PopupMenuItem::new(crate::monitor::detail::tr("从最近连接移除","Remove from recent connections")).on_click(move|_,w,cx|{let _=owner.update(cx,|ws,cx|ws.forget_recent(Some(&id),w,cx));}))})
+                        .context_menu(move |menu, _, _| {
+                            let owner = owner.clone();
+                            let id = id.clone();
+                            let label = crate::monitor::detail::tr("从最近连接移除", "Remove from recent connections");
+                            menu.item(PopupMenuItem::new(label).on_click(move |_, w, cx| {
+                                let _ = owner.update(cx, |ws, cx| ws.forget_recent(Some(&id), w, cx));
+                            }))
+                        })
                 })))
         };
         div()
@@ -260,7 +279,7 @@ impl Workspace {
                         div()
                             .id("manager-dialog")
                             .test_support()
-                            .h((size.height - px(160.)).min(px(700.)))
+                            .h((size.height - px(160.)).clamp(px(120.), px(700.)))
                             .w_full()
                             .child(panel.clone()),
                     )

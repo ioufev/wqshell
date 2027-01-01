@@ -3533,7 +3533,7 @@ impl SftpView {
             .border_color(visual::subtle_divider(cx))
             .child({
                 self.path_field(cx)
-})
+            })
             .child({
                 let root = self.sftp.is_elevated();
                 let login_is_root = self.host.username == "root";
@@ -3638,7 +3638,8 @@ impl SftpView {
                             })),
                     )
                     .content(render_transfer_popover(
-self.show_transfers.clone(),                        self.transfers.clone(),
+                        self.show_transfers.clone(),
+                        self.transfers.clone(),
                         self.download_directory.clone(),
                         self.change_download_directory.clone(),
                         cx,

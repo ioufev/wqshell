@@ -708,6 +708,14 @@ pub(super) fn show_pid(
 mod tests {
     use super::{list, parse};
     #[test]
+    fn linked_timer_is_reported_only_for_timer_triggers() {
+        let rows = parse(
+            "Id=night.service\nTriggeredBy=night.socket sync.timer\n\nId=web.service\nTriggeredBy=web.socket",
+        );
+        assert_eq!(rows[0].timer(), Some("sync.timer"));
+        assert_eq!(rows[1].timer(), None);
+    }
+    #[test]
     fn states() {
         let rows = parse(
             "Id=web@1.service\nMainPID=43\nActiveState=active\nSubState=running\nCanReload=yes\nFragmentPath=/etc/systemd/system/web.service\n\nId=-evil.service\n\nId=a.service;id\n",

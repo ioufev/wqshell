@@ -159,7 +159,8 @@ impl Workspace {
                 let Some(workspace) = owner.upgrade() else {
                     return div().into_any_element();
                 };
-                let this = workspace.read(cx);let sync=this.quick.sync_page;
+                let this = workspace.read(cx);
+                let sync = this.quick.sync_page;
                 let popup = cx.entity().downgrade();
                 let proxy_popup=popup.clone();
                 let settings_owner = workspace.clone();
@@ -186,8 +187,15 @@ impl Workspace {
                     .text_sm();
                 let title = div().font_weight(FontWeight::SEMIBOLD).child(if sync{t!("Connection sync")}else{label.clone()});
                 if sync {
-                    let back=workspace.clone();let mut panel = panel.w(px(320.)).p_3().gap(px(10.))
-                        .child(h_flex().items_center().gap_1().child(Button::new("quick-sync-back").tool().small().icon(IconName::ChevronLeft).tooltip(t!("Quick controls")).on_click(move|_,w,cx|back.update(cx,|ws,cx|ws.sync_page(false,w,cx)))).child(title).child(div().flex_1()).child(settings));
+                    let back = workspace.clone();
+                    let back_button = Button::new("quick-sync-back")
+                        .tool().small().icon(IconName::ChevronLeft)
+                        .tooltip(t!("Quick controls"))
+                        .accessibility_label(t!("Quick controls"))
+                        .on_click(move |_, w, cx| back.update(cx, |ws, cx| ws.sync_page(false, w, cx)));
+                    let mut panel = panel.w(px(320.)).p_3().gap(px(10.))
+                        .child(h_flex().items_center().gap_1().child(back_button)
+                            .child(title).child(div().flex_1()).child(settings));
                     if let Some(form) = &this.quick.sync {
                         panel = panel.child(form.clone());
                         if let Some((label, icon)) = form.read(cx).settings_action(cx) {

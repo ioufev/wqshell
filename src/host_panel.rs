@@ -2032,7 +2032,6 @@ impl HostPanel {
 }
 
 fn host_creation_items(menu: PopupMenu, panel: Entity<HostPanel>) -> PopupMenu {
-    let manager = panel.clone();
     let host_panel = panel.clone();
     menu.item(
         PopupMenuItem::new(t!("New host"))
@@ -2044,51 +2043,30 @@ fn host_creation_items(menu: PopupMenu, panel: Entity<HostPanel>) -> PopupMenu {
             .icon(Icon::new(IconName::FolderPlus))
             .on_click(move |_, window, cx| group_dialog::open_new(None, window, cx, panel.clone())),
     )
-    .item(
+}
+
+fn host_list_items(menu: PopupMenu, panel: Entity<HostPanel>, managing: bool) -> PopupMenu {
+    let menu = host_creation_items(menu, panel.clone());
+    if managing {
+        return menu;
+    }
+    menu.separator().item(
         PopupMenuItem::new(t!("Connection manager"))
             .icon(Icon::new(IconName::Server))
-            .on_click(move |_, _, cx| manager.update(cx, |_, cx| cx.emit(HostPanelEvent::Manager))),
+            .on_click(move |_, _, cx| panel.update(cx, |_, cx| cx.emit(HostPanelEvent::Manager))),
     )
 }
 
-fn import_connections_item(panel: Entity<HostPanel>) -> PopupMenuItem {
-    PopupMenuItem::new(t!("Import connections…"))
-        .icon(Icon::new(IconName::FileInput))
-        .on_click(move |_, window, cx| {
-            import_dialog::choose_source(panel.clone(), None, window, cx)
-        })
-}
-
-fn export_connections_item(panel: Entity<HostPanel>) -> PopupMenuItem {
-    PopupMenuItem::new(t!("Export connections…"))
-        .icon(Icon::new(IconName::Download))
-        .on_click(move |_, window, cx| {
-            panel.update(cx, |this, cx| {
-                this.export_connections(BackupScope::All, window, cx)
-            })
-        })
-}
-
 fn host_management_menu(
+    managing: bool,
     menu: PopupMenu,
     store: Store,
     secrets: Arc<dyn SecretStore>,
     panel: Entity<HostPanel>,
 ) -> PopupMenu {
     let import_panel = panel.clone();
-    host_creation_items(menu, panel)
+    host_list_items(menu, panel, managing)
         .separator()
-        .item(
-            PopupMenuItem::new(t!("Import ~/.ssh/config"))
-                .icon(Icon::new(IconName::FileInput))
-                .on_click({
-                    let store = store.clone();
-                    let panel = import_panel.clone();
-                    move |_, window, cx| {
-                        import_dialog::open(store.clone(), panel.clone(), window, cx)
-                    }
-                }),
-        )
         .item(
             PopupMenuItem::new(t!("Shared credentials"))
                 .icon(Icon::new(IconName::KeyRound))
@@ -2109,9 +2087,6 @@ fn host_management_menu(
                     move |_, _, cx| panel.update(cx, |_, cx| cx.emit(HostPanelEvent::Settings))
                 }),
         )
-        .separator()
-        .item(import_connections_item(import_panel.clone()))
-        .item(export_connections_item(import_panel))
 }
 
 fn log_error(err: anyhow::Error, _cx: &mut App) {
@@ -2263,6 +2238,7 @@ impl Render for HostPanel {
                                 let panel = panel_hosts.clone();
                                 move |menu, _, _| {
                                     host_management_menu(
+                                        managing,
                                         menu,
                                         store.clone(),
                                         secrets.clone(),
@@ -2600,17 +2576,11 @@ impl Render for HostPanel {
                                                         )
                                                     })
                                                     .context_menu(move |menu, _, _| {
-                                                        host_creation_items(
+                                                        host_list_items(
                                                             menu,
                                                             blank_panel.clone(),
+                                                            managing,
                                                         )
-                                                        .separator()
-                                                        .item(import_connections_item(
-                                                            blank_panel.clone(),
-                                                        ))
-                                                        .item(export_connections_item(
-                                                            blank_panel.clone(),
-                                                        ))
                                                     }),
                                             )
                                             .into_any_element()
