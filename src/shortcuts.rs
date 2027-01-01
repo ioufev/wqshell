@@ -19,6 +19,7 @@ actions!(
         PreviousTab,
         CommandHistory,
         ToggleTerminalFullscreen,
+        ToggleTerminalSplit,
         TerminalTab,
         TerminalBackTab
     ]
@@ -34,7 +35,7 @@ pub struct ShortcutSpec {
     pub action: fn() -> Box<dyn Action>,
 }
 
-pub const SHORTCUTS: [ShortcutSpec; 8] = [
+pub const SHORTCUTS: [ShortcutSpec; 9] = [
     ShortcutSpec {
         id: "open-settings",
         label: "Open settings",
@@ -107,6 +108,15 @@ pub const SHORTCUTS: [ShortcutSpec; 8] = [
         other: "ctrl-shift-f11",
         action: || Box::new(ToggleTerminalFullscreen),
     },
+    ShortcutSpec {
+        id: "terminal-split",
+        label: "Toggle terminal split",
+        group: "Terminal",
+        context: Some(WORKSPACE_CONTEXT),
+        mac: "cmd-\\",
+        other: "ctrl-shift-\\",
+        action: || Box::new(ToggleTerminalSplit),
+    },
 ];
 
 impl ShortcutSpec {
@@ -173,7 +183,17 @@ pub fn validate(
         return Err(t!("Enter a valid key combination.").into_owned());
     }
     for (other_index, other) in SHORTCUTS.iter().enumerate() {
-        if other_index == index || other.context != SHORTCUTS[index].context {
+        let contexts = (other.context, SHORTCUTS[index].context);
+        // Terminal focus also matches the enclosing workspace and global bindings.
+        let overlap = contexts.0 == contexts.1
+            || matches!(
+                contexts,
+                (None, _)
+                    | (_, None)
+                    | (Some(WORKSPACE_CONTEXT), Some("Terminal"))
+                    | (Some("Terminal"), Some(WORKSPACE_CONTEXT))
+            );
+        if other_index == index || !overlap {
             continue;
         }
         if other
@@ -200,6 +220,22 @@ mod tests {
 
     use super::{SHORTCUTS, init, validate};
     use gpui_kit::{OperatingSystem, TestAppContext};
+
+    #[test]
+    fn split_shortcut_defaults_and_conflicts() {
+        let i = SHORTCUTS
+            .iter()
+            .position(|s| s.id == "terminal-split")
+            .unwrap();
+        for (os, keys) in [
+            (OperatingSystem::Mac, SHORTCUTS[i].mac),
+            (OperatingSystem::Windows, SHORTCUTS[i].other),
+        ] {
+            assert!(validate(os, i, keys, &BTreeMap::new()).is_ok());
+            let overrides = BTreeMap::from([("command-history".into(), Some(keys.into()))]);
+            assert!(validate(os, i, keys, &overrides).is_err());
+        }
+    }
 
     #[test]
     fn disabled_and_default_shortcuts_resolve_independently() {

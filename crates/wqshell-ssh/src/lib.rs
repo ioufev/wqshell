@@ -746,7 +746,7 @@ async fn connect_inner(
     auth: Auth,
     cols: u32,
     rows: u32,
-    target: Option<TmuxTarget>,
+    target: Option<TerminalStart>,
 ) -> anyhow::Result<Session> {
     let forwards: ForwardTargets = Arc::new(Mutex::new(HashMap::new()));
     let (handle, route) = open_handle_shared(host, port, username, auth, forwards.clone()).await?;
@@ -788,6 +788,24 @@ exec tmux -u attach-session -t '${}'"#,
     }
 }
 
+#[derive(Clone)]
+pub enum TerminalStart {
+    Tmux(TmuxTarget),
+    Directory(String),
+}
+
+impl TerminalStart {
+    fn command(&self) -> String {
+        match self {
+            Self::Tmux(t) => t.command(),
+            Self::Directory(dir) => {
+                let path = dir.replace('\'', "'\"'\"'");
+                format!(r#"cd '{path}' 2>/dev/null || :; exec "${{SHELL:-/bin/sh}}" -l"#)
+            }
+        }
+    }
+}
+
 /// Open a regular SSH shell or attach the PTY directly to a verified tmux session.
 pub async fn connect_terminal(
     jumps: &[JumpHop],
@@ -797,6 +815,28 @@ pub async fn connect_terminal(
     auth: Auth,
     (cols, rows): (u32, u32),
     target: Option<TmuxTarget>,
+) -> anyhow::Result<Session> {
+    connect_terminal_at(
+        jumps,
+        host,
+        port,
+        username,
+        auth,
+        (cols, rows),
+        target.map(TerminalStart::Tmux),
+    )
+    .await
+}
+
+/// Open a login shell, optionally in a verified directory or attached to tmux.
+pub async fn connect_terminal_at(
+    jumps: &[JumpHop],
+    host: &str,
+    port: u16,
+    username: &str,
+    auth: Auth,
+    (cols, rows): (u32, u32),
+    target: Option<TerminalStart>,
 ) -> anyhow::Result<Session> {
     tokio::time::timeout(
         Duration::from_secs(30) * (jumps.len() as u32 + 1),
@@ -814,7 +854,7 @@ async fn connect_jumps_inner(
     auth: Auth,
     cols: u32,
     rows: u32,
-    target: Option<TmuxTarget>,
+    target: Option<TerminalStart>,
 ) -> anyhow::Result<Session> {
     let Some((first, rest)) = jumps.split_first() else {
         return connect_inner(host, port, username, auth, cols, rows, target).await;
@@ -914,7 +954,7 @@ async fn open_shell_session(
     forwards: ForwardTargets,
     keep_alive: Vec<Handle<ClientHandler>>,
     route: Route,
-    target: Option<TmuxTarget>,
+    target: Option<TerminalStart>,
 ) -> anyhow::Result<Session> {
     let channel = handle
         .channel_open_session()
@@ -928,7 +968,7 @@ async fn open_shell_session(
         channel
             .exec(true, target.command())
             .await
-            .context("tmux request rejected")?;
+            .context("terminal startup request rejected")?;
     } else {
         channel
             .request_shell(true)
@@ -1980,6 +2020,36 @@ fn expand_key_path(path: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn split_login_starts_in_literal_directory_or_falls_back() {
+        use std::{fs, os::unix::fs::PermissionsExt, process::Command};
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().canonicalize().unwrap();
+        let shell = home.join("test shell");
+        fs::write(&shell, "#!/bin/sh\n[ \"$1\" = -l ] && pwd -P\n").unwrap();
+        fs::set_permissions(&shell, fs::Permissions::from_mode(0o700)).unwrap();
+        let dir = home.join("It's a $(pwd) test");
+        fs::create_dir(&dir).unwrap();
+        let cmd = TerminalStart::Directory(dir.to_str().unwrap().into()).command();
+        for expected in [&dir, &home] {
+            let result = Command::new("/bin/sh")
+                .args(["-c", &cmd])
+                .env("SHELL", &shell)
+                .current_dir(&home)
+                .output()
+                .unwrap();
+            assert!(result.status.success());
+            assert_eq!(
+                String::from_utf8(result.stdout).unwrap().trim(),
+                expected.to_str().unwrap()
+            );
+            if dir.exists() {
+                fs::remove_dir(&dir).unwrap();
+            }
+        }
+    }
 
     #[tokio::test]
     async fn tcp_probe_distinguishes_open_and_closed_loopback_ports() {

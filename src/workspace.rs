@@ -57,7 +57,7 @@ use crate::settings_dialog;
 use crate::sftp::{SftpView, TransferLog};
 use crate::shortcuts::{
     CloseTab, CommandHistory, NextTab, OpenHttpForwardSettings, OpenSettings, PreviousTab,
-    ToggleTerminalFullscreen, WORKSPACE_CONTEXT,
+    ToggleTerminalFullscreen, ToggleTerminalSplit, WORKSPACE_CONTEXT,
 };
 use crate::terminal::theme::{TerminalScheme, to_hsla};
 use crate::terminal::{Terminal, TerminalStatus, TerminalView};
@@ -746,6 +746,7 @@ impl Default for ProcessWidths {
 
 #[derive(Default)]
 struct ToolState {
+    split_directory: Option<tokio::sync::oneshot::Receiver<anyhow::Result<String>>>,
     services: Option<Entity<services::Panel>>,
     service_scope: Option<bool>,
     cron: bool,
@@ -3081,7 +3082,14 @@ impl Workspace {
         }
         let host = self.tabs[index].host.clone();
         let kind = self.tabs[index].kind;
-        let target = self.tabs[index].tmux.as_ref().map(|s| s.target);
+        let target = self.tabs[index]
+            .tmux
+            .as_ref()
+            .map(|s| wqshell_ssh::TerminalStart::Tmux(s.target));
+        let directory = self
+            .tool_states
+            .get_mut(&tab_id)
+            .and_then(|state| state.split_directory.take());
         crate::logging::info(
             "workspace",
             format!(
@@ -3158,10 +3166,21 @@ impl Workspace {
                 };
                 if automatic {
                     return recovery::reconnect(tab_id, || {
-                        connect_host(&host, auth.clone(), &jumps, kind, target)
+                        connect_host(&host, auth.clone(), &jumps, kind, target.clone())
                     })
                     .await;
                 }
+                let target = match (target, directory) {
+                    (None, Some(rx)) => tokio::time::timeout(Duration::from_secs(2), rx)
+                        .await
+                        .ok()
+                        .and_then(Result::ok)
+                        .and_then(Result::ok)
+                        .as_deref()
+                        .and_then(split_directory)
+                        .map(wqshell_ssh::TerminalStart::Directory),
+                    (target, _) => target,
+                };
                 connect_host(&host, auth, &jumps, kind, target).await
             }
             .await;
@@ -4377,6 +4396,55 @@ impl Workspace {
         }
     }
 
+    fn can_toggle_split(&self, cx: &App) -> bool {
+        let Some(id) = self.active_terminal_id() else {
+            return false;
+        };
+        if let Some(other) = self.split_partner(id) {
+            return !self
+                .tabs
+                .iter()
+                .any(|t| (t.id == id || t.id == other) && matches!(t.state, TabState::Connecting));
+        }
+        self.active_tab.is_some_and(|i|matches!(&self.tabs[i].state,TabState::Open(view) if view.read(cx).terminal.read(cx).is_connected()))
+    }
+
+    fn toggle_terminal_split(&mut self, cx: &mut Context<Self>) {
+        if !self.can_toggle_split(cx) {
+            return;
+        }
+        let Some(index) = self.active_tab else { return };
+        let tab = &self.tabs[index];
+        let id = tab.id;
+        if self.split_partner(id).is_some() {
+            self.terminal_splits
+                .retain(|split| !split.tabs.contains(&id));
+            self.pending_focus = Some(id);
+            cx.notify();
+            return;
+        }
+        let TabState::Open(view) = &tab.state else {
+            return;
+        };
+        let directory = if tab.tmux.is_none() {
+            view.read(cx)
+                .directory_query(cx)
+                .and_then(|(_, _, cmd, term)| term.read(cx).exec(cmd))
+        } else {
+            None
+        };
+        let hidden = self.tool_states.get(&id).is_some_and(|s| s.tools_hidden);
+        let right = self.push_connecting_tab(tab.host.clone(), TabKind::Terminal);
+        let state = self.tool_states.entry(right).or_default();
+        state.tools_hidden = hidden;
+        state.split_directory = directory;
+        self.split_terminal_with(right, cx);
+        self.active_tab = Some(self.tabs.len() - 1);
+        self.start_connect(right, cx);
+        self.sync_monitor(cx);
+        cx.notify();
+    }
+
     fn split_terminal_with(&mut self, tab_id: usize, cx: &mut Context<Self>) {
         let Some(active) = self.active_terminal_id().filter(|active| *active != tab_id) else {
             return;
@@ -4689,6 +4757,15 @@ impl Workspace {
         } else {
             t!("Terminal fullscreen")
         };
+        let paired = self
+            .active_terminal_id()
+            .and_then(|id| self.split_partner(id))
+            .is_some();
+        let split_label = if paired {
+            t!("Unsplit terminal")
+        } else {
+            t!("Split terminal side by side")
+        };
         h_flex()
             .w_full()
             .justify_end()
@@ -4703,19 +4780,36 @@ impl Workspace {
                     .child(self.quick_popover(true, cx))
                     .child(self.quick_popover(false, cx))
                     .child(div().w(px(1.)).h(px(14.)).mx_1().bg(visual::divider(cx)))
-                    .child(
-                        Button::new("terminal-tools-toggle")
-                            .tool()
-                            .small()
-                            .icon(if tools_hidden {
-                                IconName::PanelBottomOpen
-                            } else {
-                                IconName::PanelBottom
-                            })
-                            .tooltip(tools_label.clone())
-                            .accessibility_label(tools_label)
-                            .on_click(cx.listener(|this, _, _, cx| this.toggle_terminal_tools(cx))),
-                    )
+            })
+            .when(self.active_terminal_id().is_some(), |bar| {
+                bar.child(
+                    Button::new("terminal-split-toggle")
+                        .tool()
+                        .small()
+                        .icon(IconName::Columns2)
+                        .when(paired, |b| {
+                            b.bg(visual::selected(cx)).text_color(cx.theme().primary)
+                        })
+                        .tooltip(split_label.clone())
+                        .accessibility_label(split_label)
+                        .disabled(!self.can_toggle_split(cx))
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_terminal_split(cx))),
+                )
+            })
+            .when(!fullscreen, |toolbar| {
+                toolbar.child(
+                    Button::new("terminal-tools-toggle")
+                        .tool()
+                        .small()
+                        .icon(if tools_hidden {
+                            IconName::PanelBottomOpen
+                        } else {
+                            IconName::PanelBottom
+                        })
+                        .tooltip(tools_label.clone())
+                        .accessibility_label(tools_label)
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_terminal_tools(cx))),
+                )
             })
             .child(
                 Button::new("terminal-fullscreen-toggle")
@@ -4996,7 +5090,13 @@ impl Workspace {
 
         let show_expand = !self.terminal_fullscreen && !self.sidebar_visible();
         let leading = if show_expand { 32. } else { 0. };
-        let layout_controls_width = if self.terminal_fullscreen { 44. } else { 168. };
+        let layout_controls_width = if self.terminal_fullscreen {
+            74.
+        } else if self.active_terminal_id().is_some() {
+            198.
+        } else {
+            168.
+        };
         let panel_offset = if !self.sidebar_visible() {
             0.
         } else {
@@ -7907,10 +8007,10 @@ async fn connect_host(
     auth: Auth,
     jumps: &[wqshell_ssh::JumpHop],
     kind: TabKind,
-    target: Option<wqshell_ssh::TmuxTarget>,
+    target: Option<wqshell_ssh::TerminalStart>,
 ) -> anyhow::Result<ConnectOutcome> {
     match kind {
-        TabKind::Terminal => wqshell_ssh::connect_terminal(
+        TabKind::Terminal => wqshell_ssh::connect_terminal_at(
             jumps,
             &host.address,
             host.port,
@@ -8139,6 +8239,13 @@ fn parse_process_memory(line: Option<&str>) -> u64 {
 
 pub(crate) fn shell_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
+}
+
+fn split_directory(output: &str) -> Option<String> {
+    output
+        .strip_suffix('\n')
+        .filter(|path| path.starts_with('/') && !path.chars().any(char::is_control))
+        .map(str::to_owned)
 }
 
 fn terminal_directory_command(path: &str) -> String {
@@ -8923,6 +9030,8 @@ impl Render for Workspace {
         let on_previous = cx.listener(|this, _: &PreviousTab, _, cx| this.cycle_tab(-1, cx));
         let on_history = cx
             .listener(|this, _: &CommandHistory, window, cx| this.show_command_history(window, cx));
+        let on_split =
+            cx.listener(|this, _: &ToggleTerminalSplit, _, cx| this.toggle_terminal_split(cx));
         let on_fullscreen = cx.listener(|this, _: &ToggleTerminalFullscreen, _, cx| {
             this.toggle_terminal_fullscreen(cx);
         });
@@ -8965,6 +9074,7 @@ impl Render for Workspace {
             .on_action(on_next)
             .on_action(on_previous)
             .on_action(on_history)
+            .on_action(on_split)
             .on_action(on_fullscreen)
             .items_stretch()
             .bg(visual::canvas(cx))
@@ -9405,6 +9515,90 @@ mod tests {
         assert_eq!(snapshot.sockets.len(), 3);
         assert_eq!(snapshot.sockets[0].local, "127.0.0.1:8080");
         assert_eq!(snapshot.sockets[2].state, "UNCONN");
+    }
+
+    #[test]
+    fn split_directory_requires_one_absolute_verified_path() {
+        assert_eq!(
+            super::split_directory("/home/it's me\n").as_deref(),
+            Some("/home/it's me")
+        );
+        for bad in ["", "relative\n", "/tmp\nextra\n", "/tmp\r\n", "/tmp\0\n"] {
+            assert!(super::split_directory(bad).is_none());
+        }
+    }
+
+    #[gpui_kit::test]
+    fn split_button_keeps_original_on_failure_and_shortcut_separates(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::component::Root;
+        use gpui_kit::test::TestWindowExt as _;
+        use gpui_kit::*;
+        use wqshell_hosts::{AuthMethod, Host, MemorySecretStore, Store};
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::shortcuts::init(cx);
+        });
+        let mut owner = None;
+        let handle = cx.open_window(size(px(1120.), px(810.)), |w, cx| {
+            let ws = cx.new(|cx| {
+                super::Workspace::new(
+                    Store::open_in_memory().unwrap(),
+                    std::sync::Arc::new(MemorySecretStore::default()),
+                    w,
+                    cx,
+                )
+            });
+            owner = Some(ws.clone());
+            Root::new(ws, w, cx)
+        });
+        let ws = owner.unwrap();
+        cx.update_window(handle.into(), |_, w, cx| {
+            w.render_frame(cx);
+            assert!(w.try_find("terminal-split-toggle").is_none());
+            let mut host = Host::new("test", "localhost", "me");
+            host.auth = AuthMethod::Password;
+            let term = cx.new(|_| super::Terminal::new(80, 24));
+            let view = cx.new(|cx| super::TerminalView::new(host.clone(), term.clone(), cx));
+            ws.update(cx, |ws, cx| {
+                ws.insert_terminal_for_layout_test(host, view, cx);
+                ws.activate_tab(0, cx);
+                ws.toggle_terminal_fullscreen(cx);
+            });
+            w.render_frame(cx);
+            w.click("terminal-split-toggle", cx);
+            w.render_frame(cx);
+            assert_eq!(ws.read(cx).split_partner(0), Some(1));
+            assert_eq!(ws.read(cx).active_terminal_id(), Some(1));
+            assert!(matches!(
+                ws.read(cx).tabs[1].state,
+                super::TabState::Failed(_)
+            ));
+            assert!(w.find(("split-terminal-pane", 0usize)).visible());
+            ws.update(cx, |ws, cx| ws.activate_tab(0, cx));
+            w.render_frame(cx);
+            w.press(
+                if cfg!(target_os = "macos") {
+                    "cmd-\\"
+                } else {
+                    "ctrl-shift-\\"
+                },
+                cx,
+            );
+            w.render_frame(cx);
+            assert_eq!(ws.read(cx).split_partner(0), None);
+            assert_eq!(ws.read(cx).tabs.len(), 2);
+            assert!(term.read(cx).is_connected());
+            ws.update(cx, |ws, cx| {
+                ws.split_terminal_with(1, cx);
+                ws.tabs[1].state = super::TabState::Connecting;
+                ws.toggle_terminal_split(cx);
+                assert_eq!(ws.split_partner(0), Some(1));
+                assert_eq!(ws.tabs.len(), 2);
+            });
+        })
+        .unwrap();
     }
 
     #[gpui_kit::test]
@@ -10062,7 +10256,11 @@ mod tests {
                 window.render_frame(cx);
                 let mut ids = vec!["quick-sync-trigger", "quick-controls-trigger"];
                 if terminal {
-                    ids.extend(["terminal-tools-toggle", "terminal-fullscreen-toggle"]);
+                    ids.extend([
+                        "terminal-split-toggle",
+                        "terminal-tools-toggle",
+                        "terminal-fullscreen-toggle",
+                    ]);
                 }
                 let before: Vec<_> = ids.iter().map(|id| window.find(*id).bounds()).collect();
                 owner.update(cx, |ws, cx| {
