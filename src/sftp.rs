@@ -909,6 +909,7 @@ pub struct SftpView {
     ask_download_destination: bool,
     transfer_mode: TransferMode,
     file_icon_theme: crate::file_icons::FileIconTheme,
+    uploaded: Option<(String, Instant)>,
     upload_drop_hint: Option<(Bounds<Pixels>, String)>,
 }
 
@@ -975,6 +976,7 @@ impl SftpView {
             ask_download_destination: false,
             transfer_mode: TransferMode::Auto,
             file_icon_theme: Default::default(),
+            uploaded: None,
             upload_drop_hint: None,
         };
         crate::logging::info(
@@ -1297,7 +1299,7 @@ impl SftpView {
         );
     }
 
-    fn path_field(&self, cx: &mut Context<Self>) -> Div {
+    fn path_field(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let input = self.path_input.as_ref().expect("path input is initialized");
         let focus = input.read(cx).focus_handle(cx);
         let bookmarks = self.directory_bookmark_button(cx).into_any_element();
@@ -1314,6 +1316,15 @@ impl SftpView {
         .flex_1()
         .min_w_0()
         .relative();
+        if !focus.is_focused(window) && self.remote.path.starts_with('/') {
+            field = field.child(path_segments(
+                &self.remote.path,
+                input.clone(),
+                36.,
+                cx.listener(|this, path: &String, _, cx| this.load_remote(path.clone(), cx)),
+                cx,
+            ));
+        }
         if !self.completion.items.is_empty() {
             let menu = self.path_choices(cx);
             field = field.child(deferred(menu).with_priority(2));
@@ -1370,12 +1381,12 @@ impl SftpView {
         let n = self.completion.items.len();
         let index = self.completion.index;
         match key {
-            "escape" if n == 0 => {
+            "escape" => {
                 self.completion.reset();
                 self.path_input_path = None;
                 window.blur(cx);
             }
-            "escape" => self.completion.reset(),
+
             _ if n == 0 => return false,
             "down" => self.completion.index = Some(index.map_or(0, |i| (i + 1) % n)),
             "up" => self.completion.index = Some(index.map_or(n - 1, |i| (i + n - 1) % n)),
@@ -3331,6 +3342,16 @@ impl SftpView {
         match result {
             Ok(bytes) => {
                 if let Some(name) = name {
+                    if upload && refresh_path == self.remote.path {
+                        self.uploaded = Some((join_posix(&refresh_path, &name), Instant::now()));
+                        cx.spawn(async move |view, cx| {
+                            cx.background_executor()
+                                .timer(std::time::Duration::from_secs(2))
+                                .await;
+                            let _ = view.update(cx, |_, cx| cx.notify());
+                        })
+                        .detach();
+                    }
                     self.status = Some(if upload {
                         t!(
                             "Uploaded {name} ({size}).",
@@ -3394,6 +3415,9 @@ impl SftpView {
             move |this, result, cx| match result {
                 Ok(()) => {
                     this.status = Some(t!("File created.").into_owned());
+                    if this.remote.path == refresh && this.listing_path.is_none() {
+                        this.pending_reveal = Some(created.path.clone());
+                    }
                     this.show_created(created);
                     this.remote.loading = false;
                     this.refresh_changed(&refresh, cx);
@@ -3531,6 +3555,9 @@ impl SftpView {
             move |this, result, cx| match result {
                 Ok(()) => {
                     this.status = Some(t!("Folder created.").into_owned());
+                    if this.remote.path == refresh && this.listing_path.is_none() {
+                        this.pending_reveal = Some(created.path.clone());
+                    }
                     this.show_created(created);
                     this.remote.loading = false;
                     this.refresh_changed(&refresh, cx);
@@ -3545,7 +3572,7 @@ impl SftpView {
         );
     }
 
-    fn render_path_bar(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_path_bar(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let transferring = self.deleting.is_some() || self.transfers.read(cx).active.is_some();
         let idle = !self.closed && !self.remote.loading && self.remote.error.is_none();
         let can_upload = idle && self.deleting.is_none() && !self.remote.path.is_empty();
@@ -3560,7 +3587,7 @@ impl SftpView {
             .border_b_1()
             .border_color(visual::subtle_divider(cx))
             .child({
-                self.path_field(cx)
+                self.path_field(window, cx)
             })
             .child({
                 let root = self.sftp.is_elevated();
@@ -3888,6 +3915,14 @@ impl SftpView {
             .border_b_1()
             .border_color(visual::subtle_divider(cx))
             .map(|row| visual::list_row(row, selected, cx))
+            .when(
+                !selected
+                    && self
+                        .uploaded
+                        .as_ref()
+                        .is_some_and(|(p, t)| p == &entry.path && t.elapsed().as_secs() < 2),
+                |row| row.bg(cx.theme().primary.opacity(0.12)),
+            )
             .when(self.can_drop_upload(cx), |target| {
                 let directory = if entry.is_dir {
                     entry.path.clone()
@@ -4407,7 +4442,11 @@ impl SftpView {
                     .flex_1()
                     .overflow_hidden()
                     .text_xs()
-                    .text_color(cx.theme().muted_foreground)
+                    .text_color(if drop_hint.is_some() {
+                        cx.theme().primary
+                    } else {
+                        cx.theme().muted_foreground
+                    })
                     .child(text),
             )
             .into_any_element()
@@ -4637,7 +4676,7 @@ impl Render for SftpView {
                     cx.stop_propagation();
                 }
             }))
-            .child(self.render_path_bar(cx))
+            .child(self.render_path_bar(window, cx))
             .child(
                 file_tree_split(
                     "file-tree",
@@ -5609,6 +5648,14 @@ fn upload_drop_target(
                         t!("Upload to {path}", path = hover_path.as_str())
                     }
                     .into_owned();
+                    if view.upload_drop_hint.as_ref().is_some_and(|(bounds, old)| {
+                        bounds.contains(&drag.event.position)
+                            && bounds.size.width <= drag.bounds.size.width
+                            && bounds.size.height <= drag.bounds.size.height
+                            && (*bounds != drag.bounds || *old == hint)
+                    }) {
+                        return;
+                    }
                     view.upload_drop_hint = Some((drag.bounds, hint));
                     cx.notify();
                 }
@@ -6207,4 +6254,83 @@ fn live_log_actions_are_contextual() {
     for path in ["app.jar", "x.log.gz", "/var/log/wtmp"] {
         assert!(!looks_like_log(path))
     }
+}
+
+fn path_parts(path: &str) -> Vec<(String, String)> {
+    let mut parts = vec![("/".to_string(), "/".to_string())];
+    let mut current = String::new();
+    for name in path.split('/').filter(|s| !s.is_empty()) {
+        current.push('/');
+        current.push_str(name);
+        parts.push((name.to_owned(), current.clone()));
+    }
+    parts
+}
+
+pub(crate) fn path_segments(
+    path: &str,
+    input: Entity<InputState>,
+    right: f32,
+    go: impl Fn(&String, &mut Window, &mut App) + 'static,
+    cx: &App,
+) -> Div {
+    let go = std::rc::Rc::new(go);
+    let parts = path_parts(path);
+    let last = parts.len() - 1;
+    let mut content = h_flex()
+        .flex_none()
+        .min_w_full()
+        .items_center()
+        .text_sm()
+        .whitespace_nowrap();
+    for (i, (name, target)) in parts.into_iter().enumerate() {
+        if i > 1 {
+            content = content.child("/");
+        }
+        if i == last {
+            content = content.child(name);
+            continue;
+        }
+        let go = go.clone();
+        content = content.child(
+            div()
+                .id(("path-part", i))
+                .cursor_pointer()
+                .flex_none()
+                .hover(|el| el.text_color(cx.theme().primary).underline())
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(move |_, w, cx| {
+                    cx.stop_propagation();
+                    go(&target, w, cx)
+                })
+                .child(name),
+        );
+    }
+    h_flex()
+        .absolute()
+        .left(px(4.))
+        .right(px(right))
+        .top(px(2.))
+        .bottom(px(2.))
+        .bg(cx.theme().background)
+        .pl_1()
+        .overflow_hidden()
+        .justify_end()
+        .items_center()
+        .cursor_text()
+        .on_mouse_down(MouseButton::Left, move |_, w, cx| {
+            let n = input.read(cx).value().len();
+            crate::dialog_input::focus_name(&input, Some(0..n), w, cx);
+            cx.stop_propagation();
+        })
+        .child(content)
+}
+
+#[core::prelude::v1::test]
+fn absolute_segments_keep_names_and_targets() {
+    assert_eq!(path_parts("/").len(), 1);
+    assert_eq!(
+        path_parts("/a b/中文/")[2],
+        ("中文".into(), "/a b/中文".into())
+    );
 }

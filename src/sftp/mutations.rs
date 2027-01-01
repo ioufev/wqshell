@@ -120,11 +120,12 @@ impl SftpView {
             node.children.sort_by_cached_key(|n| n.name.to_lowercase());
         }
         if self.remote.path == parent && !self.remote.entries.iter().any(|e| e.path == entry.path) {
+            let path = entry.path.clone();
             self.remote.entries.push(entry);
             self.remote
                 .entries
                 .sort_by_cached_key(|e| (!e.is_dir, e.name.to_lowercase()));
-            self.remote.selected = None;
+            self.remote.selected = self.remote.entries.iter().position(|e| e.path == path);
         }
     }
 
