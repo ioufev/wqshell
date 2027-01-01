@@ -4735,6 +4735,8 @@ impl Render for SftpView {
         self.ensure_path_input(window, cx);
         self.sync_path_input(window, cx);
         v_flex()
+            .id("sftp-files-view")
+            .focusable()
             .size_full()
             .bg(visual::surface(cx))
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {

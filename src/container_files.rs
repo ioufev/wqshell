@@ -1560,6 +1560,7 @@ impl Render for ContainerFiles {
 
         let mut view = v_flex()
             .id("container-files-view")
+            .focusable()
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, w, cx| {
                 if !this.selected.as_ref().is_some_and(|c| c.state == "running") {
                     return;
