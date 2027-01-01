@@ -169,11 +169,11 @@ impl Workspace {
                                     .xsmall()
                                     .icon(IconName::X)
                                     .tooltip(t!("Close tab"))
-                                    .on_click(move |_, _, cx| {
+                                    .on_click(move |_, w, cx| {
                                         cx.stop_propagation();
                                         close.update(cx, |this, cx| {
                                             if let Some(index) = this.terminal_index_by_id(id) {
-                                                this.close_tab(index, cx)
+                                                this.request_close(index, w, cx)
                                             }
                                         });
                                     }),

@@ -375,6 +375,13 @@ pub struct TransferLog {
 }
 
 impl TransferLog {
+    pub(crate) fn interrupt_counts(&self) -> (usize, usize) {
+        (
+            usize::from(self.active.is_some()),
+            self.waiting.len() + self.reconnect_jobs.len(),
+        )
+    }
+
     pub(crate) fn reconnect_failed(&mut self, cx: &mut Context<Self>) {
         self.failed.append(&mut self.reconnect_jobs);
         cx.notify();

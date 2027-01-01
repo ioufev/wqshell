@@ -976,12 +976,15 @@ impl Workspace {
                 settings.host_icons.clone(),
             ));
         }
+        let close_owner = cx.entity().downgrade();
         window.on_window_should_close(cx, move |window, cx| {
             if cx.global::<MinimizeOnClose>().0 {
                 #[cfg(windows)]
                 {
                     if !primary {
-                        return true;
+                        return close_owner
+                            .update(cx, |this, cx| this.allow_close_window(window, cx))
+                            .unwrap_or(true);
                     }
                     if crate::windows_tray::hide(window, cx) {
                         return false;
@@ -990,7 +993,9 @@ impl Workspace {
                 window.minimize_window();
                 return false;
             }
-            true
+            close_owner
+                .update(cx, |this, cx| this.allow_close_window(window, cx))
+                .unwrap_or(true)
         });
         if cx.try_global::<HiddenToolTabs>().is_none() {
             cx.set_global(HiddenToolTabs(settings.hidden_tool_tabs.clone()));
@@ -4018,6 +4023,96 @@ impl Workspace {
         }).detach();
     }
 
+    fn interrupted(&self, ids: &[usize], cx: &App) -> Option<String> {
+        let mut names = Vec::new();
+        let (mut active, mut waiting) = (0, 0);
+        for tab in &self.tabs {
+            if !ids.contains(&tab.id) {
+                continue;
+            }
+            let Some(log) = self
+                .tool_states
+                .get(&tab.id)
+                .and_then(|s| s.transfers.as_ref())
+            else {
+                continue;
+            };
+            let (a, w) = log.read(cx).interrupt_counts();
+            if a + w > 0 {
+                names.push(tab.label());
+                active += a;
+                waiting += w;
+            }
+        }
+        if names.is_empty() {
+            return None;
+        }
+        let mut hosts = names[..names.len().min(3)].join(", ");
+        if names.len() > 3 {
+            hosts.push_str(" …")
+        }
+        Some(if crate::monitor::detail::tr("中", "en") == "中" {
+            format!("{hosts} 正在传输 {active} 项，等待 {waiting} 项。继续将中断传输并停止队列。")
+        } else {
+            format!(
+                "{hosts} — {active} active, {waiting} queued. Continuing will interrupt transfers and stop the queue."
+            )
+        })
+    }
+
+    fn allow_close_window(&self, w: &mut Window, cx: &mut Context<Self>) -> bool {
+        let ids = self.tool_states.keys().copied().collect::<Vec<_>>();
+        let Some(msg) = self.interrupted(&ids, cx) else {
+            return true;
+        };
+        Self::warn_close(msg, w, cx, |w, _| w.remove_window());
+        false
+    }
+
+    fn warn_close(
+        msg: String,
+        w: &mut Window,
+        cx: &mut App,
+        ok: impl Fn(&mut Window, &mut App) + 'static + Clone,
+    ) {
+        use crate::monitor::detail::tr;
+        w.open_alert_dialog(cx, move |alert, _, _| {
+            let ok = ok.clone();
+            crate::overlay::alert(alert)
+                .title(tr("停止传输并关闭？", "Stop transfers and close?"))
+                .description(msg.clone())
+                .button_props(
+                    DialogButtonProps::default()
+                        .show_cancel(true)
+                        .cancel_text(tr("返回", "Back"))
+                        .ok_text(tr("停止传输并关闭", "Stop transfers and close"))
+                        .ok_variant(gpui_kit::component::button::ButtonVariant::Danger)
+                        .on_ok(move |_, w, cx| {
+                            ok(w, cx);
+                            true
+                        }),
+                )
+        });
+    }
+
+    fn request_close(&mut self, index: usize, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.get(index) else {
+            return;
+        };
+        let id = tab.id;
+        let Some(msg) = self.interrupted(&[id], cx) else {
+            return self.close_tab(index, cx);
+        };
+        let owner = cx.entity().downgrade();
+        Self::warn_close(msg, w, cx, move |_, cx| {
+            let _ = owner.update(cx, |this, cx| {
+                if let Some(i) = this.terminal_index_by_id(id) {
+                    this.close_tab(i, cx);
+                }
+            });
+        });
+    }
+
     fn confirm_terminal_reconnect(
         &mut self,
         tab_id: usize,
@@ -4034,17 +4129,28 @@ impl Workspace {
             return;
         }
         let name = tab.label();
+        let warning = self.interrupted(&[tab_id], cx);
         let workspace = cx.entity().downgrade();
         window.open_alert_dialog(cx, move |alert, _, _| {
             let alert = crate::overlay::alert(alert);
             let workspace = workspace.clone();
             alert
                 .title(t!("Reconnect to {name}?", name = name))
-                .description(t!("Reconnecting will end the current SSH session."))
+                .description(warning.clone().unwrap_or_else(|| {
+                    t!("Reconnecting will end the current SSH session.").into_owned()
+                }))
                 .button_props(
                     DialogButtonProps::default()
                         .show_cancel(true)
-                        .ok_text(t!("Reconnect"))
+                        .ok_text(if warning.is_some() {
+                            crate::monitor::detail::tr(
+                                "停止传输并重连",
+                                "Stop transfers and reconnect",
+                            )
+                            .to_owned()
+                        } else {
+                            t!("Reconnect").into_owned()
+                        })
                         .on_ok(move |_, _, cx| {
                             let _ = workspace
                                 .update(cx, |this, cx| this.reconnect_terminal(tab_id, cx));
@@ -4075,6 +4181,7 @@ impl Workspace {
             })
             .map(|(_, tab)| tab.id)
             .collect();
+        let warning = self.interrupted(&to_close, cx);
         if to_close.is_empty() {
             return;
         }
@@ -4086,14 +4193,23 @@ impl Workspace {
             let to_close = to_close.clone();
             alert
                 .title(t!("Close session tabs?"))
-                .description(t!(
-                    "Sessions to close: {count}. Running commands may be interrupted.",
-                    count = count
+                .description(format!(
+                    "{} {}",
+                    t!(
+                        "Sessions to close: {count}. Running commands may be interrupted.",
+                        count = count
+                    ),
+                    warning.as_deref().unwrap_or_default()
                 ))
                 .button_props(
                     DialogButtonProps::default()
                         .show_cancel(true)
-                        .ok_text(t!("Close"))
+                        .ok_text(if warning.is_some() {
+                            crate::monitor::detail::tr("停止传输并关闭", "Stop transfers and close")
+                                .to_owned()
+                        } else {
+                            t!("Close").into_owned()
+                        })
                         .ok_variant(gpui_kit::component::button::ButtonVariant::Danger)
                         .on_ok(move |_, _, cx| {
                             let _ = workspace.update(cx, |this, cx| {
@@ -4697,10 +4813,10 @@ impl Workspace {
                         t!("Close tab")
                     })
                     .icon(Icon::new(IconName::X))
-                    .on_click(move |_, _, cx| {
+                    .on_click(move |_, w, cx| {
                         let _ = close.update(cx, |this, cx| {
                             if let Some(index) = this.terminal_index_by_id(tab_id) {
-                                this.close_tab(index, cx);
+                                this.request_close(index, w, cx);
                             }
                         });
                     }),
@@ -5106,8 +5222,8 @@ impl Workspace {
                             this.bg(visual::hover(cx)).text_color(cx.theme().foreground)
                         }
                     })
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.close_tab(index, cx);
+                    .on_click(cx.listener(move |this, _, w, cx| {
+                        this.request_close(index,w,cx);
                         cx.stop_propagation();
                     }))
                     .child(Icon::new(IconName::X).xsmall()),
@@ -5723,8 +5839,8 @@ impl Workspace {
                             Button::new("close-failed")
                                 .outline()
                                 .label(t!("Close"))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.close_tab(index, cx);
+                                .on_click(cx.listener(move |this, _, w, cx| {
+                                    this.request_close(index, w, cx);
                                 })),
                         ),
                 )
@@ -9174,11 +9290,11 @@ impl Render for Workspace {
 
         let on_settings =
             cx.listener(|this, _: &OpenSettings, window, cx| this.open_settings(window, cx));
-        let on_close = cx.listener(|this, _: &CloseTab, _, cx| {
+        let on_close = cx.listener(|this, _: &CloseTab, w, cx| {
             if this.active_tab.is_none() {
                 this.close_home(cx);
             } else if let Some(index) = this.active_tab {
-                this.close_tab(index, cx);
+                this.request_close(index, w, cx);
             }
         });
         let on_next = cx.listener(|this, _: &NextTab, _, cx| this.cycle_tab(1, cx));
