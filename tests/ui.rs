@@ -2283,13 +2283,17 @@ fn shell_tabs_switch_host_scoped_tool_tabs(cx: &mut TestAppContext) {
 
     let store = Store::open_in_memory().unwrap();
     let mut workspace_check = None;
-    let handle = cx.open_window(size(px(1100.), px(800.)), |window, cx| {
+    let handle = cx.open_window(size(px(1800.), px(800.)), |window, cx| {
         let workspace = cx.new(|cx| {
             store.save_host(&alpha).unwrap();
             store.save_host(&beta).unwrap();
-            let mut workspace = Workspace::new(
+            let mut workspace = Workspace::new_with_settings(
                 store.clone(),
                 Arc::new(MemorySecretStore::default()),
+                Settings {
+                    hidden_tool_tabs: Default::default(),
+                    ..Settings::default()
+                },
                 window,
                 cx,
             );

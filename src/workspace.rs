@@ -362,18 +362,49 @@ pub(crate) enum ToolKind {
     Command,
 }
 
+fn fit_tools(widths: &[(ToolKind, f32)], active: ToolKind, space: f32) -> Vec<ToolKind> {
+    let mut left = space
+        - widths
+            .iter()
+            .find(|(k, _)| *k == active)
+            .map_or(0., |(_, w)| *w);
+    widths
+        .iter()
+        .filter_map(|&(k, w)| {
+            if k == active {
+                Some(k)
+            } else if w <= left {
+                left -= w;
+                Some(k)
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+#[core::prelude::v1::test]
+fn tool_overflow_preserves_active_and_restores_order() {
+    use ToolKind::*;
+    let widths = [(Files, 50.), (Transfers, 60.), (Docker, 70.)];
+    assert_eq!(fit_tools(&widths, Docker, 120.), vec![Files, Docker]);
+    assert_eq!(fit_tools(&widths, Docker, 40.), vec![Docker]);
+    assert_eq!(
+        fit_tools(&widths, Docker, 180.),
+        vec![Files, Transfers, Docker]
+    );
+}
 impl ToolKind {
     pub(crate) const ALL: [Self; 11] = [
         Self::Files,
         Self::Transfers,
-        Self::Forwarding,
-        Self::Processes,
-        Self::Services,
-        Self::Schedules,
-        Self::Network,
-        Self::RouteTrace,
         Self::Command,
+        Self::Processes,
+        Self::Network,
+        Self::Services,
         Self::Docker,
+        Self::Forwarding,
+        Self::Schedules,
+        Self::RouteTrace,
         Self::ContainerFiles,
     ];
 
@@ -5518,6 +5549,7 @@ impl Workspace {
                 &host,
                 tab_id,
                 active_tool,
+                window,
                 cx,
             );
             v_resizable("session-split")
@@ -5747,8 +5779,60 @@ impl Workspace {
         &self,
         tab_id: usize,
         active: ToolKind,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        use crate::monitor::detail::tr;
+        let owner = cx.entity().downgrade();
+        let available: Vec<_> = ToolKind::ALL
+            .into_iter()
+            .filter(|kind| {
+                if *kind == ToolKind::Schedules {
+                    return self
+                        .tool_states
+                        .get(&tab_id)
+                        .is_some_and(|s| s.cron || s.service_scope.is_some());
+                }
+                *kind != ToolKind::Services
+                    || self
+                        .tool_states
+                        .get(&tab_id)
+                        .is_some_and(|s| s.service_scope.is_some())
+            })
+            .collect();
+        let width = window.viewport_size().width.as_f32()
+            - if self.sidebar_visible() {
+                self.workspace_sidebar_width.as_f32()
+            } else {
+                0.
+            };
+        let rem = window.rem_size().as_f32();
+        let text = window.text_style();
+        let widths = available
+            .iter()
+            .copied()
+            .filter(|k| *k == active || !k.hidden(&self.hidden_tool_tabs))
+            .map(|kind| {
+                let label = kind.label().into_owned();
+                let run = TextRun {
+                    len: label.len(),
+                    font: text.font(),
+                    color: text.color,
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                };
+                let w = window
+                    .text_system()
+                    .shape_line(label.into(), px(rem * 0.875), &[run], None)
+                    .width()
+                    .as_f32();
+                (kind, w.ceil() + rem * 2.5 + 4.)
+            })
+            .collect::<Vec<_>>();
+        let shown = fit_tools(&widths, active, width - 56.);
+        let more = tr("更多工具", "More tools");
+        let manage = tr("管理工具", "Manage tools");
         let selected_color = visual::icon(cx);
         h_flex()
             .id("tool-tabs")
@@ -5758,41 +5842,94 @@ impl Workspace {
             .items_end()
             .px_1()
             .gap_1()
-            .overflow_x_scroll()
+            .overflow_hidden()
             .bg(visual::canvas(cx))
-            .children(
-                ToolKind::ALL
-                    .into_iter()
-                    .filter(|kind| {
-                        if *kind == ToolKind::Schedules {
-                            return self
-                                .tool_states
-                                .get(&tab_id)
-                                .is_some_and(|s| s.cron || s.service_scope.is_some());
+            .children(shown.iter().copied().map(|kind| {
+                let selected = active == kind;
+                let hidden = kind.hidden(&self.hidden_tool_tabs);
+                let ws = owner.clone();
+                visual::work_tab(selected, cx)
+                    .id(ElementId::Name(format!("tool-{}", kind.id()).into()))
+                    .test_support()
+                    .aria_label(kind.label())
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.activate_tool(tab_id, kind, window, cx);
+                    }))
+                    .child(Icon::new(kind.icon()).xsmall().text_color(if selected {
+                        selected_color
+                    } else {
+                        cx.theme().muted_foreground
+                    }))
+                    .child(div().whitespace_nowrap().child(kind.label()))
+                    .map(|tab| {
+                        if !kind.optional() {
+                            return tab.into_any_element();
                         }
-                        *kind != ToolKind::Services
-                            || self
-                                .tool_states
-                                .get(&tab_id)
-                                .is_some_and(|s| s.service_scope.is_some())
+                        tab.context_menu(move |menu, _, _| {
+                            let ws = ws.clone();
+                            menu.item(
+                                PopupMenuItem::new(if hidden {
+                                    tr("固定标签", "Pin tab")
+                                } else {
+                                    tr("取消固定", "Unpin tab")
+                                })
+                                .on_click(move |_, w, cx| {
+                                    let _ = ws.update(cx, |this, cx| {
+                                        let mut next = this.current_settings(cx);
+                                        if hidden {
+                                            next.hidden_tool_tabs.remove(kind.id());
+                                        } else {
+                                            next.hidden_tool_tabs.insert(kind.id().into());
+                                        }
+                                        let tabs = next.hidden_tool_tabs.clone();
+                                        match next.save() {
+                                            Ok(_) => cx.set_global(HiddenToolTabs(tabs)),
+                                            Err(e) => {
+                                                w.push_notification(format!("{e:#}"), cx);
+                                            }
+                                        }
+                                    });
+                                }),
+                            )
+                        })
+                        .into_any_element()
                     })
-                    .filter(|kind| *kind == active || !kind.hidden(&self.hidden_tool_tabs))
-                    .map(|kind| {
-                        let selected = active == kind;
-                        visual::work_tab(selected, cx)
-                            .id(ElementId::Name(format!("tool-{}", kind.id()).into()))
-                            .test_support()
-                            .aria_label(kind.label())
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.activate_tool(tab_id, kind, window, cx);
-                            }))
-                            .child(Icon::new(kind.icon()).xsmall().text_color(if selected {
-                                selected_color
-                            } else {
-                                cx.theme().muted_foreground
-                            }))
-                            .child(div().whitespace_nowrap().child(kind.label()))
-                            .into_any_element()
+            }))
+            .child(
+                Button::new("more-tools")
+                    .tool()
+                    .small()
+                    .icon(IconName::Ellipsis)
+                    .tooltip(more)
+                    .accessibility_label(more)
+                    .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, _, _| {
+                        let mut any = false;
+                        for kind in available.iter().copied().filter(|k| !shown.contains(k)) {
+                            any = true;
+                            let ws = owner.clone();
+                            menu = menu.item(
+                                PopupMenuItem::new(kind.label())
+                                    .icon(Icon::new(kind.icon()))
+                                    .on_click(move |_, w, cx| {
+                                        let _ = ws.update(cx, |this, cx| {
+                                            this.activate_tool(tab_id, kind, w, cx)
+                                        });
+                                    }),
+                            );
+                        }
+                        if any {
+                            menu = menu.separator();
+                        }
+                        let ws = owner.clone();
+                        menu.item(PopupMenuItem::new(manage).on_click(move |_, w, cx| {
+                            let _ = ws.update(cx, |this, cx| {
+                                this.open_settings_section(
+                                    Some(settings_dialog::SettingsSection::Appearance),
+                                    w,
+                                    cx,
+                                )
+                            });
+                        }))
                     }),
             )
             .into_any_element()
@@ -5906,6 +6043,7 @@ impl Workspace {
         host: &Host,
         tab_id: usize,
         active: ToolKind,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let content = match active {
@@ -5969,7 +6107,7 @@ impl Workspace {
             .bg(visual::surface(cx))
             .border_1()
             .border_color(visual::divider(cx))
-            .child(self.render_tool_tabs(tab_id, active, cx))
+            .child(self.render_tool_tabs(tab_id, active, window, cx))
             .child(
                 div()
                     .id("tool-content")

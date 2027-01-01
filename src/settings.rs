@@ -433,7 +433,9 @@ impl Default for Settings {
             restore_last_session: false,
             host_icons: HostIcons::new(),
             host_icon_style: HostIconStyle::default(),
-            hidden_tool_tabs: BTreeSet::new(),
+            hidden_tool_tabs: ["forwarding", "schedules", "route-trace", "container-files"]
+                .map(String::from)
+                .into(),
             terminal_scheme: TerminalScheme::default(),
             terminal_font: default_terminal_font().to_string(),
             terminal_cjk_font: cfg!(target_os = "windows").then(|| "Microsoft YaHei UI".into()),
