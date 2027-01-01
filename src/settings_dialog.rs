@@ -628,16 +628,16 @@ fn build_settings(
                                         .into_any_element()
                                 }
                                 SettingsSection::Network => v_flex().gap_3()
-                                    .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(t!("Connection and network")))
+                                    .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(t!("Connection and network")).map(|row|finder.mark(row,"Proxy",cx)))
                                     .children(sync.as_ref().map(|page| page(true, window, cx)))
                                     .into_any_element(),
                                 SettingsSection::Sync => v_flex()
                                     .gap_3()
-                                    .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(t!("Connection sync")))
+                                    .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(t!("Connection sync")).map(|row|finder.mark(row,"Sync",cx)))
                                     .children(sync.as_ref().map(|page| page(false, window, cx)))
                                     .into_any_element(),
-                                SettingsSection::About => about_content(cx).into_any_element(),
-                                SettingsSection::TerminalFont => font_page(
+                                SettingsSection::About => about_content(Some(&finder),cx).into_any_element(),
+                                SettingsSection::TerminalFont => font_page(&finder,
                                     font_select.clone(),
                                     chinese_font_select.clone(),
                                     font_size.clone(),
@@ -706,7 +706,7 @@ fn build_settings(
                                         cx,
                                     )
                                 }
-                                SettingsSection::Transfers => settings_pages::transfer_page(
+                                SettingsSection::Transfers => settings_pages::transfer_page(|row,key|finder.mark(row,key,cx).into_any_element(),
                                     extended_settings.clone(),
                                     on_extended_change_for_content.clone(),
                                     cx,
@@ -1375,7 +1375,7 @@ pub(crate) fn open_about(window: &mut Window, cx: &mut App) {
                         .id("about-scroll")
                         .max_h((window.viewport_size().height - px(120.)).max(px(100.)))
                         .overflow_y_scroll()
-                        .child(about_content(cx)),
+                        .child(about_content(None, cx)),
                 )
             })
     });
@@ -1396,7 +1396,7 @@ pub(crate) fn app_icon() -> std::sync::Arc<RenderImage> {
     icon.clone()
 }
 
-fn about_content(cx: &App) -> impl IntoElement + use<> {
+fn about_content(finder: Option<&search::Finder>, cx: &App) -> impl IntoElement + use<> {
     let dark = cx.theme().is_dark();
     let muted = cx.theme().muted_foreground;
     let arch = match (std::env::consts::OS, std::env::consts::ARCH) {
@@ -1455,7 +1455,14 @@ fn about_content(cx: &App) -> impl IntoElement + use<> {
                 )))
                 .child(crate::update::ui::version_label(arch, cx)),
         )
-        .child(crate::update::ui::buttons(cx))
+        .child(
+            div()
+                .child(crate::update::ui::buttons(cx))
+                .map(|row| match finder {
+                    Some(f) => f.mark(row, "Updates", cx).into_any_element(),
+                    None => row.into_any_element(),
+                }),
+        )
         .child(
             h_flex()
                 .items_center()
@@ -1483,19 +1490,26 @@ fn about_content(cx: &App) -> impl IntoElement + use<> {
                 .on_click(|_, w, cx| open_technology(w, cx)),
         )
         .child(
-            Button::new("project-license")
-                .ghost()
-                .small()
-                .text_color(muted)
-                .label(t!("Licensed under GNU GPL v3"))
-                .on_click(|_, w, cx| {
-                    open_license_notice(
-                        "WqShell",
-                        "GPL-3.0-only",
-                        include_str!("../LICENSE"),
-                        w,
-                        cx,
-                    )
+            div()
+                .child(
+                    Button::new("project-license")
+                        .ghost()
+                        .small()
+                        .text_color(muted)
+                        .label(t!("Licensed under GNU GPL v3"))
+                        .on_click(|_, w, cx| {
+                            open_license_notice(
+                                "WqShell",
+                                "GPL-3.0-only",
+                                include_str!("../LICENSE"),
+                                w,
+                                cx,
+                            )
+                        }),
+                )
+                .map(|row| match finder {
+                    Some(f) => f.mark(row, "License", cx).into_any_element(),
+                    None => row.into_any_element(),
                 }),
         )
 }
@@ -2209,6 +2223,7 @@ fn apply_font_settings(
 }
 
 fn font_page(
+    finder: &search::Finder,
     font_select: Entity<SelectState<Vec<String>>>,
     chinese_font_select: Entity<SelectState<Vec<String>>>,
     font_size: Entity<InputState>,
@@ -2299,7 +2314,8 @@ fn font_page(
                     div()
                         .text_sm()
                         .font_weight(FontWeight::MEDIUM)
-                        .child(t!("Primary font (monospace)")),
+                        .child(t!("Primary font (monospace)"))
+                        .map(|row| finder.mark(row, "Primary font", cx)),
                 )
                 .child(
                     Select::new(&font_select)
@@ -2323,7 +2339,8 @@ fn font_page(
                     div()
                         .text_sm()
                         .font_weight(FontWeight::MEDIUM)
-                        .child(t!("Chinese font")),
+                        .child(t!("Chinese font"))
+                        .map(|row| finder.mark(row, "Chinese font", cx)),
                 )
                 .child(
                     Select::new(&chinese_font_select)
@@ -2356,7 +2373,8 @@ fn font_page(
                             div()
                                 .text_sm()
                                 .font_weight(FontWeight::MEDIUM)
-                                .child(t!("Font size")),
+                                .child(t!("Font size"))
+                                .map(|row| finder.mark(row, "Font size", cx)),
                         )
                         .child(crate::dialog_input::preference_input(
                             &font_size,
@@ -2378,7 +2396,8 @@ fn font_page(
                             div()
                                 .text_sm()
                                 .font_weight(FontWeight::MEDIUM)
-                                .child(t!("Line height")),
+                                .child(t!("Line height"))
+                                .map(|row| finder.mark(row, "Line height", cx)),
                         )
                         .child(crate::dialog_input::preference_input(
                             &line_height,

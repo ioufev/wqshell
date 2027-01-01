@@ -441,7 +441,12 @@ fn visual_slider(
         .into_any_element()
 }
 
-pub fn transfer_page(settings: Rc<RefCell<Settings>>, change: Change, cx: &App) -> AnyElement {
+pub fn transfer_page(
+    mark: impl Fn(Div, &'static str) -> AnyElement,
+    settings: Rc<RefCell<Settings>>,
+    change: Change,
+    cx: &App,
+) -> AnyElement {
     let defaults = Settings::default().effective_download_directory();
     let (path, ask, icon_theme) = {
         let current = settings.borrow();
@@ -487,7 +492,7 @@ pub fn transfer_page(settings: Rc<RefCell<Settings>>, change: Change, cx: &App) 
                 .child(t!("Transfers")),
         )
         .child(h_flex().gap_3().child(div().w(px(148.)).flex_none().text_sm()
-            .child(t!("Folder transfers")))
+            .child(t!("Folder transfers")).map(|row|mark(row,"Transfers")))
             .child(Button::new("upload-mode").small().outline().icon(IconName::ChevronDown)
                 .label(modes.iter().find(|(m, _)| *m == mode).unwrap().1.clone())
                 .dropdown_menu(move |menu, _, _| {
@@ -517,7 +522,7 @@ pub fn transfer_page(settings: Rc<RefCell<Settings>>, change: Change, cx: &App) 
                         .w(px(148.))
                         .flex_none()
                         .text_sm()
-                        .child(t!("Download directory")),
+                        .child(mark(div().child(t!("Download directory")),"Download directory")),
                 )
                 .child(
                     div()
