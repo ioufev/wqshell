@@ -25,7 +25,7 @@ enum Target {
 }
 type Finding = (String, Target);
 
-fn sustained(samples: impl Iterator<Item = (f32, Option<f32>)>, limit: f32) -> bool {
+pub(super) fn sustained(samples: impl Iterator<Item = (f32, Option<f32>)>, limit: f32) -> bool {
     let mut count = 0;
     let mut oldest = 0.;
     let mut last = None;

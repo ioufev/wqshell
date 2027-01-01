@@ -668,6 +668,7 @@ fn system_family(
 type SystemDetected = Box<dyn Fn(&Host, &str, &str, &mut App)>;
 
 pub(crate) enum ProcessAction {
+    Reconnect,
     MonitorPid(EntityId, u32, Option<u64>),
     List,
     Files(EntityId, String),
@@ -704,6 +705,7 @@ pub struct MonitorPanel {
     mounts_at: Option<Instant>,
     selection: Option<Selection>,
     selected_process: Option<crate::workspace::ProcessInfo>,
+    pub(crate) connecting: bool,
     selection_focus: FocusHandle,
     probe_busy: std::rc::Rc<std::cell::Cell<u64>>,
     pub(crate) sidebar_width: f32,
@@ -738,6 +740,7 @@ impl MonitorPanel {
             gpu: Default::default(),
             selection: None,
             selected_process: None,
+            connecting: false,
             selection_focus: cx.focus_handle(),
             probe_busy: Default::default(),
             open_processes: None,
@@ -1381,6 +1384,7 @@ impl MonitorPanel {
         else {
             self.error =
                 Some(t!("System monitoring is unavailable for this session.").into_owned());
+            self.queue_sample(Duration::from_secs(5), cx);
             cx.notify();
             return;
         };
@@ -1509,11 +1513,30 @@ impl MonitorPanel {
                         }
                         this.process_generation = None;
                         let message = format!("{err:#}");
-                        this.error = Some(if message.contains("timed out") {
-                            t!("Monitoring timed out. Retrying automatically…").into_owned()
-                        } else {
-                            message
-                        });
+                        let lower = message.to_ascii_lowercase();
+                        this.error = Some(
+                            if lower.contains("permission denied")
+                                || lower.contains("operation not permitted")
+                            {
+                                detail::tr(
+                                    "无权读取部分系统指标，正在重试",
+                                    "Access denied for system metrics. Retrying…",
+                                )
+                                .into()
+                            } else if lower.contains("command not found")
+                                || lower.contains("status 127")
+                            {
+                                detail::tr(
+                                    "缺少监控命令，部分指标不可用",
+                                    "Monitoring command missing. Some metrics are unavailable.",
+                                )
+                                .into()
+                            } else if message.contains("timed out") {
+                                t!("Monitoring timed out. Retrying automatically…").into_owned()
+                            } else {
+                                message
+                            },
+                        );
                     }
                 }
                 cx.notify();
@@ -1694,24 +1717,73 @@ impl MonitorPanel {
                             })),
                     ),
             )
-            .map(|this| match (&self.metrics, &self.error) {
-                (Some(metrics), _) => this.children(self.render_metrics(metrics, cx)),
-                (None, Some(error)) => this.child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().danger)
-                        .child(error.clone()),
-                ),
-                (None, None) => this.child(
-                    div()
-                        .text_sm()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(if self.terminal.is_some() {
-                            t!("Collecting system metrics…")
-                        } else {
-                            t!("Connect a terminal to view system metrics.")
-                        }),
-                ),
+            .map(|panel| {
+                use detail::tr;
+                if self.connecting {
+                    return panel.child(div().text_sm().child(tr("正在连接主机…", "Connecting…")));
+                }
+                if self.host.is_some()
+                    && self
+                        .terminal
+                        .as_ref()
+                        .is_none_or(|t| !t.read(cx).is_connected())
+                    && self.metrics.is_none()
+                {
+                    return panel.child(
+                        h_flex()
+                            .gap_2()
+                            .child(div().text_sm().child(tr("SSH 已断开", "SSH disconnected")))
+                            .child(
+                                Button::new("monitor-reconnect")
+                                    .small()
+                                    .outline()
+                                    .label(t!("Reconnect"))
+                                    .on_click(cx.listener(|this, _, w, cx| {
+                                        this.process_action(ProcessAction::Reconnect, w, cx)
+                                    })),
+                            ),
+                    );
+                }
+                let age = self.metrics.as_ref().map(|m| m.sampled_at.elapsed());
+                let stale = age.is_some_and(|a| a.as_secs() >= 30);
+                let mut panel = panel;
+                if self.error.is_some() || stale {
+                    let mut warning = self
+                        .error
+                        .clone()
+                        .unwrap_or_else(|| tr("监控数据已过期", "Metrics are stale").into());
+                    if let Some(age) = age {
+                        let time =
+                            chrono::Local::now() - chrono::Duration::seconds(age.as_secs() as i64);
+                        warning.push_str(&format!(
+                            " · {} {}",
+                            tr("上次更新", "Last update"),
+                            time.format("%H:%M:%S")
+                        ));
+                    }
+                    panel = panel.child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().warning)
+                            .child(warning),
+                    );
+                }
+                if let Some(m) = &self.metrics {
+                    panel.children(self.render_metrics(m, cx))
+                } else if self.error.is_some() {
+                    panel
+                } else {
+                    panel.child(
+                        div()
+                            .text_sm()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(if self.terminal.is_some() {
+                                t!("Collecting system metrics…")
+                            } else {
+                                t!("Connect a terminal to view system metrics.")
+                            }),
+                    )
+                }
             })
             .into_any_element()
     }
@@ -1844,13 +1916,32 @@ impl MonitorPanel {
                 .into_any_element(),
         ];
         if let Some(cpu) = metrics.cpu {
-            resources.push(render_usage(UsageResource::Cpu, cpu, None, cx));
+            resources.push(usage_alert(
+                UsageResource::Cpu,
+                cpu,
+                None,
+                diagnostics::sustained(
+                    self.trends
+                        .cpu
+                        .recent(Instant::now(), 30)
+                        .map(|(a, v)| (a, *v)),
+                    90.,
+                ),
+                cx,
+            ));
         }
         if let Some((used, total)) = metrics.memory {
-            resources.push(render_usage(
+            resources.push(usage_alert(
                 UsageResource::Memory,
                 percentage(used, total),
                 Some((used, total)),
+                diagnostics::sustained(
+                    self.trends
+                        .ram
+                        .recent(Instant::now(), 30)
+                        .map(|(a, v)| (a, v[0])),
+                    90.,
+                ),
                 cx,
             ));
         }
@@ -2195,6 +2286,14 @@ this.pick(item.clone(),e.click_count() as usize,window,cx);
                             .child(render_network_history(
                                 self.network_history.get(&interface.name),
                                 metrics.latency,
+                                self.probe_busy.get() % 2 == 0
+                                    && diagnostics::sustained(
+                                        self.trends
+                                            .rtt
+                                            .recent(Instant::now(), 30)
+                                            .map(|(a, v)| (a, *v)),
+                                        250.,
+                                    ),
                                 cx,
                             )),
                     )
@@ -2277,6 +2376,7 @@ this.pick(item.clone(),e.click_count() as usize,window,cx);
                         let path = mount.path.clone();
                         h_flex()
                             .id(("monitor-mount", index))
+                            .when(used >= 90., |r| r.text_color(cx.theme().danger))
                             .cursor_pointer()
                             .rounded_sm()
                             .when(
@@ -2435,6 +2535,7 @@ impl Render for MonitorPanel {
 fn render_network_history(
     samples: Option<&VecDeque<NetworkSample>>,
     current_latency: Option<f32>,
+    high: bool,
     cx: &App,
 ) -> impl IntoElement {
     let samples_iter = || samples.into_iter().flatten();
@@ -2451,7 +2552,11 @@ fn render_network_history(
         (
             "network-latency-history",
             IconName::Activity,
-            visual::purple_icon(cx),
+            if high {
+                cx.theme().danger
+            } else {
+                visual::purple_icon(cx)
+            },
             current_latency.map_or_else(|| "—".into(), |latency| format!("{latency:.0} ms")),
             samples_iter()
                 .map(|sample| {
@@ -2560,6 +2665,15 @@ fn render_usage(
     detail: Option<(u64, u64)>,
     cx: &App,
 ) -> AnyElement {
+    usage_alert(resource, value, detail, false, cx)
+}
+fn usage_alert(
+    resource: UsageResource,
+    value: f32,
+    detail: Option<(u64, u64)>,
+    high: bool,
+    cx: &App,
+) -> AnyElement {
     let value = value.clamp(0., 100.);
     let track_height = (cx.theme().font_size * 1.125).max(px(18.));
     let (id, label) = match resource {
@@ -2595,6 +2709,7 @@ fn render_usage(
                 .w(px(54.))
                 .flex_none()
                 .whitespace_nowrap()
+                .when(high, |l| l.text_color(cx.theme().danger))
                 .child(label),
         )
         .child(

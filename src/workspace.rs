@@ -1157,6 +1157,11 @@ impl Workspace {
                 move |action, window, cx| {
                     use crate::monitor::ProcessAction;
                     let _ = workspace.update(cx, |this, cx| match action {
+                        ProcessAction::Reconnect => {
+                            if let Some(id) = this.active_terminal_id() {
+                                this.confirm_terminal_reconnect(id, window, cx);
+                            }
+                        }
                         ProcessAction::SortByCpu(cpu) => {
                             this.sidebar_layout.process_sort_cpu = cpu;
                             this.save_sidebar_layout(window, cx);
@@ -2905,7 +2910,12 @@ impl Workspace {
             }
             _ => None,
         });
+        let connecting=active_tab.is_some_and(|t|matches!(t.state,TabState::Connecting) || matches!(&t.state,TabState::Open(v) if v.read(cx).terminal.read(cx).status==TerminalStatus::Reconnecting));
         self.monitor.update(cx, |monitor, cx| {
+            if monitor.connecting != connecting {
+                monitor.connecting = connecting;
+                cx.notify();
+            }
             monitor.set_host(active_host, terminal, cx);
         });
     }
