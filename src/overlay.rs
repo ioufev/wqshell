@@ -1,4 +1,5 @@
 // Keep the kit's focus stack, Escape handling and reduced-motion support.
+use gpui_kit::component::Sizable;
 use gpui_kit::{
     Anchor, ElementId,
     component::{
@@ -58,7 +59,7 @@ pub(crate) fn detail(dialog: Dialog, title: impl Into<String>, nested: bool) -> 
                 Button::new("detail-close-all")
                     .ghost()
                     .small()
-                    .icon(IconName::X)
+                    .icon(gpui_kit::assets::IconName::X)
                     .tooltip(crate::monitor::detail::tr(
                         "关闭全部详情",
                         "Close all details",

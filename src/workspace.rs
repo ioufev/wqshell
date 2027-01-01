@@ -7362,7 +7362,7 @@ impl Workspace {
             let width = (window.viewport_size().width - px(56.)).clamp(px(0.), px(700.));
             let height = (window.viewport_size().height - px(150.)).clamp(px(100.), px(670.));
             dialog
-                
+
                 .bg(visual::detail_canvas(cx))
                 .width(width)
                 .content(move |body, _, cx| {

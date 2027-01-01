@@ -187,6 +187,9 @@ impl TerminalView {
             .and_then(|s| s.proxy.map(|(endpoint, _)| endpoint))
     }
 
+    pub(crate) fn proxy_failed(&self, cx: &App) -> bool {
+        self.proxy_failed == Some(self.terminal.read(cx).session_generation())
+    }
     pub(crate) fn proxy_pending(&self) -> bool {
         self.proxy_pending
     }
@@ -286,6 +289,7 @@ impl TerminalView {
             terminal.reported_directory()
         };
         let directory = directory_script(report, &self.host.address, None);
+        self.proxy_failed = None;
         self.proxy_pending = true;
         cx.notify();
         let executor = cx.background_executor().clone();
@@ -312,6 +316,7 @@ impl TerminalView {
                 let (tunnel, session) = match result {
                     Ok(pair) => pair,
                     Err(error) => {
+                        if endpoint.is_some(){this.proxy_failed=Some(generation);}
                         let detail = match error.to_string().as_str() {
                             "Cannot verify remote loopback listener. Check ss and GatewayPorts." =>
                                 t!("Cannot verify remote loopback listener. Check ss and GatewayPorts.").into_owned(),

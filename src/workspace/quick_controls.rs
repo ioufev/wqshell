@@ -224,9 +224,10 @@ impl Workspace {
                         .when(crate::update::ui::available(cx),|p|p.child(crate::update::ui::shortcut()))
 .child(this.quick_preferences(&workspace, cx))
                         .when_some(this.active_tab.and_then(|i|this.tabs.get(i)).and_then(|tab|match &tab.state{
-                            TabState::Open(view) if view.read(cx).terminal.read(cx).is_connected()=>Some(view.clone()),
+                            TabState::Open(view) if view.read(cx).terminal.read(cx).is_connected()=>Some((view.clone(),tab.label())),
                             _=>None,
-                        }),|panel,view|{
+                        }),|panel,(view,name)|{
+ let failed=view.read(cx).proxy_failed(cx);
                             let active=view.read(cx).proxy_endpoint();
                             let pending=view.read(cx).proxy_pending();
                             let configured=this.quick.proxy;
@@ -246,6 +247,8 @@ impl Workspace {
                                 });
                             panel.child(v_flex().rounded_lg().bg(cx.theme().background).p_2().gap_1()
                                 .child(h_flex().items_center().justify_between().child(t!("Terminal proxy")).child(toggle))
+.child(div().truncate().text_sm().child(name))
+.when(failed,|row|row.child(div().text_xs().text_color(cx.theme().danger).child(crate::monitor::detail::tr("启动失败，请检查代理配置后重试","Start failed. Check proxy settings and retry."))))
                                 .child(div().text_xs().text_color(cx.theme().muted_foreground).child(if active.is_some(){t!("Temporary shell uses this computer’s proxy via SSH.")}else{t!("Let this server use your local proxy via SSH.")}))
                                 .child(h_flex().items_center().justify_between().child(div().text_xs().child(info))
                                     .child(Button::new("quick-network-settings").xsmall().tool().label(t!("Configure"))
@@ -338,6 +341,28 @@ impl Workspace {
                         })
                         .when(!highlight, |row| {
                             row.child(div().flex_1())
+                                .when_some(self.quick.sync.as_ref(), |r, f| {
+                                    let form = f.read(cx);
+                                    use crate::monitor::detail::tr;
+                                    if form.busy() {
+                                        r.child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(accent)
+                                                .child(tr("同步中…", "Syncing…")),
+                                        )
+                                    } else if let Some(color) = form.issue_color(cx) {
+                                        r.child(div().text_xs().text_color(color).child(
+                                            if color == cx.theme().warning {
+                                                tr("有冲突", "Conflict")
+                                            } else {
+                                                tr("失败", "Failed")
+                                            },
+                                        ))
+                                    } else {
+                                        r
+                                    }
+                                })
                                 .child(Icon::new(IconName::ChevronRight).small().text_color(muted))
                         }),
                 )
