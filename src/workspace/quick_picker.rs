@@ -1,6 +1,7 @@
 use super::*;
 use crate::monitor::detail::tr;
 
+#[derive(PartialEq)]
 enum Target {
     Session(usize),
     Saved(String),
@@ -18,7 +19,7 @@ struct QuickPicker {
     rows: Vec<Choice>,
     filtered: Vec<usize>,
     selected: usize,
-    scroll: ScrollHandle,
+    scroll: UniformListScrollHandle,
     _input: Subscription,
     _remote: Option<Subscription>,
 }
@@ -122,8 +123,21 @@ impl Workspace {
                         let ws = ws.read(cx);
                         if ws.tool_states.get(&id).is_some_and(|s| !s.command.loading) {
                             this._remote = None;
-                            this.rows = QuickPicker::commands(ws, id, cx);
+                            let old = std::mem::replace(
+                                &mut this.rows,
+                                QuickPicker::commands(ws, id, cx),
+                            );
+                            let selected =
+                                this.filtered.get(this.selected).map(|i| &old[*i].target);
                             this.filter(cx);
+                            if let Some(pos) = this
+                                .filtered
+                                .iter()
+                                .position(|i| Some(&this.rows[*i].target) == selected)
+                            {
+                                this.selected = pos;
+                                this.scroll.scroll_to_item(pos, ScrollStrategy::Center);
+                            }
                         }
                     })
                 });
@@ -133,7 +147,7 @@ impl Workspace {
                 filtered: (0..rows.len()).collect(),
                 rows,
                 selected: 0,
-                scroll: ScrollHandle::new(),
+                scroll: UniformListScrollHandle::new(),
                 _input: sub,
                 _remote: remote,
             }
@@ -179,7 +193,7 @@ impl QuickPicker {
             .map(|(i, _)| i)
             .collect();
         self.selected = 0;
-        self.scroll.set_offset(point(px(0.), px(0.)));
+        self.scroll.scroll_to_item(0, ScrollStrategy::Top);
         cx.notify();
     }
     fn choose(&self, index: usize, w: &mut Window, cx: &mut Context<Self>) {
@@ -206,37 +220,43 @@ impl QuickPicker {
 impl Render for QuickPicker {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let hover = visual::selected(cx);
-        let mut list = v_flex()
-            .id("quick-results")
-            .test_support()
-            .max_h((w.viewport_size().height - px(180.)).clamp(px(36.), px(360.)))
-            .overflow_y_scroll()
-            .track_scroll(&self.scroll);
-        for (i, &index) in self.filtered.iter().enumerate() {
-            let r = &self.rows[index];
-            list = list.child(
-                h_flex()
-                    .id(("quick-choice", i))
-                    .test_support()
-                    .flex_none()
-                    .h(px(36.))
-                    .px_2()
-                    .gap_2()
-                    .rounded_md()
-                    .cursor_pointer()
-                    .when(i == self.selected, |el| el.bg(hover))
-                    .hover(move |el| el.bg(hover))
-                    .child(div().flex_1().min_w_0().truncate().child(r.label.clone()))
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(cx.theme().muted_foreground)
-                            .truncate()
-                            .child(r.detail.clone()),
-                    )
-                    .on_click(cx.listener(move |this, _, w, cx| this.choose(i, w, cx))),
-            );
-        }
+        let picker = cx.entity();
+        let height = px(36. * self.filtered.len() as f32)
+            .min((w.viewport_size().height - px(180.)).clamp(px(36.), px(360.)));
+        let list = uniform_list("quick-results", self.filtered.len(), move |range, _, cx| {
+            let this = picker.read(cx);
+            range
+                .map(|i| {
+                    let r = &this.rows[this.filtered[i]];
+                    let handle = picker.clone();
+                    h_flex()
+                        .id(("quick-choice", i))
+                        .test_support()
+                        .flex_none()
+                        .h(px(36.))
+                        .px_2()
+                        .gap_2()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .when(i == this.selected, |el| el.bg(hover))
+                        .hover(move |el| el.bg(hover))
+                        .child(div().flex_1().min_w_0().truncate().child(r.label.clone()))
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_color(cx.theme().muted_foreground)
+                                .truncate()
+                                .child(r.detail.clone()),
+                        )
+                        .on_click(move |_, w, cx| {
+                            handle.update(cx, |this, cx| this.choose(i, w, cx))
+                        })
+                })
+                .collect::<Vec<_>>()
+        })
+        .track_scroll(&self.scroll)
+        .h(height)
+        .w_full();
         v_flex()
             .gap_2()
             .capture_key_down(cx.listener(|this, e: &KeyDownEvent, w, cx| {
@@ -247,7 +267,8 @@ impl Render for QuickPicker {
                     "up" | "down" if n > 0 => {
                         this.selected =
                             (this.selected + if e.keystroke.key == "up" { n - 1 } else { 1 }) % n;
-                        this.scroll.scroll_to_item(this.selected);
+                        this.scroll
+                            .scroll_to_item(this.selected, ScrollStrategy::Center);
                         cx.notify();
                     }
                     _ => return,

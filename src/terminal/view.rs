@@ -1143,6 +1143,8 @@ impl Render for TerminalView {
                     let paste_view = view.clone();
                     let select_view = view.clone();
                     let clear_view = view.clone();
+                    let find_view = view.clone();
+                    let history_view = view.clone();
                     menu.item(
                         PopupMenuItem::new(t!("Copy"))
                             .icon(Icon::new(gpui_kit::assets::IconName::Copy))
@@ -1167,6 +1169,17 @@ impl Render for TerminalView {
                             .icon(Icon::new(gpui_kit::assets::IconName::ListChecks))
                             .on_click(move |_, window, cx| {
                                 select_view.update(cx, |view, cx| view.select_all(window, cx));
+                            }),
+                    )
+                    .item(PopupMenuItem::new(t!("Find")).on_click(move |_, w, cx| {
+                        find_view.update(cx, |v, cx| v.open_find(w, cx));
+                    }))
+                    .item(
+                        PopupMenuItem::new(t!("Command history"))
+                            .disabled(alt_screen || !view.read(cx).terminal.read(cx).is_connected())
+                            .on_click(move |_, w, cx| {
+                                history_view.update(cx, |v, cx| v.focus(w, cx));
+                                w.dispatch_action(Box::new(crate::shortcuts::CommandHistory), cx);
                             }),
                     )
                     .separator()

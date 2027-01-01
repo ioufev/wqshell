@@ -332,6 +332,12 @@ pub enum TransferMode {
 
 pub type HostIcons = BTreeMap<String, HostMark>;
 
+fn default_hidden_tools() -> BTreeSet<String> {
+    ["forwarding", "schedules", "route-trace", "container-files"]
+        .map(String::from)
+        .into()
+}
+
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct SettingsExtras {
     #[serde(default)]
@@ -364,7 +370,7 @@ pub struct SettingsExtras {
     pub host_icon_style: HostIconStyle,
     #[serde(default)]
     pub ubuntu_icon: Option<HostMark>,
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    #[serde(default = "default_hidden_tools")]
     pub hidden_tool_tabs: BTreeSet<String>,
     #[serde(default)]
     pub cursor_style: CursorStyle,
@@ -433,9 +439,7 @@ impl Default for Settings {
             restore_last_session: false,
             host_icons: HostIcons::new(),
             host_icon_style: HostIconStyle::default(),
-            hidden_tool_tabs: ["forwarding", "schedules", "route-trace", "container-files"]
-                .map(String::from)
-                .into(),
+            hidden_tool_tabs: default_hidden_tools(),
             terminal_scheme: TerminalScheme::default(),
             terminal_font: default_terminal_font().to_string(),
             terminal_cjk_font: cfg!(target_os = "windows").then(|| "Microsoft YaHei UI".into()),
@@ -1010,6 +1014,13 @@ show_host_address = true"#,
         assert!(!saved.contains("ubuntu_icon"));
     }
 
+    #[test]
+    fn unpinned_defaults_and_explicit_all_tabs_round_trip() {
+        assert!(Settings::parse("").hidden_tool_tabs.contains("forwarding"));
+        let mut s = Settings::default();
+        s.hidden_tool_tabs.clear();
+        assert!(Settings::parse(&s.serialize()).hidden_tool_tabs.is_empty());
+    }
     #[test]
     fn legacy_settings_keep_extended_defaults() {
         let settings = Settings::parse("appearance = \"dark\"\n");

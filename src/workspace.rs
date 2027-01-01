@@ -4491,14 +4491,12 @@ impl Workspace {
 
     fn terminal_tab_menu(
         &self,
-        tab_id: usize,
+        index: usize,
         menu: PopupMenu,
         workspace: WeakEntity<Self>,
         cx: &App,
-    ) -> PopupMenu {
-        let Some(index) = self.terminal_index_by_id(tab_id) else {
-            return menu;
-        };
+    ) -> impl FnOnce(&mut Window, &mut Context<PopupMenu>) -> PopupMenu + use<> {
+        let tab_id = self.tabs[index].id;
         let tab = &self.tabs[index];
         let has_others = self
             .tabs
@@ -4551,6 +4549,55 @@ impl Workspace {
             .is_some_and(|active| active != tab_id)
             && self.split_partner(tab_id) != self.active_terminal_id();
         let paired = self.split_partner(tab_id).is_some();
+        let connected = matches!(&tab.state, TabState::Open(view) if view.read(cx).terminal.read(cx).is_connected());
+
+        let reconnect_item=PopupMenuItem::new(t!("Reconnect"))
+                .icon(Icon::new(IconName::RefreshCw))
+                .disabled(matches!(tab.state, TabState::Connecting)
+                    || matches!(&tab.state, TabState::Open(view) if view.read(cx).terminal.read(cx).status == TerminalStatus::Reconnecting))
+                .on_click(move |_, window, cx| {
+                    let _ = reconnect.update(cx, |this, cx| {
+                        this.confirm_terminal_reconnect(tab_id, window, cx)
+                    });
+                });
+        let new_item = PopupMenuItem::new(t!("New session to this host"))
+            .icon(Icon::new(IconName::Plus))
+            .on_click(move |_, _, cx| {
+                let _ = new_session.update(cx, |this, cx| {
+                    if let Some(index) = this.terminal_index_by_id(tab_id) {
+                        this.open_terminal(this.tabs[index].host.clone(), cx);
+                    }
+                });
+            });
+        let menu = if connected || matches!(tab.state, TabState::Connecting) {
+            menu.item(new_item).item(reconnect_item)
+        } else {
+            menu.item(reconnect_item).item(new_item)
+        };
+        let menu = menu
+            .item(
+                PopupMenuItem::new(t!("Locate in host list"))
+                    .icon(Icon::new(IconName::LocateFixed))
+                    .disabled(self.host_panel.read(cx).saved_host(&host_id).is_none())
+                    .on_click(move |_, window, cx| {
+                        let _ = locate.update(cx, |this, cx| {
+                            this.terminal_fullscreen = false;
+                            if this.sidebar_layout.sidebar_hidden
+                                || this.sidebar_layout.hosts_hidden
+                            {
+                                this.sidebar_layout.sidebar_hidden = false;
+                                this.sidebar_layout.hosts_hidden = false;
+                                this.save_sidebar_layout(window, cx);
+                            }
+                            this.host_panel.update(cx, |panel, cx| {
+                                panel.sidebar_layout = this.sidebar_layout;
+                                panel.locate_host(&host_id, window, cx);
+                            });
+                            cx.notify();
+                        });
+                    }),
+            )
+            .separator();
         let menu = if paired {
             let separate_workspace = workspace.clone();
             menu.item(PopupMenuItem::new(t!("Separate split terminals")).on_click(
@@ -4575,7 +4622,6 @@ impl Workspace {
         } else {
             menu
         };
-        let connected = matches!(&tab.state, TabState::Open(view) if view.read(cx).terminal.read(cx).is_connected());
         let menu = menu.item(
             PopupMenuItem::new(t!("Persistent terminal"))
                 .icon(Icon::new(IconName::Terminal))
@@ -4584,110 +4630,94 @@ impl Workspace {
                     let _ = tmux_manager.update(cx, |ws, cx| ws.open_tmux_manager(tab_id, w, cx));
                 }),
         );
-        menu.item(
-            PopupMenuItem::new(t!("Reconnect"))
-                .icon(Icon::new(IconName::RefreshCw))
-                .disabled(matches!(tab.state, TabState::Connecting)
-                    || matches!(&tab.state, TabState::Open(view) if view.read(cx).terminal.read(cx).status == TerminalStatus::Reconnecting))
-                .on_click(move |_, window, cx| {
-                    let _ = reconnect.update(cx, |this, cx| {
-                        this.confirm_terminal_reconnect(tab_id, window, cx)
-                    });
-                }),
-        )
-        .item(
-            PopupMenuItem::new(t!("New session to this host"))
-                .icon(Icon::new(IconName::Plus))
-                .on_click(move |_, _, cx| {
-                    let _ = new_session.update(cx, |this, cx| {
-                        if let Some(index) = this.terminal_index_by_id(tab_id) {
-                            this.open_terminal(this.tabs[index].host.clone(), cx);
-                        }
-                    });
-                }),
-        )
-        .item(
-            PopupMenuItem::new(t!("Locate in host list"))
-                .icon(Icon::new(IconName::LocateFixed))
-                .disabled(self.host_panel.read(cx).saved_host(&host_id).is_none())
-                .on_click(move |_, window, cx| {
-                    let _ = locate.update(cx, |this, cx| {
-                        this.terminal_fullscreen = false;
-                        if this.sidebar_layout.sidebar_hidden || this.sidebar_layout.hosts_hidden {
-                            this.sidebar_layout.sidebar_hidden = false;
-                            this.sidebar_layout.hosts_hidden = false;
-                            this.save_sidebar_layout(window, cx);
-                        }
-                        this.host_panel.update(cx, |panel, cx| {
-                            panel.sidebar_layout = this.sidebar_layout;
-                            panel.locate_host(&host_id, window, cx);
-                        });
-                        cx.notify();
-                    });
-                }),
-        )
-        .separator()
-        .item(
-            PopupMenuItem::new(if tab.tmux.is_some(){t!("Detach and close tab")}else{t!("Close tab")})
-                .icon(Icon::new(IconName::X))
-                .on_click(move |_, _, cx| {
-                    let _ = close.update(cx, |this, cx| {
-                        if let Some(index) = this.terminal_index_by_id(tab_id) {
-                            this.close_tab(index, cx);
-                        }
-                    });
-                }),
-        )
-        .item(
-            PopupMenuItem::new(t!("Close other tabs"))
-                .disabled(!has_others)
-                .on_click(move |_, window, cx| {
-                    let _ = close_others.update(cx, |this, cx| {
-                        this.confirm_close_terminal_tabs(tab_id, false, window, cx)
-                    });
-                }),
-        )
-        .item(
-            PopupMenuItem::new(t!("Close following tabs"))
-                .disabled(!has_following)
-                .on_click(move |_, window, cx| {
-                    let _ = workspace.update(cx, |this, cx| {
-                        this.confirm_close_terminal_tabs(tab_id, true, window, cx)
-                    });
-                }),
-        )
-        .separator()
-        .item(
+        let menu = menu.separator().item(
             PopupMenuItem::new(t!("Move to new window"))
                 .icon(Icon::new(IconName::ExternalLink))
                 .disabled(!can_move)
                 .on_click(move |_, window, cx| {
-                    let _ = move_session.update(cx, |this, cx| this.move_session_to_new_window(tab_id, window, cx));
+                    let _ = move_session.update(cx, |this, cx| {
+                        this.move_session_to_new_window(tab_id, window, cx)
+                    });
                 }),
-        )
-        .map(|menu| {
-            destinations.into_iter().enumerate().fold(menu, |menu, (index, (handle, target, name))| {
-                let drag = drag.clone();
-                menu.item(
-                    PopupMenuItem::new(t!("Move to window {number}: {name}", number = index + 1, name = name))
-                        .disabled(!can_move)
-                        .on_click(move |_, source_window, cx| {
-                            let target = target.clone();
-                            let drag = drag.clone();
-                            source_window.defer(cx, move |_, cx| {
-                                let _ = handle.update(cx, |_, window, cx| {
-                                    let _ = target.update(cx, |target, cx| {
-                                        target.drop_session(&drag, None, window, cx);
-                                        window.activate_window();
-                                    });
-                                });
+        );
+        let persistent = tab.tmux.is_some();
+        move |window, cx| {
+            let menu = if destinations.is_empty() {
+                menu
+            } else {
+                menu.submenu(
+                    crate::monitor::detail::tr("移动到其他窗口", "Move to another window"),
+                    window,
+                    cx,
+                    move |menu, _, _| {
+                        destinations.iter().cloned().enumerate().fold(
+                            menu,
+                            |menu, (index, (handle, target, name))| {
+                                let drag = drag.clone();
+                                menu.item(
+                                    PopupMenuItem::new(t!(
+                                        "Move to window {number}: {name}",
+                                        number = index + 1,
+                                        name = name
+                                    ))
+                                    .disabled(!can_move)
+                                    .on_click(
+                                        move |_, source_window, cx| {
+                                            let target = target.clone();
+                                            let drag = drag.clone();
+                                            source_window.defer(cx, move |_, cx| {
+                                                let _ = handle.update(cx, |_, window, cx| {
+                                                    let _ = target.update(cx, |target, cx| {
+                                                        target
+                                                            .drop_session(&drag, None, window, cx);
+                                                        window.activate_window();
+                                                    });
+                                                });
+                                            });
+                                        },
+                                    ),
+                                )
+                            },
+                        )
+                    },
+                )
+            };
+            menu.separator()
+                .item(
+                    PopupMenuItem::new(if persistent {
+                        t!("Detach and close tab")
+                    } else {
+                        t!("Close tab")
+                    })
+                    .icon(Icon::new(IconName::X))
+                    .on_click(move |_, _, cx| {
+                        let _ = close.update(cx, |this, cx| {
+                            if let Some(index) = this.terminal_index_by_id(tab_id) {
+                                this.close_tab(index, cx);
+                            }
+                        });
+                    }),
+                )
+                .item(
+                    PopupMenuItem::new(t!("Close other tabs"))
+                        .disabled(!has_others)
+                        .on_click(move |_, window, cx| {
+                            let _ = close_others.update(cx, |this, cx| {
+                                this.confirm_close_terminal_tabs(tab_id, false, window, cx)
                             });
                         }),
                 )
-            })
-        })
+                .item(
+                    PopupMenuItem::new(t!("Close following tabs"))
+                        .disabled(!has_following)
+                        .on_click(move |_, window, cx| {
+                            let _ = workspace.update(cx, |this, cx| {
+                                this.confirm_close_terminal_tabs(tab_id, true, window, cx)
+                            });
+                        }),
+                )
+        }
     }
-
     fn active_terminal_id(&self) -> Option<usize> {
         self.active_tab
             .and_then(|index| self.tabs.get(index))
@@ -5076,14 +5106,12 @@ impl Workspace {
                     }))
                     .child(Icon::new(IconName::X).xsmall()),
             )
-            .context_menu(move |menu, _, cx| {
-                if let Some(entity) = workspace.upgrade() {
-                    entity
-                        .read(cx)
-                        .terminal_tab_menu(tab_id, menu, workspace.clone(), cx)
-                } else {
-                    menu
-                }
+            .context_menu(move |menu, w, cx| {
+                let Some(entity) = workspace.upgrade() else { return menu };
+                let ws = entity.read(cx);
+                let Some(index) = ws.terminal_index_by_id(tab_id) else { return menu };
+                let finish = ws.terminal_tab_menu(index, menu, workspace.clone(), cx);
+                finish(w, cx)
             })
             .into_any_element()
     }
@@ -9195,8 +9223,10 @@ impl Render for Workspace {
             .on_action(on_close)
             .on_action(on_next)
             .on_action(on_previous)
-            .on_action(cx.listener(|this,_:&crate::shortcuts::QuickConnect,w,cx|this.quick_picker(None,w,cx)))
-.on_action(on_history)
+            .on_action(cx.listener(|this, _: &crate::shortcuts::QuickConnect, w, cx| {
+                this.quick_picker(None, w, cx)
+            }))
+            .on_action(on_history)
             .on_action(on_split)
             .on_action(on_fullscreen)
             .items_stretch()
@@ -9989,6 +10019,68 @@ mod tests {
         });
     }
 
+    #[gpui_kit::test]
+    fn quick_pickers_keep_fullscreen_and_active_tool(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::component::Root;
+        use gpui_kit::test::TestWindowExt as _;
+        use gpui_kit::{AppContext as _, px, size};
+        use std::sync::Arc;
+        use wqshell_hosts::{Host, MemorySecretStore, Store};
+
+        cx.update(gpui_kit::init);
+        let mut workspace_handle = None;
+        let handle = cx.open_window(size(px(1100.), px(820.)), |window, cx| {
+            let workspace = cx.new(|cx| {
+                let mut workspace = super::Workspace::new(
+                    Store::open_in_memory().unwrap(),
+                    Arc::new(MemorySecretStore::default()),
+                    window,
+                    cx,
+                );
+                let host = Host::new("demo", "localhost", "user");
+                let terminal = cx.new(|_| crate::terminal::Terminal::new(80, 24));
+                let view =
+                    cx.new(|cx| crate::terminal::TerminalView::new(host.clone(), terminal, cx));
+                workspace.insert_terminal_for_layout_test(host.clone(), view, cx);
+                workspace.replace_command_history_for_layout_test(
+                    &host.id,
+                    &["pwd", "ls /tmp"],
+                    cx,
+                );
+                workspace.terminal_fullscreen = true;
+                workspace
+            });
+            workspace_handle = Some(workspace.clone());
+            Root::new(workspace, window, cx)
+        });
+        let workspace = workspace_handle.unwrap();
+
+        for history in [false, true] {
+            cx.update_window(handle.into(), |_, w, cx| {
+                w.render_frame(cx);
+                workspace.update(cx, |ws, cx| ws.quick_picker(history.then_some(0), w, cx));
+            })
+            .unwrap();
+            cx.run_until_parked();
+            cx.update_window(handle.into(), |_, w, cx| {
+                w.render_frame(cx);
+                assert_eq!(w.find("quick-search").focused(), Some(true));
+                assert!(w.find(("quick-choice", 0usize)).visible());
+                w.press("escape", cx);
+            })
+            .unwrap();
+            cx.executor()
+                .advance_clock(std::time::Duration::from_millis(300));
+            cx.run_until_parked();
+            cx.update_window(handle.into(), |_, w, cx| {
+                w.render_frame(cx);
+                assert!(!gpui_kit::component::WindowExt::has_active_dialog(w, cx));
+                assert!(workspace.read(cx).terminal_fullscreen);
+                assert_eq!(workspace.read(cx).tool_states[&0].active, ToolKind::Files);
+            })
+            .unwrap();
+        }
+    }
     #[gpui_kit::test]
     fn hidden_bottom_tabs_can_open_temporarily(cx: &mut gpui_kit::TestAppContext) {
         use gpui_kit::component::Root;

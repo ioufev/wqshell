@@ -4554,7 +4554,7 @@ fn extended_settings_pages_apply_and_persist_changes(cx: &mut TestAppContext) {
             Some("cmd-s")
         );
         assert!(window.try_find("shortcut-row-0").is_none());
-        assert!(window.try_find("shortcut-row-5").is_some());
+        assert!(window.try_find("shortcut-row-6").is_some());
         window.press("cmd-a", cx);
         window.press("backspace", cx);
         window.render_frame(cx);
@@ -4989,8 +4989,8 @@ fn terminal_context_menu_confirms_closing_following_sessions(cx: &mut TestAppCon
     .unwrap();
     cx.run_until_parked();
     cx.update_window(handle.into(), |_, window, cx| {
-        // The tmux entry precedes Reconnect in the terminal menu.
-        for _ in 0..7 {
+        // Window actions precede the three close actions.
+        for _ in 0..8 {
             window.press("down", cx);
         }
         window.press("enter", cx);
