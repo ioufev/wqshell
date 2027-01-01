@@ -717,6 +717,7 @@ pub struct MonitorPanel {
     terminal: Option<Entity<Terminal>>,
     mount_task: Option<Task<()>>,
     metrics: Option<SystemMetrics>,
+    frozen_rank: Option<Vec<(u32, String)>>,
     process_sort: ProcessSort,
     process_generation: Option<u64>,
     error: Option<String>,
@@ -755,6 +756,7 @@ impl MonitorPanel {
             mount_task: None,
             metrics: None,
             sidebar_width: 270.,
+            frozen_rank: None,
             process_sort: ProcessSort::default(),
             process_generation: None,
             error: None,
@@ -1004,6 +1006,7 @@ impl MonitorPanel {
         self.try_windows_version = true;
         self.mount_task = None;
         self.gpu = Default::default();
+        self.frozen_rank = None;
         self.metrics = None;
         self.process_generation = None;
         self.error = None;
@@ -1772,7 +1775,11 @@ impl MonitorPanel {
                     );
                 }
                 if let Some(m) = &self.metrics {
-                    panel.children(self.render_metrics(m, cx))
+                    panel.children(self.render_metrics(
+                        m,
+                        window.viewport_size().height < px(700.),
+                        cx,
+                    ))
                 } else if self.error.is_some() {
                     panel
                 } else {
@@ -1899,7 +1906,12 @@ impl MonitorPanel {
             })
     }
 
-    fn render_metrics(&self, metrics: &SystemMetrics, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn render_metrics(
+        &self,
+        metrics: &SystemMetrics,
+        compact: bool,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
         let mut resources = vec![
             v_flex()
                 .gap_1()
@@ -1987,11 +1999,40 @@ impl MonitorPanel {
             children.push(card)
         }
         if !metrics.processes.is_empty() {
+            let key = |p: &MonitorProcess| {
+                p.counter
+                    .map(|c| (c.pid, c.start.to_string()))
+                    .or_else(|| p.ps_identity.clone())
+            };
+            let mut ranked = rank_processes(&metrics.processes, self.process_sort);
+            if compact && ranked.len() > 2 {
+                if self.process_sort == ProcessSort::Auto {
+                    ranked.sort_by_key(|p| std::cmp::Reverse(p.pressure.level()));
+                }
+                ranked.truncate(2);
+            }
+            let slots = ranked.iter().map(|p| key(p)).collect::<Option<Vec<_>>>();
+            let rows: Vec<_> = match &self.frozen_rank {
+                Some(ids) => ids
+                    .iter()
+                    .map(|id| {
+                        metrics
+                            .processes
+                            .iter()
+                            .find(|p| key(p).as_ref() == Some(id))
+                    })
+                    .collect(),
+                None => ranked.into_iter().map(Some).collect(),
+            };
             let show_user = self.sidebar_width >= 248.;
             let user_width = px(((self.sidebar_width - 180.) * 0.42).clamp(48., 112.));
             children.push(
                 v_flex()
                     .id("monitor-process-card")
+                    .on_hover(cx.listener(move |this, over: &bool, _, cx| {
+                        this.frozen_rank = if *over { slots.clone() } else { None };
+                        cx.notify()
+                    }))
                     .test_support()
                     .gap_1()
                     .p_2()
@@ -2040,156 +2081,176 @@ impl MonitorPanel {
                             .child(self.process_sort_button(ProcessSort::Memory, cx))
                             .child(self.process_sort_button(ProcessSort::Cpu, cx)),
                     )
-                    .children(
-                        rank_processes(&metrics.processes, self.process_sort)
-                            .into_iter()
-                            .enumerate()
-                            .map(|(index, process)| {
-                                let spike = process.activity;
-                                let memory_spike = spike.is_some_and(|spike| spike.memory_gain > 0);
-                                let cpu_spike = spike.is_some_and(|spike| spike.cpu_gain > 0.);
-                                let detail = spike.map(|spike| {
-                                    let mut metrics = Vec::new();
-                                    if cpu_spike {
-                                        metrics.push(
-                                            t!(
-                                                "CPU rose by {change} percentage points",
-                                                change = format!("{:.0}", spike.cpu_gain)
-                                            )
-                                            .into_owned(),
-                                        );
-                                    }
-                                    if memory_spike {
-                                        metrics.push(
-                                            t!(
-                                                "Memory grew by {change}",
-                                                change = format_bytes(spike.memory_gain)
-                                            )
-                                            .into_owned(),
-                                        );
-                                    }
-                                    metrics.join(" · ")
-                                });
-                                let memory = format_bytes_compact(process.memory);
-                                let mut info = format!("{} · {}", process.name, process.user);
-                                if let Some(hint) = process.pressure.hint() {
-                                    info.push_str(&format!(" · {hint}"));
-                                }
-                                let memory_level=memory_level(metrics.memory.map_or(0.,|(_,total)|100.*process.memory as f32/total.max(1) as f32));
-                                let detail =
-                                    detail.map(|d| format!("{info} · {d}")).unwrap_or(info);
-                                let cpu = if process.cpu.is_finite() {
-                                    format!("{:.1}%", process.cpu)
+                    .children(rows.into_iter().enumerate().map(|(index, process)| {
+                        let Some(process) = process else {
+                            return div().px_1p5().text_xs().child("—").into_any_element();
+                        };
+                        let spike = process.activity;
+                        let memory_spike = spike.is_some_and(|spike| spike.memory_gain > 0);
+                        let cpu_spike = spike.is_some_and(|spike| spike.cpu_gain > 0.);
+                        let detail = spike.map(|spike| {
+                            let mut metrics = Vec::new();
+                            if cpu_spike {
+                                metrics.push(
+                                    t!(
+                                        "CPU rose by {change} percentage points",
+                                        change = format!("{:.0}", spike.cpu_gain)
+                                    )
+                                    .into_owned(),
+                                );
+                            }
+                            if memory_spike {
+                                metrics.push(
+                                    t!(
+                                        "Memory grew by {change}",
+                                        change = format_bytes(spike.memory_gain)
+                                    )
+                                    .into_owned(),
+                                );
+                            }
+                            metrics.join(" · ")
+                        });
+                        let memory = format_bytes_compact(process.memory);
+                        let mut info = format!("{} · {}", process.name, process.user);
+                        if let Some(hint) = process.pressure.hint() {
+                            info.push_str(&format!(" · {hint}"));
+                        }
+                        let memory_level = memory_level(metrics.memory.map_or(0., |(_, total)| {
+                            100. * process.memory as f32 / total.max(1) as f32
+                        }));
+                        let detail = detail.map(|d| format!("{info} · {d}")).unwrap_or(info);
+                        let cpu = if process.cpu.is_finite() {
+                            format!("{:.1}%", process.cpu)
+                        } else {
+                            "—".into()
+                        };
+                        let identity = process
+                            .counter
+                            .map(|c| (c.pid, c.start.to_string()))
+                            .or_else(|| process.ps_identity.clone());
+                        let terminal = self.terminal.as_ref().map(Entity::entity_id);
+                        let generation = self.process_generation;
+                        let total = metrics.memory.map_or(0, |(_, total)| total);
+                        let snapshot =
+                            identity.map(|(pid, started)| crate::workspace::ProcessInfo {
+                                docker_id: None,
+                                pressure: process.pressure,
+                                pid,
+                                started,
+                                user: process.user.clone(),
+                                uids: process.uids,
+                                memory: process.memory,
+                                memory_percent: if total > 0 {
+                                    100. * process.memory as f32 / total as f32
                                 } else {
-                                    "—".into()
-                                };
-                                let identity = process
-                                    .counter
-                                    .map(|c| (c.pid, c.start.to_string()))
-                                    .or_else(|| process.ps_identity.clone());
-                                let terminal = self.terminal.as_ref().map(Entity::entity_id);
-                                let generation = self.process_generation;
-                                let total = metrics.memory.map_or(0, |(_, total)| total);
-                                let snapshot =
-                                    identity.map(|(pid, started)| crate::workspace::ProcessInfo {
-                                        docker_id:None,pressure: process.pressure,
-                                        pid,
-                                        started,
-                                        user: process.user.clone(),
-                                        uids: process.uids,
-                                        memory: process.memory,
-                                        memory_percent: if total > 0 {
-                                            100. * process.memory as f32 / total as f32
-                                        } else {
-                                            0.
+                                    0.
+                                },
+                                cpu: process.cpu,
+                                system_name: Some(process.name.clone()),
+                                command: String::new(),
+                            });
+                        h_flex()
+                            .id(ElementId::Name(format!("monitor-process-{index}").into()))
+                            .test_support()
+                            .px_1p5()
+                            .gap_1()
+                            .text_xs()
+                            .when_some(snapshot, |row, snapshot| {
+                                let item =
+                                    Selection::Process(snapshot.pid, snapshot.started.clone());
+                                row.rounded_sm()
+                                    .cursor_pointer()
+                                    .when(self.selection.as_ref() == Some(&item), |v| {
+                                        v.bg(visual::selected(cx))
+                                    })
+                                    .when(self.selection.as_ref() != Some(&item), |v| {
+                                        v.hover(|x| x.bg(visual::hover(cx)))
+                                    })
+                                    .on_click(cx.listener(
+                                        move |this, e: &gpui_kit::ClickEvent, window, cx| {
+                                            if this.terminal.as_ref().map(Entity::entity_id)
+                                                != terminal
+                                                || this.terminal.as_ref().is_some_and(|t| {
+                                                    Some(t.read(cx).session_generation())
+                                                        != generation
+                                                })
+                                            {
+                                                return;
+                                            }
+                                            this.selected_process = Some(snapshot.clone());
+                                            this.pick(
+                                                item.clone(),
+                                                e.click_count() as usize,
+                                                window,
+                                                cx,
+                                            );
                                         },
-                                        cpu: process.cpu,
-                                        system_name: Some(process.name.clone()),
-                                        command: String::new(),
-                                    });
-                                h_flex()
-                                    .id(ElementId::Name(format!("monitor-process-{index}").into()))
+                                    ))
+                            })
+                            .tooltip(move |_, cx| {
+                                cx.new(|_| {
+                                    Tooltip::new(format!(
+                                        "{} · {}",
+                                        detail,
+                                        detail::tr("双击查看详情", "Double-click for details")
+                                    ))
+                                })
+                                .into()
+                            })
+                            .child(
+                                div()
+                                    .id(("monitor-process-name", index))
                                     .test_support()
-                                    .px_1p5()
-                                    .gap_1()
-                                    .text_xs()
-                                    .when_some(snapshot, |row, snapshot| {
-let item=Selection::Process(snapshot.pid,snapshot.started.clone());
-row.rounded_sm().cursor_pointer().when(self.selection.as_ref()==Some(&item),|v|v.bg(visual::selected(cx))).when(self.selection.as_ref()!=Some(&item),|v|v.hover(|x|x.bg(visual::hover(cx))))
-.on_click(cx.listener(move|this,e:&gpui_kit::ClickEvent,window,cx|{
-                                                if this.terminal.as_ref().map(Entity::entity_id)
-                                                    != terminal
-                                                    || this.terminal.as_ref().is_some_and(|t| {
-                                                        Some(t.read(cx).session_generation())
-                                                            != generation
-                                                    })
-                                                {
-                                                    return;
-                                                }
-this.selected_process=Some(snapshot.clone());
-this.pick(item.clone(),e.click_count() as usize,window,cx);
-                                            }))
+                                    .aria_label(process.name.clone())
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .child(process.name.clone()),
+                            )
+                            .when(show_user, |row| {
+                                row.child(
+                                    div()
+                                        .id(("monitor-process-user", index))
+                                        .test_support()
+                                        .aria_label(process.user.clone())
+                                        .flex_none()
+                                        .w(user_width)
+                                        .truncate()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child(process.user.clone()),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .id(("monitor-process-memory", index))
+                                    .test_support()
+                                    .flex_none()
+                                    .w(px(PROCESS_MEMORY_COLUMN_WIDTH))
+                                    .font(font(cx.theme().mono_font_family.clone()))
+                                    .text_right()
+                                    .map(|v| mark_resource(v, memory_level, memory_spike, cx))
+                                    .child(if memory_spike {
+                                        format!("↑ {memory}")
+                                    } else {
+                                        memory
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .id(ElementId::Name(format!("process-cpu-{index}").into()))
+                                    .test_support()
+                                    .flex_none()
+                                    .w(px(PROCESS_CPU_COLUMN_WIDTH))
+                                    .font(font(cx.theme().mono_font_family.clone()))
+                                    .text_right()
+                                    .map(|v| {
+                                        mark_resource(v, process.pressure.level(), cpu_spike, cx)
                                     })
-                                    .tooltip(move |_, cx| {
-                                        cx.new(|_| Tooltip::new(format!("{} · {}",detail,detail::tr("双击查看详情","Double-click for details")))).into()
-                                    })
-                                    .child(
-                                        div()
-                                            .id(("monitor-process-name", index))
-                                            .test_support()
-                                            .aria_label(process.name.clone())
-                                            .flex_1()
-                                            .min_w(px(0.))
-                                            .whitespace_nowrap()
-                                            .text_ellipsis()
-                                            .child(process.name.clone()),
-                                    )
-                                    .when(show_user, |row| {
-                                        row.child(
-                                            div()
-                                                .id(("monitor-process-user", index))
-                                                .test_support()
-                                                .aria_label(process.user.clone())
-                                                .flex_none()
-                                                .w(user_width)
-                                                .truncate()
-                                                .text_color(cx.theme().muted_foreground)
-                                                .child(process.user.clone()),
-                                        )
-                                    })
-                                    .child(
-                                        div()
-                                            .id(("monitor-process-memory", index))
-                                            .test_support()
-                                            .flex_none()
-                                            .w(px(PROCESS_MEMORY_COLUMN_WIDTH))
-                                            .text_right()
-                                            .map(|v|mark_resource(v,memory_level,memory_spike,cx))
-                                            .child(if memory_spike {
-                                                format!("↑ {memory}")
-                                            } else {
-                                                memory
-                                            }),
-                                    )
-                                    .child(
-                                        div()
-                                            .id(ElementId::Name(
-                                                format!("process-cpu-{index}").into(),
-                                            ))
-                                            .test_support()
-                                            .flex_none()
-                                            .w(px(PROCESS_CPU_COLUMN_WIDTH))
-                                            .text_right()
-                                            .map(|v|mark_resource(v,process.pressure.level(),cpu_spike,cx))
-                                            .child(if cpu_spike {
-                                                format!("↑ {cpu}")
-                                            } else {
-                                                cpu
-                                            }),
-                                    )
-                                    .into_any_element()
-                            }),
-                    )
+                                    .child(if cpu_spike { format!("↑ {cpu}") } else { cpu }),
+                            )
+                            .into_any_element()
+                    }))
                     .into_any_element(),
             );
         }
@@ -2518,6 +2579,7 @@ this.pick(item.clone(),e.click_count() as usize,window,cx);
                 if this.process_sort == sort {
                     return;
                 }
+                this.frozen_rank = None;
                 this.process_sort = sort;
                 this.process_action(
                     ProcessAction::SortByCpu(sort == ProcessSort::Cpu),
