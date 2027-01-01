@@ -846,7 +846,7 @@ struct ToolState {
     process_paused: bool,
     process_overview_visible: bool,
     process_scroll: gpui_kit::ScrollHandle,
-    process_hold: Option<(String, HashMap<u32, (String, usize)>)>,
+    process_hold: Option<(String, ProcessOrder)>,
     selected_process: Option<(u32, String)>,
     network_filter: Option<Entity<InputState>>,
     network_filter_subscription: Option<Subscription>,
@@ -4821,6 +4821,12 @@ impl Workspace {
         let host_id = tab.host.id.clone();
         let reopen = workspace.clone();
         let can_reopen = !self.closed.is_empty();
+        let transfers = workspace.clone();
+        let has_transfer = self
+            .tool_states
+            .get(&tab_id)
+            .and_then(|state| state.transfers.as_ref())
+            .is_some_and(|log| !log.read(cx).tab_suffix().is_empty());
         let reconnect = workspace.clone();
         let tmux_manager = workspace.clone();
         let move_session = workspace.clone();
@@ -4889,6 +4895,22 @@ impl Workspace {
             menu.item(reconnect_item).item(new_item)
         };
         let menu = menu
+            .when(has_transfer, |m| {
+                m.item(
+                    PopupMenuItem::new(t!("Transfers")).on_click(move |_, window, cx| {
+                        let _ = transfers.update(cx, |ws, cx| {
+                            let Some(index) = ws.tabs.iter().position(|tab| tab.id == tab_id)
+                            else {
+                                return;
+                            };
+                            ws.activate_tab(index, cx);
+                            ws.terminal_fullscreen = false;
+                            ws.tool_states.entry(tab_id).or_default().tools_hidden = false;
+                            ws.activate_tool(tab_id, ToolKind::Transfers, window, cx);
+                        });
+                    }),
+                )
+            })
             .when(can_reopen, |m| {
                 m.item(PopupMenuItem::new(t!("Reopen closed terminal")).on_click(
                     move |_, w, cx| {
@@ -7949,18 +7971,7 @@ let dialog = crate::overlay::detail(dialog,t!("Process details").into_owned(),ne
         });
         let (order, rows) =
             if let Some((_, order)) = state.process_hold.as_ref().filter(|(q, _)| q == &filter) {
-                let mut slots = vec![None; order.len()];
-                for process in rows {
-                    if let Some((_, i)) = order
-                        .get(&process.pid)
-                        .filter(|(start, _)| start == &process.started)
-                    {
-                        slots[*i] = Some(process);
-                    } else {
-                        slots.push(Some(process));
-                    }
-                }
-                (None, slots)
+                (None, held_rows(rows, order))
             } else {
                 let order = rows
                     .iter()
@@ -9048,6 +9059,23 @@ kill -{signal} "$pid"
     )
 }
 
+type ProcessOrder = HashMap<u32, (String, usize)>;
+
+fn held_rows<'a>(rows: Vec<&'a ProcessInfo>, order: &ProcessOrder) -> Vec<Option<&'a ProcessInfo>> {
+    let mut slots = vec![None; order.len()];
+    for process in rows {
+        if let Some((_, i)) = order
+            .get(&process.pid)
+            .filter(|(start, _)| start == &process.started)
+        {
+            slots[*i] = Some(process);
+        } else {
+            slots.push(Some(process));
+        }
+    }
+    slots
+}
+
 fn compare_processes(left: &ProcessInfo, right: &ProcessInfo, sort: ProcessSort) -> Ordering {
     match sort {
         ProcessSort::Pid => left.pid.cmp(&right.pid),
@@ -10061,6 +10089,19 @@ mod tests {
         for id in ["100998", "999", "1001"] {
             assert!(rows[0].uids.matches(id));
         }
+    }
+
+    #[test]
+    fn held_rows_keep_slots_when_a_pid_is_reused() {
+        let mut rows = parse_processes("20 root 3.5 2048 java\n10 deploy 12.0 4096 python\n");
+        rows[0].started = "new".into();
+        rows[1].started = "same".into();
+        let order = super::ProcessOrder::from([(20, ("old".into(), 0)), (10, ("same".into(), 1))]);
+        let slots = super::held_rows(rows.iter().collect(), &order);
+        assert_eq!(
+            slots.iter().map(|r| r.map(|p| p.pid)).collect::<Vec<_>>(),
+            vec![None, Some(10), Some(20)]
+        );
     }
 
     #[test]

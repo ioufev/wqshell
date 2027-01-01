@@ -1475,6 +1475,11 @@ impl MonitorPanel {
                                 this.start_cpu_stream(generation, cx);
                             }
                         }
+                        if this.process_generation != Some(generation)
+                            || metrics.processes.is_empty()
+                        {
+                            this.frozen_rank = None;
+                        }
                         this.process_generation = Some(generation);
                         this.record_resource_sample(&metrics);
                         this.report_metrics_system(&metrics, cx);
