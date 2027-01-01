@@ -667,6 +667,7 @@ impl TransferLog {
     }
 }
 
+pub type ShowTransfers = Arc<dyn Fn(&mut Window, &mut App) + Send + Sync>;
 pub type ChangeDownloadDirectory = Arc<dyn Fn(PathBuf, &mut Window, &mut App) + Send + Sync>;
 type DirectoryQuery = Rc<
     dyn Fn(
@@ -874,6 +875,7 @@ pub struct SftpView {
     change_download_directory: Option<ChangeDownloadDirectory>,
     pub(crate) log_terminal: Option<Rc<dyn Fn(&App) -> Option<Entity<crate::terminal::Terminal>>>>,
     pub(crate) directory_query: Option<DirectoryQuery>,
+    pub(crate) show_transfers: Option<ShowTransfers>,
     open_folder_in_terminal: Option<OpenFolderInTerminal>,
     download_directory: std::path::PathBuf,
     ask_download_destination: bool,
@@ -939,6 +941,7 @@ impl SftpView {
             change_download_directory: None,
             log_terminal: None,
             directory_query: None,
+            show_transfers: None,
             open_folder_in_terminal: None,
             download_directory: crate::settings::Settings::default().download_directory,
             ask_download_destination: false,
@@ -3635,7 +3638,7 @@ impl SftpView {
                             })),
                     )
                     .content(render_transfer_popover(
-                        self.transfers.clone(),
+self.show_transfers.clone(),                        self.transfers.clone(),
                         self.download_directory.clone(),
                         self.change_download_directory.clone(),
                         cx,
@@ -4621,6 +4624,7 @@ impl Render for SftpView {
 }
 
 fn render_transfer_popover(
+    show: Option<ShowTransfers>,
     transfers: Entity<TransferLog>,
     directory: PathBuf,
     change: Option<ChangeDownloadDirectory>,
@@ -4706,13 +4710,34 @@ fn render_transfer_popover(
     crate::overlay::toolbar_popover("sftp-transfers-popover")
         .trigger(button)
         .content(move |_, window, cx| {
+            let popup = cx.entity().downgrade();
             let width = (window.viewport_size().width.as_f32() - 40.).clamp(260., 480.);
             v_flex()
                 .id("sftp-transfer-popover-content")
                 .test_support()
                 .w(px(width))
                 .child(download_folder_bar(&directory, change.clone(), cx))
-                .child(transfers.read(cx).render_list(transfers.clone(), true, cx))
+                .child(
+                    div()
+                        .id("recent-transfer-scroll")
+                        .max_h((window.viewport_size().height - px(210.)).clamp(px(96.), px(400.)))
+                        .overflow_y_scroll()
+                        .child(transfers.read(cx).render_list(transfers.clone(), true, cx)),
+                )
+                .when_some(show.clone(), |panel, action| {
+                    panel.child(
+                        h_flex().justify_end().px_2().py_1().child(
+                            Button::new("all-transfers")
+                                .small()
+                                .ghost()
+                                .label(crate::monitor::detail::tr("查看全部传输", "All transfers"))
+                                .on_click(move |_, w, cx| {
+                                    let _ = popup.update(cx, |p, cx| p.dismiss(w, cx));
+                                    action(w, cx);
+                                }),
+                        ),
+                    )
+                })
         })
 }
 
@@ -4818,7 +4843,8 @@ impl TransferLog {
     fn render_list(&self, log: Entity<Self>, compact: bool, cx: &App) -> AnyElement {
         let active = self.active.clone();
         let idle = active.is_none();
-        let history = self.history.clone();
+        let limit = if compact { 3 } else { usize::MAX };
+        let history = self.history.iter().take(limit).cloned().collect::<Vec<_>>();
         let can_clear = !history.is_empty();
         let clear_log = log.clone();
         let history_log = log.clone();
@@ -4993,7 +5019,7 @@ impl TransferLog {
                         .child(t!("Reconnecting…")),
                 )
             })
-            .when(!self.retryable().is_empty(), |list| {
+            .when(!compact && !self.retryable().is_empty(), |list| {
                 let view = self.file_view.clone();
                 list.child(
                     h_flex()
@@ -5025,7 +5051,7 @@ impl TransferLog {
                     .min_h(px(0.))
                     .max_h(px(160.))
                     .overflow_y_scroll()
-                    .children(self.waiting.iter().map(|task| {
+                    .children(self.waiting.iter().take(limit).map(|task| {
                         let id = task.id;
                         let cancel = resume_log.clone();
                         h_flex()
@@ -5064,6 +5090,7 @@ impl TransferLog {
                         self.pending_files
                             .iter()
                             .filter(|p| !self.scheduled(&p.job))
+                            .take(limit)
                             .cloned()
                             .enumerate()
                             .map(|(index, pending)| {
@@ -5424,15 +5451,17 @@ impl TransferLog {
                         })),
                 )
             })
-            .when(compact, |list| {
+            .when(compact && self.waiting.len() > limit, |list| {
                 list.child(
-                    h_flex()
-                        .justify_end()
+                    div()
                         .px_2()
-                        .py_1()
-                        .border_t_1()
-                        .border_color(visual::divider(cx))
-                        .child(clear()),
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(format!(
+                            "{} {}",
+                            crate::monitor::detail::tr("排队中", "Queued"),
+                            self.waiting.len()
+                        )),
                 )
             });
         content.into_any_element()

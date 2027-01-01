@@ -3751,6 +3751,12 @@ impl Workspace {
                 terminal.read(cx).directory_query(cx)
             }));
             let terminal_workspace = workspace.clone();
+            let transfer_owner = workspace.clone();
+            view.show_transfers = Some(Arc::new(move |w, cx| {
+                let _ = transfer_owner.update(cx, |ws, cx| {
+                    ws.activate_tool(terminal_id, ToolKind::Transfers, w, cx)
+                });
+            }));
             view.set_open_folder_in_terminal_callback(Arc::new(move |path, window, cx| {
                 let _ = terminal_workspace.update(cx, |workspace, cx| {
                     let command = terminal_directory_command(path);

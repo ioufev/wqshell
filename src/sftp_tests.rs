@@ -1000,7 +1000,13 @@ fn transfer_toolbar_popover_uses_live_session_history(cx: &mut gpui_kit::TestApp
 
     impl Render for Harness {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            super::render_transfer_popover(self.0.clone(), PathBuf::from("/downloads"), None, cx)
+            super::render_transfer_popover(
+                Some(std::sync::Arc::new(|_, _| {})),
+                self.0.clone(),
+                PathBuf::from("/downloads"),
+                None,
+                cx,
+            )
         }
     }
 
@@ -1047,7 +1053,12 @@ fn transfer_toolbar_popover_uses_live_session_history(cx: &mut gpui_kit::TestApp
         window.render_frame(cx);
         assert_eq!(log.read(cx).history.len(), 1);
         assert!(log.read(cx).history[0].error.is_some());
-        window.click("clear-transfer-history", cx);
+        assert!(window.try_find("clear-transfer-history").is_none());
+        assert!(window.try_find("all-transfers").is_some());
+        log.update(cx, |log, cx| {
+            log.clear_history();
+            cx.notify();
+        });
         window.render_frame(cx);
         assert!(window.try_find(("open-downloaded-file", 0usize)).is_none());
         assert!(log.read(cx).history.is_empty());
@@ -1068,7 +1079,7 @@ fn transfer_toolbar_popover_uses_live_session_history(cx: &mut gpui_kit::TestApp
         });
         window.render_frame(cx);
         assert!(window.try_find("pause-transfer").is_some());
-        assert!(window.try_find("retry-failed-transfers").is_some());
+        assert!(window.try_find("retry-failed-transfers").is_none());
         assert!(window.try_find(("resume-single-file", 0usize)).is_some());
         assert!(window.try_find(("resume-single-file", 1usize)).is_none());
         window.click(("cancel-queued", queued_id), cx);
