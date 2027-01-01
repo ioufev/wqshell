@@ -7352,9 +7352,12 @@ impl Workspace {
             .detach();
         }
         let expanded = cx.new(|_| false);
+        let pid_mark = visual::Confirmation::default();
+        let cmd_mark = visual::Confirmation::default();
         let nested = window.has_active_dialog(cx);
         window.open_dialog(cx, move |dialog, window, cx| {
-            let dialog = crate::overlay::detail(dialog,t!("Process details").into_owned(),nested);
+            let pid_mark=pid_mark.clone();let cmd_mark=cmd_mark.clone();
+let dialog = crate::overlay::detail(dialog,t!("Process details").into_owned(),nested);
             let process = process.clone();
             let owner=owner.clone();
             let details = details.clone();
@@ -7501,13 +7504,13 @@ impl Workspace {
                                 .child(
                                     Button::new("copy-process-detail-pid")
                                         .small()
-                                        .tool_action(IconName::Copy, false)
+                                        .tool_action(pid_mark.icon(), false)
                                         .tooltip(t!("Copy PID"))
-                                        .on_click(move |_, _, cx| {
-                                            cx.write_to_clipboard(ClipboardItem::new_string(
+                                        .on_click({let mark=pid_mark.clone();move |_, w, cx| {
+                                            mark.show(w,cx); cx.write_to_clipboard(ClipboardItem::new_string(
                                                 pid.to_string(),
                                             ))
-                                        }),
+                                        }}),
                                 ),
                         );
                     let metric = |id: &'static str,
@@ -7644,12 +7647,12 @@ impl Workspace {
                                                     .child(
                                                         Button::new("copy-process-detail-command")
                                                             .small()
-                                                            .tool_action(IconName::Copy, false)
+                                                            .tool_action(cmd_mark.icon(), false)
                                                             .label(t!("Copy command"))
                                                             .on_click({
                                                                 let command = command.clone();
-                                                                move |_, _, cx| {
-                                                                    cx.write_to_clipboard(
+                                                                let mark=cmd_mark.clone();move |_, w, cx| {
+                                                                    mark.show(w,cx); cx.write_to_clipboard(
                                                                         ClipboardItem::new_string(
                                                                             command.clone(),
                                                                         ),

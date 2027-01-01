@@ -443,6 +443,7 @@ fn build_settings(
             }
         }));
 
+    let saved = visual::Confirmation::default();
     let finder = search::Finder::new(section.clone(), terminal_expanded.clone(), window, cx);
     Rc::new(move |window, cx, standalone| {
         let _subscriptions = &subscriptions;
@@ -748,9 +749,9 @@ fn build_settings(
                                         .child(Button::new("save-http-forward-port")
                                             .outline()
                                             .small()
-                                            .label(t!("Save"))
+                                            .label(if saved.active(){crate::monitor::detail::tr("已保存","Saved").to_owned()}else{t!("Save").into_owned()})
                                             .on_click({
-                                                let http_port = http_port.clone();
+                                                let saved=saved.clone();let http_port = http_port.clone();
                                                 let change_http_forward_port = change_http_forward_port.clone();
                                                 let applied = extended_settings.clone();
                                                 move |_, window, cx| {
@@ -762,7 +763,7 @@ fn build_settings(
                                                     if change_http_forward_port(port, window, cx) {
                                                         applied.borrow_mut().http_forward_port = port;
                                                         http_port.update(cx, |input, cx| input.set_value(port.to_string(), window, cx));
-                                                        window.push_notification(t!("HTTP listening port saved.").into_owned(), cx);
+                                                        saved.show(window,cx);
                                                     }
                                                 }
                                             })))

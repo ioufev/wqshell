@@ -1618,6 +1618,12 @@ impl MonitorPanel {
             .map(|host| host.address.clone())
             .unwrap_or_default();
         let copy_address = address.clone();
+        let copied = window
+            .use_keyed_state("monitor-ip-confirmation", cx, |_, _| {
+                visual::Confirmation::default()
+            })
+            .read(cx)
+            .clone();
         let system_info = self.metrics.as_ref().map(|metrics| {
             SystemInfo::new(metrics, &address, &rust_i18n::locale()).with_icon(host.as_ref())
         });
@@ -1687,17 +1693,14 @@ impl MonitorPanel {
                         Button::new("copy-monitor-ip")
                             .auxiliary_tool()
                             .xsmall()
-                            .icon(IconName::Copy)
+                            .icon(copied.icon())
                             .tooltip(t!("Copy host address"))
                             .disabled(address.is_empty())
                             .on_click(cx.listener(move |_, _, window, cx| {
                                 cx.write_to_clipboard(ClipboardItem::new_string(
                                     copy_address.clone(),
                                 ));
-                                window.push_notification(
-                                    Notification::success(t!("Host address copied.")),
-                                    cx,
-                                );
+                                copied.show(window, cx);
                             })),
                     )
                     .child(
@@ -3066,11 +3069,13 @@ impl SystemInfo {
     fn open(self, window: &mut Window, cx: &mut App) {
         let info = self;
         let copy_info = info.copy_text();
+        let copied = visual::Confirmation::default();
         window.open_dialog(cx, move |dialog, window, cx| {
             let dialog = crate::overlay::panel(dialog);
             let preview = info.clone();
             let viewport = window.viewport_size();
             let copy_info = copy_info.clone();
+            let copied = copied.clone();
             dialog
                 .title(t!("System information"))
                 .bg(visual::detail_canvas(cx))
@@ -3079,15 +3084,12 @@ impl SystemInfo {
                 .footer(
                     DialogFooter::new().child(
                         Button::new("copy-system-info")
-                            .icon(IconName::Copy)
+                            .icon(copied.icon())
                             .label(t!("Copy all"))
                             .outline()
                             .on_click(move |_, window, cx| {
                                 cx.write_to_clipboard(ClipboardItem::new_string(copy_info.clone()));
-                                window.push_notification(
-                                    Notification::success(t!("System information copied.")),
-                                    cx,
-                                );
+                                copied.show(window, cx);
                             }),
                     ),
                 )

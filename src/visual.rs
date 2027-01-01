@@ -455,3 +455,36 @@ impl ToolbarButton for Button {
         .rounded(px(5.))
     }
 }
+
+/// One window-local confirmation, with no frame loop while the mark is visible.
+#[derive(Clone, Default)]
+pub(crate) struct Confirmation(Rc<std::cell::Cell<u64>>);
+impl Confirmation {
+    pub fn active(&self) -> bool {
+        self.0.get() != 0
+    }
+    pub fn icon(&self) -> IconName {
+        if self.active() {
+            IconName::Check
+        } else {
+            IconName::Copy
+        }
+    }
+    pub fn show(&self, w: &mut gpui_kit::Window, cx: &mut App) {
+        let generation = self.0.get() + 1;
+        self.0.set(generation);
+        w.refresh();
+        let current = self.0.clone();
+        let delay = cx
+            .background_executor()
+            .timer(std::time::Duration::from_millis(950));
+        w.spawn(cx, async move |cx| {
+            delay.await;
+            if current.get() == generation {
+                current.set(0);
+                let _ = cx.update(|w, _| w.refresh());
+            }
+        })
+        .detach();
+    }
+}
