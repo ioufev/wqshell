@@ -1677,7 +1677,6 @@ impl MonitorPanel {
                                 );
                             })),
                     )
-                    .child(self.diagnostic_button(cx))
                     .child(
                         Button::new("show-system-info")
                             .auxiliary_tool()

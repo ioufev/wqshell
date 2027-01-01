@@ -146,53 +146,8 @@ fn probes(text: &str, rows: &mut Vec<Finding>) -> (bool, bool) {
     (io, services)
 }
 
-impl MonitorPanel {
-    pub(super) fn diagnostic_button(&self, cx: &Context<Self>) -> impl IntoElement {
-        let available = self
-            .terminal
-            .as_ref()
-            .is_some_and(|t| t.read(cx).is_connected())
-            && self.metrics.is_some();
-        Button::new("monitor-diagnostics")
-            .auxiliary_tool()
-            .xsmall()
-            .icon(IconName::Activity)
-            .tooltip(tr("系统诊断", "System diagnostics"))
-            .disabled(!available)
-            .on_click(cx.listener(|m, _, w, cx| {
-                let Some(term) = m.terminal.clone() else {
-                    return;
-                };
-                let generation = term.read(cx).session_generation();
-                let owner = cx.entity();
-                let title = format!(
-                    "{} · {}",
-                    tr("系统诊断", "System diagnostics"),
-                    m.metrics.as_ref().map_or("", |m| &m.hostname)
-                );
-                let panel = cx.new(|_| Report {
-                    owner,
-                    term,
-                    generation,
-                    rows: vec![],
-                    note: String::new(),
-                    busy: false,
-                });
-                let initial = panel.clone();
-                cx.defer(move |cx| initial.update(cx, |d, cx| d.scan(cx)));
-                w.open_dialog(cx, move |d, w, cx| {
-                    let view = panel.clone();
-                    crate::overlay::panel(d)
-                        .title(title.clone())
-                        .centered()
-                        .bg(visual::detail_canvas(cx))
-                        .width(px(620.).min(w.viewport_size().width - px(40.)))
-                        .content(move |body, _, _| body.child(view.clone()))
-                });
-            }))
-    }
-}
-struct Report {
+pub(super) struct Report {
+    back: Box<dyn Fn(&mut App)>,
     owner: Entity<MonitorPanel>,
     term: Entity<Terminal>,
     generation: u64,
@@ -201,6 +156,26 @@ struct Report {
     busy: bool,
 }
 impl Report {
+    pub(super) fn start(
+        owner: Entity<MonitorPanel>,
+        term: Entity<Terminal>,
+        generation: u64,
+        back: impl Fn(&mut App) + 'static,
+        cx: &mut App,
+    ) -> Entity<Self> {
+        let report = cx.new(|_| Self {
+            owner,
+            term,
+            generation,
+            back: Box::new(back),
+            rows: vec![],
+            note: String::new(),
+            busy: false,
+        });
+        report.update(cx, |d, cx| d.scan(cx));
+        report
+    }
+
     fn valid(&self, cx: &App) -> bool {
         let t = self.term.read(cx);
         let m = self.owner.read(cx);
@@ -285,6 +260,11 @@ impl Report {
             cx.notify();
             return;
         }
+        if matches!(target, Target::System) {
+            (self.back)(cx);
+            w.refresh();
+            return;
+        }
         w.close_dialog(cx);
         if let Target::Journal(unit) = target {
             if let Err(e) =
@@ -303,15 +283,26 @@ impl Report {
             Target::Io => m.open_monitor(Page::Storage(None), true, w, cx),
             Target::Disk(d) => m.show_detail(Page::Storage(Some(d)), w, cx),
             Target::Network(n) => m.show_detail(Page::Network(n), w, cx),
-            Target::System => m.show_detail(Page::System, w, cx),
+            Target::System => unreachable!(),
             Target::Journal(_) => unreachable!(),
         });
     }
 }
 impl Render for Report {
-    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let back = Button::new("diagnostics-back")
+            .small()
+            .ghost()
+            .icon(IconName::ChevronLeft)
+            .label(tr("系统监控", "System monitor"))
+            .on_click(cx.listener(|d, _, w, cx| {
+                (d.back)(cx);
+                w.refresh()
+            }));
         if !self.valid(cx) {
-            return div()
+            return v_flex()
+                .gap_2()
+                .child(h_flex().child(back))
                 .child(tr(
                     "连接已更改，请重新打开诊断",
                     "Session changed. Reopen diagnostics.",
@@ -347,7 +338,8 @@ impl Render for Report {
             let target = target.clone();
             let action = Button::new(("diagnostic", i))
                 .small()
-                .outline()
+                .ghost()
+                .icon(IconName::ChevronRight)
                 .label(label)
                 .on_click(cx.listener(move |d, _, w, cx| d.open(target.clone(), w, cx)));
             let icon = Icon::new(IconName::TriangleAlert)
@@ -361,26 +353,38 @@ impl Render for Report {
                     .child(action),
             )
         });
-        let results = v_flex()
-            .id("diagnostic-results")
-            .max_h((w.viewport_size().height - px(240.)).max(px(120.)))
-            .overflow_y_scroll()
-            .gap_2()
-            .children(rows);
         let help = tr(
-            "按当前快照检查。CPU、内存与延迟需要至少 10 秒连续样本。",
-            "Snapshot check. CPU, memory and latency require at least 10 s of continuous samples.",
+            "使用最新采样，与监控暂停状态无关。CPU、内存与延迟需要至少 10 秒连续样本。",
+            "Uses latest samples even when charts are paused. CPU, memory and latency require at least 10 s of continuous samples.",
         );
         let caption = || div().text_xs().text_color(cx.theme().muted_foreground);
+        let results = v_flex()
+            .id("diagnostic-results")
+            .flex_1()
+            .min_h_0()
+            .gap_2()
+            .pb_4()
+            .overflow_y_scroll()
+            .child(
+                visual::detail_section(cx)
+                    .gap_2()
+                    .child(
+                        div()
+                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                            .child(summary),
+                    )
+                    .child(caption().child(help))
+                    .when(!self.note.is_empty(), |v| {
+                        v.child(caption().child(self.note.clone()))
+                    }),
+            )
+            .children(rows);
         v_flex()
+            .size_full()
             .gap_2()
             .text_sm()
-            .child(h_flex().justify_between().child(summary).child(check))
+            .child(h_flex().justify_between().child(back).child(check))
             .child(results)
-            .child(caption().child(help))
-            .when(!self.note.is_empty(), |v| {
-                v.child(caption().child(self.note.clone()))
-            })
             .into_any_element()
     }
 }

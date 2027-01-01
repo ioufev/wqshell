@@ -1110,6 +1110,7 @@ fn connected_workspace_has_monitoring_connections_and_split_tools(cx: &mut TestA
         );
 
         Language::English.apply();
+        assert!(window.try_find("monitor-diagnostics").is_none());
         for card in ["monitor-resource-card", "network-history"] {
             window.click(card, cx);
             window.render_frame(cx);
@@ -1117,6 +1118,42 @@ fn connected_workspace_has_monitoring_connections_and_split_tools(cx: &mut TestA
             window.press("enter", cx);
             window.render_frame(cx);
             assert!(window.try_find("monitor-body").is_some(), "{card}");
+            if card == "monitor-resource-card" {
+                use wqshell::settings::Appearance;
+                window.click("5 min", cx);
+                window.click("pause-monitor", cx);
+                window.render_frame(cx);
+                for (language, appearance, state) in [
+                    (Language::English, Appearance::Light, "300 s · Paused"),
+                    (Language::SimplifiedChinese, Appearance::Dark, "300 s · 已暂停"),
+                ] {
+                    language.apply();
+                    appearance.apply(window, cx);
+                    window.render_frame(cx);
+                    if appearance == Appearance::Dark {
+                        let grip = window.find("detail-resize").bounds().center();
+                        window.drag(grip, gpui_kit::point(grip.x - px(42.), grip.y - px(50.)), cx);
+                        window.render_frame(cx);
+                        assert!(window.find("monitor-body").bounds().size.width < px(716.));
+                    }
+                    let before = window.find("monitor-body").bounds();
+                    assert_eq!(window.find("monitor-body").value().as_deref(), Some(state));
+                    window.click("monitor-diagnostics", cx);
+                    window.render_frame(cx);
+                    assert!(window.find("check-again").visible());
+                    assert!(window.try_find("pause-monitor").is_none());
+                    assert_eq!(window.find("monitor-body").bounds(), before);
+                    window.click("diagnostics-back", cx);
+                    window.render_frame(cx);
+                    assert!(window.find("pause-monitor").visible());
+                    assert_eq!(window.find("monitor-body").bounds(), before);
+                    assert_eq!(window.find("monitor-body").value().as_deref(), Some(state));
+                }
+                Language::English.apply();
+                Appearance::System.apply(window, cx);
+            } else {
+                assert!(window.try_find("monitor-diagnostics").is_none());
+            }
             gpui_kit::component::WindowExt::close_dialog(window, cx);
             window.render_frame(cx);
         }

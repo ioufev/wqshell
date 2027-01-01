@@ -67,6 +67,7 @@ pub(super) enum Page {
 #[derive(Clone)]
 struct Resize;
 struct Detail {
+    report: Option<Entity<diagnostics::Report>>,
     owner: Entity<MonitorPanel>,
     terminal: Entity<Terminal>,
     generation: u64,
@@ -161,6 +162,7 @@ impl MonitorPanel {
                 })
             });
             let mut d = Detail {
+                report: None,
                 owner,
                 terminal,
                 generation,
@@ -207,7 +209,21 @@ impl MonitorPanel {
             let view = detail.clone();
             let close = view.clone();
             dialog
-                .title(title.clone())
+                .title(if detail.read(cx).report.is_some() {
+                    format!(
+                        "{} · {}",
+                        tr("系统诊断", "System diagnostics"),
+                        detail
+                            .read(cx)
+                            .owner
+                            .read(cx)
+                            .metrics
+                            .as_ref()
+                            .map_or("", |m| &m.hostname)
+                    )
+                } else {
+                    title.clone()
+                })
                 .centered()
                 .width(
                     dim.width
@@ -222,10 +238,10 @@ impl MonitorPanel {
                     })
                 })
                 .content(move |body, w, _| {
-                    body.h(dim
+                    let height = dim
                         .height
-                        .min((w.viewport_size().height - px(140.)).max(px(120.))))
-                        .child(view.clone())
+                        .min((w.viewport_size().height - px(140.)).max(px(120.)));
+                    body.h(height).max_h(height).min_h_0().child(view.clone())
                 })
         });
     }
@@ -829,6 +845,9 @@ impl Render for Detail {
                 ))
                 .into_any_element();
         }
+        if let Some(report) = &self.report {
+            return self.frame(report.clone().into_any_element(), cx);
+        }
         let owner = self.owner.read(cx);
         let Some(metrics) = owner.metrics.as_ref() else {
             return div().child("…").into_any_element();
@@ -873,6 +892,41 @@ impl Render for Detail {
             top = h_flex().gap_1().child(tabs).child(div().flex_1());
         }
         if !matches!(self.page, Page::Storage(_)) || self.io.active {
+            if matches!(self.page, Page::System) {
+                top = top
+                    .child(
+                        Button::new("monitor-diagnostics")
+                            .small()
+                            .ghost()
+                            .icon(IconName::Activity)
+                            .label(tr("系统诊断", "System diagnostics"))
+                            .disabled(!self.terminal.read(cx).is_connected())
+                            .on_click(cx.listener(|d, _, w, cx| {
+                                if d.report.is_some()
+                                    || !d.valid(cx)
+                                    || !d.terminal.read(cx).is_connected()
+                                {
+                                    return;
+                                }
+                                let weak = cx.weak_entity();
+                                d.report = Some(diagnostics::Report::start(
+                                    d.owner.clone(),
+                                    d.terminal.clone(),
+                                    d.generation,
+                                    move |cx| {
+                                        let _ = weak.update(cx, |d, cx| {
+                                            d.report = None;
+                                            cx.notify();
+                                        });
+                                    },
+                                    cx,
+                                ));
+                                w.refresh();
+                                cx.notify();
+                            })),
+                    )
+                    .child(div().w(px(1.)).h(px(14.)).bg(visual::divider(cx)));
+            }
             for (s, label) in [
                 (60, tr("1 分钟", "1 min")),
                 (300, tr("5 分钟", "5 min")),
@@ -1243,6 +1297,7 @@ impl Render for Detail {
         let content = if matches!(self.page, Page::Storage(_)) && !self.io.active {
             v_flex()
                 .size_full()
+                .min_h_0()
                 .gap_2()
                 .child(top)
                 .child(div().flex_1().min_h_0().child(self.disk_view(cx)))
@@ -1250,6 +1305,7 @@ impl Render for Detail {
         } else {
             v_flex()
                 .size_full()
+                .min_h_0()
                 .gap_2()
                 .child(top)
                 .child(
@@ -1263,16 +1319,32 @@ impl Render for Detail {
                 )
                 .into_any_element()
         };
+        self.frame(content, cx)
+    }
+}
+impl Detail {
+    fn frame(&self, content: AnyElement, cx: &Context<Self>) -> AnyElement {
         v_flex()
             .id("monitor-body")
             .test_support()
+            .aria_value(format!(
+                "{} s · {}",
+                self.span,
+                if self.frozen.is_some() {
+                    tr("已暂停", "Paused")
+                } else {
+                    tr("实时", "Live")
+                }
+            ))
             .relative()
             .size_full()
+            .min_h_0()
             .gap_2()
             .child(content)
             .child(
                 visual::resize_corner(cx)
                     .id("detail-resize")
+                    .test_support()
                     .absolute()
                     .bottom_0()
                     .right_0()
