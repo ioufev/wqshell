@@ -3076,5 +3076,11 @@ pub(crate) fn host_match(name: &str, address: &str, user: &str, query: &str) -> 
 fn search_host_terms() {
     assert!(host_match("腾讯云", "192.168.2.1", "root", "txy 168.2 roo"));
     assert!(host_match("飞牛", "", "", "feiniu fn"));
+    assert!(host_match(
+        "腾讯云北京 构建",
+        "10.0.0.1",
+        "ubuntu",
+        "txy gj ubuntu 10.0"
+    ));
     assert!(!host_match("飞牛", "", "", "fn root"));
 }

@@ -84,9 +84,12 @@ impl Workspace {
                     .filter(|tab| {
                         tab.kind == TabKind::Terminal
                             && (query.is_empty()
-                                || tab.label().to_lowercase().contains(&query)
-                                || tab.host.name.to_lowercase().contains(&query)
-                                || tab.host.address.to_lowercase().contains(&query))
+                                || crate::host_panel::host_match(
+                                    &format!("{} {}", tab.host.name, tab.label()),
+                                    &tab.host.address,
+                                    &tab.host.username,
+                                    &query,
+                                ))
                     })
                     .collect::<Vec<_>>();
                 tabs.sort_by_key(|tab| shown.contains(&tab.id));

@@ -12,6 +12,7 @@ struct Choice {
     label: String,
     detail: String,
     address: String,
+    original: String,
     target: Target,
 }
 struct QuickPicker {
@@ -39,6 +40,7 @@ impl Workspace {
                 label,
                 detail: format!("{kind} · {user}"),
                 address: h.address.clone(),
+                original: h.name.clone(),
                 target,
             });
         };
@@ -182,6 +184,7 @@ impl QuickPicker {
             .map(|(detail, cmd)| Choice {
                 label: cmd.replace(['\n', '\r'], " "),
                 address: String::new(),
+                original: String::new(),
                 detail,
                 target: Target::Insert(id, cmd),
             })
@@ -199,7 +202,12 @@ impl QuickPicker {
                         Target::Insert(..) => {
                             super::commands::matches_terms(&r.detail, &r.label, &query)
                         }
-                        _ => crate::host_panel::host_match(&r.label, &r.address, &r.detail, &query),
+                        _ => crate::host_panel::host_match(
+                            &format!("{} {}", r.original, r.label),
+                            &r.address,
+                            &r.detail,
+                            &query,
+                        ),
                     }
             })
             .map(|(i, _)| i)
