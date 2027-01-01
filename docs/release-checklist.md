@@ -34,6 +34,15 @@ cargo audit
 gitleaks git . --log-opts=HEAD --redact
 ~~~
 
+- [ ] 若锁文件审计报告漏洞，按下列目标检查实际构建依赖，逐项记录依赖链、影响范围和修复决定。目标依赖树中未出现的条目仍保留跟踪。
+
+~~~sh
+for target in aarch64-apple-darwin x86_64-apple-darwin x86_64-pc-windows-msvc
+do
+  cargo tree --locked --workspace --target "$target" -e normal,build
+done
+~~~
+
 ## P3 · 升级与关键流程
 - [ ] 使用隔离配置测试首次启动和上版升级。检查主机、凭据引用、设置、同步基线和历史记录。验证旧数据可读，不以真实云端资料做破坏性测试。
 - [ ] 验证 SSH 指纹、连接和重连、终端输入、文件上传下载与恢复、容器、同步冲突。对本版重点功能补专项测试。
