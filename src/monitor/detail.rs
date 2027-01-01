@@ -72,6 +72,7 @@ struct Detail {
     terminal: Entity<Terminal>,
     generation: u64,
     page: Page,
+    surface: crate::overlay::Surface,
     size: Size<Pixels>,
     span: u64,
     frozen: Option<(Instant, SystemMetrics, Trends)>,
@@ -135,6 +136,11 @@ impl MonitorPanel {
         } else {
             None
         };
+        let surface = match &page {
+            Page::System => crate::overlay::Surface::System,
+            Page::Network(_) => crate::overlay::Surface::Network,
+            Page::Storage(_) => crate::overlay::Surface::Storage,
+        };
         let height = if matches!(page, Page::Storage(_)) {
             560.
         } else {
@@ -167,7 +173,8 @@ impl MonitorPanel {
                 terminal,
                 generation,
                 page,
-                size: size(px(750.), px(height)),
+                surface,
+                size: surface.preferred(size(px(750.), px(height))),
                 span: 60,
                 frozen: None,
                 poll: None,
@@ -1357,6 +1364,7 @@ impl Detail {
                     (p.x * 2. - v.width + px(40.)).clamp(px(520.), v.width.max(px(520.))),
                     (p.y * 2. - v.height).clamp(px(290.), v.height.max(px(290.))),
                 );
+                d.surface.remember(d.size);
                 w.refresh();
                 cx.notify();
             }))

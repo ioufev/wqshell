@@ -56,15 +56,43 @@ pub(crate) fn detail(dialog: Dialog, title: impl Into<String>, nested: bool) -> 
             )
             .child(gpui_kit::div().flex_1().child(title))
             .child(
-                Button::new("detail-close-all")
+                Button::new("detail-close")
                     .ghost()
                     .small()
                     .icon(gpui_kit::assets::IconName::X)
                     .tooltip(crate::monitor::detail::tr(
-                        "关闭全部详情",
-                        "Close all details",
+                        "关闭当前详情",
+                        "Close current details",
                     ))
-                    .on_click(|_, w, cx| w.close_all_dialogs(cx)),
+                    .on_click(|_, w, cx| w.close_dialog(cx)),
             ),
     )
+}
+
+// Logical pixels only. Each surface clamps the preferred size to its current viewport.
+#[derive(Clone, Copy)]
+pub(crate) enum Surface {
+    System,
+    Network,
+    Storage,
+    Socket,
+    Container,
+}
+thread_local! {
+    static SIZES: std::cell::Cell<[Option<gpui_kit::Size<gpui_kit::Pixels>>;5]> = const {std::cell::Cell::new([None;5])};
+}
+impl Surface {
+    pub fn preferred(
+        self,
+        default: gpui_kit::Size<gpui_kit::Pixels>,
+    ) -> gpui_kit::Size<gpui_kit::Pixels> {
+        SIZES.with(|s| s.get()[self as usize].unwrap_or(default))
+    }
+    pub fn remember(self, value: gpui_kit::Size<gpui_kit::Pixels>) {
+        SIZES.with(|s| {
+            let mut values = s.get();
+            values[self as usize] = Some(value);
+            s.set(values)
+        })
+    }
 }

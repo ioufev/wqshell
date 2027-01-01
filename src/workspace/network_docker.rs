@@ -414,7 +414,9 @@ pub(super) fn inspect(
         },
     );
     let forward = ws.update(cx, |_, cx| Workspace::forwarding_shortcut(tab, cx));
-    crate::docker_overview::open_mapped_container(access, b, target, open, forward, window, cx);
+    crate::docker_overview::open_mapped_container(
+        nested, access, b, target, open, forward, window, cx,
+    );
 }
 pub(super) fn card(
     owner: WeakEntity<Workspace>,

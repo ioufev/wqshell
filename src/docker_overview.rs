@@ -862,7 +862,7 @@ impl DockerOverview {
         }
         self.load_detail(id, window, cx);
         let view = cx.entity().clone();
-        inspection_dialog_live(window, cx, Some(self.access.clone()), move |cx| {
+        inspection_dialog_live(false, window, cx, Some(self.access.clone()), move |cx| {
             let this = view.read(cx);
             let Some(data) = &this.detail else {
                 return if this.busy { None } else { Some(None) };
@@ -997,6 +997,7 @@ fn detail_status(
 }
 
 pub(crate) fn open_mapped_container(
+    nested: bool,
     access: Entity<DockerAccess>,
     binding: &crate::workspace::network_docker::Binding,
     target: Option<Target>,
@@ -1042,7 +1043,7 @@ pub(crate) fn open_mapped_container(
         target,
         open,
     };
-    inspection_dialog_live(window, cx, Some(access), move |cx| {
+    inspection_dialog_live(nested, window, cx, Some(access), move |cx| {
         result
             .read(cx)
             .clone()
@@ -1244,9 +1245,10 @@ fn inspection_dialog(
     cx: &mut App,
     read: impl Fn(&App) -> InspectionSnapshot + 'static,
 ) {
-    inspection_dialog_live(window, cx, None, read)
+    inspection_dialog_live(false, window, cx, None, read)
 }
 fn inspection_dialog_live(
+    nested: bool,
     window: &mut Window,
     cx: &mut App,
     access: Option<Entity<DockerAccess>>,
@@ -1256,8 +1258,12 @@ fn inspection_dialog_live(
     let scroll = ScrollHandle::new();
     let samples = cx.new(|_| resources::Samples::default());
     let layout = cx.new(|_| InspectionLayout::default());
-    let dimensions = Rc::new(std::cell::Cell::new((780., 610.)));
-    let nested = window.has_active_dialog(cx);
+    let pref = crate::overlay::Surface::Container.preferred(gpui_kit::size(px(780.), px(610.)));
+    let dimensions = Rc::new(std::cell::Cell::new((
+        pref.width.as_f32(),
+        pref.height.as_f32(),
+    )));
+
     window.open_dialog(cx, move |dialog, w, cx| {
         let dialog = crate::overlay::detail(dialog, t!("Container details").into_owned(), nested);
         let (width, height) = dimensions.get();
@@ -1359,6 +1365,9 @@ fn inspection_dialog_live(
                                     .max(560.),
                                 (height + pos.y - event.bounds.bottom()).as_f32().max(240.),
                             ));
+                            let (x, y) = resize.get();
+                            crate::overlay::Surface::Container
+                                .remember(gpui_kit::size(px(x), px(y)));
                             w.refresh();
                         }),
                 )

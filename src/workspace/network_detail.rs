@@ -311,7 +311,7 @@ impl TableDelegate for Rows {
                     PopupMenuItem::new(t!("Route trace"))
                         .icon(Icon::new(IconName::Route))
                         .on_click(move |_, window, cx| {
-                            show_trace(ip, runtime.clone(), window, cx);
+                            show_trace(true, ip, runtime.clone(), window, cx);
                         }),
                 )
                 .separator();
@@ -448,7 +448,7 @@ pub(super) fn open(
             search,
             exact: None,
             process: None,
-            size: size(px(896.), px(470.)),
+            size: crate::overlay::Surface::Socket.preferred(size(px(896.), px(470.))),
             _subscriptions: vec![change, drill, observe],
         }
     });
@@ -656,7 +656,7 @@ impl Render for Detail {
                         .on_click(cx.listener(move |this, _, window, cx| {
                             if let Some(owner) = this.owner.upgrade() {
                                 owner.update(cx, |ws, cx| {
-                                    ws.open_process_detail(tab, p.clone(), window, cx)
+                                    ws.open_process_detail(true, tab, p.clone(), window, cx)
                                 });
                             }
                         })),
@@ -909,6 +909,7 @@ impl Render for Detail {
                             .max(px(330.))
                             .min(viewport.height),
                     );
+                    crate::overlay::Surface::Socket.remember(this.size);
                     window.refresh();
                     cx.notify();
                 }),
@@ -958,13 +959,14 @@ mod tests {
 }
 
 pub(super) fn show_trace(
+    nested: bool,
     ip: std::net::IpAddr,
     runtime: Arc<tokio::runtime::Runtime>,
     window: &mut Window,
     cx: &mut App,
 ) {
     let trace = cx.new(|cx| RouteTraceView::new(ip.to_string(), None, runtime.clone(), window, cx));
-    let nested = window.has_active_dialog(cx);
+
     window.open_dialog(cx, move |dialog, w, _| {
         let trace = trace.clone();
         let size = w.viewport_size();

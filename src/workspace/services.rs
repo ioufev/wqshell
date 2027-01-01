@@ -702,7 +702,7 @@ pub(super) fn show_pid(
                     return;
                 }
                 if let Some(process) = result {
-                    ws.open_process_detail(tab, process, w, cx)
+                    ws.open_process_detail(true, tab, process, w, cx)
                 } else {
                     w.open_alert_dialog(cx, |a, _, _| {
                         crate::overlay::alert(a)

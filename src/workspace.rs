@@ -1230,7 +1230,7 @@ impl Workspace {
                                     .and_then(|s| s.terminal.as_ref());
                                 if terminal.is_some() && current.map(Entity::entity_id) == terminal
                                 {
-                                    this.open_process_detail(tab_id, process, window, cx);
+                                    this.open_process_detail(false, tab_id, process, window, cx);
                                 }
                             }
                         }
@@ -5296,7 +5296,7 @@ impl Workspace {
                             this.favorite_terminal_command(command, &host, w, cx);
                         }
                         TerminalAction::Trace(ip) => {
-                            network_detail::show_trace(ip, this.runtime.clone(), w, cx)
+                            network_detail::show_trace(false, ip, this.runtime.clone(), w, cx)
                         }
                         TerminalAction::Path(path) => {
                             this.open_terminal_path(id, view, path, w, cx)
@@ -7504,6 +7504,7 @@ impl Workspace {
 
     fn open_process_detail(
         &mut self,
+        nested: bool,
         tab_id: usize,
         process: ProcessInfo,
         window: &mut Window,
@@ -7553,7 +7554,7 @@ impl Workspace {
         let expanded = cx.new(|_| false);
         let pid_mark = visual::Confirmation::default();
         let cmd_mark = visual::Confirmation::default();
-        let nested = window.has_active_dialog(cx);
+
         window.open_dialog(cx, move |dialog, window, cx| {
             let pid_mark=pid_mark.clone();let cmd_mark=cmd_mark.clone();
 let dialog = crate::overlay::detail(dialog,t!("Process details").into_owned(),nested);
@@ -8154,7 +8155,7 @@ let dialog = crate::overlay::detail(dialog,t!("Process details").into_owned(),ne
                                 .on_click(cx.listener(
                                     move |this, event: &ClickEvent, window, cx| {
                                         if visual::opens_row(event) {
-                                            this.open_process_detail(
+                                            this.open_process_detail(false,
                                                 tab_id,
                                                 detail_process.clone(),
                                                 window,
@@ -8287,7 +8288,7 @@ let dialog = crate::overlay::detail(dialog,t!("Process details").into_owned(),ne
                                                 let entity = entity.clone();
                                                 move |_, window, cx| {
                                                     entity.update(cx, |this, cx| {
-                                                        this.open_process_detail(tab_id, detail.clone(), window, cx);
+                                                        this.open_process_detail(false,tab_id, detail.clone(), window, cx);
                                                     });
                                                 }
                                             }),
