@@ -7352,8 +7352,9 @@ impl Workspace {
             .detach();
         }
         let expanded = cx.new(|_| false);
+        let nested = window.has_active_dialog(cx);
         window.open_dialog(cx, move |dialog, window, cx| {
-            let dialog = crate::overlay::panel(dialog);
+            let dialog = crate::overlay::detail(dialog,t!("Process details").into_owned(),nested);
             let process = process.clone();
             let owner=owner.clone();
             let details = details.clone();
@@ -7361,7 +7362,7 @@ impl Workspace {
             let width = (window.viewport_size().width - px(56.)).clamp(px(0.), px(700.));
             let height = (window.viewport_size().height - px(150.)).clamp(px(100.), px(670.));
             dialog
-                .title(t!("Process details"))
+                
                 .bg(visual::detail_canvas(cx))
                 .width(width)
                 .content(move |body, _, cx| {

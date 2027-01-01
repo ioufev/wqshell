@@ -1101,7 +1101,7 @@ fn navigation_link(
                         }
                     }
                     cx.stop_propagation();
-                    w.close_dialog(cx);
+                    w.close_all_dialogs(cx);
                     (action.open)(
                         action.engine,
                         action.instance.clone(),
@@ -1199,7 +1199,7 @@ impl InspectionActions {
                     .disabled(!running || target.is_none())
                     .on_click(move |_, w, cx| {
                         if let Some(t) = target.clone() {
-                            w.close_dialog(cx);
+                            w.close_all_dialogs(cx);
                             docker_session::enter(t, false, w, cx)
                         }
                     }),
@@ -1212,7 +1212,7 @@ impl InspectionActions {
                     .label(t!("Browse container files"))
                     .disabled(!running)
                     .on_click(move |_, w, cx| {
-                        w.close_dialog(cx);
+                        w.close_all_dialogs(cx);
                         open(
                             engine,
                             instance.clone(),
@@ -1257,8 +1257,9 @@ fn inspection_dialog_live(
     let samples = cx.new(|_| resources::Samples::default());
     let layout = cx.new(|_| InspectionLayout::default());
     let dimensions = Rc::new(std::cell::Cell::new((780., 610.)));
+    let nested = window.has_active_dialog(cx);
     window.open_dialog(cx, move |dialog, w, cx| {
-        let dialog = crate::overlay::panel(dialog);
+        let dialog = crate::overlay::detail(dialog, t!("Container details").into_owned(), nested);
         let (width, height) = dimensions.get();
         let width = px(width).min(w.viewport_size().width - px(40.)).max(px(1.));
         let height = px(height)
@@ -1271,7 +1272,6 @@ fn inspection_dialog_live(
         let samples = samples.clone();
         let access = access.clone();
         dialog
-            .title(t!("Container details"))
             .width(width)
             .bg(visual::detail_canvas(cx))
             .content(move |body, w, cx| {

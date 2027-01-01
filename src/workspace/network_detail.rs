@@ -964,11 +964,11 @@ pub(super) fn show_trace(
     cx: &mut App,
 ) {
     let trace = cx.new(|cx| RouteTraceView::new(ip.to_string(), None, runtime.clone(), window, cx));
+    let nested = window.has_active_dialog(cx);
     window.open_dialog(cx, move |dialog, w, _| {
         let trace = trace.clone();
         let size = w.viewport_size();
-        crate::overlay::panel(dialog)
-            .title(t!("Route trace"))
+        crate::overlay::detail(dialog, t!("Route trace").into_owned(), nested)
             .width((size.width - px(48.)).min(px(860.)))
             .content(move |body, _, _| {
                 body.child(
