@@ -49,6 +49,21 @@ struct Entry {
     group: String,
 }
 
+impl crate::sftp::FileMetadata for Entry {
+    fn fields(&self) -> (bool, &str, Option<u64>, &str, Option<u64>, &str, &str, &str) {
+        (
+            self.kind == "d",
+            &self.name,
+            self.size,
+            &self.kind,
+            self.modified,
+            &self.permissions,
+            &self.owner,
+            &self.group,
+        )
+    }
+}
+
 fn parse_entries(output: &str) -> anyhow::Result<Vec<Entry>> {
     let mut fields = output.split_terminator('\0');
     let mut entries = Vec::new();
@@ -251,6 +266,7 @@ pub(crate) struct ContainerFiles {
     entries: Vec<Entry>,
     scroll: ScrollHandle,
     tree_scroll: ScrollHandle,
+    file_order: crate::sftp::FileOrder,
     file_widths: [f32; 6],
     tree_width: f32,
     directories: HashMap<String, Vec<String>>,
@@ -415,6 +431,7 @@ impl ContainerFiles {
             entries: Vec::new(),
             scroll: ScrollHandle::new(),
             tree_scroll: ScrollHandle::new(),
+            file_order: Default::default(),
             file_widths: crate::columns::load("container-files", FILE_WIDTHS),
             tree_width: crate::sftp::saved_tree_width("container-tree"),
             directories: HashMap::new(),
@@ -762,7 +779,7 @@ impl ContainerFiles {
                 } else {
                     output.as_str()
                 };
-                let entries = parse_entries(data)?;
+                let mut entries = parse_entries(data)?;
                 let directories = entries
                     .iter()
                     .filter(|entry| entry.kind == "d")
@@ -771,6 +788,7 @@ impl ContainerFiles {
                 this.directories.insert(path.clone(), directories);
                 this.expanded.insert(path.clone());
                 if navigate {
+                    crate::sftp::sort_files(&mut entries, this.file_order);
                     if this.path != path {
                         this.scroll.set_offset(point(px(0.), px(0.)));
                         this.selected_entry = None;
@@ -1793,6 +1811,13 @@ impl Render for ContainerFiles {
                                             "container-files-header",
                                             "container-files",
                                             &self.file_widths,
+                                            self.file_order,
+                                            |v, order, cx| {
+                                                v.file_order = order;
+                                                crate::sftp::sort_files(&mut v.entries, order);
+                                                v.scroll.set_offset(point(px(0.), px(0.)));
+                                                cx.notify();
+                                            },
                                             |v| &mut v.file_widths,
                                             cx,
                                         ))
@@ -2198,6 +2223,21 @@ ln -s missing "/tmp/a 'folder/broken"
             assert!(tree.right() <= header.left());
             assert_eq!(header.size.height, px(32.));
             assert!(window.try_find("container-path-input").is_some());
+            window.click(("file-sort", 1usize), cx);
+            window.render_frame(cx);
+            window.press(
+                if cfg!(target_os = "macos") {
+                    "cmd-l"
+                } else {
+                    "ctrl-l"
+                },
+                cx,
+            );
+            window.render_frame(cx);
+            assert_eq!(window.find("container-path-input").focused(), Some(true));
+            window.press("escape", cx);
+            window.render_frame(cx);
+            assert_eq!(window.find("container-path-input").focused(), Some(false));
             for (target, expected) in [(360., 360.), (800., 520.), (50., 140.), (220., 220.)] {
                 let start = window.find("container-tree-divider").bounds().center();
                 window.drag(

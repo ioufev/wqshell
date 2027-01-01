@@ -2,10 +2,7 @@ mod detail;
 use super::*;
 use crate::monitor::detail::tr;
 use detail::details;
-use gpui_kit::component::{
-    input::Input,
-    table::{Column, DataTable, TableDelegate, TableEvent, TableState},
-};
+use gpui_kit::component::table::{Column, DataTable, TableDelegate, TableEvent, TableState};
 
 pub(super) fn probe(tab: usize, term: &Entity<Terminal>, cx: &mut Context<Workspace>) {
     let generation = term.read(cx).session_generation();
@@ -279,12 +276,14 @@ pub(super) struct Panel {
     sort: Option<(usize, bool)>,
     rows: Vec<Unit>,
     status: String,
+    direct_root: bool,
     sudo: bool,
 }
 pub(super) fn create(
     owner: WeakEntity<Workspace>,
     tab: usize,
     term: Entity<Terminal>,
+    direct_root: bool,
     user: bool,
     w: &mut Window,
     cx: &mut App,
@@ -334,6 +333,7 @@ pub(super) fn create(
             sort: None,
             rows: vec![],
             status: String::new(),
+            direct_root,
             sudo: false,
         }
     })
@@ -461,10 +461,15 @@ impl Render for Panel {
                 cx.notify();
             }
         });
-        let mut bar = h_flex().flex_wrap().px_2().gap_1().child(
-            crate::dialog_input::field_input(&self.input, cx, Input::new(&self.input).small())
-                .w(px(195.)),
-        );
+        let count = self.table.read(cx).delegate().items.len();
+        let mut bar = operations_bar(cx)
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(format!("{count} {}", tr("个服务", "services"))),
+            )
+            .child(tool_search(&self.input, "service-search", cx).w(px(210.)));
         for (i, label) in [
             tr("全部", "All"),
             tr("运行中", "Running"),
@@ -490,7 +495,6 @@ impl Render for Panel {
         v_flex()
             .size_full()
             .gap_1()
-            .py_1()
             .child(
                 bar.child(div().flex_1())
                     .child(
@@ -513,10 +517,13 @@ impl Render for Panel {
                     .when(!self.user, |b| {
                         b.child(
                             Button::new("svc-sudo")
+                                .disabled(self.direct_root)
                                 .small()
                                 .ghost()
                                 .label("sudo")
-                                .when(self.sudo, |b| b.primary())
+                                .when(self.sudo || self.direct_root, |b| {
+                                    visual::root_identity(b, cx)
+                                })
                                 .on_click(cx.listener(|p, _, _, cx| {
                                     p.sudo = !p.sudo;
                                     cx.notify()
@@ -524,11 +531,7 @@ impl Render for Panel {
                         )
                     })
                     .child(
-                        Button::new("svc-refresh")
-                            .small()
-                            .ghost()
-                            .disabled(self.busy)
-                            .label(t!("Refresh"))
+                        operations_refresh("svc-refresh", self.busy)
                             .on_click(cx.listener(|p, _, _, cx| p.load(cx))),
                     ),
             )
@@ -565,11 +568,19 @@ fn dispatch(
         "timer" => {
             let Some(timer) = unit.timer() else { return };
             let _ = owner.update(cx, |ws, cx| {
+                let direct_root = ws.login_is_root(tab);
                 let Some(state) = ws.tool_states.get_mut(&tab) else {
                     return;
                 };
                 let schedules = state.schedules.get_or_insert_with(|| {
-                    super::schedules::create(term, state.cron, state.service_scope, w, cx)
+                    super::schedules::create(
+                        term,
+                        direct_root,
+                        state.cron,
+                        state.service_scope,
+                        w,
+                        cx,
+                    )
                 });
                 if schedules.update(cx, |s, cx| s.select_timer(timer, user, w, cx)) {
                     ws.activate_tool(tab, ToolKind::Schedules, w, cx);

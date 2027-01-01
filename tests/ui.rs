@@ -2448,7 +2448,8 @@ fn shell_tabs_switch_host_scoped_tool_tabs(cx: &mut TestAppContext) {
         let table = window.find("network-table").bounds();
         assert_eq!(pid.left() - table.left(), px(16.));
         assert_eq!(window.find("network-row-0-0").bounds().left(), pid.left());
-        assert_eq!(window.find("network-search").bounds().left(), pid.left());
+        assert_eq!(window.find("network-count").bounds().left(), pid.left());
+        assert!(window.find("network-search").bounds().left()>window.find("network-count").bounds().right());
         let name = window.find("network-name-header").bounds();
         assert_eq!(name.left() - pid.left(), px(104.));
         assert_eq!(window.find("network-protocol-header").bounds().size.width,

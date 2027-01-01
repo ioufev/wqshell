@@ -2252,12 +2252,20 @@ impl Workspace {
             cx.notify();
             return;
         }
+        let direct_root = self.login_is_root(tab_id);
         if kind == ToolKind::Schedules
             && let Some(state) = self.tool_states.get_mut(&tab_id)
             && let Some(term) = state.terminal.clone()
         {
             let panel = state.schedules.get_or_insert_with(|| {
-                schedules::create(term, state.cron, state.service_scope, window, cx)
+                schedules::create(
+                    term,
+                    direct_root,
+                    state.cron,
+                    state.service_scope,
+                    window,
+                    cx,
+                )
             });
             panel.update(cx, |p, cx| p.load(cx));
         }
@@ -2266,9 +2274,9 @@ impl Workspace {
             && let (Some(term), Some(user)) = (state.terminal.clone(), state.service_scope)
         {
             let owner = cx.weak_entity();
-            let panel = state
-                .services
-                .get_or_insert_with(|| services::create(owner, tab_id, term, user, window, cx));
+            let panel = state.services.get_or_insert_with(|| {
+                services::create(owner, tab_id, term, direct_root, user, window, cx)
+            });
             panel.update(cx, |p, cx| p.load(cx));
         }
         if kind == ToolKind::RouteTrace
@@ -7113,18 +7121,23 @@ impl Workspace {
         };
         panel = panel
             .child(
-                h_flex()
+                operations_bar(cx)
                     .id("remote-tool-toolbar")
                     .test_support()
-                    .h(px(40.))
-                    .flex_none()
-                    .items_center()
-                    .gap_2()
-                    .pr_2()
-                    .pl(px(visual::TOOL_CONTENT_LEFT))
-                    .bg(visual::chrome(cx))
-                    .border_b_1()
-                    .border_color(visual::divider(cx))
+                    .when(kind == ToolKind::Network, |bar| {
+                        let n = state.map_or(0, |s| s.network_snapshot.sockets.len());
+                        bar.child(
+                            div()
+                                .id("network-count")
+                                .test_support()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(format!(
+                                    "{n} {}",
+                                    crate::monitor::detail::tr("个套接字", "sockets")
+                                )),
+                        )
+                    })
                     .when(kind == ToolKind::Processes, |toolbar| {
                         let count = state.map_or(0, |state| state.process_rows.len());
                         toolbar.child(
@@ -7148,16 +7161,13 @@ impl Workspace {
                                     },
                                     cx,
                                 )
-                                .w(px(if kind == ToolKind::Processes {
-                                    300.
-                                } else {
-                                    360.
-                                }))
+                                .flex_1()
+                                .max_w(px(320.))
                                 .into_any_element()
                             })
                             .unwrap_or_else(|| div().into_any_element()),
                     )
-                    .child(div().flex_1())
+                    .child(div().flex_grow(1.))
                     .when(kind == ToolKind::Processes, |toolbar| {
                         let paused = state.is_some_and(|state| state.process_paused);
                         let label = if paused {
@@ -7227,16 +7237,14 @@ impl Workspace {
                         )
                     })
                     .child(
-                        Button::new("refresh-remote-tool")
-                            .small()
-                            .tool_action(IconName::RefreshCw, !connected || loading)
-                            .label(t!("Refresh"))
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                        operations_refresh("refresh-remote-tool", !connected || loading).on_click(
+                            cx.listener(move |this, _, _, cx| {
                                 if kind == ToolKind::Network {
                                     this.refresh_published(tab_id, true, cx);
                                 }
                                 this.refresh_remote_tool(tab_id, kind, cx);
-                            })),
+                            }),
+                        ),
                     ),
             )
             .when(kind == ToolKind::Processes && overview_visible, |panel| {
@@ -10899,4 +10907,26 @@ mod tests {
             .unwrap_err();
         assert_eq!(error.to_string(), "the remote command timed out");
     }
+}
+
+fn operations_bar(cx: &App) -> Div {
+    h_flex()
+        .min_h(px(40.))
+        .py_1()
+        .flex_none()
+        .items_center()
+        .flex_wrap()
+        .gap_2()
+        .pr_2()
+        .pl(px(visual::TOOL_CONTENT_LEFT))
+        .bg(visual::chrome(cx))
+        .border_b_1()
+        .border_color(visual::divider(cx))
+}
+fn operations_refresh(id: &'static str, disabled: bool) -> Button {
+    Button::new(id)
+        .small()
+        .tool_action(IconName::RefreshCw, disabled)
+        .tooltip(t!("Refresh"))
+        .accessibility_label(t!("Refresh"))
 }

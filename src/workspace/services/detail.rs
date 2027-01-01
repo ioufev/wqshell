@@ -474,7 +474,7 @@ mod tests {
         cx.update_window(handle.into(),|_,w,cx|{
             w.render_frame(cx);
             let term=cx.new(|_|Terminal::new(80,24));
-            let panel=super::super::create(workspace.unwrap().downgrade(),0,term,false,w,cx);
+            let panel=super::super::create(workspace.unwrap().downgrade(),0,term,false,false,w,cx);
             let unit=parse(&format!("Id=test.service\nActiveState=active\nSubState=running\nMainPID=23\nUnitFileState=enabled\nFragmentPath=/etc/{}/test.service","long/".repeat(60))).pop().unwrap();
             details(panel.downgrade(),unit,w,cx);
             w.render_frame(cx);

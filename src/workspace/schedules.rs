@@ -2,7 +2,7 @@ use super::*;
 use crate::monitor::detail::tr;
 use base64::Engine as _;
 use gpui_kit::component::{
-    input::{Input, Textarea, TextareaState},
+    input::{Textarea, TextareaState},
     scroll::ScrollableElement as _,
 };
 use std::io::Write as _;
@@ -92,11 +92,14 @@ pub(super) struct Panel {
     data: Option<String>,
     busy: bool,
     status: String,
+    selected_job: Option<String>,
+    direct_root: bool,
     sudo: bool,
     draft: Option<String>,
 }
 pub(super) fn create(
     term: Entity<Terminal>,
+    direct_root: bool,
     cron: bool,
     scope: Option<bool>,
     w: &mut Window,
@@ -121,6 +124,8 @@ pub(super) fn create(
             data: None,
             busy: false,
             status: String::new(),
+            selected_job: None,
+            direct_root,
             sudo: false,
             draft: None,
         }
@@ -464,7 +469,7 @@ impl Render for Panel {
             return div().child(t!("Disconnected")).into_any_element();
         }
         let locked = self.busy || self.draft.is_some();
-        let mut bar = h_flex().flex_wrap().gap_1();
+        let mut bar = h_flex().flex_wrap().gap_1().items_center();
         for (i, (page, label)) in [
             (Page::Cron, tr("我的 Cron", "My cron")),
             (Page::SystemCron, tr("系统 Cron", "System cron")),
@@ -490,6 +495,7 @@ impl Render for Panel {
                     .when(self.page == page, |b| b.primary())
                     .on_click(cx.listener(move |p, _, w, cx| {
                         if p.page != page {
+                            p.selected_job = None;
                             p.page = page;
                             p.sudo = false;
                             p.search.update(cx, |s, cx| s.set_value("", w, cx));
@@ -498,17 +504,17 @@ impl Render for Panel {
                     })),
             );
         }
-        bar = bar
-            .child(div().w(px(160.)).child(Input::new(&self.search).small()))
-            .child(div().flex_1());
+        bar = bar.child(div().flex_1());
         if self.page == Page::Timer(false) {
             bar = bar.child(
                 Button::new("timer-sudo")
                     .small()
                     .outline()
                     .label("sudo")
-                    .disabled(locked)
-                    .when(self.sudo, |b| b.primary())
+                    .disabled(locked || self.direct_root)
+                    .when(self.sudo || self.direct_root, |b| {
+                        visual::root_identity(b, cx)
+                    })
                     .on_click(cx.listener(|p, _, _, cx| {
                         p.sudo = !p.sudo;
                         cx.notify()
@@ -530,12 +536,8 @@ impl Render for Panel {
             );
         }
         bar = bar.child(
-            Button::new("reload-schedules")
-                .small()
-                .ghost()
-                .label(t!("Refresh"))
-                .disabled(self.busy)
-                .on_click(cx.listener(|p, _, w, cx| {
+            operations_refresh("reload-schedules", self.busy).on_click(cx.listener(
+                |p, _, w, cx| {
                     if p.draft.is_some() {
                         p.confirm(
                             tr("放弃草稿并重新加载？", "Discard draft and reload?").into(),
@@ -547,11 +549,14 @@ impl Render for Panel {
                     } else {
                         p.load(cx)
                     }
-                })),
+                },
+            )),
         );
         let query = self.search.read(cx).value().to_lowercase();
         let mut rows = v_flex()
             .id("schedule-items")
+            .pl(px(visual::TOOL_CONTENT_LEFT))
+            .pr_2()
             .flex_1()
             .min_h_0()
             .overflow_y_scrollbar()
@@ -671,12 +676,20 @@ impl Render for Panel {
                     .filter(|s| *s != "—")
                     .collect::<Vec<_>>()
                     .join(" · ");
+                let key = format!("timer-{user}-{id}");
                 rows = rows.child(
                     v_flex()
+                        .id(("timer-item", i))
+                        .map(|el| {
+                            visual::list_row(el, self.selected_job.as_ref() == Some(&key), cx)
+                        })
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.selected_job = Some(key.clone());
+                            cx.notify();
+                        }))
                         .p_2()
                         .gap_1()
                         .rounded_md()
-                        .bg(visual::surface(cx))
                         .child(line)
                         .child(div().text_color(muted).child(format!(
                             "{} {next}     {} {last}",
@@ -779,10 +792,24 @@ impl Render for Panel {
                     }
                 }
                 count += 1;
-                rows = rows.child(row);
+                let key = format!("cron-{source}-{i}-{line}");
+                rows = rows.child(
+                    row.id(("cron-item", i))
+                        .min_h(px(28.))
+                        .items_center()
+                        .map(|el| {
+                            visual::list_row(el, self.selected_job.as_ref() == Some(&key), cx)
+                        })
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.selected_job = Some(key.clone());
+                            cx.notify();
+                        })),
+                );
             }
         }
-        v_flex().size_full().gap_1().p_2().text_sm().child(bar)
+        v_flex().size_full().gap_1().text_sm().child(operations_bar(cx)
+            .child(div().text_xs().text_color(muted).child(format!("{count} {}",tr("个任务","tasks"))))
+            .child(tool_search(&self.search,"schedule-search",cx).w(px(190.))).child(bar.flex_1().min_w(px(300.))))
             .when(self.page==Page::SystemCron,|v|v.child(div().text_xs().text_color(muted).child(tr("只读 · /etc/crontab 和 /etc/cron.d 中可读取的任务，命令前为执行用户。","Read only · Visible jobs in /etc/crontab and /etc/cron.d, with user before command."))))
             .when(!self.status.is_empty(),|v|v.child(div().text_color(muted).child(self.status.clone())))
             .when(count==0&&self.data.is_some(),|v|v.child(div().text_color(muted).child(tr("暂无匹配任务","No matching tasks"))))

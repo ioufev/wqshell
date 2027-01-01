@@ -888,6 +888,7 @@ pub struct SftpView {
     _path_subscription: Option<Subscription>,
     remote: Pane,
     remote_scroll: ScrollHandle,
+    file_order: FileOrder,
     file_widths: [f32; 6],
     tree: Option<TreeNode>,
     tree_scroll: ScrollHandle,
@@ -953,6 +954,7 @@ impl SftpView {
             _path_subscription: None,
             remote: Pane::new(String::new()),
             remote_scroll: ScrollHandle::new(),
+            file_order: Default::default(),
             file_widths: crate::columns::load("files", FILE_WIDTHS),
             tree: None,
             tree_scroll: ScrollHandle::new(),
@@ -1084,6 +1086,7 @@ impl SftpView {
                 self.remote.path = path.clone();
                 self.update_bookmark_state();
                 self.remote.entries = entries.clone();
+                sort_files(&mut self.remote.entries, self.file_order);
                 self.remote.selected = None;
                 self.remote.error = None;
                 self.tree = Some(fallback_tree(&path, &entries));
@@ -1795,6 +1798,8 @@ impl SftpView {
                 self.path_input_path = None;
                 let tree_path = path.clone();
                 let tree_entries = entries.clone();
+                let mut entries = entries;
+                sort_files(&mut entries, self.file_order);
                 if same_directory && self.pending_reveal.is_none() {
                     preserve_file_anchor(
                         &self.remote_scroll,
@@ -4284,6 +4289,8 @@ impl SftpView {
                 "remote-files-header",
                 "files",
                 &self.file_widths,
+                self.file_order,
+                Self::reorder_files,
                 |v| &mut v.file_widths,
                 cx,
             ))
@@ -4535,10 +4542,75 @@ fn show_sudo_password_prompt(view: WeakEntity<SftpView>, window: &mut Window, cx
     focus_name_on_open(&focus, None, window, cx);
 }
 
+#[derive(Clone, Copy, Default)]
+pub(crate) struct FileOrder {
+    column: usize,
+    reverse: bool,
+}
+pub(crate) trait FileMetadata {
+    fn fields(&self) -> (bool, &str, Option<u64>, &str, Option<u64>, &str, &str, &str);
+}
+impl FileMetadata for FileEntry {
+    fn fields(&self) -> (bool, &str, Option<u64>, &str, Option<u64>, &str, &str, &str) {
+        (
+            self.is_dir,
+            &self.name,
+            Some(self.size),
+            if self.is_dir {
+                "d"
+            } else if self.is_symlink {
+                "l"
+            } else {
+                "f"
+            },
+            self.modified,
+            self.permissions.as_deref().unwrap_or_default(),
+            self.owner.as_deref().unwrap_or_default(),
+            self.group.as_deref().unwrap_or_default(),
+        )
+    }
+}
+pub(crate) fn sort_files<T: FileMetadata>(entries: &mut [T], order: FileOrder) {
+    entries.sort_by_cached_key(|entry| {
+        let (dir, name, size, kind, date, mode, owner, group) = entry.fields();
+        let value = match order.column {
+            1 => (size, String::new()),
+            2 => (None, kind.to_owned()),
+            3 => (date, String::new()),
+            4 => (None, mode.to_owned()),
+            5 => (None, format!("{owner}/{group}")),
+            _ => (None, name.to_lowercase()),
+        };
+        (!dir, value)
+    });
+    if order.reverse {
+        let n = entries.partition_point(|e| e.fields().0);
+        entries[..n].reverse();
+        entries[n..].reverse();
+    }
+}
+impl SftpView {
+    fn reorder_files(&mut self, order: FileOrder, cx: &mut Context<Self>) {
+        let selected = self
+            .remote
+            .selected
+            .and_then(|i| self.remote.entries.get(i))
+            .map(|e| e.path.clone());
+        self.file_order = order;
+        sort_files(&mut self.remote.entries, order);
+        self.remote.selected =
+            selected.and_then(|p| self.remote.entries.iter().position(|e| e.path == p));
+        self.remote_scroll.set_offset(point(px(0.), px(0.)));
+        cx.notify();
+    }
+}
+
 pub(crate) fn file_list_header<V: 'static>(
     id: &'static str,
     key: &'static str,
     widths: &[f32; 6],
+    order: FileOrder,
+    sort: fn(&mut V, FileOrder, &mut Context<V>),
     access: fn(&mut V) -> &mut [f32; 6],
     cx: &mut Context<V>,
 ) -> impl IntoElement {
@@ -4587,7 +4659,30 @@ pub(crate) fn file_list_header<V: 'static>(
                 .when(i == 0, |cell| {
                     cell.child(Icon::new(IconName::File).xsmall())
                 })
-                .child(div().min_w_0().truncate().child(label))
+                .child(
+                    div()
+                        .id(("file-sort", i))
+                        .test_support()
+                        .min_w_0()
+                        .flex_1()
+                        .truncate()
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |v, _, _, cx| {
+                            sort(
+                                v,
+                                FileOrder {
+                                    column: i,
+                                    reverse: order.column == i && !order.reverse,
+                                },
+                                cx,
+                            )
+                        }))
+                        .child(if order.column == i {
+                            format!("{} {}", label, if order.reverse { "↓" } else { "↑" })
+                        } else {
+                            label.into_owned()
+                        }),
+                )
                 .child(
                     div()
                         .id(("file-divider", i))
@@ -4660,6 +4755,7 @@ impl Render for SftpView {
                     } else if let Some(input) = &this.path_input {
                         let len = input.read(cx).value().len();
                         crate::dialog_input::focus_name(input, Some(0..len), window, cx);
+                        cx.notify();
                     }
                     window.prevent_default();
                     cx.stop_propagation();
@@ -6329,6 +6425,7 @@ pub(crate) fn path_segments(
         .on_mouse_down(MouseButton::Left, move |_, w, cx| {
             let n = input.read(cx).value().len();
             crate::dialog_input::focus_name(&input, Some(0..n), w, cx);
+            w.refresh();
             cx.stop_propagation();
         })
         .child(content)
@@ -6358,5 +6455,21 @@ pub(crate) fn preserve_file_anchor<'a>(
     {
         offset.y += px((first as f32 - index as f32) * 28.);
         scroll.set_offset(offset);
+    }
+}
+
+#[core::prelude::v1::test]
+fn file_sort_respects_directories_and_numeric_sizes() {
+    let mut entries = [
+        FileEntry::created("/b".into(), false),
+        FileEntry::created("/z".into(), true),
+        FileEntry::created("/a".into(), false),
+    ];
+    entries[0].size = 100;
+    entries[2].size = 9;
+    for (reverse, expected) in [(false, "a"), (true, "b")] {
+        sort_files(&mut entries, FileOrder { column: 1, reverse });
+        assert_eq!(entries[0].name, "z");
+        assert_eq!(entries[1].name, expected);
     }
 }
