@@ -845,6 +845,8 @@ struct ToolState {
     process_refresh: Option<Task<()>>,
     process_paused: bool,
     process_overview_visible: bool,
+    process_scroll: gpui_kit::ScrollHandle,
+    process_hold: Option<(String, HashMap<u32, (String, usize)>)>,
     selected_process: Option<(u32, String)>,
     network_filter: Option<Entity<InputState>>,
     network_filter_subscription: Option<Subscription>,
@@ -2192,6 +2194,8 @@ impl Workspace {
             state.network_snapshot = NetworkSnapshot::default();
             state.published = Default::default();
             state.command = RemoteToolOutput::default();
+            state.process_hold = None;
+            state.selected_process = None;
             state.process_rows.clear();
         }
         self.sync_monitor(cx);
@@ -2346,6 +2350,7 @@ impl Workspace {
             .map(|tab| tab.host.clone());
         let refresh = {
             let state = self.tool_states.entry(tab_id).or_default();
+            state.process_hold = None;
             state.active = kind;
             if matches!(
                 kind,
@@ -2443,6 +2448,8 @@ impl Workspace {
                 state.network_snapshot = NetworkSnapshot::default();
                 state.published = Default::default();
                 state.command = RemoteToolOutput::default();
+                state.process_hold = None;
+                state.selected_process = None;
                 state.process_rows.clear();
             }
             if kind == ToolKind::Processes && state.process_filter.is_none() {
@@ -2734,6 +2741,7 @@ impl Workspace {
 
     fn sort_processes(&mut self, tab_id: usize, column: ProcessSort, cx: &mut Context<Self>) {
         if let Some(state) = self.tool_states.get_mut(&tab_id) {
+            state.process_hold = None;
             if state.process_sort.column == column {
                 state.process_sort.descending = !state.process_sort.descending;
             } else {
@@ -2846,6 +2854,10 @@ impl Workspace {
                             }
                         }
                         let discover = rows.iter().any(|r| r.docker_id.is_some());
+                        state.selected_process =
+                            state.selected_process.take().filter(|(pid, start)| {
+                                rows.iter().any(|p| p.pid == *pid && p.started == *start)
+                            });
                         state.process_rows = rows;
                         if discover {
                             this.refresh_published(tab_id, false, cx);
@@ -7935,6 +7947,28 @@ let dialog = crate::overlay::detail(dialog,t!("Process details").into_owned(),ne
             };
             ordering.then_with(|| left.pid.cmp(&right.pid))
         });
+        let (order, rows) =
+            if let Some((_, order)) = state.process_hold.as_ref().filter(|(q, _)| q == &filter) {
+                let mut slots = vec![None; order.len()];
+                for process in rows {
+                    if let Some((_, i)) = order
+                        .get(&process.pid)
+                        .filter(|(start, _)| start == &process.started)
+                    {
+                        slots[*i] = Some(process);
+                    } else {
+                        slots.push(Some(process));
+                    }
+                }
+                (None, slots)
+            } else {
+                let order = rows
+                    .iter()
+                    .enumerate()
+                    .map(|(i, p)| (p.pid, (p.started.clone(), i)))
+                    .collect::<HashMap<_, _>>();
+                (Some(order), rows.into_iter().map(Some).collect())
+            };
         let content = if let Some(error) = error {
             div()
                 .p_3()
@@ -8063,12 +8097,22 @@ let dialog = crate::overlay::detail(dialog,t!("Process details").into_owned(),ne
                 )
                 .child(
                     div()
-                        .id("process-rows")
+                        .id(("process-rows",tab_id))
+                        .track_scroll(&state.process_scroll)
+                        .on_hover(cx.listener(move|this,over:&bool,_,cx|{
+                            if let Some(state)=this.tool_states.get_mut(&tab_id){
+                                if !over {state.process_hold=None;}else if let Some(order)=&order {state.process_hold=Some((filter.clone(),order.clone()));}
+                                cx.notify();
+                            }
+                        }))
                         .test_support()
                         .flex_1()
                         .min_h(px(0.))
                         .overflow_y_scroll()
                         .children(rows.into_iter().map(|process| {
+                            let Some(process)=process else{
+                                return div().h(px(26.)).flex_none().pl(px(visual::TOOL_CONTENT_LEFT)).child("—").into_any_element()
+                            };
                             let pid = process.pid;
                             let command_copy = process.command.clone();
                             let detail_process = process.clone();
