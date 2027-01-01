@@ -1439,6 +1439,18 @@ fn settings_offer_system_light_and_dark_appearance(cx: &mut TestAppContext) {
                 .try_find(ElementId::Name("show-bottom-tab-network".into()))
                 .is_some()
         );
+        for (query, target) in [
+            ("行高", "terminal-line-height"),
+            ("download directory", "download-directory-label"),
+        ] {
+            window.click("settings-search", cx);
+            window.input(query, cx);
+            window.render_frame(cx);
+            window.press("enter", cx);
+            window.render_frame(cx);
+            assert!(window.find(target).visible(), "{query}");
+            assert_ne!(window.find("settings-search").focused(), Some(true));
+        }
         window.click("settings-search", cx);
         window.input("SSH 指纹", cx);
         window.render_frame(cx);

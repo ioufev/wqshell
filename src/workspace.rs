@@ -11081,6 +11081,33 @@ mod tests {
             }
         })
         .unwrap();
+        for (width, scale) in [(720., 1.), (720., 1.25), (820., 1.5), (1000., 2.)] {
+            cx.simulate_window_resize(handle.into(), size(px(width), px(620.)));
+            cx.simulate_window_scale_factor_change(handle.into(), scale);
+            cx.update_window(handle.into(), |_, w, cx| {
+                w.render_frame(cx);
+                let mut right = px(0.);
+                for id in [
+                    "global-forwarding",
+                    "quick-controls-trigger",
+                    "terminal-split-toggle",
+                    "terminal-tools-toggle",
+                    "terminal-fullscreen-toggle",
+                ] {
+                    let b = w.find(id).bounds();
+                    assert!(
+                        b.left() >= right && b.right() <= px(width),
+                        "{id} at {scale}x: {b:?}"
+                    );
+                    assert!(
+                        b.size.width >= px(24.) && b.size.height >= px(24.),
+                        "{id}: {b:?}"
+                    );
+                    right = b.right();
+                }
+            })
+            .unwrap();
+        }
     }
 
     #[gpui_kit::test]
