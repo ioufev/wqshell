@@ -4829,8 +4829,7 @@ impl Workspace {
                     .when(self.show_forwarding_button, |bar| {
                         bar.child(self.forwarding_button(cx))
                     })
-                    .child(self.quick_popover(true, cx))
-                    .child(self.quick_popover(false, cx))
+                    .child(self.quick_popover(cx))
                     .child(div().w(px(1.)).h(px(14.)).mx_1().bg(visual::divider(cx)))
             })
             .when(self.active_terminal_id().is_some(), |bar| {
@@ -5143,9 +5142,9 @@ impl Workspace {
         let layout_controls_width = if self.terminal_fullscreen {
             74.
         } else if self.active_terminal_id().is_some() {
-            198.
+            172.
         } else {
-            168.
+            86.
         };
         let panel_offset = if !self.sidebar_visible() {
             0.
@@ -5382,8 +5381,7 @@ impl Workspace {
                                 .when(self.show_forwarding_button, |bar| {
                                     bar.child(self.forwarding_button(cx))
                                 })
-                                .child(self.quick_popover(true, cx))
-                                .child(self.quick_popover(false, cx))
+                                .child(self.quick_popover(cx))
                                 .into_any_element()
                         } else {
                             self.render_terminal_layout_controls(cx).into_any_element()
@@ -9144,11 +9142,11 @@ impl Render for Workspace {
                                     .px_2()
                                     .items_center()
                                     .when(self.show_forwarding_button, |bar| {
-                                        bar.child(self.forwarding_button(cx))
+                                        bar.child(self.forwarding_button(cx)).child(
+                                            div().h(px(14.)).w(px(1.)).bg(visual::divider(cx)),
+                                        )
                                     })
-                                    .child(self.quick_popover(true, cx))
-                                    .child(div().h(px(14.)).w(px(1.)).bg(visual::divider(cx)))
-                                    .child(self.quick_popover(false, cx)),
+                                    .child(self.quick_popover(cx)),
                             )
                             .when(
                                 cfg!(target_os = "windows") && !window.is_fullscreen(),
@@ -10476,7 +10474,7 @@ mod tests {
                     cx.notify();
                 });
                 window.render_frame(cx);
-                let mut ids = vec!["quick-sync-trigger", "quick-controls-trigger"];
+                let mut ids = vec!["quick-controls-trigger"];
                 if terminal {
                     ids.extend([
                         "terminal-split-toggle",
@@ -10525,7 +10523,8 @@ mod tests {
             window.render_frame(cx);
             assert!(window.find("controls-popup").visible());
             let highlight = window.find("quick-highlight").bounds();
-            let address = window.find("quick-address").bounds();
+            assert!(window.try_find("quick-address").is_none());
+            let address = window.find("quick-sync-trigger").bounds();
             assert!(highlight.right() < address.left());
             assert_eq!(highlight.top(), address.top());
             assert!(
@@ -10545,7 +10544,7 @@ mod tests {
                 .bounds();
             assert!(service.bottom() <= action.top());
             assert!(action.size.height >= px(38.));
-            window.click("quick-sync-trigger", cx);
+            window.click("quick-sync-back", cx);
             window.render_frame(cx);
             assert!(window.try_find("sync-popup").is_none());
         })

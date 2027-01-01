@@ -14,6 +14,7 @@ const SYSTEM: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 2
 #[derive(Default)]
 pub(super) struct QuickControls {
     pub(super) updates: settings_dialog::QuickUpdates,
+    sync_page: bool,
     sync: Option<Entity<SyncForm>>,
     watch: Option<Subscription>,
     proxy: Option<crate::sync::proxy::Endpoint>,
@@ -39,75 +40,79 @@ impl Workspace {
         }
     }
 
-    pub(super) fn quick_popover(&self, sync: bool, cx: &mut Context<Self>) -> Popover {
-        let (id, trigger, label, icon) = if sync {
-            (
-                "quick-sync",
-                "quick-sync-trigger",
-                t!("Connection sync"),
-                IconName::Cloud,
-            )
+    fn sync_page(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.quick.sync_page = open;
+        if let Some(form) = self.quick.sync.clone()
+            && form.read(cx).retain_quick()
+        {
+            form.update(cx, |form, cx| form.set_quick_visible(open, window, cx));
         } else {
-            (
-                "quick-controls",
-                "quick-controls-trigger",
-                t!("Quick controls"),
-                IconName::SlidersHorizontal,
-            )
-        };
+            let owner = cx.entity().downgrade();
+            let preferences = Rc::new(move |network: bool, window: &mut Window, cx: &mut App| {
+                let _ = owner.update(cx, |this, cx| {
+                    this.quick.sync = None;
+                    this.quick.watch = None;
+                    this.quick.sync_page = false;
+                    let section = if network {
+                        settings_dialog::SettingsSection::Network
+                    } else {
+                        settings_dialog::SettingsSection::Sync
+                    };
+                    this.open_settings_section(Some(section), window, cx);
+                    cx.notify();
+                });
+            });
+            self.quick.sync = if open {
+                SyncForm::quick(
+                    self.store.clone(),
+                    self.secrets.clone(),
+                    preferences,
+                    window,
+                    cx,
+                )
+            } else {
+                None
+            };
+            self.quick.watch = self
+                .quick
+                .sync
+                .as_ref()
+                .map(|form| cx.observe(form, |_, _, cx| cx.notify()));
+        }
+        cx.notify();
+    }
+    pub(super) fn quick_popover(&self, cx: &mut Context<Self>) -> Popover {
+        let (id, trigger, label, icon) = (
+            "quick-controls",
+            "quick-controls-trigger",
+            t!("Quick controls"),
+            IconName::SlidersHorizontal,
+        );
         let owner = cx.entity().downgrade();
         let issue = self
             .quick
             .sync
             .as_ref()
-            .filter(|_| sync)
             .and_then(|form| form.read(cx).issue_color(cx))
-            .or_else(|| (!sync && crate::update::ui::available(cx)).then_some(cx.theme().primary));
+            .or_else(|| {
+                (crate::update::ui::available(cx)
+                    || self.quick.sync.as_ref().is_some_and(|f| f.read(cx).busy()))
+                .then_some(cx.theme().primary)
+            });
         crate::overlay::toolbar_popover(id)
             .trigger(
                 Button::new(trigger)
                     .tool()
                     .small()
-                    .loading(
-                        sync && self
-                            .quick
-                            .sync
-                            .as_ref()
-                            .is_some_and(|form| form.read(cx).busy()),
-                    )
                     .icon(Icon::new(icon).size(px(16.)))
                     .when_some(issue, |button, color| button.relative().child(
                         div().absolute().right(px(2.)).top(px(2.)).size(px(6.)).rounded_full().bg(color)))
                     .tooltip(label.clone())
                     .accessibility_label(label.clone()),
             )
-            .on_open_change(cx.listener(move |this, open, window, cx| {
-                if sync {
-                    if let Some(form) = this.quick.sync.clone()
-                        && form.read(cx).retain_quick()
-                    {
-                        form.update(cx, |form, cx| form.set_quick_visible(*open, window, cx));
-                    } else {
-                        let owner = cx.entity().downgrade();
-                        let preferences = Rc::new(move |network: bool, window: &mut Window, cx: &mut App| {
-                            let _ = owner.update(cx, |this, cx| {
-                                this.quick.sync = None;
-                                this.quick.watch = None;
-                                let section = if network { settings_dialog::SettingsSection::Network }
-                                    else { settings_dialog::SettingsSection::Sync };
-                                this.open_settings_section(Some(section), window, cx);
-                                cx.notify();
-                            });
-                        });
-                        this.quick.sync = if *open {
-                            SyncForm::quick(this.store.clone(), this.secrets.clone(), preferences, window, cx)
-                        } else {
-                            None
-                        };
-                        this.quick.watch = this.quick.sync.as_ref()
-                            .map(|form| cx.observe(form, |_, _, cx| cx.notify()));
-                    }
-                } else if *open {
+            .on_open_change(cx.listener(move |this, open: &bool, window, cx| {
+                if !*open && this.quick.sync_page {this.sync_page(false,window,cx);}
+                if *open {
                     this.quick.proxy = None;
                     this.quick.detecting = true;
                     let executor = cx.background_executor().clone();
@@ -154,7 +159,7 @@ impl Workspace {
                 let Some(workspace) = owner.upgrade() else {
                     return div().into_any_element();
                 };
-                let this = workspace.read(cx);
+                let this = workspace.read(cx);let sync=this.quick.sync_page;
                 let popup = cx.entity().downgrade();
                 let proxy_popup=popup.clone();
                 let settings_owner = workspace.clone();
@@ -179,10 +184,10 @@ impl Workspace {
                     .test_support()
                     .p_2()
                     .text_sm();
-                let title = div().font_weight(FontWeight::SEMIBOLD).child(label.clone());
+                let title = div().font_weight(FontWeight::SEMIBOLD).child(if sync{t!("Connection sync")}else{label.clone()});
                 if sync {
-                    let mut panel = panel.w(px(300.)).p_3().gap(px(10.))
-                        .child(h_flex().items_center().justify_between().child(title).child(settings));
+                    let back=workspace.clone();let mut panel = panel.w(px(320.)).p_3().gap(px(10.))
+                        .child(h_flex().items_center().gap_1().child(Button::new("quick-sync-back").tool().small().icon(IconName::ChevronLeft).tooltip(t!("Quick controls")).on_click(move|_,w,cx|back.update(cx,|ws,cx|ws.sync_page(false,w,cx)))).child(title).child(div().flex_1()).child(settings));
                     if let Some(form) = &this.quick.sync {
                         panel = panel.child(form.clone());
                         if let Some((label, icon)) = form.read(cx).settings_action(cx) {
@@ -278,7 +283,7 @@ impl Workspace {
             let icon = if highlight {
                 IconName::FileCode
             } else {
-                IconName::Server
+                IconName::Cloud
             };
             card()
                 .id(id)
@@ -311,26 +316,32 @@ impl Workspace {
                                 })
                                 .child(Icon::new(icon).size(px(16.))),
                         )
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(if checked { accent } else { muted })
-                                .child(if checked {
-                                    t!("Quick on")
-                                } else {
-                                    t!("Quick off")
-                                }),
-                        ),
+                        .when(highlight, |row| {
+                            row.child(
+                                div()
+                                    .text_xs()
+                                    .text_color(if checked { accent } else { muted })
+                                    .child(if checked {
+                                        t!("Quick on")
+                                    } else {
+                                        t!("Quick off")
+                                    }),
+                            )
+                        })
+                        .when(!highlight, |row| {
+                            row.child(div().flex_1())
+                                .child(Icon::new(IconName::ChevronRight).small().text_color(muted))
+                        }),
                 )
                 .child(label)
                 .on_click(move |_, window, cx| {
                     owner.update(cx, |this, cx| {
-                        let mut next = this.current_settings(cx);
-                        if highlight {
-                            next.highlights.enabled = !next.highlights.enabled;
-                        } else {
-                            next.show_host_address = !next.show_host_address;
+                        if !highlight {
+                            this.sync_page(true, window, cx);
+                            return;
                         }
+                        let mut next = this.current_settings(cx);
+                        next.highlights.enabled = !next.highlights.enabled;
                         this.apply_extended_settings(next, window, cx);
                         this.refresh_quick_preferences(cx);
                     })
@@ -453,9 +464,9 @@ impl Workspace {
                         true,
                     ))
                     .child(toggle(
-                        "quick-address",
-                        t!("Show host address").into_owned(),
-                        self.host_panel.read(cx).show_host_address,
+                        "quick-sync-trigger",
+                        t!("Connection sync").into_owned(),
+                        false,
                         false,
                     )),
             )
