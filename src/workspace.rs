@@ -705,6 +705,7 @@ impl ProcessInfo {
 
 #[derive(Default)]
 struct RemoteToolOutput {
+    show_progress: bool,
     text: String,
     loading: bool,
     error: Option<String>,
@@ -2502,6 +2503,23 @@ impl Workspace {
         cx.notify();
     }
 
+    fn delay_progress(tab: usize, kind: ToolKind, request: u64, cx: &mut Context<Self>) {
+        let timer = cx.background_executor().timer(Duration::from_millis(180));
+        cx.spawn(async move |owner, cx| {
+            timer.await;
+            let _ = owner.update(cx, |this, cx| {
+                if let Some(state) = this.tool_states.get_mut(&tab) {
+                    let output = kind.output_mut(state);
+                    if output.loading && output.request == request {
+                        output.show_progress = true;
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
     fn refresh_remote_tool(&mut self, tab_id: usize, kind: ToolKind, cx: &mut Context<Self>) {
         if kind == ToolKind::Network {
             if self.network_elevated(tab_id, cx) {
@@ -2566,10 +2584,12 @@ impl Workspace {
                 return;
             }
         };
+        state.network.show_progress = false;
         state.network.loading = true;
         state.network.error = None;
         state.network.request += 1;
         let request = state.network.request;
+        Self::delay_progress(tab_id, ToolKind::Network, request, cx);
         cx.notify();
         let window_handle = self.window_handle;
         let timer = cx.background_executor().timer(Duration::from_secs(13));
@@ -2767,12 +2787,11 @@ impl Workspace {
         let output = kind.output_mut(state);
         output.request += 1;
         let request = output.request;
+        output.show_progress = false;
         output.loading = true;
         output.error = None;
         output.started = true;
-        if kind == ToolKind::Network {
-            output.text.clear();
-        }
+        Self::delay_progress(tab_id, kind, request, cx);
         let Some(terminal) = terminal else {
             output.loading = false;
             output.error = Some(t!("Connect a terminal to use this tool.").into_owned());
@@ -5156,6 +5175,18 @@ impl Workspace {
             .active_terminal_id()
             .and_then(|id| self.split_partner(id))
             .is_some();
+        let os = cx.platform_info().os;
+        let hint = |id: &str, label: &str| {
+            crate::shortcuts::SHORTCUTS
+                .iter()
+                .find(|s| s.id == id)
+                .and_then(|s| s.keys(&self.shortcut_overrides))
+                .and_then(|keys| gpui_kit::Keystroke::parse_with_os(&keys, os).ok())
+                .map_or_else(
+                    || label.to_string(),
+                    |k| format!("{label}  {}", gpui_kit::component::kbd::Kbd::format(&k)),
+                )
+        };
         let split_label = if paired {
             t!("Unsplit terminal")
         } else {
@@ -5184,7 +5215,7 @@ impl Workspace {
                         .when(paired, |b| {
                             b.bg(visual::selected(cx)).text_color(cx.theme().primary)
                         })
-                        .tooltip(split_label.clone())
+                        .tooltip(hint("terminal-split", &split_label))
                         .accessibility_label(split_label)
                         .disabled(!self.can_toggle_split(cx))
                         .on_click(cx.listener(|this, _, _, cx| this.toggle_terminal_split(cx))),
@@ -5214,7 +5245,7 @@ impl Workspace {
                     } else {
                         IconName::Maximize
                     })
-                    .tooltip(fullscreen_label.clone())
+                    .tooltip(hint("terminal-fullscreen", &fullscreen_label))
                     .accessibility_label(fullscreen_label)
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_terminal_fullscreen(cx))),
             )
@@ -7274,6 +7305,7 @@ impl Workspace {
         let state = self.tool_states.get(&tab_id);
         let output = state.map(|state| kind.output(state));
         let loading = output.is_some_and(|output| output.loading);
+        let progress = output.is_some_and(|o| o.loading && o.show_progress);
         let error = output.and_then(|output| output.error.clone());
         let connected = state
             .and_then(|state| state.terminal.as_ref())
@@ -7436,24 +7468,39 @@ impl Workspace {
                         )
                     })
                     .child(
-                        operations_refresh("refresh-remote-tool", !connected || loading).on_click(
-                            cx.listener(move |this, _, _, cx| {
+                        operations_refresh("refresh-remote-tool", !connected || loading)
+                            .w(px(26.))
+                            .h(px(26.))
+                            .loading(progress)
+                            .on_click(cx.listener(move |this, _, _, cx| {
                                 if kind == ToolKind::Network {
                                     this.refresh_published(tab_id, true, cx);
                                 }
                                 this.refresh_remote_tool(tab_id, kind, cx);
-                            }),
-                        ),
+                            })),
                     ),
             )
             .when(kind == ToolKind::Processes && overview_visible, |panel| {
                 panel.child(self.monitor.read(cx).render_process_overview(cx))
             })
-            .child(if kind == ToolKind::Processes {
-                self.render_process_table(tab_id, loading, error, cx)
-            } else {
-                self.render_network_table(tab_id, loading, error, cx)
-            });
+            .child(
+                if loading
+                    && !progress
+                    && state.is_some_and(|s| {
+                        if kind == ToolKind::Processes {
+                            s.process_rows.is_empty()
+                        } else {
+                            s.network_snapshot.sockets.is_empty() && s.network.text.is_empty()
+                        }
+                    })
+                {
+                    div().flex_1().into_any_element()
+                } else if kind == ToolKind::Processes {
+                    self.render_process_table(tab_id, loading, error, cx)
+                } else {
+                    self.render_network_table(tab_id, loading, error, cx)
+                },
+            );
         panel.into_any_element()
     }
 
