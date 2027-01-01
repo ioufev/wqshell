@@ -3994,30 +3994,39 @@ impl SftpView {
                         open_view.update(cx, |view, cx| view.open_entry(open_entry.clone(), cx));
                     }),
                 )
-                .when(!menu_entry.is_dir, |menu| {
-                    let log = view.clone();
-                    let path = menu_entry.path.clone();
-                    menu.item(
-                        PopupMenuItem::new(t!("View live log"))
-                            .icon(Icon::new(IconName::Activity))
-                            .on_click(move |_, _, cx| {
-                                if let Some(term) =
-                                    log.read(cx).log_terminal.as_ref().and_then(|f| f(cx))
-                                {
-                                    if let Err(e) = crate::docker_session::remote_logs(
-                                        term,
-                                        path.clone(),
-                                        None,
-                                        cx,
-                                    ) {
-                                        log.update(cx, |this, cx| {
-                                            this.remote.error = Some(e.to_string());
-                                            cx.notify()
-                                        });
+                .when(
+                    !menu_entry.is_dir && looks_like_log(&menu_entry.path),
+                    |menu| {
+                        let log = view.clone();
+                        let path = menu_entry.path.clone();
+                        menu.item(
+                            PopupMenuItem::new(t!("View live log"))
+                                .icon(Icon::new(IconName::Activity))
+                                .on_click(move |_, _, cx| {
+                                    if let Some(term) =
+                                        log.read(cx).log_terminal.as_ref().and_then(|f| f(cx))
+                                    {
+                                        if let Err(e) = crate::docker_session::remote_logs(
+                                            term,
+                                            path.clone(),
+                                            None,
+                                            cx,
+                                        ) {
+                                            log.update(cx, |this, cx| {
+                                                this.remote.error = Some(e.to_string());
+                                                cx.notify()
+                                            });
+                                        }
                                     }
-                                }
-                            }),
-                    )
+                                }),
+                        )
+                    },
+                )
+                .when(menu_entry.is_dir, |menu| {
+                    menu.item(open_in_terminal_item(
+                        menu_entry.path.clone(),
+                        terminal_action.clone(),
+                    ))
                 })
                 .when(menu_entry.is_dir, |menu| {
                     menu.item(
@@ -4053,12 +4062,7 @@ impl SftpView {
                             }),
                     )
                 })
-                .when(menu_entry.is_dir, |menu| {
-                    menu.item(open_in_terminal_item(
-                        menu_entry.path.clone(),
-                        terminal_action.clone(),
-                    ))
-                })
+                .separator()
                 .item(
                     PopupMenuItem::new(if menu_entry.is_dir {
                         t!("Copy folder path")
@@ -4233,7 +4237,22 @@ impl SftpView {
                             let cleanup = view.clone();
                             let copy_view = view.clone();
                             let copy_path = current_path.clone();
-                            menu.item(
+                            menu.item(open_in_terminal_item(
+                                current_path.clone(),
+                                terminal_action.clone(),
+                            ))
+                            .item(
+                                PopupMenuItem::new(t!("Copy current folder path"))
+                                    .icon(Icon::new(IconName::Copy))
+                                    .disabled(current_path.is_empty())
+                                    .on_click(move |_, _, cx| {
+                                        copy_view.update(cx, |view, cx| {
+                                            view.copy_path(copy_path.clone(), cx)
+                                        });
+                                    }),
+                            )
+                            .separator()
+                            .item(
                                 PopupMenuItem::new(t!("New file"))
                                     .icon(Icon::new(IconName::FilePlus))
                                     .disabled(transferring || loading)
@@ -4267,21 +4286,6 @@ impl SftpView {
                                     .on_click(move |_, window, cx| {
                                         upload_folder_view.update(cx, |view, cx| {
                                             view.select_upload_folder(window.window_handle(), cx)
-                                        });
-                                    }),
-                            )
-                            .separator()
-                            .item(open_in_terminal_item(
-                                current_path.clone(),
-                                terminal_action.clone(),
-                            ))
-                            .item(
-                                PopupMenuItem::new(t!("Copy current folder path"))
-                                    .icon(Icon::new(IconName::Copy))
-                                    .disabled(current_path.is_empty())
-                                    .on_click(move |_, _, cx| {
-                                        copy_view.update(cx, |view, cx| {
-                                            view.copy_path(copy_path.clone(), cx)
                                         });
                                     }),
                             )
@@ -4561,6 +4565,27 @@ impl Render for SftpView {
             .bg(visual::surface(cx))
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 let key = &event.keystroke;
+                let m = key.modifiers;
+                if key.key == "l"
+                    && !m.alt
+                    && (if cfg!(target_os = "macos") {
+                        m.platform && !m.control
+                    } else {
+                        m.control && !m.platform
+                    })
+                {
+                    if m.shift {
+                        if !this.remote.path.is_empty() {
+                            this.copy_path(this.remote.path.clone(), cx);
+                        }
+                    } else if let Some(input) = &this.path_input {
+                        let len = input.read(cx).value().len();
+                        crate::dialog_input::focus_name(input, Some(0..len), window, cx);
+                    }
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    return;
+                }
                 if key.modifiers.alt
                     && !key.modifiers.control
                     && !key.modifiers.platform
@@ -6054,4 +6079,26 @@ fn completion_order() {
     assert_eq!(c.items, ["/b", "/a"]);
     c.fill("/.", &paths, &[]);
     assert_eq!(c.items, ["/.ssh"]);
+}
+
+fn looks_like_log(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or("").to_ascii_lowercase();
+    let base = name
+        .rsplit_once('.')
+        .filter(|(_, tail)| !tail.is_empty() && tail.bytes().all(|c| c.is_ascii_digit()))
+        .map_or(name.as_str(), |(base, _)| base);
+    base.ends_with(".log")
+        || matches!(base, "syslog" | "messages" | "secure" | "kern" | "dmesg")
+        || (path.starts_with("/var/log/")
+            && !base.contains('.')
+            && !matches!(base, "wtmp" | "btmp" | "lastlog"))
+}
+#[core::prelude::v1::test]
+fn live_log_actions_are_contextual() {
+    for path in ["/app/server.LOG", "/var/log/syslog.1", "/app/a.log.3"] {
+        assert!(looks_like_log(path))
+    }
+    for path in ["app.jar", "x.log.gz", "/var/log/wtmp"] {
+        assert!(!looks_like_log(path))
+    }
 }
