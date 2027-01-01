@@ -31,6 +31,7 @@ use crate::{credential_dialog, group_dialog, host_dialog, i18n::t, import_dialog
 const CONNECTION_BACKUP_LIMIT: u64 = 4 * 1024 * 1024;
 
 pub enum HostPanelEvent {
+    SwitchSession(usize),
     Details(Host),
     Connect(Host),
     ConnectGroup(Vec<Host>),
@@ -395,6 +396,7 @@ pub struct HostPanel {
     anchor: Option<String>,
     tree_focus: FocusHandle,
     hover_group: Option<(String, Task<()>)>,
+    sessions: HashMap<String, Vec<(usize, String)>>,
     session_host_id: Option<String>,
     host_scroll: ScrollHandle,
     reveal: Option<String>,
@@ -447,6 +449,7 @@ impl HostPanel {
             anchor: None,
             tree_focus: cx.focus_handle(),
             hover_group: None,
+            sessions: HashMap::new(),
             session_host_id: None,
             host_scroll: ScrollHandle::new(),
             reveal: None,
@@ -456,8 +459,14 @@ impl HostPanel {
         }
     }
 
-    pub(crate) fn set_session_host(&mut self, host_id: Option<&str>, cx: &mut Context<Self>) {
-        if self.session_host_id.as_deref() != host_id {
+    pub(crate) fn set_session_host(
+        &mut self,
+        sessions: HashMap<String, Vec<(usize, String)>>,
+        host_id: Option<&str>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.sessions != sessions || self.session_host_id.as_deref() != host_id {
+            self.sessions = sessions;
             self.session_host_id = host_id.map(str::to_owned);
             cx.notify();
         }
@@ -1170,6 +1179,8 @@ impl HostPanel {
         let selected = self.selected.contains(&host.id);
         let multi = selected && self.selected.len() > 1;
         let count = self.selected.len();
+        let session_panel = cx.entity().clone();
+        let session_host = host.clone();
         let has_session = self.session_host_id.as_deref() == Some(host.id.as_str());
         let host_row = host.clone();
         let full_name = format!(
@@ -1256,7 +1267,22 @@ impl HostPanel {
                         )
                     }),
             )
-            .when(has_session, |row| row.child(Self::session_marker(format!("session-host-{}", host.id), cx)))
+            .when_some(self.sessions.get(&host.id), |row,sessions|{
+                let sessions=sessions.clone();
+                let button=Button::new(ElementId::Name(format!("switch-host-{}",host.id).into())).auxiliary_tool().xsmall()
+                .tooltip(crate::monitor::detail::tr("切换已打开的终端","Switch open terminal"))
+                .when(sessions.len()>1,|b|b.label(sessions.len().to_string()))
+                .when(sessions.len()==1,|b|b.child(div().size(px(6.)).rounded_full().bg(if has_session{visual::icon(cx)}else{cx.theme().muted_foreground})))
+                .dropdown_menu_with_anchor(Anchor::TopRight,move|mut menu,_,_|{
+                    for (id,label) in sessions.iter().cloned(){
+                        let panel=session_panel.clone();
+                        menu=menu.item(PopupMenuItem::new(label).on_click(move|_,_,cx|panel.update(cx,|_,cx|cx.emit(HostPanelEvent::SwitchSession(id)))));
+                    }
+                    let panel=session_panel.clone();let host=session_host.clone();
+                    menu.separator().item(PopupMenuItem::new(t!("New session to this host")).on_click(move|_,_,cx|panel.update(cx,|_,cx|cx.emit(HostPanelEvent::Connect(host.clone())))))
+                });
+                row.child(div().id(ElementId::Name(format!("{}-host-{}",if has_session{"session"}else{"open"},host.id).into())).test_support().when(has_session,|d|d.rounded_md().bg(visual::selected(cx))).child(button))
+            })
             )
             .when(self.manager.is_some() && !self.grid_mode(),|row|row.child(self.host_cells(host)))
             .when(draggable, |row| {
@@ -1351,12 +1377,6 @@ impl HostPanel {
                         }),
                 )
                 .separator()
-                .item(PopupMenuItem::new(t!("Import connections…")).icon(Icon::new(IconName::FileInput))
-                    .on_click({
-                        let panel = panel.clone();
-                        let destination = host_menu.group_id.clone();
-                        move |_, window, cx| import_dialog::choose_source(panel.clone(),destination.clone(),window,cx)
-                    }))
                 .item(PopupMenuItem::new(t!("Export this connection…")).icon(Icon::new(IconName::Download))
                     .on_click({
                         let panel = panel.clone();

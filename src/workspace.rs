@@ -1089,6 +1089,11 @@ impl Workspace {
                             )
                         });
                     }
+                    HostPanelEvent::SwitchSession(id) => {
+                        if let Some(i) = this.terminal_index_by_id(*id) {
+                            this.activate_tab(i, cx);
+                        }
+                    }
                     HostPanelEvent::Connect(host) => {
                         if source == &this.manager_panel {
                             window.close_dialog(cx);
@@ -2909,8 +2914,26 @@ impl Workspace {
         let active_tab = self.active_tab.and_then(|index| self.tabs.get(index));
         let active_host = active_tab.map(|tab| tab.host.clone());
         let host_id = active_host.as_ref().map(|host| host.id.as_str());
-        self.host_panel
-            .update(cx, |panel, cx| panel.set_session_host(host_id, cx));
+        let mut sessions = std::collections::HashMap::<String, Vec<_>>::new();
+        for tab in self.tabs.iter().filter(|t| t.kind == TabKind::Terminal) {
+            let label = format!(
+                "{}{} · {}",
+                if Some(tab.id) == active_tab.map(|a| a.id) {
+                    "✓ "
+                } else {
+                    ""
+                },
+                tab.label(),
+                tab.host.username
+            );
+            sessions
+                .entry(tab.host.id.clone())
+                .or_default()
+                .push((tab.id, label));
+        }
+        self.host_panel.update(cx, |panel, cx| {
+            panel.set_session_host(sessions, host_id, cx)
+        });
         let terminal = active_tab.and_then(|tab| match &tab.state {
             TabState::Open(view) => {
                 let terminal = &view.read(cx).terminal;
@@ -4710,6 +4733,7 @@ impl Workspace {
                     let _ = ws.update(cx, |this, cx| {
                         if let Some(i) = this.terminal_index_by_id(id) {
                             this.tabs[i].alias = (!name.is_empty()).then_some(name);
+                            this.sync_monitor(cx);
                             cx.notify();
                         }
                     });
